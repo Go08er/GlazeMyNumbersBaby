@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
-use crate::functions::TrigUnit;
-use crate::interval::{Ctx, DecInterval, Interval, Series, enclose, taylor};
+use crate::functions::{SMALL_COUNT, TrigUnit};
+use crate::interval::{Ctx, DecInterval, Interval, Series, apply, enclose, taylor};
 use crate::simplify::Q;
 
 /// Slider values captured when the curve was compiled.
@@ -75,6 +75,21 @@ impl IntervalFn {
         self.with_ctx(|ctx| enclose(&self.expr, Interval::new(lo, hi), ctx))
     }
 
+    /// f as one operation on operands already enclosed, x and y standing
+    /// for them.
+    pub(crate) fn apply(&self, x: &DecInterval, y: &DecInterval) -> DecInterval {
+        self.with_ctx(|ctx| {
+            let mut ctx = *ctx;
+            ctx.y = *y;
+            apply(&self.expr, x, &ctx)
+        })
+    }
+
+    /// The tree f is enclosed from.
+    pub(crate) fn expr(&self) -> &Expr {
+        &self.expr
+    }
+
     /// Taylor coefficients in x of a relation's field, over the rectangle
     /// `x` × `y`: each encloses its values at every point of it. (What the
     /// relations' tape is tested against.)
@@ -136,6 +151,34 @@ impl IntervalFn {
             }
         }
         c(&self.expr)
+    }
+
+    /// The factors of f's nCr and nPr with a constant r: the interval form
+    /// multiplies them one by one, which [`IntervalFn::cost`] leaves out.
+    /// (By Γ, for a greater r or one that varies, it takes about as long as
+    /// for five.)
+    pub(crate) fn count_factors(&self) -> usize {
+        fn factors(e: &Expr, f: &IntervalFn) -> usize {
+            match e {
+                Expr::Neg(a) | Expr::Degrees(a) => factors(a, f),
+                Expr::Bin(_, a, b) => factors(a, f) + factors(b, f),
+                Expr::Call(g, args) => {
+                    let r = match args.last() {
+                        Some(Expr::Num(r, _)) => Some(*r),
+                        Some(Expr::Var(n)) => f.vars.0.get(n).map(|(r, _)| *r),
+                        _ => None,
+                    };
+                    let whole = |r: &f64| (0.0..=SMALL_COUNT).contains(r) && r.fract() == 0.0;
+                    let own = match g {
+                        Func::NCr | Func::NPr => r.filter(whole).map_or(5, |r| r as usize),
+                        _ => 0,
+                    };
+                    own + args.iter().map(|a| factors(a, f)).sum::<usize>()
+                }
+                _ => 0,
+            }
+        }
+        factors(&self.expr, self)
     }
 
     /// f at the rational `x` exactly where f is a rational function: +,

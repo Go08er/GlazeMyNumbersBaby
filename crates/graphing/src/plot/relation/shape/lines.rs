@@ -2,6 +2,8 @@
 //! dashes and GMNB's drawing-in run along each.
 
 use super::grid::Grid;
+use super::stop_at;
+use crate::plot::relation::Cancel;
 use crate::plot::{Point, Polyline};
 use std::ops::Range;
 
@@ -20,7 +22,7 @@ const NONE: u32 = u32::MAX;
 /// The lines the drawn ones of `pieces` make. One that closes ends with the
 /// very point it starts with. The points on edges are numbered from the
 /// left, so a line starts at its left end, whatever order the cells came in.
-pub(super) fn join(grid: &Grid, pieces: &[Piece]) -> Vec<Polyline> {
+pub(super) fn join(grid: &Grid, pieces: &[Piece], cancel: &Cancel<'_>) -> Vec<Polyline> {
     // At each point the pieces that end there: at most two, one from each
     // side of the edge it is on.
     let mut at = vec![[NONE; 2]; grid.end() as usize];
@@ -40,6 +42,9 @@ pub(super) fn join(grid: &Grid, pieces: &[Piece]) -> Vec<Polyline> {
     // (Open lines first: what is left then is closed.)
     for closed in [false, true] {
         for id in grid.corners() as u32..grid.end() {
+            if stop_at(id as usize, cancel) {
+                break;
+            }
             let [first, second] = lines.at[id as usize];
             if first != NONE && (closed || second == NONE) && !lines.done[first as usize] {
                 lines.follow(id, first);

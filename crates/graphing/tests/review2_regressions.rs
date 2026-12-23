@@ -2,6 +2,7 @@
 //! R2-H-02, R2-M-04). Hostile inputs run on a 2 MiB thread, the default
 //! size of a spawned thread (and of plot worker threads).
 
+use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use graphing::error::{ErrorCode, EvaluationErrorCode};
 use graphing::functions::{self, TrigUnit};
 use graphing::graph::Graph;
 use graphing::parser::{MAX_EXPRESSION_LEN, parse_expression};
+use graphing::plot::total_length;
 use graphing::viewport::Viewport;
 
 fn on_small_stack(f: impl FnOnce() + Send + 'static) {
@@ -204,11 +206,18 @@ fn many_heavy_inequalities_are_bounded() {
         .sum();
     // One such inequality alone at full resolution has ~600,000.
     assert!(vertices < 3_000_000, "{vertices} vertices");
-    // A lone simple relation keeps full resolution.
+    // A lone simple relation keeps full resolution: a circle, everywhere
+    // within half a pixel.
     let mut one = Graph::new();
     one.add_equation("x^2+y^2=25");
     let alone = one.plot(&vp);
-    assert!(alone[0].plot.point_count() > 1000);
+    let circle = &alone[0].plot.curves;
+    let half = vp.x_per_px().max(vp.y_per_px()) / 2.0;
+    for p in circle.iter().flatten() {
+        assert!((p.x.hypot(p.y) - 5.0).abs() < half, "{p:?}");
+    }
+    let length = total_length(circle);
+    assert!((length - 10.0 * PI).abs() < half, "{length}");
 }
 
 /// R2-M-04: coefficients near the float limit do not overflow early.

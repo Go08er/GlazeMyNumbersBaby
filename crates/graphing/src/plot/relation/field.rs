@@ -1,12 +1,13 @@
 //! A relation's field F(x, y) as interval arithmetic sees it.
 
 use super::Rect;
-use super::tape::Tape;
+use super::cuts::Cuts;
+use super::tape::{FieldSlopes, Tape};
 use crate::ast::Expr;
 use crate::compile::{CompileOptions, Program, fold_literals};
 use crate::equation::Axis;
 use crate::error::EquationError;
-use crate::interval::{DecInterval, Interval, elem};
+use crate::interval::{Dec, DecInterval, Interval, elem};
 use crate::plot::IntervalFn;
 use crate::simplify::Q;
 
@@ -18,6 +19,8 @@ pub(crate) struct Costs {
     pub(crate) enclosure: usize,
     /// (With the enclosure it is made of.)
     pub(crate) gradient: usize,
+    /// (With the gradient.)
+    pub(crate) slopes: usize,
 }
 
 /// F, compiled: for points in floating point, for rectangles in intervals.
@@ -27,6 +30,11 @@ pub(crate) struct Field {
     tape: Tape,
     /// F's tree, its literals folded: for its exact values at a point.
     tree: IntervalFn,
+    /// Its steps, poles and domain ends; `None` for a field without.
+    cuts: Option<Cuts>,
+    /// Its zero, for a field that is x or y with constants added,
+    /// multiplied or divided.
+    zero: Option<Cuts>,
     costs: Costs,
 }
 
@@ -35,14 +43,17 @@ impl Field {
         let folded = fold_literals(f, opts);
         let tape = Tape::new(&folded, opts);
         let f = Program::compile_typed(f, opts)?;
-        let [enclosure, gradient] = tape.price();
+        let [enclosure, gradient, slopes] = tape.price();
         let value = 20 + 8 * f.cost();
         Ok(Field {
             costs: Costs {
                 value,
                 enclosure,
                 gradient,
+                slopes,
             },
+            cuts: Cuts::new(&folded, opts),
+            zero: Cuts::at_zero(&folded, opts),
             tree: IntervalFn::new(folded, opts),
             tape,
             f,
@@ -66,17 +77,46 @@ impl Field {
     /// other): each of the cell's own points is in a part whose values one
     /// entry encloses. A point on an upper edge may be in none: it is the
     /// next cell's own. One entry where no step (floor, round, mod …) jumps
-    /// in `r` and no pole lies in it; else one for each side, as far as they
-    /// are told apart. An entry is decorated for the points of its part
-    /// alone, never as continuous where F isn't on `r`.
+    /// in `r` and no pole or end of a domain lies in it; else one for each
+    /// side, as far as they are told apart. An entry is decorated for the
+    /// points of its part alone, never as continuous where F isn't on `r`.
     ///
     /// Returns how many of the entries, at least one, cover `r` without
     /// its edges. Those after them are proven to have points on its lower
     /// edges alone: a condition false of the first and not of the last is
     /// false of the cell but for a lower edge.
+    #[cfg(test)]
     pub(crate) fn parts(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
-        out.push(self.enclose(r));
-        1
+        self.parts_of(r, &self.enclose(r), true, out).0
+    }
+
+    /// The same for a caller that has the enclosure `whole` of F on `r`
+    /// already; and the work of telling the sides apart.
+    ///
+    /// For a condition that draws no `line`, a zero on an edge may be left
+    /// out or put last too, for a field that has its zeros on one line x = c
+    /// or y = c. (Else it is kept: where a boundary lies on an edge, only
+    /// the undecided cell beside it draws it.)
+    pub(crate) fn parts_of(
+        &self,
+        r: &Rect,
+        whole: &DecInterval,
+        line: bool,
+        out: &mut Vec<DecInterval>,
+    ) -> (usize, usize) {
+        let cuts = match (&self.zero, &self.cuts) {
+            (Some(zero), _) if !line => Some(zero),
+            // (Continuous on `r`: no jump, pole or domain end in it.)
+            (_, Some(cuts)) if whole.dec < Dec::Dac => Some(cuts),
+            _ => None,
+        };
+        match cuts {
+            Some(cuts) => cuts.parts_and_work(r, whole, out),
+            None => {
+                out.push(*whole);
+                (1, 0)
+            }
+        }
     }
 
     /// ∂F/∂x and ∂F/∂y of F as it is on `r`; `None` unless F is proven
@@ -88,7 +128,25 @@ impl Field {
     /// the other part says: beside x = 0, near y = 1, `√x + √y = 1` and
     /// `|x| + |y| = 1` are one arc each, though F has no ∂F/∂x at x = 0.
     pub(crate) fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.tape.with_gradient(r).1
+        self.tape.gradient(r)
+    }
+
+    /// [`Field::gradient`], and with it the slopes of the curve F = 0 itself
+    /// ([`FieldSlopes::of_curve`]): some more work ([`Costs::slopes`]).
+    #[cfg(test)]
+    pub(crate) fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
+        self.enclose_with_slopes(r, |_| true).1
+    }
+
+    /// [`Field::enclose`], and [`Field::slopes`] where the enclosure is one
+    /// they are `wanted` for: the slopes go on from the values, which a call
+    /// of each would work out twice. (`wanted` may not evaluate a field.)
+    pub(crate) fn enclose_with_slopes(
+        &self,
+        r: &Rect,
+        wanted: impl FnOnce(&DecInterval) -> bool,
+    ) -> (DecInterval, Option<FieldSlopes>) {
+        self.tape.with_slopes(r, wanted)
     }
 
     /// `v`, F's enclosure on `r`, cut with what its gradient there says of
@@ -130,7 +188,6 @@ impl Field {
     }
 
     /// F at the rational point (x, y), as [`IntervalFn::exact_at_xy`].
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn exact_at(&self, x: Q, y: Q) -> Option<Q> {
         self.tree.exact_at_xy(x, y)
     }
@@ -171,44 +228,29 @@ impl Extremes {
     }
 }
 
-/// How far, in the other variable, the zeros of F in `r` are from the chord
-/// between any two of them, at most, by `gradient`, F's on `r`; `None`
-/// where their slope isn't bounded.
-///
-/// From one zero to another, first in one variable and then in the other, F
-/// changes by 0: so the slope between any two is a value of −Fx/Fy (along
-/// x), in [m, M], and what lies between them within w·(M − m)/4 of their
-/// chord, w the width of `r`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn chord_error(r: &Rect, [dx, dy]: [Interval; 2], along: Axis) -> Option<f64> {
-    let (side, own, across) = match along {
-        Axis::X => (r.x, dx, dy),
-        Axis::Y => (r.y, dy, dx),
-    };
-    let slope = own / across;
-    if across.contains_zero() || !slope.is_bounded() {
-        return None;
-    }
-    let bound = Interval::point(side.width()) * Interval::point(slope.width());
-    let quarter = bound * Interval::point(0.25);
-    (!quarter.is_empty() && quarter.is_bounded()).then_some(quarter.hi())
+/// F on a rectangle, for the tests against MPFR.
+#[cfg(feature = "mpfr-oracle")]
+pub struct Probed {
+    pub enclosure: DecInterval,
+    pub gradient: Option<[Interval; 2]>,
+    /// The enclosure cut with the gradient.
+    pub cut: DecInterval,
+    /// The slopes of the curve F = 0 along x (dy/dx) and along y (dx/dy).
+    pub curve: [Option<Interval>; 2],
 }
 
-/// F on a rectangle, for the tests against MPFR: its enclosure, its
-/// gradient, and the enclosure cut with it.
 #[cfg(feature = "mpfr-oracle")]
-pub fn probe(
-    f: &Expr,
-    opts: &CompileOptions<'_>,
-    x: Interval,
-    y: Interval,
-) -> (DecInterval, Option<[Interval; 2]>, DecInterval) {
+pub fn probe(f: &Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> Probed {
     let field = Field::new(f, opts).expect("it compiles");
     let r = Rect { x, y };
-    let v = field.enclose(&r);
-    let gradient = field.gradient(&r);
-    let cut = gradient.map_or(v, |g| field.tighten(&r, &v, g));
-    (v, gradient, cut)
+    let (enclosure, slopes) = field.enclose_with_slopes(&r, |_| true);
+    let gradient = slopes.map(|s| s.gradient);
+    Probed {
+        enclosure,
+        gradient,
+        cut: gradient.map_or(enclosure, |g| field.tighten(&r, &enclosure, g)),
+        curve: [Axis::X, Axis::Y].map(|along| slopes?.of_curve(along)),
+    }
 }
 
 #[cfg(test)]
@@ -264,44 +306,69 @@ mod tests {
     }
 
     #[test]
-    fn an_arc_is_as_near_its_chord_as_the_bound_says() {
-        let f = field("x^2 + y^2 = 25");
-        let r = rect((2.5, 3.5), (3.5, 4.5));
-        let gradient = f.gradient(&r).unwrap();
-        let bound = chord_error(&r, gradient, Axis::X).unwrap();
-        // The circle's own distance from its chord there, at x = 3.
-        let y = |x: f64| (25.0 - x * x).sqrt();
-        let own = y(3.0) - (y(2.5) + y(3.5)) / 2.0;
-        assert!(own < bound && bound < 0.2, "{own} {bound}");
-        // A line is its chord.
-        let line = field("2*x + 3*y < 1").gradient(&r).unwrap();
-        assert!(chord_error(&r, line, Axis::Y).unwrap() < 1e-12);
-    }
-
-    #[test]
-    fn a_slope_without_bound_bounds_no_chord() {
-        let r = rect((0.0, 0.125), (0.75, 0.875));
-        let steep = Interval::new(2.0, f64::INFINITY);
-        let (one, any) = (Interval::point(1.0), Interval::ENTIRE);
-        assert_eq!(chord_error(&r, [steep, one], Axis::X), None);
-        assert_eq!(chord_error(&r, [any, one], Axis::X), None);
-        assert_eq!(chord_error(&r, [steep, steep], Axis::X), None);
-        // Nor does a part across that may be 0.
-        assert_eq!(chord_error(&r, [Interval::point(0.0), any], Axis::X), None);
-        // Along y the same arc has a slope from 0 to ½.
-        assert_eq!(chord_error(&r, [steep, one], Axis::Y), Some(0.015625));
-    }
-
-    #[test]
     fn a_field_is_tightened_with_unbounded_slopes() {
         // √x + √y rises in both, without bound beside x = 0.
         let f = field("sqrt(x) + sqrt(y) = 1");
         let v = tightened(&f, &rect((0.0, 0.25), (0.25, 1.0)));
         assert_eq!((v.lo(), v.hi()), (-0.5, 0.5));
         // Nothing known in x: no cut, and nothing that isn't a number.
-        let f = field("x! - 2*y < 0");
+        let f = field("nCr(x, 2.5) - 2*y < 0");
         let r = rect((1.0, 1.125), (0.5, 0.625));
         assert_eq!(tightened(&f, &r), f.enclose(&r));
+    }
+
+    /// x! has the slopes of a convex function between its poles.
+    #[test]
+    fn a_factorial_has_slopes() {
+        let slopes = |x| {
+            let g = field("x! + y! = 3").gradient(&rect(x, (1.0, 1.125)));
+            g.expect("continuous")[0]
+        };
+        // At 1 it is 1 − γ, at 1.125 about 0.530.
+        let d = slopes((1.0, 1.125));
+        assert!(
+            d.contains(0.422_784_335_098_467_1) && d.contains(0.53),
+            "{d:?}"
+        );
+        assert!(d.lo() > 0.4227 && d.hi() < 0.5305, "{d:?}");
+        // Least between 0.46 and 0.47; and below 0, greatest between −1.51
+        // and −1.5.
+        assert!(slopes((0.25, 0.375)).lt0() && slopes((0.5, 0.625)).gt0());
+        assert!(slopes((0.375, 0.5)).contains_zero());
+        assert!(slopes((-1.625, -1.5625)).gt0() && slopes((-1.5, -1.4375)).lt0());
+        // Next to a pole, and as far as a double goes.
+        assert!(slopes((-0.999, -0.5)).lt0());
+        assert!(slopes((169.0, 169.5)).gt0());
+    }
+
+    /// The slope of `sin(x·y) = ½` is that of `x·y = c`: φ′ is cancelled.
+    #[test]
+    fn a_curve_has_the_slopes_of_what_is_inside() {
+        let on = |text: &str, x, y| field(text).slopes(&rect(x, y)).expect("continuous");
+        let (x, y) = ((2.0, 2.25), (0.25, 0.375));
+        for text in [
+            "sin(x*y) = 0.5",
+            "3 - 2*e^(x*y) = 1",
+            "ln(x*y + 1)^2 + sqrt(x*y) = 2",
+            "csch(x*y) + 5 = 7",
+        ] {
+            let s = on(text, x, y);
+            let slope = s.of_curve(Axis::X).expect("monotone across");
+            // −y/x
+            assert!(slope.lo() > -0.375 / 2.0 - 1e-12, "{text}: {slope:?}");
+            assert!(slope.hi() < -0.25 / 2.25 + 1e-12, "{text}: {slope:?}");
+            let [dx, dy] = s.gradient;
+            assert!(slope.width() < 0.9 * (dx / dy).width(), "{text}: {slope:?}");
+        }
+        // The sine turns in here: two of its zeros may have two values of
+        // x·y between them, and F isn't monotone across.
+        let turned = on("sin(x*y) = 0.99", (1.5, 1.625), (1.0, 1.125));
+        assert_eq!(turned.of_curve(Axis::X), None);
+        // Not of that form: F's own slopes.
+        let circle = on("x^2 + y^2 = 25", (3.0, 3.25), (3.75, 4.0));
+        let [dx, dy] = circle.gradient;
+        assert_eq!(circle.of_curve(Axis::X), Some(-(dx / dy)));
+        assert_eq!(circle.of_curve(Axis::Y), Some(-(dy / dx)));
     }
 
     /// Relations with a kink, or an infinite slope, on an axis: in the cells
@@ -330,7 +397,7 @@ mod tests {
             assert!(dy.gt0(), "{dy:?}");
         }
 
-        let [dx, dy] = gradient("x! - 2*y < 0", (1.0, 1.0 + e), (0.5, 0.625));
+        let [dx, dy] = gradient("nCr(x, 2.5) - 2*y < 0", (1.0, 1.0 + e), (0.5, 0.625));
         assert_eq!((dx, dy), (Interval::ENTIRE, Interval::point(-2.0)));
     }
 }

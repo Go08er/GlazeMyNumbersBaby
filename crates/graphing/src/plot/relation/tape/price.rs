@@ -2,23 +2,50 @@
 //! timed: the sum over its operations of about the nanoseconds each took on
 //! a 2020s desktop core.
 
-use super::{Exponent, Op, Tape};
+use super::{Instr, Op, Tape};
 use crate::ast::Func;
+use crate::interval::elem::small_count;
 
 /// The work of an enclosure, and of one with both slopes.
-pub(in super::super) type Price = [usize; 2];
+type Price = [usize; 2];
 
 /// What an evaluation costs before its first operation.
 const START: Price = [15, 20];
 
 impl Tape {
-    /// The work of [`Tape::enclose`] and of [`Tape::with_gradient`].
-    pub(in super::super) fn price(&self) -> Price {
-        self.code.iter().fold(START, |sum, i| {
-            let own = operation(i.op);
-            [sum[0] + own[0], sum[1] + own[1]]
-        })
+    /// The work of [`Tape::enclose`], of [`Tape::gradient`] and of
+    /// [`Tape::with_slopes`].
+    pub(in super::super) fn price(&self) -> [usize; 3] {
+        let [mut value, mut gradient] = START;
+        let mut again = 0;
+        // ([`Tape::with_slopes`] takes the slopes of φ's operations twice.)
+        let twice = self.inner.map_or(self.code.len(), |i| i.first);
+        for (n, i) in self.code.iter().enumerate() {
+            let [own, both] = self.instruction(i);
+            value += own;
+            gradient += both;
+            again += if n < twice { 0 } else { both - own };
+        }
+        [value, gradient, gradient + again]
     }
+
+    fn instruction(&self, i: &Instr) -> Price {
+        let count = |f| small_count(self.constants.get(i.b)?).map(|k| product(f, k as usize));
+        match i.op {
+            Op::Call(f @ (Func::NCr | Func::NPr)) => count(f).unwrap_or(function(f)),
+            op => operation(op),
+        }
+    }
+}
+
+/// nCr(n, k) or nPr(n, k): a product of `k` factors n − i, worked out twice
+/// for a value ([`crate::interval::elem::ncr_npr`], and with strict signs)
+/// and once more with its slopes. For nCr k! is another.
+fn product(f: Func, k: usize) -> Price {
+    let ([sub, sub_slopes], [mul, mul_slopes]) = (operation(Op::Sub), operation(Op::Mul));
+    let factorial = if f == Func::NCr { mul } else { 0 };
+    let value = 100 + k * (2 * (sub + mul) + factorial);
+    [value, value + 100 + k * (sub_slopes + mul_slopes)]
 }
 
 fn operation(op: Op) -> Price {
@@ -33,7 +60,7 @@ fn operation(op: Op) -> Price {
             [350 + 90 * doublings, 1200 + 500 * doublings]
         }
         Op::PowRat(..) | Op::PowRatio(_) => [800, 2200],
-        Op::Pow(Exponent::Varying | Exponent::Constant | Exponent::Long) => [300, 2000],
+        Op::Pow(_) => [300, 2000],
         Op::PowE => [80, 170],
         Op::Within => [10, 20],
         Op::Root(_) => [720, 3600],
@@ -49,14 +76,15 @@ fn function(f: Func) -> Price {
         Sqrt | Ln | Exp => [70, 220],
         Sinh | Cosh | Tanh | Asinh | Acosh | Asin | Acos | Atan | Atanh => [100, 350],
         Tan => [230, 380],
-        Factorial => [200, 220],
+        // (Its slopes are made of four values.)
+        Factorial => [200, 1050],
         Log => [290, 520],
         Cot | Acot => [460, 1000],
         Sec | Csc | Asec | Acsc | Acsch => [540, 1700],
         Mod => [540, 1050],
         Sech | Csch | Asech | Acoth => [800, 2200],
         Coth => [1250, 2000],
-        // (With a whole r, a product of r factors.)
+        // (By Γ. With a whole r it is a [`product`].)
         NCr | NPr => [3000, 6000],
         Sin | Cos | Cbrt | Root | LogBase => unreachable!("built from other operations"),
     }
@@ -65,7 +93,7 @@ fn function(f: Func) -> Price {
 #[cfg(test)]
 mod tests {
     use super::super::super::{Field, Rect};
-    use super::Tape;
+    use super::{Op, Tape, operation};
     use crate::Equation;
     use crate::compile::{CompileOptions, fold_literals};
     use crate::interval::Interval;
@@ -82,6 +110,31 @@ mod tests {
         let price = |text: &str| tape(text).price()[0];
         assert_eq!(price("sin(x*y) + sin(x*y) = 1"), price("sin(x*y) + 1 = 1"));
         assert!(price("sin(x*y) + sin(x+y) = 1") > price("sin(x*y) + sin(x*y) = 1"));
+    }
+
+    #[test]
+    fn the_slopes_of_a_curve_are_paid_by_who_asks() {
+        // sin and −½ once more, for φ.
+        let [value, gradient, slopes] = tape("sin(x*y) = 0.5").price();
+        let [sin, sub] = [Op::SinCos, Op::Sub].map(|op| {
+            let [value, both] = operation(op);
+            both - value
+        });
+        assert_eq!(slopes, gradient + sin + sub);
+        assert!(gradient > value);
+        let [_, gradient, slopes] = tape("x^2 + y^2 = 25").price();
+        assert_eq!(slopes, gradient);
+    }
+
+    #[test]
+    fn a_count_costs_what_its_factors_do() {
+        for f in ["nCr", "nPr"] {
+            let price = |k: usize| tape(&format!("{f}(x, {k}) = y^2")).price();
+            for n in 0..2 {
+                let (few, many) = (price(20)[n] - price(10)[n], price(60)[n] - price(10)[n]);
+                assert!(few > 0 && many == 5 * few, "{f}: {few}, {many}");
+            }
+        }
     }
 
     #[test]
@@ -123,6 +176,8 @@ mod tests {
             "tan(x*y) = x^2",
             "x! = y^2",
             "nCr(x, 3) = y^2",
+            "nCr(x, 20) = y^2",
+            "nCr(x, 60) = y^2",
             &long,
         ] {
             let eq = Equation::parse(text).expect("it parses");

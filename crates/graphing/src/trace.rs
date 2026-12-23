@@ -6,11 +6,16 @@
 //! interval form ([`crate::plot::IntervalFn`]) evaluated at that decimal
 //! exactly: proven defined, with as many digits as the enclosure fixes;
 //! proven undefined (a hole, `(x²−1)/(x−1)` at 1); or unknown. The label
-//! never shows a digit the enclosure leaves open. Implicit curves and
-//! inequality boundaries are traced in floating point alone, and say so.
+//! never shows a digit the enclosure leaves open. A region's boundary with
+//! an isolated side (`y < x²`) is an explicit curve. On other relations one
+//! coordinate is the decimal and the other an enclosure proven to hold a
+//! zero (`trace/relation.rs`); where nothing is proven, both are found in floating
+//! point alone, and say so.
+
+mod relation;
 
 use crate::analysis::MIN_SHOWN_DIGITS;
-use crate::equation::{Axis, CompiledEquation, CompiledForm};
+use crate::equation::{Axis, CompiledBound, CompiledEquation, CompiledForm};
 use crate::interval::{Dec, DecInterval, derivs_valid};
 use crate::plot::{IntervalFn, Plot, PlotOptions, Point, drawn_value};
 use crate::simplify::Q;
@@ -41,7 +46,8 @@ pub const EDGE_SNAP_PX: f64 = 50.0;
 /// (`RenderMain`: 40 px right of and 40 px above the centre).
 pub const ACTIVE_TRACE_START_OFFSET_PX: (f64, f64) = (40.0, -40.0);
 
-/// What tracing knows of a curve's value at the traced coordinate.
+/// What tracing knows of a curve's value (on a relation, its other
+/// coordinate) at the traced coordinate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TraceValue {
     /// Proven defined there, with its value in `[lo, hi]`, which fixes
@@ -52,8 +58,9 @@ pub enum TraceValue {
     Undefined,
     /// Neither: the enclosure is too wide to tell, or to fix the digits.
     Unknown,
-    /// A point found in floating point alone (implicit curves, inequality
-    /// boundaries): both coordinates are approximate.
+    /// A point found in floating point alone (where a relation only
+    /// touches 0, crosses itself or has a cusp, or its digits aren't
+    /// fixed): both coordinates are approximate.
     Approximate,
 }
 
@@ -73,19 +80,20 @@ pub struct TracePoint {
     /// The steps `x` and `y` are shown to (see [`TracePoint::text`]).
     pub x_step: f64,
     pub y_step: f64,
-    /// The traced coordinate's axis on an explicit curve (`Axis::X` for
-    /// y = f(x)): that coordinate is exactly the decimal shown, and
+    /// The traced coordinate's axis (`Axis::X` for y = f(x); on a relation
+    /// the one it runs along): that coordinate is exactly the decimal
+    /// shown, unless the point is [`TraceValue::Approximate`], and
     /// [`TracePoint::value`] is the other one's.
     pub axis: Axis,
     pub value: TraceValue,
 }
 
 impl TracePoint {
-    /// `(x, y)` as shown. On an explicit curve the traced coordinate is
-    /// written to its step (the tracing precision, or finer where the
-    /// curve is too steep for it) and the value to the digits its
-    /// enclosure fixes, "≈" unless exact, or "undefined"/"unknown"; on
-    /// other curves both are written to their steps, "≈".
+    /// `(x, y)` as shown. The traced coordinate is written to its step (the
+    /// tracing precision, or finer where the curve is too steep for it) and
+    /// the value to the digits its enclosure fixes, "≈" unless exact, or
+    /// "undefined"/"unknown"; of an approximate point both are written to
+    /// their steps, "≈".
     pub fn text(&self) -> String {
         let (x, y) = match self.value {
             TraceValue::Approximate => (
@@ -494,37 +502,6 @@ fn solve_near(iv: &IntervalFn, t: f64, d: f64, tol: f64, ratio: f64) -> Option<f
     Some(t)
 }
 
-/// Moves a point onto `F(x, y) = 0` with a few Newton steps along the
-/// gradient (for implicit curves and inequality boundaries).
-fn newton_project(eq: &CompiledEquation, p: Point, vp: &Viewport) -> Option<Point> {
-    let (hx, hy) = (vp.x_per_px() * 1e-3, vp.y_per_px() * 1e-3);
-    let mut q = p;
-    for _ in 0..8 {
-        let f = eq.field(q.x, q.y);
-        if !f.is_finite() {
-            return None;
-        }
-        let gx = (eq.field(q.x + hx, q.y) - eq.field(q.x - hx, q.y)) / (2.0 * hx);
-        let gy = (eq.field(q.x, q.y + hy) - eq.field(q.x, q.y - hy)) / (2.0 * hy);
-        let g2 = gx * gx + gy * gy;
-        if !(g2 > 0.0 && g2.is_finite()) {
-            break;
-        }
-        let step = (f * gx / g2, f * gy / g2);
-        q = Point::new(q.x - step.0, q.y - step.1);
-        if (step.0 / vp.x_per_px()).abs() < 1e-3 && (step.1 / vp.y_per_px()).abs() < 1e-3 {
-            break;
-        }
-    }
-    // Stay close to where we started (avoid jumping to another branch).
-    let (a, b) = (vp.to_screen(p.x, p.y), vp.to_screen(q.x, q.y));
-    if ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt() > 3.0 {
-        Some(p)
-    } else {
-        Some(q)
-    }
-}
-
 /// A candidate traced point: its world coordinates, the steps they are
 /// shown to, the traced axis and what is known of the value.
 type Candidate = ((f64, f64), (f64, f64), Axis, TraceValue);
@@ -540,6 +517,10 @@ type Candidate = ((f64, f64), (f64, f64), Axis, TraceValue);
 /// nearest along the drawn curve are considered. Where the function is
 /// proven undefined, only a hole has a point to trace (at its marker): a
 /// pole or a domain edge is passed over for the drawn curve nearby.
+///
+/// On another relation the point is the nearest one drawn, moved along the
+/// curve to where one of its coordinates is a decimal
+/// (`trace/relation.rs`).
 pub fn nearest_point(
     vp: &Viewport,
     curves: &[(&CompiledEquation, &Plot)],
@@ -581,9 +562,14 @@ pub fn nearest_point(
             ));
         }
     };
+    let mut relations = Vec::new();
     for (index, (eq, plot)) in curves.iter().enumerate() {
         match &eq.form {
-            CompiledForm::Explicit { axis, f, iv } => {
+            CompiledForm::Explicit { axis, f, iv }
+            | CompiledForm::Inequality {
+                bound: Some(CompiledBound { axis, f, iv, .. }),
+                ..
+            } => {
                 let axis = *axis;
                 let (cx, cy) = vp.to_world(px, py);
                 let (t_px, d_px) = match axis {
@@ -720,18 +706,19 @@ pub fn nearest_point(
             CompiledForm::Implicit { .. } | CompiledForm::Inequality { .. } => {
                 if let Some((d, q)) = nearest_on_polylines(vp, &plot.curves, px, py)
                     && d <= radius_px + 3.0
-                    && let Some(r) = newton_project(eq, q, vp)
                 {
-                    let c = (
-                        (r.x, r.y),
-                        (precision, precision),
-                        Axis::X,
-                        TraceValue::Approximate,
-                    );
-                    offer(index, c, 0.0, &mut best);
+                    relations.push(relation::Drawn {
+                        index,
+                        eq,
+                        nearest: q,
+                        distance_px: d,
+                    });
                 }
             }
         }
+    }
+    if let Some((index, c)) = relation::trace(relations, vp, n0, (px, py), radius_px) {
+        offer(index, c, 0.0, &mut best);
     }
     best.map(|(_, t)| t)
 }
@@ -1159,8 +1146,16 @@ mod tests {
         let t = nearest_point(&vp, &[(&eq, &p)], px, py, 100.0).unwrap();
         assert!(((t.x * t.x + t.y * t.y).sqrt() - 5.0).abs() < 1e-6, "{t:?}");
         assert!((t.x - t.y).abs() < 0.05);
-        assert_eq!(t.value, TraceValue::Approximate);
-        assert_eq!(t.text(), "(≈3.54, ≈3.54)");
+        // One coordinate is the decimal shown; the other is √(25 − 3.54²)
+        // = 3.531…, or √(25 − 3.53²) = 3.541….
+        assert!(matches!(t.value, TraceValue::Defined { .. }), "{t:?}");
+        let texts = [
+            "(3.54, ≈3.53)",
+            "(≈3.53, 3.54)",
+            "(3.53, ≈3.54)",
+            "(≈3.54, 3.53)",
+        ];
+        assert!(texts.contains(&t.text().as_str()), "{}", t.text());
     }
 
     #[test]

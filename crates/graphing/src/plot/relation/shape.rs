@@ -15,7 +15,8 @@
 //!
 //! * In an arc's cell, every point of a line is within
 //!   [`PlotOptions::tolerance_px`] of the curve and every point of the curve
-//!   that near a line. Which pieces there are, and which join, follows from
+//!   that near a line; in one of a pixel, both are somewhere in it, no
+//!   nearer than that. Which pieces there are, and which join, follows from
 //!   the signs of enclosures, never from a value in floating point.
 //! * Where a line runs through unknown cells, no more than
 //!   [`clusters::ACROSS_PX`] across, it is that near the curve: the fields
@@ -23,7 +24,8 @@
 //!   a curve's that ends at another condition's edge. By which way it leaves
 //!   isn't proven, nor that nothing else is in there. A dot stands for a
 //!   proven point in the same way, that near it.
-//! * Every other cell that isn't proven is in `unknown`.
+//! * Every other cell that isn't proven is in `unknown`, those too that the
+//!   budget ran out for.
 //!
 //! `fill` is what is proven inside, up to the lines, which are its edges
 //! point for point. The unknown cells a line runs through aren't filled.
@@ -41,12 +43,20 @@ mod outline;
 #[cfg(test)]
 mod tests;
 
-use super::{Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Viewport};
+use super::search::JOIN;
+use super::tape::FieldSlopes;
+use super::{
+    Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport,
+};
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
+use crate::plot::Point;
 use arcs::{Arcs, Tracer};
+pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
 use outline::Outline;
+use std::cell;
+use std::cmp::Ordering;
 
 /// A view's pixels in graph units, and how near a curve is to be drawn.
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +67,11 @@ struct Scale {
 }
 
 impl Scale {
+    /// From one point to another, in pixels.
+    fn between(self, a: Point, b: Point) -> (f64, f64) {
+        ((b.x - a.x) / self.x_per_px, (b.y - a.y) / self.y_per_px)
+    }
+
     fn per_px(self, axis: Axis) -> f64 {
         match axis {
             Axis::X => self.x_per_px,
@@ -65,52 +80,125 @@ impl Scale {
     }
 }
 
+/// Whether to stop, asked at every 64th of many small steps: that is within
+/// a millisecond, and the steps cost more than the questions.
+fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
+    step.is_multiple_of(64) && cancel.is_set()
+}
+
+/// Sorts `v`, asking on the way whether to stop, which leaves it half
+/// sorted. (A long sort takes many milliseconds. Split in two like this, and
+/// each half again, no part of it does.)
+fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> Ordering, cancel: &Cancel<'_>) {
+    const AT_ONCE: usize = 1024;
+    if cancel.is_set() {
+        return;
+    }
+    if v.len() <= AT_ONCE {
+        v.sort_unstable_by(order);
+        return;
+    }
+    let (low, _, high) = v.select_nth_unstable_by(v.len() / 2, order);
+    sort_by(low, order, cancel);
+    sort_by(high, order, cancel);
+}
+
+/// The work a shape may still do.
+struct Budget<'a> {
+    left: cell::Cell<usize>,
+    /// Told of the work done.
+    cancel: Cancel<'a>,
+}
+
+impl Budget<'_> {
+    fn has(&self, work: usize) -> bool {
+        self.left.get() >= work
+    }
+
+    fn spend(&self, work: usize) {
+        self.cancel.spend(work);
+        self.left.set(self.left.get().saturating_sub(work));
+    }
+}
+
 /// A condition whose field is asked for what a shape needs of it. All of
-/// F's evaluations go through here, which tells `cancel` of their work.
+/// F's evaluations go through here, which counts their work.
 #[derive(Clone, Copy)]
 struct Probe<'a> {
     condition: &'a Condition,
-    cancel: Cancel<'a>,
+    budget: &'a Budget<'a>,
     costs: Costs,
 }
 
 impl<'a> Probe<'a> {
-    fn new(condition: &'a Condition, cancel: Cancel<'a>) -> Probe<'a> {
+    fn new(condition: &'a Condition, budget: &'a Budget<'a>) -> Probe<'a> {
         Probe {
             condition,
-            cancel,
+            budget,
             costs: condition.field.costs(),
         }
     }
 
+    /// Whether the condition is proven to hold at a point.
+    fn holds_at(&self, p: Point) -> bool {
+        if !self.budget.has(self.costs.enclosure) {
+            return false;
+        }
+        let v = self.enclose(&Rect::point(p.x, p.y));
+        self.condition.of(&v) == Truth::True
+    }
+
     fn value(&self, x: f64, y: f64) -> f64 {
-        self.cancel.spend(self.costs.value);
+        self.budget.spend(self.costs.value);
         self.condition.field.value(x, y)
     }
 
     fn enclose(&self, r: &Rect) -> DecInterval {
-        self.cancel.spend(self.costs.enclosure);
+        self.budget.spend(self.costs.enclosure);
         self.condition.field.enclose(r)
     }
 
     fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.cancel.spend(self.costs.gradient);
+        self.budget.spend(self.costs.gradient);
         self.condition.field.gradient(r)
+    }
+
+    fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
+        self.enclose_with_slopes(r, |_| true).1
+    }
+
+    /// F's enclosure, and its slopes where the enclosure is one they are
+    /// `wanted` for.
+    fn enclose_with_slopes(
+        &self,
+        r: &Rect,
+        wanted: impl FnOnce(&DecInterval) -> bool,
+    ) -> (DecInterval, Option<FieldSlopes>) {
+        let (v, slopes) = self.condition.field.enclose_with_slopes(r, wanted);
+        let work = slopes.map_or(self.costs.enclosure, |_| self.costs.slopes);
+        self.budget.spend(work);
+        (v, slopes)
     }
 }
 
 /// A cell that isn't decided.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Unknown {
     rect: Rect,
+    /// The corners on its edge ([`Grid::around`]).
+    ring: Box<[u32]>,
     exists: bool,
 }
 
+/// The shape of the relation that `cells` are of. It takes no more than
+/// `most` work, in the units of [`PlotOptions::relation_max_work`]: what
+/// can't be drawn with that is unknown.
 pub(crate) fn shape(
     all: &[Condition],
     cells: &Cells,
     vp: &Viewport,
     opts: &PlotOptions,
+    most: usize,
     cancel: &Cancel<'_>,
 ) -> Shape {
     let scale = Scale {
@@ -119,51 +207,70 @@ pub(crate) fn shape(
         tolerance_px: opts.tolerance_px,
     };
     let cells = &cells.cells;
-    let mut grid = Grid::new(cells.iter().map(|(c, _)| c.rect()));
+    let mut grid = Grid::new(cells.iter().map(|(c, _)| c.rect()), cancel);
     let mut fill = Outline::default();
     let mut unknown = Vec::new();
-    let mut corners = Vec::new();
-    for (c, state) in cells {
+    for (k, (c, state)) in cells.iter().enumerate() {
+        if stop_at(k, cancel) {
+            return Shape::default();
+        }
         let rect = c.rect();
         match *state {
-            State::Inside => {
-                grid.around(&rect, &mut corners);
-                fill.add_cell(&corners);
-            }
-            State::Unknown { exists } => unknown.push(Unknown { rect, exists }),
+            State::Inside => fill.add_cell(&grid.around(&rect)),
+            State::Unknown { exists } => unknown.push(Unknown {
+                rect,
+                ring: grid.around(&rect),
+                exists,
+            }),
             State::Arc { .. } => {}
         }
     }
+    let budget = Budget {
+        left: cell::Cell::new(most),
+        cancel: *cancel,
+    };
+    let mut to_draw: usize = (0..all.len()).map(|n| arcs_of(n, cells).count()).sum();
+    budget.spend(to_draw * JOIN);
     let mut arcs = Arcs::default();
-    let all: Vec<Probe> = all.iter().map(|c| Probe::new(c, *cancel)).collect();
+    let all: Vec<Probe> = all.iter().map(|c| Probe::new(c, &budget)).collect();
     for (n, probe) in all.iter().enumerate() {
-        Tracer::new(n, *probe, scale, &mut grid, &mut fill).trace(
-            arcs_of(n, cells),
-            &mut arcs,
-            cancel,
-        );
+        let mine: Vec<_> = arcs_of(n, cells).collect();
+        let others = to_draw - mine.len();
+        let keep = budget.left.get() / to_draw.max(1) * others;
+        to_draw = others;
+        Tracer::new(n, *probe, scale, keep, &mut grid, &mut fill).trace(&mine, &mut arcs, cancel);
     }
     if cancel.is_set() {
         return Shape::default();
     }
-    unknown.extend(arcs.unproven.iter().map(|&rect| Unknown {
-        rect,
-        exists: false,
+    unknown.extend(arcs.unproven.drain(..).map(|u| Unknown {
+        rect: u.cell,
+        ring: u.ring,
+        exists: u.zero.is_some_and(|p| all.iter().all(|c| c.holds_at(p))),
     }));
     let through = clusters::cross(&all, &unknown, &mut grid, &fill, &mut arcs, scale);
     let mut rest = Outline::default();
-    for (u, _) in unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d) {
-        grid.around(&u.rect, &mut corners);
-        rest.add_cell(&corners);
+    let left = unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d);
+    for (k, (u, _)) in left.enumerate() {
+        if stop_at(k, cancel) {
+            return Shape::default();
+        }
+        rest.add_cell(&u.ring);
     }
-    let mut curves = lines::join(&grid, &arcs.pieces);
+    let mut curves = lines::join(&grid, &arcs.pieces, cancel);
     curves.extend(through.dots);
     curves.shrink_to_fit();
-    Shape {
+    let shape = Shape {
         curves,
-        fill: fill.polygons(&grid),
-        unknown: rest.polygons(&grid),
+        fill: fill.polygons(&grid, cancel),
+        unknown: rest.polygons(&grid, cancel),
+        exhausted: arcs.exhausted,
+    };
+    // (Cancelled, any of these may have been left half done.)
+    if cancel.is_set() {
+        return Shape::default();
     }
+    shape
 }
 
 /// The cells of arcs of condition `n`, with the axis along each and the

@@ -8,7 +8,9 @@ use crate::equation::{Axis, CompiledEquation, CompiledForm, Equation, EquationKi
 use crate::error::EquationError;
 use crate::functions::TrigUnit;
 use crate::lexer::ParseOptions;
-use crate::plot::{Cancel, Meter, Plot, PlotOptions, contour_cost, plot, plot_with};
+use crate::plot::{
+    Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot, plot_with, proven,
+};
 use crate::trace::{TracePoint, nearest_point};
 use crate::variable::Variable;
 use crate::viewport::Viewport;
@@ -150,18 +152,31 @@ pub struct EquationPlot {
     pub work: usize,
 }
 
-impl EquationPlot {
-    fn new(
-        (id, c): (EquationId, &CompiledEquation),
-        vp: &Viewport,
-        opts: &PlotOptions,
-        cancel: Cancel<'_>,
-    ) -> EquationPlot {
-        let meter = Meter::new(cancel, usize::MAX);
-        let plot = plot_with(c, vp, opts, &Cancel(Some(&meter)));
-        let work = meter.spent();
-        EquationPlot { id, plot, work }
+/// An equation's plot under way.
+enum Pending<'a> {
+    Ready(Plot),
+    /// A proven relation, which shares its budget with the others.
+    Shares(Plotting<'a>),
+}
+
+/// What `f` makes of each job, in their order; each on a thread of its own
+/// if `parallel` and there are several.
+fn in_turn_or_parallel<T: Send, R: Send>(
+    jobs: Vec<T>,
+    parallel: bool,
+    f: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    if !parallel || jobs.len() <= 1 {
+        return jobs.into_iter().map(f).collect();
     }
+    let f = &f;
+    std::thread::scope(|s| {
+        let threads: Vec<_> = jobs.into_iter().map(|j| s.spawn(move || f(j))).collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().expect("plot thread"))
+            .collect()
+    })
 }
 
 /// A set of equations plotted together.
@@ -556,11 +571,10 @@ impl Graph {
             .collect()
     }
 
-    /// Plot options for each of `work`, plotted together:
-    /// [`MAX_IMPLICIT_WORK`] is shared between the relations that are
-    /// contoured, [`MAX_RELATION_WORK`] between those that are proven, by
-    /// their cost, so that each can be drawn in the same detail.
-    fn shared_options(&self, work: &[(EquationId, &CompiledEquation)]) -> Vec<PlotOptions> {
+    /// Plot options for `work`, plotted together: [`MAX_IMPLICIT_WORK`] is
+    /// shared between the relations that are contoured, by their cost, so
+    /// that each can be drawn in the same detail.
+    fn shared_options(&self, work: &[(EquationId, &CompiledEquation)]) -> PlotOptions {
         let mut shared = self.plot_options;
         let cost: usize = work.iter().filter_map(|(_, c)| contour_cost(c)).sum();
         if cost > 0 {
@@ -568,27 +582,12 @@ impl Graph {
                 .implicit_max_refined
                 .min(MAX_IMPLICIT_WORK / cost as f64);
         }
-        let proven = |c: &CompiledEquation| c.relation().map_or(0, |(r, _)| r.cost());
-        let all: usize = work.iter().map(|(_, c)| proven(c)).sum();
-        let share = |c: &CompiledEquation| {
-            let part = proven(c) as f64 / all.max(1) as f64;
-            let most = (MAX_RELATION_WORK as f64 * part) as usize;
-            PlotOptions {
-                relation_max_work: shared.relation_max_work.min(most),
-                ..shared
-            }
-        };
-        work.iter().map(|(_, c)| share(c)).collect()
+        shared
     }
 
     /// Geometry of every drawn equation for a viewport.
     pub fn plot(&self, vp: &Viewport) -> Vec<EquationPlot> {
-        let work = self.plot_work();
-        let opts = self.shared_options(&work);
-        work.into_iter()
-            .zip(&opts)
-            .map(|(equation, opts)| EquationPlot::new(equation, vp, opts, Cancel(None)))
-            .collect()
+        self.plot_each(vp, &Cancel(None), false)
     }
 
     /// Geometry of every drawn equation, computed on several threads.
@@ -641,29 +640,71 @@ impl Graph {
     }
 
     fn plot_parallel_with(&self, vp: &Viewport, cancel: &Cancel<'_>) -> Vec<EquationPlot> {
+        self.plot_each(vp, cancel, true)
+    }
+
+    /// Every plot, each on a thread of its own if `parallel`, which changes
+    /// nothing else.
+    ///
+    /// Proven relations share [`MAX_RELATION_WORK`]. Each gets an equal part
+    /// first, and those it wasn't enough for share what the others left:
+    /// none has less because another is dear.
+    fn plot_each(&self, vp: &Viewport, cancel: &Cancel<'_>, parallel: bool) -> Vec<EquationPlot> {
         let work = self.plot_work();
-        let opts = self.shared_options(&work);
-        if work.len() <= 1 {
-            return work
-                .into_iter()
-                .zip(&opts)
-                .map(|(equation, opts)| EquationPlot::new(equation, vp, opts, *cancel))
-                .collect();
+        let opts = &self.shared_options(&work);
+        let meters: Vec<_> = work
+            .iter()
+            .map(|_| Meter::new(*cancel, usize::MAX))
+            .collect();
+        let shares = |c: &CompiledEquation| proven(c, vp, opts).is_some();
+        let relations = work.iter().filter(|(_, c)| shares(c)).count();
+        let part = MAX_RELATION_WORK / relations.max(1);
+        let jobs = work.iter().zip(&meters).collect();
+        let mut plots = in_turn_or_parallel(jobs, parallel, |(&(_, c), meter)| {
+            let cancel = Cancel(Some(meter));
+            match proven(c, vp, opts) {
+                Some((r, strict)) => {
+                    let mut p = Plotting::new(r, strict, vp, opts, &cancel);
+                    p.go_on(part.min(opts.relation_max_work));
+                    Pending::Shares(p)
+                }
+                None => Pending::Ready(plot_with(c, vp, opts, &cancel)),
+            }
+        });
+        // (A round after which as many are unfinished as before has used
+        // what there was. Less than an eighth more would show little.)
+        let mut before = relations;
+        loop {
+            let mut left = MAX_RELATION_WORK;
+            let mut unfinished = Vec::new();
+            for p in &mut plots {
+                if let Pending::Shares(p) = p {
+                    left = left.saturating_sub(p.used());
+                    if !p.is_done() {
+                        unfinished.push(p);
+                    }
+                }
+            }
+            let more = left / unfinished.len().max(1);
+            if unfinished.len() == before || more < part / 8 {
+                break;
+            }
+            before = unfinished.len();
+            in_turn_or_parallel(unfinished, parallel, |p| {
+                p.go_on((p.used() + more).min(opts.relation_max_work));
+            });
         }
-        let cancel = *cancel;
-        std::thread::scope(|s| {
-            let handles: Vec<_> = work
-                .iter()
-                .zip(&opts)
-                .map(|(&equation, opts)| {
-                    s.spawn(move || EquationPlot::new(equation, vp, opts, cancel))
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("plot thread"))
-                .collect()
+        let plots = in_turn_or_parallel(plots, parallel, |p| match p {
+            Pending::Ready(plot) => plot,
+            Pending::Shares(p) => p.finish(),
+        });
+        let done = work.iter().zip(plots).zip(&meters);
+        done.map(|((&(id, _), plot), meter)| EquationPlot {
+            id,
+            plot,
+            work: meter.spent(),
         })
+        .collect()
     }
 
     /// Geometry of one equation.
@@ -1066,6 +1107,48 @@ mod tests {
             }
             assert!(g.plot_parallel_within(&vp, work - 1).is_none());
         }
+    }
+
+    #[test]
+    fn a_dear_relation_costs_the_others_nothing() {
+        let waves: Vec<_> = (1..=40).map(|n| format!("sin({n}x*y + {n})/{n}")).collect();
+        let waves = format!("{} = 0.1", waves.join(" + "));
+        let texts = [
+            "sin(x*y) = 0.5",
+            &waves,
+            "x^2 + y^2 = 25",
+            "sin(x) + cos(y) = 0.5",
+        ];
+        let graph = |texts: &[&str]| {
+            let mut g = Graph::new();
+            g.set_plot_options(PlotOptions {
+                relations: Relations::Proven,
+                ..PlotOptions::default()
+            });
+            for text in texts {
+                g.add_equation(text);
+            }
+            g
+        };
+        let vp = Viewport::default_for_size(800.0, 600.0);
+        let plots = |plots: Vec<EquationPlot>| -> Vec<_> {
+            plots.into_iter().map(|p| (p.plot, p.work)).collect()
+        };
+        let together = plots(graph(&texts).plot_parallel(&vp));
+        assert!(together == plots(graph(&texts).plot(&vp)), "on one thread");
+        let turned: Vec<_> = texts.iter().rev().copied().collect();
+        let mut back = plots(graph(&turned).plot_parallel(&vp));
+        back.reverse();
+        assert!(together == back, "in another order");
+        for n in [2, 3] {
+            let alone = plots(graph(&[texts[n]]).plot(&vp));
+            assert!(!together[n].0.has_missing_data);
+            assert!(together[n] == alone[0], "{}", texts[n]);
+        }
+        // (What those two left went to the others.)
+        assert!(together[1].1 > MAX_RELATION_WORK / 4);
+        let all: usize = together.iter().map(|p| p.1).sum();
+        assert!(all <= MAX_RELATION_WORK / 4 * 5, "{all}");
     }
 
     #[test]

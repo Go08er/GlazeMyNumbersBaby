@@ -27,7 +27,9 @@
 //! Work is counted, never timed: the same view gives the same picture on
 //! any machine.
 
+mod cuts;
 mod field;
+mod rewrite;
 mod search;
 mod shape;
 mod tape;
@@ -57,6 +59,24 @@ impl Rect {
             x: Interval::point(x),
             y: Interval::point(y),
         }
+    }
+
+    /// The rectangle and `part` of its size more on every side.
+    pub(crate) fn grown(&self, part: f64) -> Rect {
+        let grow = |v: Interval| {
+            let more = part * v.width();
+            Interval::new(v.lo() - more, v.hi() + more)
+        };
+        Rect {
+            x: grow(self.x),
+            y: grow(self.y),
+        }
+    }
+
+    /// The same with next to nothing more: a field that isn't continuous on
+    /// it, but is on the rectangle itself, ends or jumps at an edge.
+    pub(crate) fn and_beside(&self) -> Rect {
+        self.grown(1.0 / 1024.0)
     }
 }
 
@@ -134,6 +154,7 @@ pub(crate) enum Want {
     NotPositive,
     /// Defined, whatever its value (a factor's domain, kept when the
     /// relation is rewritten without it).
+    #[cfg_attr(not(test), allow(dead_code))]
     Defined,
 }
 
@@ -166,20 +187,39 @@ pub(crate) struct Condition {
 impl Condition {
     /// Whether it holds on `r`, the rectangle of a [`Cell`] and nothing
     /// else: what [`Truth`] leaves out is right only where cells fill the
-    /// plane. For any other rectangle, ask [`Field::enclose`]. `parts` is
-    /// scratch space.
+    /// plane. For any other rectangle, ask [`Condition::holds_on`]. `parts`
+    /// is scratch space.
+    #[cfg(test)]
     pub(crate) fn on(&self, r: &Rect, parts: &mut Vec<DecInterval>) -> Truth {
+        self.decide(r, &self.field.enclose(r), parts).0
+    }
+
+    /// The same for a caller that has the field's enclosure `whole` on `r`
+    /// already, and the work it took more.
+    pub(crate) fn decide(
+        &self,
+        r: &Rect,
+        whole: &DecInterval,
+        parts: &mut Vec<DecInterval>,
+    ) -> (Truth, usize) {
         parts.clear();
-        let inner = self.field.parts(r, parts);
+        let (inner, work) = self.field.parts_of(r, whole, self.line, parts);
         let all = |parts: &[DecInterval], t| parts.iter().all(|p| self.of(p) == t);
         // (A cover of `r`, but for the edges `Truth` leaves out.)
-        if all(&parts[..], Truth::False) {
+        let truth = if all(&parts[..], Truth::False) {
             Truth::False
         } else if all(&parts[..inner], Truth::True) {
             Truth::True
         } else {
             Truth::Unknown
-        }
+        };
+        (truth, work)
+    }
+
+    /// Whether it is proven to hold at every point of `r`, any rectangle, its
+    /// edges included.
+    pub(crate) fn holds_on(&self, r: &Rect) -> bool {
+        self.of(&self.field.enclose(r)) == Truth::True
     }
 
     /// Whether it holds where the field's values are `v`.
@@ -223,13 +263,14 @@ pub struct RelationFn {
 impl RelationFn {
     /// The curve `f(x, y) = 0`.
     pub(crate) fn curve(f: &Expr, opts: &CompileOptions<'_>) -> Result<RelationFn, EquationError> {
-        Ok(RelationFn {
-            any: vec![vec![Condition {
-                field: Field::new(f, opts)?,
-                want: Want::Zero,
-                line: true,
-            }]],
-        })
+        // (Compiled as typed in any case: an error in it is the user's.)
+        let field = Field::new(f, opts)?;
+        let typed = || {
+            let (want, line) = (Want::Zero, true);
+            vec![vec![Condition { field, want, line }]]
+        };
+        let any = rewrite::curve(f, opts).unwrap_or_else(typed);
+        Ok(RelationFn { any })
     }
 
     /// The region where every condition of an inequality holds.
@@ -237,7 +278,7 @@ impl RelationFn {
         conditions: &[crate::equation::Condition],
         opts: &CompileOptions<'_>,
     ) -> Result<RelationFn, EquationError> {
-        let all = conditions
+        let typed = conditions
             .iter()
             .map(|c| {
                 Ok(Condition {
@@ -251,13 +292,8 @@ impl RelationFn {
                 })
             })
             .collect::<Result<Vec<_>, EquationError>>()?;
-        Ok(RelationFn { any: vec![all] })
-    }
-
-    /// The work of enclosing every condition once, in the units of
-    /// [`PlotOptions::relation_max_work`].
-    pub(crate) fn cost(&self) -> usize {
-        self.any.iter().map(|all| search::cost(all)).sum()
+        let any = rewrite::region(conditions, opts).unwrap_or_else(|| vec![typed]);
+        Ok(RelationFn { any })
     }
 }
 
@@ -280,7 +316,8 @@ pub(crate) enum State {
         gradient: [Interval; 2],
     },
     /// Not decided at the smallest size, or before the budget was spent.
-    /// `exists`: a point of the relation is proven to be in it.
+    /// `exists`: a point of the relation is proven to be in it. (Asked only
+    /// where that could be drawn as a point.)
     Unknown { exists: bool },
 }
 
@@ -292,10 +329,12 @@ pub(crate) struct Cells {
     /// two cells is the upper one's own: the lower one may be missing here
     /// though the point is in the relation, and then the upper one isn't.)
     pub cells: Vec<(Cell, State)>,
-    /// Work done, in the units of [`Field::cost`].
+    /// Work done, in the units of [`Costs`].
     pub spent: usize,
-    /// The budget ran out, or the search was cancelled: cells larger than
-    /// the smallest size are unknown.
+    /// The work kept back for drawing the arcs.
+    pub reserved: usize,
+    /// The budget ran out, or the search was cancelled: some cells are
+    /// unknown that a larger one might have decided.
     pub exhausted: bool,
 }
 
@@ -305,9 +344,11 @@ pub(crate) struct Shape {
     pub curves: Vec<super::Polyline>,
     pub fill: Vec<super::Polyline>,
     pub unknown: Vec<super::Polyline>,
+    /// The budget ran out: arcs are left unknown.
+    pub exhausted: bool,
 }
 
-/// The proven plot of a relation.
+/// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
     strict: bool,
@@ -315,29 +356,95 @@ pub(super) fn plot(
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Plot {
-    let mut out = Plot {
-        boundary_dashed: strict,
-        ..Plot::default()
-    };
-    let found = search::search(&r.any, vp, opts, cancel);
-    for (all, cells) in r.any.iter().zip(&found) {
-        if cancel.is_set() {
-            break;
+    let mut p = Plotting::new(r, strict, vp, opts, cancel);
+    p.go_on(opts.relation_max_work);
+    p.finish()
+}
+
+/// The proven plot of a relation that shares a budget with others: it may
+/// be given more once it is known what they need.
+pub(crate) struct Plotting<'a> {
+    any: &'a [Vec<Condition>],
+    strict: bool,
+    vp: &'a Viewport,
+    opts: &'a PlotOptions,
+    cancel: Cancel<'a>,
+    search: search::Searches<'a>,
+    budget: usize,
+}
+
+impl<'a> Plotting<'a> {
+    pub(crate) fn new(
+        r: &'a RelationFn,
+        strict: bool,
+        vp: &'a Viewport,
+        opts: &'a PlotOptions,
+        cancel: &Cancel<'a>,
+    ) -> Plotting<'a> {
+        Plotting {
+            any: &r.any,
+            strict,
+            vp,
+            opts,
+            cancel: *cancel,
+            search: search::Searches::new(&r.any, vp, opts, cancel),
+            budget: 0,
         }
-        let s = shape::shape(all, cells, vp, opts, cancel);
-        out.curves.extend(s.curves);
-        out.fill.extend(s.fill);
-        out.unknown.extend(s.unknown);
-        out.has_missing_data |= cells.exhausted;
     }
-    if cancel.is_set() {
-        return Plot {
-            boundary_dashed: strict,
-            has_missing_data: true,
+
+    /// Goes on until it has used `budget`, what it used before included.
+    pub(crate) fn go_on(&mut self, budget: usize) {
+        self.budget = budget;
+        self.search.go_on(budget);
+    }
+
+    /// What it takes as it is now, the drawing included.
+    pub(crate) fn used(&self) -> usize {
+        self.search.used()
+    }
+
+    /// Whether more work would bring nothing.
+    pub(crate) fn is_done(&self) -> bool {
+        self.search.is_done()
+    }
+
+    /// Draws what is found, with what the search has left of the budget.
+    pub(crate) fn finish(self) -> Plot {
+        let mut out = Plot {
+            boundary_dashed: self.strict,
             ..Plot::default()
         };
+        let found = self.search.cells();
+        // (Lines through unknown cells take some work too.)
+        let work = |c: &Cells| c.reserved + c.cells.len() * search::JOIN;
+        let mut to_draw: usize = found.iter().map(work).sum();
+        let searched: usize = found.iter().map(|c| c.spent).sum();
+        let meter = super::Meter::new(self.cancel, usize::MAX);
+        let cancel = &Cancel(Some(&meter));
+        for (all, cells) in self.any.iter().zip(&found) {
+            if cancel.is_set() {
+                break;
+            }
+            // (What one alternative leaves is for those after it.)
+            let left = self.budget.saturating_sub(searched + meter.spent());
+            let part = work(cells) as f64 / to_draw.max(1) as f64;
+            to_draw -= work(cells);
+            let most = (left as f64 * part) as usize;
+            let s = shape::shape(all, cells, self.vp, self.opts, most, cancel);
+            out.curves.extend(s.curves);
+            out.fill.extend(s.fill);
+            out.unknown.extend(s.unknown);
+            out.has_missing_data |= cells.exhausted || s.exhausted;
+        }
+        if cancel.is_set() {
+            return Plot {
+                boundary_dashed: self.strict,
+                has_missing_data: true,
+                ..Plot::default()
+            };
+        }
+        out
     }
-    out
 }
 
 /// A relation as typed, for tests.
