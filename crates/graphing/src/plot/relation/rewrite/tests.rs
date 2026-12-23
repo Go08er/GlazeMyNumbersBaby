@@ -314,6 +314,80 @@ fn touching_zeros_are_drawn() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A hole in the domain is no line, whatever else the numerator is 0 at:
+/// `(x² − 4)/(x − 2) < y` has the line y = x + 2 and nothing at x = 2, where
+/// what it is rewritten to, `x² − xy + 2y − 4 < 0`, is 0 too.
+#[test]
+fn a_hole_is_no_line_beside_other_factors() {
+    let mut wrong = Vec::new();
+    let diagonal = 2.0 * std::f64::consts::SQRT_2;
+    for (text, length) in [
+        ("(x^2-4)/(x-2)<y", 7.0 * diagonal),
+        ("(x^3-1)/(x-1)>y", 15.94),
+        ("(x^2-1)*y/(x-1)>0", 32.0),
+        ("(x^2-1)*(y-x)/(x-1)<0", 16.0 + 8.0 * diagonal),
+        ("(x^2-y^2)/(x-y)>1", 7.5 * diagonal),
+        ("(y-x)/(x^2-2x*y+y^2)>2", 7.75 * diagonal),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What holds only on the edge of its domain is a line there, not nothing:
+/// `x·√x ≤ 0` is x = 0. (As typed, the plot says at least that it is
+/// unknown.)
+#[test]
+fn a_region_that_is_an_edge_of_its_domain_is_a_line() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("x*sqrt(x)<=0", 16.0),
+        ("(y-x)*sqrt(x-y)>=0", 16.0 * std::f64::consts::SQRT_2),
+        ("(x-1)*sqrt(x-1)*y^2<=0", 23.0),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Without its denominators a relation is enclosed about as well as with
+/// them: far from the curve an ordinary cell is proven outside. (Multiplied
+/// out, `x⁴y² − 10x³y² + 35x²y² − …`, it isn't, and at ±10 the whole curve
+/// is lost in what is unknown; in factors it is.)
+#[test]
+fn a_relation_without_its_denominators_is_still_enclosed_tightly() {
+    use super::super::{Cell, Truth};
+    // [2.375, 2.5] × [5, 5.125]: y² is 25 there, the fractions' sum below 6.
+    let (i, j, kx, ky) = (19, 40, -3, -3);
+    let cell = Cell { i, j, kx, ky }.rect();
+    let mut wrong = Vec::new();
+    for text in [
+        "y^2=1/(x-1)+1/(x-2)+1/(x-3)",
+        "y^2=1/(x-1)+1/(x-2)+1/(x-3)+1/(x-4)",
+        "y^2=x/((x-1)*(x-2)*(x-3))",
+        "y^2=1/((x-1)*(x-2)*(x-3)*(x-4))",
+    ] {
+        let outside = |all: &Vec<Condition>| {
+            let mut parts = Vec::new();
+            all.iter().any(|c| c.on(&cell, &mut parts) == Truth::False)
+        };
+        if !super::super::parsed(text).any.iter().all(outside) {
+            let any = rewritten(text, TrigUnit::Radians);
+            wrong.push(format!(
+                "{text}: {}",
+                any.map_or("as typed".into(), |a| shown(&a))
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Rewriting runs at every edit and every step of a slider: about 1 ms for
 /// a relation people type (sin²x + cos²y = 1 is the longest of these), 5 ms
 /// for the worst under the limits.
