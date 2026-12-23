@@ -407,7 +407,7 @@ impl Rewriter<'_> {
     }
 
     /// Whether all of `area` holds wherever all of `line` does.
-    fn covers(&mut self, area: &All, line: &All) -> bool {
+    pub(super) fn covers(&mut self, area: &All, line: &All) -> bool {
         let zeros = line.iter().filter(|c| matches!(c, Claim::Zero(_)));
         let known: Vec<Poly> = zeros.filter_map(|c| self.read(c.expr(), true)).collect();
         let mut holds = |c: &Claim| line.contains(c) || self.decide(c, &known, line) == Some(true);

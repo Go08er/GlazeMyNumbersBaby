@@ -110,7 +110,6 @@ impl Rewriter<'_> {
             .or_else(|| self.pythagoras(p))
             .or_else(|| self.zero_of_step(p))
             .or_else(|| self.zero_of_squares(p))
-            .or_else(|| self.zero_of_sizes(p))
             .or_else(|| self.zero_of_choice(p))
             .or_else(|| self.zero_of_root(p))
             .or_else(|| {
@@ -455,48 +454,6 @@ impl Rewriter<'_> {
         // c·s² = 0 just where s = 0.
         let root = d.square_root(&self.work)?;
         Some(zero_at(self.expr(&root)?))
-    }
-
-    /// c₁·|u₁| + c₂·|u₂| + … + r = 0 where that is an identity for one way
-    /// the signs of the u may be, as |x + y| = |x| + |y| is for x and y ≥ 0:
-    /// an alternative for each way, no two with more than a line in common.
-    /// (Of one |·|, [`Rewriter::zero_of_choice`] makes the same.)
-    pub(super) fn zero_of_sizes(&mut self, p: &Poly) -> Option<Any> {
-        let mut sizes = Vec::new();
-        for (m, c) in p.terms() {
-            if let Some(n) = m.single()
-                && let Expr::Call(Func::Abs, u) = &self.atoms[n].e
-            {
-                sizes.push((n, c.clone(), u[0].clone()));
-            }
-        }
-        if !(2..=MOST_CHOICES).contains(&sizes.len()) {
-            return None;
-        }
-        let is_size = |m: &Mono| sizes.iter().any(|(n, ..)| m.single() == Some(*n));
-        let (_, rest) = p.parted(is_size);
-        let mut pieces = vec![(self.multiplied_out(&rest)?, Vec::new())];
-        for (_, c, u) in sizes {
-            let u = self.read(&u, true)?;
-            let mut next = Vec::new();
-            for (sum, signs) in pieces {
-                // |u| is u where −u ≤ 0, and −u where u ≤ 0.
-                for (size, below) in [(u.clone(), u.neg()), (u.neg(), u.clone())] {
-                    let sum = sum.add(&size.scale(&c, &self.work)?, &self.work)?;
-                    let sign = Claim::bound(self.expr(&below)?, false);
-                    next.push((sum, [&signs[..], &[sign]].concat()));
-                }
-            }
-            pieces = next;
-        }
-        if !pieces.iter().any(|(sum, _)| sum.is_zero()) {
-            return None;
-        }
-        let holds = |(sum, _): &(Poly, _)| sum.is_zero() || sum.as_constant().is_none();
-        let all = |(sum, signs): (Poly, Vec<Claim>)| {
-            Some([&[Claim::Zero(self.expr(&sum)?)], &signs[..]].concat())
-        };
-        pieces.into_iter().filter(holds).map(all).collect()
     }
 }
 

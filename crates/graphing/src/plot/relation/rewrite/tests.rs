@@ -151,7 +151,7 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("sqrt(x^2+y^2-1)=0", "x^2+y^2-1 = 0"),
     ("sin(x)^2+cos(y)^2=0", "cos(y) = 0, sin(x) = 0"),
     ("x^2+y^2=0", "y = 0, x = 0"),
-    ("(x-1)^2+abs(y+2)=0", "y+2 = 0, x-1 = 0"),
+    ("(x-1)^2+abs(y+2)=0", "x-1 = 0, y+2 = 0"),
     ("x^2-2x*y+y^2=0", "-x+y = 0"),
     ("x^2+y^2-2x-4y+5=0", "y-2 = 0, x-1 = 0"),
     ("x^2+y^2+1=0", ""),
@@ -325,14 +325,91 @@ const REWRITTEN: &[(&str, &str)] = &[
         "-x < 0, [-y < 0], -y+x < 0 or x < 0, [y < 0], -(-y+x) < 0",
     ),
     // An area, and no line at its edge; two that meet in a line.
-    ("abs(x)=x", "[0 = 0], [-(2*x) <= 0]"),
+    ("abs(x)=x", "[0 = 0], [-x <= 0]"),
     (
         "abs(x+y)=abs(x)+abs(y)",
-        "[0 = 0], [-y <= 0], [-x <= 0], [-x-y <= 0] or [0 = 0], [y <= 0], [x <= 0], [x+y <= 0]",
+        "[0 = 0], [-x-y <= 0], [-x <= 0], [-y <= 0] or [0 = 0], [x+y <= 0], [x <= 0], [y <= 0]",
     ),
     (
         "min(x,y)+max(x,y)=x+y",
         "[0 = 0], [-x+y <= 0] or [0 = 0], [x-y <= 0]",
+    ),
+    // Case by case, where something cancels in one.
+    (
+        "abs(x)+x<abs(y)+y",
+        "x-y < 0, [-x <= 0], [-y <= 0] or -y < 0, [x <= 0]",
+    ),
+    (
+        "x/abs(x)=y/abs(y)",
+        "[0 = 0], [-x < 0], [-y < 0] or [0 = 0], [x < 0], [y < 0]",
+    ),
+    ("x/abs(x)<y/abs(y)", "[x < 0], [-y < 0]"),
+    ("x/abs(x)+y/abs(y)=1", ""),
+    (
+        "abs(x-1)/(x-1)<y",
+        "-y+1 < 0, [-x+1 < 0] or -y-1 < 0, [x-1 < 0]",
+    ),
+    (
+        "abs(x)*y=x*abs(y)",
+        "[0 = 0], [-x <= 0], [-y <= 0] or [0 = 0], [x <= 0], [y <= 0]",
+    ),
+    ("abs(x)*y<x*abs(y)", "-x < 0, y < 0"),
+    ("x*abs(x)<x^2", "x < 0"),
+    (
+        "(abs(x)-x)*(y-1)<=0",
+        "[-x <= 0] or y-1 <= 0, [x <= 0] or x = 0, [-(y-1) < 0]",
+    ),
+    (
+        "abs(x+y)<abs(x)+abs(y)",
+        "y < 0, [-x-y <= 0] or x < 0, [-x-y <= 0] or -x < 0, [x+y <= 0] or -y < 0, [x+y <= 0]",
+    ),
+    (
+        "sqrt(x^2)+x<sqrt(y^2)+y",
+        "x-y < 0, [-x <= 0], [-y <= 0] or -y < 0, [x <= 0]",
+    ),
+    (
+        "max(sin(x),cos(x))=sin(x)",
+        "[0 = 0], [-sin(x)+cos(x) <= 0]",
+    ),
+    (
+        "(abs(x)-x)*(abs(y)-y)=0",
+        "[0 = 0], [-x <= 0] or [0 = 0], [x <= 0], [-y <= 0]",
+    ),
+    (
+        "(floor(x)-floor(y))*(abs(x)-x)=0",
+        "[0 = 0], [-x <= 0] or floor(x)-floor(y) = 0, [x <= 0]",
+    ),
+    // Its domain too, and none of a case where it is nowhere defined.
+    ("(abs(x)+x)/(abs(y)+y)=1", "-y+x = 0, [-x <= 0], [y != 0]"),
+    (
+        "(abs(x)+x)/(abs(y)+y)<1",
+        "-y+x < 0, [-y < 0], [-x <= 0] or [x <= 0], [-y < 0]",
+    ),
+    // sign(0) is a case of its own, unless it belongs to an area.
+    (
+        "sign(x)*abs(y)=y",
+        "[0 = 0], [-x < 0], [-y <= 0] or [0 = 0], [x < 0], [y <= 0] or y = 0, x = 0",
+    ),
+    (
+        "sign(x)*x=abs(x)",
+        "[0 = 0], [-x <= 0] or [0 = 0], [x <= 0]",
+    ),
+    // No line where the cases of two conditions meet.
+    (
+        "0<=abs(x)-x<y",
+        "[-x <= 0], -y < 0, [-(2*x)-y < 0] or [x <= 0], -y < 0, -(2*x)-y < 0",
+    ),
+    (
+        "0<=x^2-x*abs(x)<y",
+        "[-x <= 0], -y < 0 or [x <= 0], 2*x^2-y < 0",
+    ),
+    // x, y ≥ 0 and x + y ≤ 0 is a point, and no case.
+    ("abs(x)+abs(y)+abs(x+y)=0", "x+y = 0, y = 0"),
+    ("max(x,y)-min(x,y)=1", "-x+y-1 = 0 or x-y-1 = 0"),
+    // The line where two areas meet is a line of one of them.
+    (
+        "abs(abs(x)-1)<y/abs(y)",
+        "x-2 < 0, [-x <= 0], [-x+1 <= 0], [-y < 0] or [-x < 0], [x-1 <= 0], [-y < 0] or -x+2 < 0, [-x <= 0], [x-1 <= 0], [y < 0] or -x-2 < 0, [x <= 0], [x+1 <= 0], [-y < 0] or x < 0, [-x-1 <= 0], [-y < 0] or x+2 < 0, [x <= 0], [-x-1 <= 0], [y < 0]",
     ),
     // A square written out.
     ("x^4+y^4<=2x^2*y^2", "-x+y = 0 or x+y = 0"),
@@ -357,9 +434,10 @@ const TYPED: &[&str] = &[
     "root(x,y)=0",
     "log(x,y)=0",
     "3-2*max(x,1)<0",
-    // Areas that overlap.
-    "(abs(x)-x)*(abs(y)-y)=0",
-    "(floor(x)-floor(y))*(abs(x)-x)=0",
+    "y=abs(x)",
+    "abs(x)+abs(y)<=3",
+    "abs(x+y)+abs(x-y)=4",
+    "sign(x)=sign(y)",
 ];
 
 #[test]
@@ -395,6 +473,10 @@ fn regions_have_their_lines_and_no_others() {
         ("(x-y)^2>0", 256.0, diagonal),
         ("(x^2+y^2-1)^2>0", 256.0, circle),
         ("1/(x-y)^2>0", 256.0, 0.0),
+        // Case by case: as typed F is 0 all over a part of the view.
+        ("abs(x)+x<abs(y)+y", 96.0, 8.0 + diagonal / 2.0),
+        ("x/abs(x)=y/abs(y)", 128.0, 0.0),
+        ("abs(x)*y=x*abs(y)", 128.0, 0.0),
         ("x^4+y^4<=2x^2*y^2", 0.0, 2.0 * diagonal),
         // y = 0, and x = 0 above it.
         ("x^2*y<=0", 128.0, 24.0),
@@ -1029,6 +1111,29 @@ mod oracle {
             self.value(c.expr()).is_some_and(|v| v.is_zero())
         }
 
+        /// Whether the two are one curve, a number times each other: so they
+        /// are at three points on none of the curves tried.
+        fn are_one(&self, a: &Expr, b: &Expr) -> bool {
+            let ratio = |(x, y): ((i32, i32), (i32, i32))| {
+                let (x, y) = (exact(Rational::from(x)), exact(Rational::from(y)));
+                let at = At {
+                    x,
+                    y,
+                    unit: self.unit,
+                };
+                let (a, b) = at.value(a).zip(at.value(b))?;
+                Some(a.f.to_f64() / b.f.to_f64())
+            };
+            let ratios = [
+                ((37, 91), (113, 71)),
+                ((59, 23), (17, 29)),
+                ((67, 41), (31, 101)),
+            ];
+            let mut ratios = ratios.into_iter().filter_map(ratio);
+            let first = ratios.next();
+            first.is_some_and(|k| ratios.all(|r| (r / k - 1.0).abs() < 1e-9))
+        }
+
         /// What is wrong with `any` as a rewriting of `typed`, here.
         fn fault(&self, typed: &All, any: &Any) -> Option<&'static str> {
             let holding = any.iter().filter(|all| self.holds_all(all)).count();
@@ -1057,23 +1162,21 @@ mod oracle {
             };
             let edges: Vec<&All> = any.iter().filter(|all| edge(all)).collect();
             let has_edge = !edges.is_empty();
-            // (Two lines alone, x = 0 and y = 0, may cross.)
-            let cross = |(n, a): (usize, &&All)| match &a[0] {
-                Claim::Zero(e) => edges[..n].iter().all(|b| match &b[0] {
-                    Claim::Zero(o) => e != o && *e != crate::simplify::neg(o.clone()),
-                    _ => false,
-                }),
-                _ => n == 0,
-            };
-            if is_region && !edges.iter().enumerate().all(cross) {
-                return Some("a line drawn twice");
-            }
             if has_edge && !typed.iter().any(|c| self.is_zero(c)) {
                 return Some("a line where F isn't 0");
             }
             let inside = |all: &All| self.holds_all(all) && !all.iter().any(|c| self.is_zero(c));
             if is_region && has_edge && any.iter().any(inside) {
                 return Some("a line inside an area");
+            }
+            let line = |all: &All| {
+                let mut lines = all.iter().filter(|c| c.has_line() && self.is_zero(c));
+                lines.next().map(|c| c.expr().clone())
+            };
+            let lines: Vec<Expr> = edges.iter().filter_map(|all| line(all)).collect();
+            let is_twice = |(n, e): (usize, &Expr)| lines[..n].iter().any(|o| self.are_one(e, o));
+            if is_region && lines.iter().enumerate().any(is_twice) {
+                return Some(TWICE);
             }
             None
         }
@@ -1156,13 +1259,21 @@ mod oracle {
         fault_at(text, any, unit, &coordinates(unit, angles))
     }
 
+    const TWICE: &str = "a line drawn twice";
+
     fn fault_at(text: &str, any: &Any, unit: TrigUnit, all: &[Val]) -> Option<String> {
         let typed = typed(text);
+        // (Two halves of one line may meet.)
+        let mut meet = 0;
         all.iter().find_map(|x| {
             all.iter().find_map(|y| {
                 let (x, y) = (x.clone(), y.clone());
                 let at = At { x, y, unit };
                 let why = at.fault(&typed, any)?;
+                if why == TWICE && meet < 2 {
+                    meet += 1;
+                    return None;
+                }
                 Some(format!("({}, {}): {why}", at.x.f.to_f64(), at.y.f.to_f64()))
             })
         })
@@ -1414,21 +1525,195 @@ mod oracle {
         "(x-1)/(x-1)<=1",
     ];
 
-    const UNITS: [TrigUnit; 3] = [TrigUnit::Radians, TrigUnit::Degrees, TrigUnit::Grads];
+    /// Relations of |·|, max, min and sign that are taken case by case, or by
+    /// the squares in them.
+    const CASES: &[&str] = &[
+        "x*abs(x)-x^2<=0<=abs(x)-x",
+        "0<=abs(x)-x<=abs(y)-y",
+        "abs(x)-x<=0<=abs(x)*y-x*y",
+        "0<=abs(x)*y-x*y<=1",
+        "x*y<=abs(x)*y<=x*y",
+        "0<=x*abs(y)-x*y<=abs(x)-x",
+        "-1<=x/abs(x)<=1",
+        "0<=abs(x)-x<=y",
+        "abs(x)-x<=y<=abs(x)+x",
+        "abs(x)*y<=x*y<=abs(x)*y",
+        "x<=abs(x)<y",
+        "x*abs(x)<=x^2<=4",
+        "0<=abs(x)+x<=2*y",
+        "0<=abs(x)*x-x^2<y",
+        "0<=(abs(x)-x)*y<=x*abs(x)-x^2",
+        "abs(x)+abs(y)+abs(x+y)<=2*x+2*y",
+        "abs(x)+abs(y)+abs(x+y)<2*x+2*y+1",
+        "x*abs(x)+y*abs(y)+abs(x+y)<=x^2+y^2",
+        "abs(x)*abs(y)=x*y",
+        "abs(x)+abs(y)=abs(x+y)",
+        "abs(x)+x=abs(y)+y",
+        "abs(x)-x<abs(y)-y",
+        "abs(x)+x<y",
+        "abs(x)<x",
+        "abs(x)<=x",
+        "abs(x)*abs(y)<x*y",
+        "abs(x)*abs(y)<=x*y",
+        "x*y<abs(x)*abs(y)",
+        "abs(x)+abs(y)<=abs(x+y)",
+        "y<abs(x-y)+x",
+        "x/abs(x)<=y/abs(y)",
+        "x/abs(x)+y/abs(y)=0",
+        "abs(x)/x<y",
+        "sign(x)*y=x*sign(y)",
+        "sign(x)*sign(y)<0",
+        "max(x,y)=y",
+        "max(x,y)<=x",
+        "max(x,y)<x",
+        "max(x,y)+min(x,y)=x+y",
+        "max(x,y)-min(x,y)=abs(x-y)",
+        "max(x,0)=max(y,0)",
+        "max(x,0)*y=x*max(y,0)",
+        "abs(abs(x)-1)=abs(y)",
+        "abs(x)-abs(y)<x-y",
+        "abs(x+y)+abs(x-y)=2*x",
+        "abs(x+y)+abs(x-y)<2*x+1",
+        "abs(x+y)-abs(x-y)=2*y",
+        "abs(x*y)=x*y",
+        "x*y<abs(x*y)",
+        "abs(x^2-y)=x^2-y",
+        "abs(x^2-y^2)+x^2=y^2",
+        "abs(x^2-1)+y^2=1-x^2",
+        "abs(sin(x))=sin(x)",
+        "abs(sin(x))<sin(x)",
+        "abs(sin(x))=abs(cos(y))",
+        "sin(abs(x))+abs(sin(x))<y",
+        "sqrt(x^2)=x",
+        "sqrt(x^2)*y=x*sqrt(y^2)",
+        "e^abs(x)=e^x",
+        "abs(x)^3=x^3",
+        "(abs(x)+x)*y=0",
+        "(abs(x)+x)*y<0",
+        "0<(abs(x)-x)*(abs(y)-y)",
+        "x^4+y^4=2x^2*y^2",
+        "x^4-2x^2*y^2+y^4<0",
+        "2x^2*y^2<x^4+y^4",
+        "x^4+4x^2+4<=4*y*(x^2+2)-4*y^2",
+        "x^2+y^2<=2x*y",
+        "1/(x^2-2x*y+y^2)<1",
+        "sin(x^2+y^2)=cos(x*y)",
+        "sin(2x+2y)=sin(x*y)",
+        "cos(x^2)=cos(y^2)",
+        "sin(x/3)=sin(y)",
+        "sin(0.1x)=sin(0.3y)",
+        "sin(x^2+y^2)=1",
+        "cos(x*y)=1",
+        "mod(x,2)=0",
+        "floor(x*y)=x*y",
+        "sqrt((x-y)^2)=x-y",
+        "abs(sin(x))+sin(x)<y",
+        "abs(sin(x))-sin(x)=abs(y)",
+        "abs(ln(x))-ln(x)<y",
+        "abs(ln(x))=ln(x)",
+        "ln(abs(x))=ln(x)",
+        "abs(e^x-1)+1=e^x",
+        "abs(sin(x))+sin(x)=abs(cos(y))+cos(y)",
+        "abs(sin(x))+sin(x)<abs(cos(y))+cos(y)",
+        "sin(x)/abs(sin(x))<cos(y)/abs(cos(y))",
+        "abs(x)/x+abs(y)/y=2",
+        "abs(x)/x=1",
+        "abs(x)+1/x<x+y",
+        "abs(x)<x+1/y",
+        "abs(x)-x<1/y",
+        "x*abs(x)<=x^2",
+        "x*abs(x)=x^2",
+        "abs(x^2+y^2-9)=x^2+y^2-9",
+        "abs(x^2+y^2-9)<=9-x^2-y^2",
+        "abs(x^2+y^2-9)+x^2+y^2<9",
+        "abs(x)+x<abs(y)+y<3",
+        "0<=abs(x)-x<=0",
+        "abs(x)-x<=abs(y)-y<1/x",
+        "max(x^2,y)=x^2",
+        "max(x,y)*min(x,y)=x*y",
+        "max(x,y)*min(x,y)<=x*y",
+        "max(x,1)=1",
+        "max(x,y,0)=x",
+        "min(abs(x),abs(y))=x",
+        "max(abs(x),abs(y))=x",
+        "max(abs(x),abs(y))<=abs(x)",
+        "abs(max(x,y))=max(x,y)",
+        "abs(x)+abs(y)+abs(x+y)=2*x+2*y",
+        "abs(abs(x)-x)=0",
+        "abs(abs(x)-2)=abs(x)-2",
+        "abs(abs(x)-2)+abs(x)<2",
+        "sign(x-y)*(x-y)=abs(x-y)",
+        "sign(x)=x/abs(x)",
+        "abs(sign(x))*y=y",
+        "floor(x)*(abs(x)-x)=0",
+        "(abs(x)-x)*(y-1)=0",
+        "(abs(x)-x)*(y-1)<0",
+        "1/(abs(x)-x)<y",
+        "sqrt(x-abs(x))+sqrt(y-abs(y))=0",
+        "ln(1+x-abs(x))=0",
+        "e^(abs(x)-x)=1",
+        "abs(x-y)+abs(y-1)=abs(x-1)",
+        "abs(x-y)+abs(y-1)<=abs(x-1)",
+        "abs(x)-abs(x-1)=1",
+        "abs(x)-abs(x-1)<1",
+        "abs(x-1)+abs(x+1)=2",
+        "abs(x-1)+abs(x+1)<=2",
+        "abs(x-1)-abs(y-1)=x-y",
+        "abs(x+d)-x<=d",
+        "abs(d*x)*y=d*x*abs(y)",
+        "x^4+2x^2+1<=2*y*(x^2+1)-y^2",
+        "4x^2+4x*y+y^2<0",
+        "(x^2+y^2)^2<=4x^2*y^2",
+        "x^6-2x^3*y^3+y^6<=0",
+        "9-6x+x^2<=0<y",
+        "sqrt(x)+abs(x)-x<y",
+        "sqrt(x)+abs(x)-x<=y",
+        "abs(x)<=x<=abs(x)",
+        "abs(x)-x<y<abs(x)+x+1",
+        "abs(x)+x<=y<=abs(x)-x+4",
+        "x<=abs(x)<=2",
+        "abs(x)<=x<y",
+        "abs(y)-y<=0<=abs(x)-x",
+        "ln(x)+abs(x)-x<y",
+        "sqrt(x)*(abs(x)-x)<=0",
+    ];
+
+    /// A rewritten relation holds just where the typed one does, and has its
+    /// lines there.
+    #[test]
+    fn as_typed_in_radians() {
+        hold_where_typed(TrigUnit::Radians);
+    }
 
     #[test]
-    fn a_rewritten_relation_holds_just_where_the_typed_one_does() {
+    fn as_typed_in_degrees() {
+        hold_where_typed(TrigUnit::Degrees);
+    }
+
+    #[test]
+    fn as_typed_in_grads() {
+        hold_where_typed(TrigUnit::Grads);
+    }
+
+    #[test]
+    fn as_typed_in_each_case() {
+        hold_as_typed(CASES.iter(), TrigUnit::Radians);
+    }
+
+    fn hold_where_typed(unit: TrigUnit) {
+        let texts = REWRITTEN.iter().map(|(text, _)| text);
+        hold_as_typed(texts.chain(MORE), unit);
+    }
+
+    fn hold_as_typed<'a>(texts: impl Iterator<Item = &'a &'a str>, unit: TrigUnit) {
         let mut wrong = Vec::new();
-        let texts = REWRITTEN.iter().map(|(text, _)| text).chain(MORE);
         for text in texts {
-            for unit in UNITS {
-                let Some(any) = rewritten(text, unit) else {
-                    wrong.push(format!("{text} ({unit:?}): left as typed"));
-                    continue;
-                };
-                if let Some(fault) = fault(text, &any, unit) {
-                    wrong.push(format!("{text} ({unit:?}): {}: {fault}", shown(&any)));
-                }
+            let Some(any) = rewritten(text, unit) else {
+                wrong.push(format!("{text} ({unit:?}): left as typed"));
+                continue;
+            };
+            if let Some(fault) = fault(text, &any, unit) {
+                wrong.push(format!("{text} ({unit:?}): {}: {fault}", shown(&any)));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -1436,7 +1721,7 @@ mod oracle {
 
     /// Relations put together at random from what the rules look for, always
     /// the same ones.
-    fn random_relation(next: &mut impl FnMut(usize) -> usize) -> String {
+    fn random_relation(next: &mut dyn FnMut(usize) -> usize) -> String {
         const FACTORS: [&str; 28] = [
             "x",
             "y",
@@ -1501,8 +1786,71 @@ mod oracle {
         }
     }
 
+    /// Sums in which much cancels on one side or the other of a line.
+    fn random_sum(next: &mut dyn FnMut(usize) -> usize) -> String {
+        const TERMS: [&str; 27] = [
+            "x",
+            "y",
+            "x",
+            "y",
+            "1",
+            "abs(x)",
+            "abs(y)",
+            "abs(x)",
+            "abs(y)",
+            "abs(x-y)",
+            "abs(x+y)",
+            "max(x,y)",
+            "min(x,y)",
+            "max(x,0)",
+            "sign(x)",
+            "sign(x-y)",
+            "abs(abs(x)-1)",
+            "sqrt(x^2)",
+            "x/abs(x)",
+            "y/abs(y)",
+            "abs(x)*y",
+            "x*abs(y)",
+            "x*y",
+            "abs(x*y)",
+            "x*sign(y)",
+            "x^2",
+            "abs(x)*x",
+        ];
+        let mut sum = |most: usize| {
+            let count = 1 + next(most);
+            let term = |n| {
+                let sign = ["+", "-", "+2*", "-2*"][next(6) % 4];
+                let sign = if n == 0 {
+                    sign.trim_start_matches('+')
+                } else {
+                    sign
+                };
+                format!("{sign}{}", TERMS[next(TERMS.len())])
+            };
+            (0..count).map(term).collect::<String>()
+        };
+        let (a, b, c) = (sum(3), sum(2), sum(1));
+        match next(8) {
+            0..=2 => format!("{a}={b}"),
+            3 => format!("({a})*({b})=0"),
+            4 => format!("{a}<{b}"),
+            5 => format!("{a}<={b}"),
+            6 => format!("{c}<{a}<={b}"),
+            _ => format!("({a})*({c})<=0"),
+        }
+    }
+
     /// A share of them, `k` of 3.
     fn random_relations_are_the_same(k: usize) {
+        random_ones_are_the_same(random_relation, k);
+    }
+
+    /// Those `random` makes, a share `k` of 3, by what they hold for.
+    fn random_ones_are_the_same(
+        random: impl Fn(&mut dyn FnMut(usize) -> usize) -> String,
+        k: usize,
+    ) {
         let few = [
             (-2, 1),
             (-1, 1),
@@ -1523,7 +1871,7 @@ mod oracle {
                 .wrapping_add(1_442_695_040_888_963_407);
             (state >> 33) as usize % n
         };
-        let texts: Vec<String> = (0..count).map(|_| random_relation(&mut next)).collect();
+        let texts: Vec<String> = (0..count).map(|_| random(&mut next)).collect();
         let (mut wrong, mut done) = (Vec::new(), 0);
         for text in texts.iter().skip(k).step_by(3) {
             let unit = TrigUnit::Radians;
@@ -1531,7 +1879,11 @@ mod oracle {
                 continue;
             };
             done += 1;
-            if let Some(why) = fault_at(text, &any, unit, &points) {
+            // (A line that isn't dashed looks the same drawn twice.)
+            let is_dashed = !text.contains("<=");
+            if let Some(why) = fault_at(text, &any, unit, &points)
+                && (is_dashed || !why.ends_with(TWICE))
+            {
                 wrong.push(format!("{text}: {}: {why}", shown(&any)));
             }
         }
@@ -1552,6 +1904,21 @@ mod oracle {
     #[test]
     fn random_relations_are_the_same_3() {
         random_relations_are_the_same(2);
+    }
+
+    #[test]
+    fn random_sums_are_the_same_1() {
+        random_ones_are_the_same(random_sum, 0);
+    }
+
+    #[test]
+    fn random_sums_are_the_same_2() {
+        random_ones_are_the_same(random_sum, 1);
+    }
+
+    #[test]
+    fn random_sums_are_the_same_3() {
+        random_ones_are_the_same(random_sum, 2);
     }
 
     /// Rules that look right. Each must differ from the relation as typed at
