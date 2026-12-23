@@ -14,7 +14,7 @@
 
 use super::tape::FieldSlopes;
 use super::{Cancel, Cell, Cells, Condition, Costs, Field, PlotOptions};
-use super::{Rect, State, Truth, Viewport, Want, exp2, log2_floor};
+use super::{Rect, State, Truth, Viewport, Want, exp2, in_shares, log2_floor};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
 use std::collections::HashSet;
@@ -229,24 +229,17 @@ impl<'a> Searches<'a> {
         self.0.iter().all(Search::is_done)
     }
 
-    /// Goes on until it has used `budget`, what it used before included.
-    ///
-    /// Each alternative gets an equal part, and those it wasn't enough for
-    /// share what the others left: their order changes nothing.
+    /// Goes on until it has used `budget`, what it used before included,
+    /// shared by the alternatives ([`in_shares`]).
     pub(crate) fn go_on(&mut self, budget: usize) {
-        let mut before = usize::MAX;
-        loop {
-            let left = budget.saturating_sub(self.used());
-            let unfinished = self.0.iter().filter(|s| !s.is_done()).count();
-            // (A round that finished none has used what there was.)
-            if unfinished == 0 || unfinished == before {
-                break;
-            }
-            before = unfinished;
-            for s in self.0.iter_mut().filter(|s| !s.is_done()) {
-                s.go_on(left / unfinished);
-            }
-        }
+        let n = self.0.len();
+        in_shares(
+            self,
+            n,
+            |s| budget.saturating_sub(s.used()),
+            |s, k| s.0[k].is_done(),
+            |s, k, part| s.0[k].go_on(part),
+        );
     }
 
     /// Ends the search. What is still open is unknown.

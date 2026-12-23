@@ -348,6 +348,31 @@ pub(crate) struct Shape {
     pub exhausted: bool,
 }
 
+/// Has each of `n` that isn't done go on with an equal part of what is
+/// left, and those it wasn't enough for share what the others left: none
+/// has less because another is dear, and their order changes nothing.
+fn in_shares<T>(
+    all: &mut T,
+    n: usize,
+    left: impl Fn(&T) -> usize,
+    is_done: impl Fn(&T, usize) -> bool,
+    mut go_on: impl FnMut(&mut T, usize, usize),
+) {
+    let mut before = usize::MAX;
+    loop {
+        let open: Vec<usize> = (0..n).filter(|&k| !is_done(all, k)).collect();
+        // (A round that finished none has used what there was.)
+        if open.is_empty() || open.len() == before {
+            break;
+        }
+        before = open.len();
+        let part = left(all) / before;
+        for k in open {
+            go_on(all, k, part);
+        }
+    }
+}
+
 /// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
@@ -474,27 +499,31 @@ impl<'a> Plotting<'a> {
         self.stage = Stage::Draw(each.map(draw).collect());
     }
 
-    /// Goes on drawing, if it is at that. Each alternative gets an equal
-    /// part, and those it wasn't enough for share what the others left.
+    /// Goes on drawing, if it is at that, the budget shared by the
+    /// alternatives ([`in_shares`]).
     fn go_on_drawing(&mut self, budget: usize) {
-        let mut before = usize::MAX;
-        loop {
-            let left = budget.saturating_sub(self.used());
-            let Stage::Draw(all) = &mut self.stage else {
-                return;
-            };
-            let unfinished = all.iter().filter(|d| !d.is_done()).count();
-            if unfinished == 0 || unfinished == before {
-                // (Lines through unknown cells take some work too.)
-                let part = left / all.len().max(1);
-                all.iter_mut().for_each(|d| d.go_on(d.spent() + part));
-                return;
-            }
-            before = unfinished;
-            for d in all.iter_mut().filter(|d| !d.is_done()) {
-                d.go_on(d.spent() + left / unfinished);
-            }
-        }
+        let budget = budget.saturating_sub(self.spent);
+        let Stage::Draw(all) = &mut self.stage else {
+            return;
+        };
+        let left = |all: &Vec<shape::Drawing>| {
+            let spent = all.iter().map(shape::Drawing::spent);
+            budget.saturating_sub(spent.sum())
+        };
+        let n = all.len();
+        in_shares(
+            all,
+            n,
+            left,
+            |all, k| all[k].is_done(),
+            |all, k, part| {
+                let d = &mut all[k];
+                d.go_on(d.spent() + part);
+            },
+        );
+        // (Lines through unknown cells take some work too.)
+        let part = left(all) / all.len().max(1);
+        all.iter_mut().for_each(|d| d.go_on(d.spent() + part));
     }
 
     /// Ends the drawing, if it is at that.
