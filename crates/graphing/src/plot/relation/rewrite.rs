@@ -62,6 +62,9 @@ const MOST_ALTERNATIVES: usize = 16;
 /// a few thousand; each is 0.1 to 0.3 µs.)
 const MOST_WORK: usize = 20_000;
 
+/// The same for the relation in cases, besides.
+const MOST_WORK_FOR_CASES: usize = 10_000;
+
 /// The largest whole power that is multiplied out or taken apart.
 const MOST_POWER: i64 = 64;
 
@@ -90,21 +93,33 @@ pub(super) fn region(
     any.iter().map(|all| lower(all, opts)).collect()
 }
 
+/// In cases if that comes to an end, else by the rules for the whole
+/// relation. Each has work of its own: whatever the cases take, what the
+/// others would find is found.
 fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
+    let cases = cases::in_cases(&vec![Claim::Zero(f.clone())], opts);
+    cases.or_else(|| whole_curve(f, opts))
+}
+
+/// The same for a region.
+fn region_claims(
+    conditions: &[crate::equation::Condition],
+    opts: &CompileOptions<'_>,
+) -> Option<Any> {
+    let claims = conditions
+        .iter()
+        .map(|c| Claim::sign(c.g.clone(), c.strict));
+    let cases = cases::in_cases(&claims.collect(), opts);
+    cases.or_else(|| whole_region(conditions, opts))
+}
+
+fn whole_curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     let f = readable(f, opts)?;
     let mut r = Rewriter::new(opts);
     let domain = r.conditions(&f)?;
     r.learn(&domain);
-    let claim = Claim::Zero(f);
-    let (any, domain) = match r.by_cases(&claim, &domain, MOST_ALTERNATIVES) {
-        // (Each case has its own domain in it.)
-        Some(any) => (any, All::new()),
-        None => {
-            r.step(&claim)?;
-            let any = r.expand(vec![claim], Split::Zeros(MOST_ALTERNATIVES))?;
-            (any, domain)
-        }
-    };
+    r.zero(&f)?;
+    let any = r.expand(vec![Claim::Zero(f)], Split::Zeros(MOST_ALTERNATIVES))?;
     let mut settled = Any::new();
     for all in any {
         let Some(mut all) = r.settle(all, &domain) else {
@@ -124,13 +139,13 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     (r.fills_once(&settled) && !r.work.is_out()).then_some(settled)
 }
 
-fn region_claims(
+fn whole_region(
     conditions: &[crate::equation::Condition],
     opts: &CompileOptions<'_>,
 ) -> Option<Any> {
     let mut r = Rewriter::new(opts);
     let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
-    let (mut helped, mut in_cases) = (false, false);
+    let mut helped = false;
     r.holes = (conditions.len() > 1).then(Vec::new);
     for c in conditions {
         // (None left: a condition before never holds.)
@@ -140,30 +155,22 @@ fn region_claims(
             any = both(&any, &new.any)?;
             domain.extend(new.domain);
             helped |= new.helped;
-            in_cases |= new.in_cases;
         } else {
             typed.push(Claim::sign(c.g.clone(), c.strict));
         }
     }
-    let settled = if in_cases {
-        r.settled_cases(any, &domain)
-    } else {
-        let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
-        settled.collect()
-    };
+    let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
+    let settled: Any = settled.collect();
     // (0 ≤ xy ≤ 0 is xy = 0, though neither half is anything else.)
     let is_zero = |c: &Claim| matches!(c, Claim::Zero(_));
     if !helped && !settled.iter().flatten().any(is_zero) {
         return None;
     }
-    let mut lines: Any = settled
+    let lines: Any = settled
         .iter()
         .cloned()
         .flat_map(|all| r.lines_of(all))
         .collect();
-    if in_cases {
-        r.lines_once(&mut lines);
-    }
     let few = lines.len() <= MOST_ALTERNATIVES;
     let mut any = r.parted(if few { lines } else { settled });
     r.guard_holes(&mut any);
@@ -184,8 +191,6 @@ struct Rewritten {
     domain: All,
     /// Whether it isn't as it was typed.
     helped: bool,
-    /// Whether it is said case by case.
-    in_cases: bool,
 }
 
 /// `e` with its constants folded exactly, if it is one to rewrite. Folded
@@ -266,6 +271,10 @@ impl Claim {
         match self {
             Claim::Zero(e) | Claim::Sign(e, _) | Claim::NonZero(e, _) | Claim::Defined(e) => e,
         }
+    }
+
+    fn is_strict(&self) -> bool {
+        matches!(self, Claim::Sign(_, s) if s.strict)
     }
 
     /// The same of what `f` makes of its expression.
@@ -442,6 +451,10 @@ struct Rewriter<'a> {
 
 impl<'a> Rewriter<'a> {
     fn new(opts: &'a CompileOptions<'a>) -> Rewriter<'a> {
+        Rewriter::with_work(opts, MOST_WORK)
+    }
+
+    fn with_work(opts: &'a CompileOptions<'a>, most: usize) -> Rewriter<'a> {
         Rewriter {
             opts,
             atoms: Vec::new(),
@@ -449,7 +462,7 @@ impl<'a> Rewriter<'a> {
             holes: None,
             waves: Vec::new(),
             depth: 0,
-            work: Work::new(MOST_WORK),
+            work: Work::new(most),
         }
     }
 
@@ -516,93 +529,12 @@ impl<'a> Rewriter<'a> {
         }
     }
 
-    /// The cases of a region joined with its `domain`, each once and
-    /// each line once, and none that is only where two of them meet: F
-    /// needn't be 0 there, and it would be a line in the area.
-    fn settled_cases(&mut self, any: Any, domain: &All) -> Any {
-        let mut settled: Vec<(bool, All)> = Vec::new();
-        for all in any {
-            let is_seam = self.is_seam(&[&all[..], domain].concat());
-            let Some(all) = self.settle(all, domain) else {
-                continue;
-            };
-            if !settled.iter().any(|(_, other)| *other == all) {
-                settled.push((is_seam, all));
-            }
-        }
-        let areas = settled.iter().filter(|(is_seam, _)| !is_seam);
-        let areas: Any = areas.map(|(_, all)| all.clone()).collect();
-        settled.retain(|(is_seam, all)| !is_seam || !areas.iter().any(|a| self.covers(a, all)));
-        let mut any = settled.into_iter().map(|(_, all)| all).collect();
-        self.draw_once(&mut any);
-        any
-    }
-
-    /// Drops a line that is a part of another: x = 0 for y < 0 beside x = 0.
-    fn lines_once(&mut self, any: &mut Any) {
-        let is_line = |all: &All| all.iter().any(|c| matches!(c, Claim::Zero(_)));
-        for n in (0..any.len()).rev() {
-            let mut others = any.iter().enumerate().filter(|(m, _)| *m != n);
-            let mut is_part = |(_, o): (usize, &All)| is_line(o) && self.covers(o, &any[n]);
-            if is_line(&any[n]) && others.any(&mut is_part) {
-                any.remove(n);
-            }
-        }
-    }
-
-    /// Leaves the line where two areas meet to one of them: x = 0 to one of
-    /// x < 0 and −x < 0. (Dashes drawn twice may fill each other's gaps.)
-    fn draw_once(&mut self, any: &mut Any) {
-        for n in 0..any.len() {
-            for k in 0..any[n].len() {
-                let Claim::Sign(e, Sign { strict, line: true }) = any[n][k].clone() else {
-                    continue;
-                };
-                let mut on_line = any[n].clone();
-                on_line[k] = Claim::Zero(e.clone());
-                let mut others = any.iter().enumerate().filter(|(m, _)| *m != n);
-                if others.any(|(_, all)| self.draws(all, &e, strict, &on_line)) {
-                    any[n][k] = Claim::bound(e, strict);
-                }
-            }
-        }
-    }
-
-    /// Whether `all` has the line `e` = 0 wherever `on_line` holds, dashed
-    /// alike.
-    fn draws(&mut self, all: &All, e: &Expr, strict: bool, on_line: &All) -> bool {
-        all.iter().enumerate().any(|(n, c)| {
-            let has_line = matches!(c, Claim::Sign(_, s) if s.line && s.strict == strict);
-            if !has_line || !self.are_alike(c.expr(), e) {
-                return false;
-            }
-            let mut rest = all.clone();
-            rest.remove(n);
-            self.covers(&rest, on_line)
-        })
-    }
-
-    /// Whether the two are 0 at the same places, one a number times the
-    /// other.
-    fn are_alike(&mut self, a: &Expr, b: &Expr) -> bool {
-        let polys = self.read(a, true).zip(self.read(b, true));
-        polys.is_some_and(|(a, b)| a.multiple_of(&b, &self.work).is_some())
-    }
-
     /// One condition of a region; `None` to keep it apart, as typed.
     fn condition(&mut self, c: &crate::equation::Condition, most: usize) -> Option<Rewritten> {
         let g = readable(&c.g, self.opts)?;
         let domain = self.conditions(&g)?;
         self.learn(&domain);
         let claim = Claim::sign(g, c.strict);
-        if let Some(any) = self.by_cases(&claim, &domain, most) {
-            return Some(Rewritten {
-                any,
-                domain: All::new(),
-                helped: true,
-                in_cases: true,
-            });
-        }
         let mut any = self.expand(vec![claim.clone()], Split::Signs(most))?;
         let helped = any != [[claim]];
         for c in any.iter_mut().flatten() {
@@ -614,7 +546,6 @@ impl<'a> Rewriter<'a> {
             any,
             domain,
             helped,
-            in_cases: false,
         })
     }
 }

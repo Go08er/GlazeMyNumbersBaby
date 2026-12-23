@@ -151,7 +151,7 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("sqrt(x^2+y^2-1)=0", "x^2+y^2-1 = 0"),
     ("sin(x)^2+cos(y)^2=0", "cos(y) = 0, sin(x) = 0"),
     ("x^2+y^2=0", "y = 0, x = 0"),
-    ("(x-1)^2+abs(y+2)=0", "x-1 = 0, y+2 = 0"),
+    ("(x-1)^2+abs(y+2)=0", "y+2 = 0, x-1 = 0"),
     ("x^2-2x*y+y^2=0", "-x+y = 0"),
     ("x^2+y^2-2x-4y+5=0", "y-2 = 0, x-1 = 0"),
     ("x^2+y^2+1=0", ""),
@@ -328,44 +328,41 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("abs(x)=x", "[0 = 0], [-x <= 0]"),
     (
         "abs(x+y)=abs(x)+abs(y)",
-        "[0 = 0], [-x-y <= 0], [-x <= 0], [-y <= 0] or [0 = 0], [x+y <= 0], [x <= 0], [y <= 0]",
+        "[0 = 0], [x <= 0], [y <= 0] or [0 = 0], [-x <= 0], [-y <= 0]",
     ),
-    (
-        "min(x,y)+max(x,y)=x+y",
-        "[0 = 0], [-x+y <= 0] or [0 = 0], [x-y <= 0]",
-    ),
+    ("min(x,y)+max(x,y)=x+y", "[0 = 0]"),
     // Case by case, where something cancels in one.
     (
         "abs(x)+x<abs(y)+y",
-        "x-y < 0, [-x <= 0], [-y <= 0] or -y < 0, [x <= 0]",
+        "[x <= 0], -y < 0 or x-y < 0, [-x <= 0], [-y <= 0]",
     ),
     (
         "x/abs(x)=y/abs(y)",
-        "[0 = 0], [-x < 0], [-y < 0] or [0 = 0], [x < 0], [y < 0]",
+        "[0 = 0], [x < 0], [y < 0] or [0 = 0], [-x < 0], [-y < 0]",
     ),
     ("x/abs(x)<y/abs(y)", "[x < 0], [-y < 0]"),
     ("x/abs(x)+y/abs(y)=1", ""),
     (
         "abs(x-1)/(x-1)<y",
-        "-y+1 < 0, [-x+1 < 0] or -y-1 < 0, [x-1 < 0]",
+        "-y-1 < 0, [x-1 < 0] or -y+1 < 0, [-x+1 < 0]",
     ),
     (
         "abs(x)*y=x*abs(y)",
-        "[0 = 0], [-x <= 0], [-y <= 0] or [0 = 0], [x <= 0], [y <= 0]",
+        "[0 = 0], [x <= 0], [y <= 0] or [0 = 0], [-x <= 0], [-y <= 0]",
     ),
     ("abs(x)*y<x*abs(y)", "-x < 0, y < 0"),
     ("x*abs(x)<x^2", "x < 0"),
     (
         "(abs(x)-x)*(y-1)<=0",
-        "[-x <= 0] or y-1 <= 0, [x <= 0] or x = 0, [-(y-1) < 0]",
+        "y-1 <= 0, [x <= 0] or [-x <= 0] or x = 0, [-(y-1) <= 0]",
     ),
     (
         "abs(x+y)<abs(x)+abs(y)",
-        "y < 0, [-x-y <= 0] or x < 0, [-x-y <= 0] or -x < 0, [x+y <= 0] or -y < 0, [x+y <= 0]",
+        "[x+y <= 0], -y < 0 or [x+y <= 0], -x < 0 or [-x-y <= 0], x < 0 or [-x-y <= 0], y < 0",
     ),
     (
         "sqrt(x^2)+x<sqrt(y^2)+y",
-        "x-y < 0, [-x <= 0], [-y <= 0] or -y < 0, [x <= 0]",
+        "[x <= 0], -y < 0 or x-y < 0, [-x <= 0], [-y <= 0]",
     ),
     (
         "max(sin(x),cos(x))=sin(x)",
@@ -373,35 +370,32 @@ const REWRITTEN: &[(&str, &str)] = &[
     ),
     (
         "(abs(x)-x)*(abs(y)-y)=0",
-        "[0 = 0], [-x <= 0] or [0 = 0], [x <= 0], [-y <= 0]",
+        "[0 = 0], [-y <= 0] or [0 = 0], [-x <= 0], [y <= 0]",
     ),
     (
         "(floor(x)-floor(y))*(abs(x)-x)=0",
-        "[0 = 0], [-x <= 0] or floor(x)-floor(y) = 0, [x <= 0]",
+        "floor(x)-floor(y) = 0, [x <= 0] or [0 = 0], [-x <= 0]",
     ),
     // Its domain too, and none of a case where it is nowhere defined.
-    ("(abs(x)+x)/(abs(y)+y)=1", "-y+x = 0, [-x <= 0], [y != 0]"),
+    ("(abs(x)+x)/(abs(y)+y)=1", "-y+x = 0, [-x <= 0], [y+y != 0]"),
     (
         "(abs(x)+x)/(abs(y)+y)<1",
-        "-y+x < 0, [-y < 0], [-x <= 0] or [x <= 0], [-y < 0]",
+        "[x <= 0], [-y < 0] or -y+x < 0, [-x <= 0], [-y < 0]",
     ),
     // sign(0) is a case of its own, unless it belongs to an area.
     (
         "sign(x)*abs(y)=y",
-        "[0 = 0], [-x < 0], [-y <= 0] or [0 = 0], [x < 0], [y <= 0] or y = 0, x = 0",
+        "[0 = 0], [x < 0], [y <= 0] or [0 = 0], [-x < 0], [-y <= 0] or x = 0, -y = 0",
     ),
-    (
-        "sign(x)*x=abs(x)",
-        "[0 = 0], [-x <= 0] or [0 = 0], [x <= 0]",
-    ),
+    ("sign(x)*x=abs(x)", "[0 = 0]"),
     // No line where the cases of two conditions meet.
     (
         "0<=abs(x)-x<y",
-        "[-x <= 0], -y < 0, [-(2*x)-y < 0] or [x <= 0], -y < 0, -(2*x)-y < 0",
+        "-(2*x)-y < 0, [x <= 0] or -y < 0, [-x <= 0]",
     ),
     (
         "0<=x^2-x*abs(x)<y",
-        "[-x <= 0], -y < 0 or [x <= 0], 2*x^2-y < 0",
+        "2*x^2-y < 0, [x <= 0] or -y < 0, [-x <= 0]",
     ),
     // x, y ≥ 0 and x + y ≤ 0 is a point, and no case.
     ("abs(x)+abs(y)+abs(x+y)=0", "x+y = 0, y = 0"),
@@ -409,12 +403,24 @@ const REWRITTEN: &[(&str, &str)] = &[
     // The line where two areas meet is a line of one of them.
     (
         "abs(abs(x)-1)<y/abs(y)",
-        "x-2 < 0, [-x <= 0], [-x+1 <= 0], [-y < 0] or [-x < 0], [x-1 <= 0], [-y < 0] or -x+2 < 0, [-x <= 0], [x-1 <= 0], [y < 0] or -x-2 < 0, [x <= 0], [x+1 <= 0], [-y < 0] or x < 0, [-x-1 <= 0], [-y < 0] or x+2 < 0, [x <= 0], [-x-1 <= 0], [y < 0]",
+        "-x-2 < 0, [x+1 <= 0], [-y < 0] or x+2 < 0, [x <= 0], [-x-1 <= 0], [y < 0] or x < 0, [-x-1 <= 0], [-y < 0] or -x+2 < 0, [-x <= 0], [x-1 <= 0], [y < 0] or [-x < 0], [x-1 <= 0], [-y < 0] or x-2 < 0, [-x+1 <= 0], [-y < 0]",
     ),
     // A square written out.
     ("x^4+y^4<=2x^2*y^2", "-x+y = 0 or x+y = 0"),
     ("x^4+y^4-2x^2*y^2<0", ""),
     ("2x^2*y<x^4+y^2", "x^2-y < 0 or [-(x^2-y) < 0]"),
+    (
+        "sign(x)=sign(y)",
+        "[0 = 0], [x < 0], [y < 0] or [0 = 0], [-x < 0], [-y < 0] or y = 0, x = 0",
+    ),
+    ("x<=max(x,y)", "[0 <= 0]"),
+    ("max(x,0)<=0", "[x <= 0] or x = 0"),
+    (
+        "max(x,y,1)<=1",
+        "[x-y <= 0], [y-1 <= 0] or [-x+y <= 0], [x-1 <= 0] or y-1 = 0, [x-y <= 0] or x-1 = 0, [-x+y <= 0]",
+    ),
+    ("abs(x)<=x<=abs(x)", "[-x <= 0] or x = 0"),
+    ("abs(x^2)+x^2<=y", "2*x^2-y <= 0, -y <= 0"),
 ];
 
 /// Relations left as they are typed.
@@ -437,7 +443,7 @@ const TYPED: &[&str] = &[
     "y=abs(x)",
     "abs(x)+abs(y)<=3",
     "abs(x+y)+abs(x-y)=4",
-    "sign(x)=sign(y)",
+    "sign(x)*y=x*sign(y)",
 ];
 
 #[test]
@@ -878,7 +884,11 @@ fn rewriting_counts_its_work() {
     let mut wrong = Vec::new();
     for (text, costly) in all_costs() {
         let (work, limbs) = counted(&text);
-        let most = if costly { MOST_WORK } else { MOST_EVERYDAY };
+        let most = if costly {
+            MOST_WORK + MOST_WORK_FOR_CASES
+        } else {
+            MOST_EVERYDAY
+        };
         let short: String = text.chars().take(50).collect();
         println!("{work:6} units, {limbs:8} limbs  {short}");
         if work > most {
@@ -1649,7 +1659,6 @@ mod oracle {
         "x/abs(x)<=y/abs(y)",
         "x/abs(x)+y/abs(y)=0",
         "abs(x)/x<y",
-        "sign(x)*y=x*sign(y)",
         "sign(x)*sign(y)<0",
         "max(x,y)=y",
         "max(x,y)<=x",

@@ -5,56 +5,48 @@
 //! neither is above it. As typed nothing is proven there: F is 0 all over,
 //! and enclosed as more.
 //!
-//! Two cases have no more than the line u = 0 in common.
+//! Two cases have no more than a line u = 0 in common. What is drawn there
+//! is said in one place, `cases/lines.rs`, and no case says it for itself. So
+//! what is 0 at u = 0 is divided out of F in each case first
+//! ([`Rewriter::part`]).
+//!
+//! Where any of that can't be told there are no cases, and the relation is
+//! what the other rules make of it.
+
+mod lines;
+
+use std::cmp::Ordering;
 
 use super::poly::Poly;
-use super::{All, Any, Claim, MOST_CHOICES, Rewriter, Sign, Split};
-use super::{both, number, truth, zero_at};
+use super::{All, Any, Claim, MOST_ALTERNATIVES, MOST_CHOICES, MOST_WORK_FOR_CASES};
+use super::{Rewriter, Rewritten, Sign, Split, both, number, readable, truth, zero_at};
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
-use crate::compile::exact_number;
-use crate::simplify::{neg, sub};
+use crate::compile::CompileOptions;
+use crate::simplify::{mul, neg, sub};
 
-/// On which side of 0 a case has a u.
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Below,
-    Zero,
-    Above,
-}
-
-/// What a case says of u.
-#[derive(Clone, PartialEq)]
-struct Known {
+/// On which side of 0 a case has a u, the first of whose coefficients is 1.
+#[derive(Clone)]
+struct Side {
     u: Poly,
-    side: Side,
-    /// Whether u = 0 is a case of its own, as it is for sign(u).
-    strict: bool,
+    at: Ordering,
 }
 
-impl Known {
-    /// The one that is no less than 0: u or −u.
-    fn above(&self) -> Option<Poly> {
-        match self.side {
-            Side::Above => Some(self.u.clone()),
-            Side::Below => Some(self.u.neg()),
-            Side::Zero => None,
-        }
-    }
-}
-
-/// F in one case, and what the case is.
+/// The relation in one case.
+#[derive(Clone)]
 struct Case {
-    e: Expr,
-    /// Where F is defined.
-    domain: All,
-    known: Vec<Known>,
+    claims: All,
+    /// Where each of them is defined.
+    domains: Vec<All>,
+    sides: Vec<Side>,
 }
 
-/// A part of F that is something else on either side of `u` = 0.
+/// A part of F that is something else on either side of where a product is 0.
 struct Turn {
     node: Expr,
-    u: Poly,
+    factors: Vec<Poly>,
+    /// Whether it is below 0 where every factor is above it.
+    minus: bool,
     above: Expr,
     below: Expr,
 }
@@ -64,175 +56,251 @@ impl Turn {
         matches!(self.node, Expr::Call(Func::Sign, _))
     }
 
-    fn on(&self, side: Side) -> Expr {
+    fn on(&self, side: Ordering) -> Expr {
         match side {
-            Side::Above => self.above.clone(),
-            Side::Below => self.below.clone(),
-            Side::Zero if self.is_sign() => number(0),
-            Side::Zero => self.above.clone(),
+            Ordering::Less => self.below.clone(),
+            Ordering::Equal if self.is_sign() => number(0),
+            _ => self.above.clone(),
         }
     }
 }
 
+/// Whether something holds within a case, but on lines.
+#[derive(Clone, PartialEq)]
+enum Within {
+    Always,
+    Never,
+    /// Where the expression is what the claim says: 0, or below 0.
+    Where(Expr),
+}
+
+/// One claim of a relation in one case.
+struct Part {
+    /// For each side of the case, whether F is 0 all along its u = 0.
+    zero: Vec<bool>,
+    within: Within,
+}
+
+/// A case and its claims.
+struct Piece {
+    case: Case,
+    parts: Vec<Part>,
+    /// For each side, what the area is there.
+    edges: Vec<Edge>,
+}
+
+/// What an area says of a line u = 0 that it ends at.
+#[derive(Clone, Copy, PartialEq)]
+struct Edge {
+    /// Whether the line isn't a part of it.
+    open: bool,
+    /// Whether it draws the line, dashed.
+    line: bool,
+}
+
+/// The relation `claims` in cases, or `None` where that is no better than
+/// as typed, as |x| + |y| = 1, which is as easily proven whole; or where it
+/// takes too much work, or a line isn't known.
+pub(super) fn in_cases(claims: &All, opts: &CompileOptions<'_>) -> Option<Any> {
+    let is_sign = |e: &Expr| matches!(e, Expr::Call(Func::Sign, _));
+    let is_region = !matches!(claims[0], Claim::Zero(_));
+    // (A region would have points on u = 0 where F is neither side's.)
+    if !claims.iter().any(|c| c.expr().any(&is_turn))
+        || (is_region && claims.iter().any(|c| c.expr().any(&is_sign)))
+    {
+        return None;
+    }
+    let mut r = Rewriter::with_work(opts, MOST_WORK_FOR_CASES);
+    r.holes = (claims.len() > 1).then(Vec::new);
+    let any = r.relation_in_cases(claims)?;
+    (!r.work.is_out() && any.len() <= MOST_ALTERNATIVES).then_some(any)
+}
+
 impl Rewriter<'_> {
-    /// `claim` in each case, joined with the `domain` of F there, or `None`
-    /// where that is no better than as typed: as |x| + |y| = 1, which is as
-    /// easily proven whole.
-    pub(super) fn by_cases(&mut self, claim: &Claim, domain: &All, most: usize) -> Option<Any> {
-        let f = claim.expr();
-        // (A region with u = 0 for a part of it would have a line there.)
-        let is_region = !matches!(claim, Claim::Zero(_));
-        let is_sign = |e: &Expr| matches!(e, Expr::Call(Func::Sign, _));
-        if !f.any(&is_turn) || (is_region && f.any(&is_sign)) {
-            return None;
-        }
-        let cases = self.cases(f, domain)?;
-        if cases.len() > most {
-            return None;
-        }
-        let mut any = Any::new();
-        for case in &cases {
-            any.extend(self.claims_of(case, claim)?);
-        }
-        let each = most / cases.len();
-        let split = if is_region {
-            Split::Signs(each)
-        } else {
-            // (While the lines are as the areas' edges are written.)
-            any = self.uncovered(any);
-            Split::Zeros(each)
+    fn relation_in_cases(&mut self, claims: &All) -> Option<Any> {
+        let mut whole = Case {
+            claims: All::new(),
+            domains: Vec::new(),
+            sides: Vec::new(),
         };
-        let mut expanded = Any::new();
-        for all in any {
-            expanded.extend(self.expand(all, split)?);
+        for c in claims {
+            let e = in_twos(&readable(c.expr(), self.opts)?);
+            whole.domains.push(self.conditions(&e)?);
+            whole.claims.push(c.with(|_| e.clone()));
         }
-        Some(expanded)
+        let cases = self.cases(&whole)?;
+        let mut pieces = Vec::new();
+        for case in cases {
+            let parts = case.claims.iter().map(|c| self.part(c, &case.sides));
+            pieces.push(Piece {
+                parts: parts.collect::<Option<_>>()?,
+                edges: vec![
+                    Edge {
+                        open: false,
+                        line: false
+                    };
+                    case.sides.len()
+                ],
+                case,
+            });
+        }
+        let lines = self.lines(&mut pieces, &whole)?;
+        self.joined_pieces(pieces, lines)
     }
 
-    /// The cases of `f`, if something cancels in one of them, as x does in
-    /// x − |x| for x ≥ 0 and in x/|x|: that is what no enclosure shows. (Of
-    /// a sum of straight pieces they show all but a case where it is a
-    /// number, and |x + y| + |x − y| = 4 is best as typed.) A case where F
-    /// is a number is parted only as its domain needs it.
-    fn cases(&mut self, f: &Expr, domain: &All) -> Option<Vec<Case>> {
-        let first = Case {
-            e: f.clone(),
-            domain: domain.clone(),
-            known: Vec::new(),
-        };
-        let (mut open, mut done) = (vec![first], Vec::new());
-        let is_straight = is_straight(f);
-        // (What is gone from F as it is says nothing for its cases.)
-        let mut gone = None;
-        let mut cancels = false;
-        while let Some(mut case) = open.pop() {
-            self.spend_copy(&case.e);
-            // (Multiplied out, (x − 1)/(x − 1) has two terms.)
-            let read = [true, false].map(|deep| self.read(&case.e, deep));
-            let read: Vec<Poly> = read.into_iter().flatten().collect();
-            let value = self.value_in(&read, &case.known);
-            let is_number = value.is_some();
-            let lost = self.lost(&case.e, &read);
-            let gone = *gone.get_or_insert(lost);
-            if let Some(v) = value {
-                cancels |= Self::varies(&case.e) && !case.known.is_empty();
-                case.e = exact_number(v)?;
-            } else if !is_straight {
-                cancels |= lost.iter().zip(gone).any(|(now, before)| *now && !before);
-            }
-            let turns = self.turns(&case)?;
-            if turns.is_empty() {
-                done.push(case);
-            } else if case.known.len() < MOST_CHOICES {
-                open.extend(self.parted_at(&case, &turns)?);
-            } else if is_number {
-                done.push(case);
+    /// The cases of the relation, parted at the |·|, max, min and sign of
+    /// the claims in which that makes something cancel.
+    fn cases(&mut self, whole: &Case) -> Option<Vec<Case>> {
+        let mut helped = Vec::new();
+        let mut last = None;
+        for n in 0..whole.claims.len() {
+            let alone = Case {
+                claims: vec![whole.claims[n].clone()],
+                domains: vec![whole.domains[n].clone()],
+                sides: Vec::new(),
+            };
+            let turns = alone.claims[0].expr().any(&is_turn);
+            let cases = if turns {
+                self.parted_cases(alone, &[true])?
             } else {
+                Vec::new()
+            };
+            helped.push(self.cancels(&whole.claims[n], &cases));
+            last = Some(cases);
+        }
+        if !helped.contains(&true) {
+            return None;
+        }
+        match last {
+            Some(cases) if helped.len() == 1 => Some(cases),
+            _ => self.parted_cases(whole.clone(), &helped),
+        }
+    }
+
+    /// `whole` in cases, until no claim that is one of `wanted` has a |·| or
+    /// the like left. None is empty, or only a line.
+    fn parted_cases(&mut self, whole: Case, wanted: &[bool]) -> Option<Vec<Case>> {
+        let (mut open, mut done) = (vec![whole], Vec::new());
+        while let Some(mut case) = open.pop() {
+            let turns = self.turns(&case, wanted)?;
+            let known: Vec<_> = turns
+                .iter()
+                .filter_map(|t| Some((t.node.clone(), t.on(self.side_of(t, &case.sides)?))))
+                .collect();
+            if !known.is_empty() {
+                case.replace(self, &known);
+                open.push(case);
+                continue;
+            }
+            let factors = || turns.iter().flat_map(|t| &t.factors);
+            let unknown = |u: &&Poly| self.side(u, &case.sides).is_none();
+            let Some(u) = factors().find(unknown).cloned() else {
+                if !self.is_nowhere(&case)? {
+                    done.push(case);
+                }
+                continue;
+            };
+            if case.sides.len() == MOST_CHOICES {
                 return None;
             }
+            for at in [Ordering::Greater, Ordering::Less] {
+                let side = Side { u: u.clone(), at };
+                if !self.follows(&side.turned(), &case.sides) {
+                    let mut part = case.clone();
+                    part.sides.push(side);
+                    open.push(part);
+                }
+            }
         }
-        close_areas(&mut done);
-        cancels.then_some(done)
+        Some(done)
     }
 
-    /// The number that `polys`, one expression read, are in a case.
-    fn value_in(&self, polys: &[Poly], known: &[Known]) -> Option<Rat> {
-        let is_zero = |p: &Poly| {
-            let side = self.side_of(p, known);
-            side.is_some_and(|(side, _)| side == Side::Zero)
-        };
-        if polys.iter().any(is_zero) {
-            return Some(Rat::int(0));
-        }
-        polys.iter().find_map(Poly::as_constant)
+    /// Whether `cases` are of use for `claim`: x, y or every function is
+    /// gone from it in one of them, as x is from x − |x| for x ≥ 0, or it is
+    /// a number. That is what no enclosure shows. (Of a sum of straight
+    /// pieces they show all but the number, and |x + y| + |x − y| = 4 is
+    /// best as typed. What is gone from it as it is says nothing.)
+    fn cancels(&mut self, claim: &Claim, cases: &[Case]) -> bool {
+        let e = claim.expr();
+        let straight = is_straight(e);
+        let before = self.lost(e);
+        cases.iter().any(|case| {
+            let e = case.claims[0].expr();
+            // (3 − 2·max(x, 1) is a number for x ≤ 1, and nothing is gone.)
+            let is_number = [true, false].iter().any(|deep| {
+                let p = self.read(e, *deep);
+                let v = p.as_ref().and_then(Poly::as_constant);
+                v.is_some_and(|v| v.is_zero() || Self::varies(e))
+            });
+            is_number
+                || !straight
+                    && self
+                        .lost(e)
+                        .iter()
+                        .zip(before)
+                        .any(|(now, before)| *now && !before)
+        })
     }
 
-    /// Whether x, y and every function in `e` are gone from one of `polys`,
-    /// which are `e` read.
-    fn lost(&self, e: &Expr, polys: &[Poly]) -> [bool; 3] {
+    /// Whether x, y and every function in `e` are gone from it once it is
+    /// read.
+    fn lost(&mut self, e: &Expr) -> [bool; 3] {
+        self.spend_copy(e);
+        let polys = [true, false].map(|deep| self.read(e, deep));
         let is_x = |e: &Expr| matches!(e, Expr::X);
         let is_y = |e: &Expr| matches!(e, Expr::Y);
         let is_function = |e: &Expr| matches!(e, Expr::Call(..)) && Self::varies(e);
-        let mut lost = [false; 3];
-        for p in polys {
-            let atoms = p.terms().flat_map(|(m, _)| m.factors());
-            let left: Vec<&Expr> = atoms.map(|(n, _)| &self.atoms[n].e).collect();
-            let is_lost =
-                |kind: &dyn Fn(&Expr) -> bool| e.any(kind) && !left.iter().any(|a| a.any(kind));
-            lost[0] |= is_lost(&is_x);
-            lost[1] |= is_lost(&is_y);
-            lost[2] |= is_lost(&is_function);
-        }
-        lost
+        let kinds: [&dyn Fn(&Expr) -> bool; 3] = [&is_x, &is_y, &is_function];
+        kinds.map(|kind| {
+            e.any(kind)
+                && polys.iter().flatten().any(|p| {
+                    let mut left = p.terms().flat_map(|(m, _)| m.factors());
+                    !left.any(|(n, _)| self.atoms[n].e.any(kind))
+                })
+        })
     }
 
-    /// `case` parted at the u of the first of `turns`.
-    fn parted_at(&mut self, case: &Case, turns: &[Turn]) -> Option<Vec<Case>> {
-        let u = &turns[0].u;
-        if u.as_constant().is_some() {
-            return Some(vec![self.on_side(case, turns, case.known.clone())?]);
-        }
-        let same = |t: &&Turn| t.u.multiple_of(u, &self.work).is_some();
-        let strict = turns.iter().filter(same).any(Turn::is_sign);
-        let sides: &[Side] = match strict {
-            true => &[Side::Zero, Side::Below, Side::Above],
-            false => &[Side::Below, Side::Above],
-        };
-        let mut parts = Vec::new();
-        for side in sides {
-            let mut known = case.known.clone();
-            known.push(Known {
-                u: u.clone(),
-                side: *side,
-                strict,
-            });
-            if !self.is_thin(&known) {
-                let part = self.on_side(case, turns, known)?;
-                if !self.is_nowhere(&part.domain) {
-                    parts.push(part);
+    /// Whether the relation is defined nowhere in `case`, or only on the
+    /// line that the case ends at (the case beside it has that too).
+    fn is_nowhere(&mut self, case: &Case) -> Option<bool> {
+        for c in case.domains.iter().flatten() {
+            if matches!(c, Claim::Defined(_)) {
+                continue;
+            }
+            let p = self.form(c.expr())?;
+            if let Some(v) = p.as_constant() {
+                if !c.of(&v) {
+                    return Some(true);
+                }
+            } else if matches!(c, Claim::Sign(..)) {
+                let ratio = |s: &Side| Some((p.multiple_of(&s.u, &self.work)?, s.at));
+                let ratio = case.sides.iter().find_map(ratio);
+                if ratio.is_some_and(|(k, at)| k.is_negative() == at.is_lt()) {
+                    return Some(true);
                 }
             }
         }
-        Some(parts)
+        Some(false)
     }
 
-    /// The |·|, max, min and sign in F or its domain that have none in
-    /// themselves.
-    fn turns(&mut self, case: &Case) -> Option<Vec<Turn>> {
+    /// The |·|, max, min and sign that have none in themselves, of the
+    /// `wanted` claims and of where they are defined.
+    fn turns(&mut self, case: &Case, wanted: &[bool]) -> Option<Vec<Turn>> {
         let mut nodes = Vec::new();
-        for e in [&case.e]
-            .into_iter()
-            .chain(case.domain.iter().map(Claim::expr))
-        {
-            e.visit(&mut |n| {
-                if let Expr::Call(_, args) = n
-                    && is_turn(n)
-                    && !args.iter().any(|a| a.any(&is_turn))
-                    && !nodes.contains(n)
-                {
-                    nodes.push(n.clone());
-                }
-            });
+        for n in (0..wanted.len()).filter(|n| wanted[*n]) {
+            let domain = case.domains[n].iter().map(Claim::expr);
+            for e in [case.claims[n].expr()].into_iter().chain(domain) {
+                self.spend_copy(e);
+                e.visit(&mut |n| {
+                    if let Expr::Call(_, args) = n
+                        && is_turn(n)
+                        && !args.iter().any(|a| a.any(&is_turn))
+                        && !nodes.contains(n)
+                    {
+                        nodes.push(n.clone());
+                    }
+                });
+            }
         }
         nodes.into_iter().map(|n| self.turn(n)).collect()
     }
@@ -249,106 +317,88 @@ impl Rewriter<'_> {
             (Func::Min, 2) => (sub(a.clone(), args[1].clone()), args[1].clone(), a),
             _ => return None,
         };
-        let u = self.read(&u, true)?;
+        let (factors, minus) = self.factors_with_sides(&u, *f == Func::Sign)?;
         Some(Turn {
             node,
-            u,
+            factors,
+            minus,
             above,
             below,
         })
     }
 
-    /// `case` with those of `turns` whose side is `known` as they are there.
-    fn on_side(&mut self, case: &Case, turns: &[Turn], known: Vec<Known>) -> Option<Case> {
-        let mut there = Vec::new();
-        for t in turns {
-            let side = match t.u.as_constant() {
-                Some(v) if v.is_zero() => Some((Side::Zero, true)),
-                Some(v) if v.is_negative() => Some((Side::Below, true)),
-                Some(_) => Some((Side::Above, true)),
-                None => self.side_of(&t.u, &known),
-            };
-            let Some((side, strict)) = side else { continue };
-            // (What sign(u) is where only u ≥ 0 is known isn't.)
-            if t.is_sign() && !strict {
+    /// The factors of `u` that are 0 where it changes sign, and whether it
+    /// is below 0 where they are all above. What is never below 0 is no
+    /// factor: x² has one side only. (Of a `sign` it is given up on: that is
+    /// 0 there.)
+    fn factors_with_sides(&mut self, u: &Expr, is_sign: bool) -> Option<(Vec<Poly>, bool)> {
+        let p = self.opened(u)?;
+        let m = p.common();
+        let rest = p.over(&m);
+        let mut all: Vec<(Poly, i32)> = m.factors().map(|(n, k)| (self.inside(n), k)).collect();
+        all.push((self.multiplied_out(&rest)?, 1));
+        let (mut factors, mut minus) = (Vec::new(), false);
+        for (p, k) in all {
+            if let Some(c) = p.as_constant() {
+                if c.is_zero() {
+                    return None;
+                }
+                minus ^= c.is_negative();
+                continue;
+            }
+            let (_, c) = p.terms().next_back()?;
+            let below = c.is_negative();
+            let one = p.scale(&Rat::int(1).div(c)?, &self.work)?;
+            let low = self.low(&one);
+            let never_below = k % 2 == 0
+                || one.square_root(&self.work).is_some()
+                || low.as_ref().is_some_and(|l| l.not_negative());
+            if never_below && is_sign && !low.is_some_and(|l| l.positive()) {
                 return None;
             }
-            there.push((&t.node, t.on(side)));
+            minus ^= below && k % 2 != 0;
+            if !never_below {
+                factors.push(one);
+            }
         }
-        let on_side = |e: &Expr| {
-            self.spend_copy(e);
-            e.map(&|n| {
-                let (_, there) = there.iter().find(|(node, _)| *node == n)?;
-                Some(there.clone())
-            })
+        Some((factors, minus))
+    }
+
+    /// The side `u` is known to be on.
+    fn side(&self, u: &Poly, sides: &[Side]) -> Option<Ordering> {
+        let same = |s: &&Side| s.u.multiple_of(u, &self.work).is_some();
+        sides.iter().find(same).map(|s| s.at)
+    }
+
+    fn side_of(&self, turn: &Turn, sides: &[Side]) -> Option<Ordering> {
+        let mut product = if turn.minus {
+            Ordering::Less
+        } else {
+            Ordering::Greater
         };
-        Some(Case {
-            e: on_side(&case.e),
-            domain: case.domain.iter().map(|c| c.with(on_side)).collect(),
-            known,
-        })
-    }
-
-    /// Whether one of the claims is of a number, and false.
-    fn is_nowhere(&mut self, domain: &All) -> bool {
-        domain.iter().any(|c| {
-            let v = self.read(c.expr(), true).and_then(|p| p.as_constant());
-            v.is_some_and(|v| !c.of(&v))
-        })
-    }
-
-    /// Whether `all` is only where two cases meet, one of each of two
-    /// conditions, or a case and the edge of the domain: x ≥ 0 and x ≤ 0.
-    pub(super) fn is_seam(&mut self, all: &All) -> bool {
-        let is_side = |c: &&Claim| matches!(c, Claim::Sign(_, s) if !s.strict && !s.line);
-        let has_line = |c: &Claim| matches!(c, Claim::Zero(_)) && c.has_line();
-        if all.iter().any(has_line) {
-            return false;
+        for u in &turn.factors {
+            product = match self.side(u, sides)? {
+                Ordering::Greater => product,
+                Ordering::Less => product.reverse(),
+                Ordering::Equal => return Some(Ordering::Equal),
+            };
         }
-        let sides = all.iter().filter(is_side);
-        let sides: Vec<Poly> = sides.filter_map(|c| self.form(c.expr())).collect();
-        sides.iter().enumerate().any(|(n, p)| {
-            let turned = |q: &Poly| {
-                p.multiple_of(q, &self.work)
-                    .is_some_and(|k| k.is_negative())
-            };
-            sides[..n].iter().any(turned)
-        })
+        Some(product)
     }
 
-    /// The side of 0 that `p` is on, a multiple of a u that is known, and
-    /// whether it is never 0 there.
-    fn side_of(&self, p: &Poly, known: &[Known]) -> Option<(Side, bool)> {
-        known.iter().find_map(|k| {
-            let ratio = p.multiple_of(&k.u, &self.work)?;
-            let side = match k.side {
-                Side::Below if ratio.is_negative() => Side::Above,
-                Side::Above if ratio.is_negative() => Side::Below,
-                side => side,
-            };
-            Some((side, k.strict))
-        })
-    }
-
-    /// Whether a case is no more than a line: x ≥ 0, y ≥ 0 and x + y ≤ 0.
-    /// (The cases beside it have that line too.)
-    fn is_thin(&self, known: &[Known]) -> bool {
-        let Some((last, before)) = known.split_last() else {
+    /// Whether `side` follows from two others, as x + y ≥ 0 does from x ≥ 0
+    /// and y ≥ 0, or from one and a number, as x + 1 ≥ 0 does from x ≥ 0.
+    fn follows(&self, side: &Side, others: &[Side]) -> bool {
+        let Some(p) = side.not_below() else {
             return false;
         };
-        let last = last.above().map(|w| w.neg());
-        last.is_some_and(|w| self.is_above(&w, before))
-    }
-
-    /// Whether p ≥ 0 follows from two that are known, as p = a·u + b·v for
-    /// a, b > 0.
-    fn is_above(&self, p: &Poly, known: &[Known]) -> bool {
-        let all: Vec<Poly> = known.iter().filter_map(Known::above).collect();
-        let mut pairs = all
-            .iter()
-            .enumerate()
-            .flat_map(|(n, u)| all[..n].iter().map(move |v| (u, v)));
-        pairs.any(|(u, v)| self.is_sum(p, u, v).unwrap_or(false))
+        let one = Poly::constant(Rat::int(1));
+        let others = others.iter().filter_map(Side::not_below);
+        let all: Vec<Poly> = std::iter::once(one).chain(others).collect();
+        (1..all.len()).any(|n| {
+            let mut before = all[..n].iter();
+            before.any(|v| self.is_sum(&p, &all[n], v).unwrap_or(false))
+        })
     }
 
     /// Whether p = a·u + b·v for some a, b > 0.
@@ -365,48 +415,284 @@ impl Rewriter<'_> {
         Some(!a.is_negative() && !a.is_zero() && !b.is_negative())
     }
 
-    /// `claim` of one case together with what the case is; none if it never
-    /// holds there.
-    fn claims_of(&mut self, case: &Case, claim: &Claim) -> Option<Any> {
-        let e = self.tidy(case.e.clone());
-        let e = self.without_number(e)?;
-        let (mut own, known) = match claim {
-            Claim::Sign(_, s) => (
-                self.sign_by_sides(&e, *s, &case.known)
-                    .unwrap_or_else(|| vec![vec![Claim::Sign(e, *s)]]),
-                self.needed(&case.known),
-            ),
-            // (All of them: by these two areas are known to be apart.)
-            _ => (zero_at(e), case.known.clone()),
-        };
-        for c in own.iter_mut().flatten() {
-            self.without_edge(c, &case.domain)?;
+    /// `claim` in a case, all that is 0 on one of its edges u = 0 divided
+    /// out: within the case x·(y − 1) ≤ 0 is y − 1 ≤ 0 for x ≥ 0.
+    fn part(&mut self, claim: &Claim, sides: &[Side]) -> Option<Part> {
+        let mut p = self.opened(claim.expr())?;
+        if let Some(d) = self.multiplied_out(&p)
+            && d.as_constant().is_some()
+        {
+            p = d;
         }
-        let mut sides = All::new();
-        for k in &known {
-            let p = k.above().map_or(k.u.clone(), |p| p.neg());
-            let e = self.expr(&p)?;
-            let e = self.without_number(e)?;
-            sides.push(match k.side {
-                Side::Zero => Claim::Zero(e),
-                _ => Claim::bound(e, k.strict),
+        if let Some(v) = p.as_constant() {
+            let holds = claim.of(&v);
+            return Some(Part {
+                zero: vec![v.is_zero(); sides.len()],
+                within: if holds { Within::Always } else { Within::Never },
             });
         }
-        sides.extend(case.domain.iter().cloned());
-        both(&own, &vec![sides])
+        let m = p.common();
+        let sum = p.over(&m);
+        let mut left = Divided {
+            zero: vec![false; sides.len()],
+            minus: false,
+            changed: false,
+        };
+        let mut product = Poly::constant(Rat::int(1));
+        for (n, k) in m.factors() {
+            let whole = self.inside(n);
+            let rest = self.divided_by_sides(&whole, k, sides, &mut left)?;
+            let factor = match rest {
+                None => Poly::atom(n),
+                Some(rest) => self.as_factor(&rest)?,
+            };
+            product = product.mul(&factor.powi(k, &self.work)?, &self.work)?;
+        }
+        let sum = match self.multiplied_out(&sum) {
+            Some(d) => self
+                .divided_by_sides(&d, 1, sides, &mut left)?
+                .unwrap_or(sum),
+            None => sum,
+        };
+        let within = if !left.changed {
+            let e = self.tidy(claim.expr().clone());
+            Within::Where(self.without_number(e)?)
+        } else {
+            let sum = if left.minus { sum.neg() } else { sum };
+            self.within(claim, &product, &sum)?
+        };
+        Some(Part {
+            zero: left.zero,
+            within,
+        })
     }
 
-    /// `known` without what follows from the rest: x + y ≥ 0 says nothing
-    /// where x ≥ 0 and y ≥ 0.
-    fn needed(&self, known: &[Known]) -> Vec<Known> {
-        let mut known = known.to_vec();
-        for n in (0..known.len()).rev() {
-            let k = known.remove(n);
-            if !k.above().is_some_and(|p| self.is_above(&p, &known)) {
-                known.insert(n, k);
+    /// Where `product`·`sum`, which isn't 0 all over, is what `claim` says.
+    fn within(&mut self, claim: &Claim, product: &Poly, sum: &Poly) -> Option<Within> {
+        let whole = product.mul(sum, &self.work)?;
+        if let Some(v) = whole.as_constant() {
+            return Some(match claim.of(&v) {
+                true => Within::Always,
+                false => Within::Never,
+            });
+        }
+        let over = self.written(sum, &product.common().negative())?;
+        let e = match product.as_constant() {
+            Some(c) if c == Rat::int(1) => over,
+            _ => mul(self.expr(product)?, over),
+        };
+        Some(Within::Where(self.without_number(e)?))
+    }
+
+    /// `p`, which is there to the power `k`, without the u of each side that
+    /// divides it; `None` if none does.
+    fn divided_by_sides(
+        &self,
+        p: &Poly,
+        k: i32,
+        sides: &[Side],
+        left: &mut Divided,
+    ) -> Option<Option<Poly>> {
+        let mut rest = p.clone();
+        let mut changed = false;
+        for (n, side) in sides.iter().enumerate() {
+            while rest.as_constant().is_none()
+                && let Some(less) = rest.divided(&side.u, &self.work)
+            {
+                rest = less;
+                changed = true;
+                // (Below the line it is a pole, and none of F's zeros.)
+                left.zero[n] |= k > 0;
+                left.minus ^= side.at.is_lt() && k % 2 != 0;
             }
         }
-        known
+        left.changed |= changed;
+        Some(changed.then_some(rest))
+    }
+
+    /// The pieces and the lines between them as alternatives.
+    fn joined_pieces(&mut self, pieces: Vec<Piece>, lines: Any) -> Option<Any> {
+        let is_curve = matches!(pieces.first()?.case.claims[0], Claim::Zero(_));
+        let mut areas = Vec::new();
+        for piece in &pieces {
+            areas.extend(self.area(piece)?);
+        }
+        self.merge(&mut areas, |a, b| {
+            let same = a.claims == b.claims && a.domain == b.domain;
+            same.then_some([&mut a.sides, &mut b.sides])
+        });
+        let each = MOST_ALTERNATIVES / areas.len().max(1);
+        let mut all = Any::new();
+        for area in areas {
+            self.learn(&area.domain);
+            all.extend(match is_curve {
+                true => self.curve_in(area, each)?,
+                false => self.region_in(area, each)?,
+            });
+        }
+        let settled = lines.into_iter();
+        let settled = settled.filter_map(|line| self.settle(line, &All::new()));
+        let mut lines: Any = settled.collect();
+        self.merge(&mut lines, |a, b| Some([a, b]));
+        for line in lines {
+            all.extend(match is_curve {
+                true => vec![line],
+                false => self.lines_of(line),
+            });
+        }
+        let mut any = Any::new();
+        for one in all {
+            if !any.contains(&one) {
+                any.push(one);
+            }
+        }
+        if !is_curve {
+            any = self.parted(any);
+        }
+        self.guard_holes(&mut any);
+        // (Everywhere: 0 ≤ 0.)
+        for all in any.iter_mut().filter(|all| all.is_empty()) {
+            all.push(Claim::bound(number(0), false));
+        }
+        Some(any)
+    }
+
+    /// What is left of a piece; `None` within: it never holds there.
+    fn area(&mut self, piece: &Piece) -> Option<Option<Area>> {
+        let case = &piece.case;
+        let mut claims = All::new();
+        for (c, part) in case.claims.iter().zip(&piece.parts) {
+            match &part.within {
+                Within::Always => {}
+                Within::Never => return Some(None),
+                Within::Where(e) => claims.push(c.with(|_| e.clone())),
+            }
+        }
+        let mut sides = Vec::new();
+        for k in self.needed(piece) {
+            let e = self.expr(&case.sides[k].not_below()?.neg())?;
+            let line = piece.edges[k].line;
+            let open = piece.is_open(k);
+            sides.push(Claim::Sign(e, Sign { strict: open, line }));
+        }
+        let mut domain = All::new();
+        for c in case.domains.iter().flatten() {
+            if !domain.contains(c) {
+                domain.push(c.clone());
+            }
+        }
+        Some(Some(Area {
+            claims,
+            sides,
+            domain,
+        }))
+    }
+
+    /// The sides of a piece that don't follow from the rest. (One with F < 0
+    /// and F = 0 at it may still be needed at a corner.)
+    fn needed(&self, piece: &Piece) -> Vec<usize> {
+        let case = &piece.case;
+        let mut left: Vec<usize> = (0..case.sides.len()).collect();
+        for k in (0..case.sides.len()).rev().filter(|k| !piece.is_open(*k)) {
+            let others = left.iter().filter(|n| **n != k);
+            let others: Vec<Side> = others.map(|n| case.sides[*n].clone()).collect();
+            if self.follows(&case.sides[k], &others) {
+                left.retain(|n| *n != k);
+            }
+        }
+        left
+    }
+
+    /// Makes one of two of `all` that are the same on both sides of a line
+    /// that belongs to them. `sides` gives where each is, if they are the
+    /// same but for that.
+    fn merge<T>(
+        &mut self,
+        all: &mut Vec<T>,
+        sides: impl for<'s> Fn(&'s mut T, &'s mut T) -> Option<[&'s mut All; 2]>,
+    ) {
+        let mut n = 0;
+        while n < all.len() {
+            let (first, rest) = all.split_at_mut(n + 1);
+            let found = rest.iter_mut().position(|b| {
+                let both = sides(&mut first[n], b);
+                both.is_some_and(|[a, b]| self.merge_sides(a, b))
+            });
+            if let Some(m) = found {
+                all.remove(n + 1 + m);
+                n = 0;
+            } else {
+                n += 1;
+            }
+        }
+    }
+
+    /// Makes `a` the sides that it has in common with `b`, if the one left
+    /// of each is the other's turned.
+    fn merge_sides(&mut self, a: &mut All, b: &All) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut only_a = a.iter().filter(|c| !b.contains(c));
+        let mut only_b = b.iter().filter(|c| !a.contains(c));
+        let (Some(c), None, Some(d), None) =
+            (only_a.next(), only_a.next(), only_b.next(), only_b.next())
+        else {
+            return false;
+        };
+        let is_closed = |c: &Claim| matches!(c, Claim::Sign(_, s) if !s.strict && !s.line);
+        let forms = self.form(c.expr()).zip(self.form(d.expr()));
+        let is_turned = forms.is_some_and(|(p, q)| self.ratio(&p, &q) == Some(true));
+        let does_merge = is_closed(c) && is_closed(d) && is_turned;
+        if does_merge {
+            a.retain(|c| b.contains(c));
+        }
+        does_merge
+    }
+
+    fn curve_in(&mut self, area: Area, most: usize) -> Option<Any> {
+        let own = match area.claims.is_empty() {
+            true => zero_at(number(0)),
+            false => self.expand(area.claims, Split::Zeros(most))?,
+        };
+        let mut any = Any::new();
+        for mut all in own {
+            all.extend(area.sides.iter().cloned());
+            let Some(mut all) = self.settle(all, &area.domain) else {
+                continue;
+            };
+            if !matches!(all.first(), Some(Claim::Zero(_))) {
+                all.insert(0, Claim::Zero(number(0)));
+            }
+            any.push(all);
+        }
+        let any = self.uncovered(any);
+        self.fills_once(&any).then_some(any)
+    }
+
+    fn region_in(&mut self, area: Area, most: usize) -> Option<Any> {
+        let mut any = truth(true);
+        for c in area.claims {
+            let mut new = self.expand(vec![c], Split::Signs(most / any.len().max(1)))?;
+            for c in new.iter_mut().flatten() {
+                self.without_edge(c, &area.domain)?;
+            }
+            let new = Rewritten {
+                any: new,
+                domain: area.domain.clone(),
+                helped: true,
+            };
+            self.note_holes(&new);
+            any = both(&any, &new.any)?;
+        }
+        let any = both(&any, &vec![area.sides])?;
+        let mut settled = Any::new();
+        for all in any {
+            if let Some(all) = self.settle(all, &area.domain) {
+                settled.extend(self.lines_of(all));
+            }
+        }
+        Some(settled)
     }
 
     /// A sum whose terms are all ±c times something, divided by c.
@@ -422,71 +708,71 @@ impl Rewriter<'_> {
         }
         self.expr(&p.scale(&Rat::int(1).div(&c)?, &self.work)?)
     }
+}
 
-    /// The sign `s` of a product by the sides its factors are on: x·y < 0
-    /// where x ≥ 0 and y ≤ 0 is x > 0 and y < 0. Said so, no two claims are
-    /// open at one place. `None`: they don't tell.
-    fn sign_by_sides(&mut self, e: &Expr, s: Sign, known: &[Known]) -> Option<Any> {
-        let p = self.opened(e)?;
-        let (m, c) = p.only_term()?;
-        let (mut below, mut own) = (c.is_negative(), All::new());
-        let mut rest = Poly::constant(Rat::int(1));
-        for (n, k) in m.factors() {
-            let factor = Poly::atom(n).powi(k, &self.work)?;
-            let u = self.inside(n);
-            let Some((side, _)) = self.side_of(&u, known).filter(|_| k > 0) else {
-                rest = rest.mul(&factor, &self.work)?;
-                continue;
-            };
-            below ^= side == Side::Below && k % 2 == 1;
-            let minus = if side == Side::Below { u } else { u.neg() };
-            own.push(Claim::Sign(self.expr(&minus)?, s));
+/// What [`Rewriter::part`] has divided by so far.
+struct Divided {
+    zero: Vec<bool>,
+    minus: bool,
+    changed: bool,
+}
+
+/// What a piece is, where it is and where it is defined.
+struct Area {
+    claims: All,
+    sides: All,
+    domain: All,
+}
+
+impl Side {
+    fn turned(&self) -> Side {
+        Side {
+            u: self.u.clone(),
+            at: self.at.reverse(),
         }
-        if own.is_empty() {
-            return None;
+    }
+
+    /// The one of u and −u that isn't below 0.
+    fn not_below(&self) -> Option<Poly> {
+        match self.at {
+            Ordering::Greater => Some(self.u.clone()),
+            Ordering::Less => Some(self.u.neg()),
+            Ordering::Equal => None,
         }
-        if rest.as_constant().is_some() {
-            return Some(match (below, s.strict) {
-                (true, true) => vec![own],
-                (true, false) => truth(true),
-                (false, true) => truth(false),
-                (false, false) => zero_at(e.clone()),
-            });
-        }
-        let rest = self.expr(&if below { rest.neg() } else { rest })?;
-        let of_rest = Claim::Sign(rest.clone(), s);
-        if s.strict {
-            own.push(of_rest);
-            return Some(vec![own]);
-        }
-        // ≤ 0 where a factor is 0 too, whatever the rest is.
-        let mut any = vec![vec![of_rest]];
-        for c in own {
-            let others = Claim::bound(neg(rest.clone()), true);
-            any.push(vec![Claim::Zero(c.expr().clone()), others]);
-        }
-        Some(any)
     }
 }
 
-/// Where F is 0 for u = 0 and for u > 0 too, u = 0 belongs to that area: said
-/// by itself it would be a line in it. (sign(x)·x = |x|)
-fn close_areas(cases: &mut [Case]) {
-    let is_area = |c: &Case| c.e == number(0);
-    let edges: Vec<Vec<Known>> = cases
-        .iter()
-        .filter(|c| is_area(c) && c.known.last().is_some_and(|k| k.side == Side::Zero))
-        .map(|c| c.known.clone())
-        .collect();
-    for edge in edges {
-        let n = edge.len() - 1;
-        for case in cases.iter_mut().filter(|c| is_area(c)) {
-            if case.known.len() == edge.len()
-                && case.known[..n] == edge[..n]
-                && case.known[n].u == edge[n].u
-            {
-                case.known[n].strict = false;
-            }
+impl Piece {
+    /// Whether the side's edge isn't a part of it: F < 0 is claimed and it is
+    /// 0 there, or the edge is said to be another's.
+    fn is_open(&self, side: usize) -> bool {
+        let mut claims = self.case.claims.iter().zip(&self.parts);
+        self.edges[side].open || claims.any(|(c, part)| c.is_strict() && part.zero[side])
+    }
+}
+
+impl Case {
+    fn without(&self, side: usize) -> Vec<Side> {
+        let mut sides = self.sides.clone();
+        sides.remove(side);
+        sides
+    }
+
+    /// Puts what each of `known` is in its place.
+    fn replace(&mut self, r: &Rewriter<'_>, known: &[(Expr, Expr)]) {
+        let there = |e: &Expr| {
+            r.spend_copy(e);
+            e.map(&|n| {
+                let (_, there) = known.iter().find(|(node, _)| node == n)?;
+                Some(there.clone())
+            })
+        };
+        for c in self
+            .claims
+            .iter_mut()
+            .chain(self.domains.iter_mut().flatten())
+        {
+            *c = c.with(there);
         }
     }
 }
@@ -494,16 +780,27 @@ fn close_areas(cases: &mut [Case]) {
 /// |·|, sign, max or min of x or y, or √(u²), which is |u|.
 fn is_turn(e: &Expr) -> bool {
     use Func::{Abs, Max, Min, Sign};
-    let varies = |e: &Expr| e.contains_x() || e.contains_y();
     let has_sides =
         matches!(e, Expr::Call(Abs | Sign | Max | Min, _)) || under_root_of_square(e).is_some();
-    has_sides && varies(e)
+    has_sides && Rewriter::varies(e)
+}
+
+/// `e` with each max and min of more than two as one of two: max(max(a, b),
+/// c).
+fn in_twos(e: &Expr) -> Expr {
+    e.map(&|n| match n {
+        Expr::Call(f @ (Func::Max | Func::Min), args) if args.len() > 2 => {
+            let two = |a, b| Expr::Call(*f, vec![a, b]);
+            args.iter().map(in_twos).reduce(two)
+        }
+        _ => None,
+    })
 }
 
 /// Whether `e` is a sum of multiples of x and y and of the |·|, max and min
 /// of such sums.
 fn is_straight(e: &Expr) -> bool {
-    let varies = |e: &Expr| e.contains_x() || e.contains_y();
+    let varies = Rewriter::varies;
     match e {
         Expr::X | Expr::Y => true,
         Expr::Neg(a) => is_straight(a),
