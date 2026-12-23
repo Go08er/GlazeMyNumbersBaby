@@ -734,7 +734,7 @@ fn beside_edges(area: &[Px], out: &mut Vec<Px>) {
 /// `p`, and points up to `r` from it in every direction.
 pub fn around(p: Px, r: f64) -> impl Iterator<Item = Px> {
     let ring = move |k: usize| {
-        let t = k as f64 * std::f64::consts::TAU / 16.0;
+        let t = k as f64 * std::f64::consts::TAU / 48.0;
         let r = r * [1.0, 0.6, 0.3][k % 3];
         (p.0 + r * t.cos(), p.1 + r * t.sin())
     };

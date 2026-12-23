@@ -727,6 +727,34 @@ impl Relation {
         None
     }
 
+    /// A zero of `f` between `p` and a pole or jump within `r` pixels of it,
+    /// however near to the pole (tan x = 24³): `f` is followed up to there.
+    fn zero_before_pole(&self, f: &Expr, p: Point, r: f64, vp: &Viewport) -> Option<Point> {
+        let first = self.sign(f, p);
+        let continuous = |s: Stretch, a: f64, b: f64| {
+            let (x, y) = s.over(a, b);
+            self.context.eval(f, &x, &y).iv().cont
+        };
+        near(p, r, vp).skip(1).find_map(|to| {
+            let s = Stretch { from: p, to };
+            if first == 0 || continuous(s, 0.0, 1.0) {
+                return None;
+            }
+            let (mut a, mut b) = (0.0, 1.0);
+            for _ in 0..48 {
+                let m = 0.5 * (a + b);
+                if !continuous(s, a, m) {
+                    b = m;
+                } else if self.sign(f, s.point(m)) == -first {
+                    return self.zero_between(f, s, a, m).map(|t| s.point(t));
+                } else {
+                    a = m;
+                }
+            }
+            None
+        })
+    }
+
     /// A zero `f` only touches within `r` pixels of `p`, looked for along
     /// eight lines through `p`.
     fn touch_of(&self, f: &Expr, p: Point, r: f64, vp: &Viewport) -> Option<Point> {
@@ -856,6 +884,7 @@ impl Truth for Relation {
         }
         self.given_near(p, r, vp)
             || self.ends_at_zero(p, r, vp)
+            || zero(&|f| self.zero_before_pole(f, p, r, vp))
             || zero(&|f| self.touch_of(f, p, r, vp))
             || zero(&|f| self.point_of(f, p, r, vp))
             || self
