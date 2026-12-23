@@ -1273,6 +1273,42 @@ fn what_a_budget_cannot_pay_for_is_unknown() {
 }
 
 #[test]
+fn a_budget_that_pays_for_it_draws_all_of_it() {
+    // (Arcs of very different prices: those that need more than their share
+    // get what the others leave.)
+    for text in [
+        "x^2 + y^2 = 25",
+        "sin(x) + sin(y) = 0.5",
+        "sin(x*y) = 0.5",
+        "(x^2+y^2)^2 = 36*(x^2-y^2)",
+        "4 < x^2 + y^2 < 25",
+        "x*sin(x) + y*cos(y) = 1",
+    ] {
+        let p = picture(text);
+        let opts = PlotOptions::default();
+        let draw = |most: usize| {
+            let meter = Meter::new(Cancel(None), usize::MAX);
+            let cancel = Cancel(Some(&meter));
+            let s = shape(&p.all, &p.cells, &viewport(&p.x), &opts, most, &cancel);
+            (meter.spent(), s)
+        };
+        let (all, wanted) = draw(usize::MAX);
+        let (_, s) = draw(all + all / 4);
+        assert!(!s.exhausted, "{text}");
+        assert_eq!(
+            total_area(&s.unknown),
+            total_area(&wanted.unknown),
+            "{text}"
+        );
+        assert_eq!(
+            total_length(&s.curves),
+            total_length(&wanted.curves),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn two_boundaries_side_by_side_stay_two_lines() {
     // (Two thirds of a pixel apart: every line goes on as itself.)
     let vp = Viewport::new(-8.0, 8.0, -8.0, 8.0, 400.0, 400.0);
