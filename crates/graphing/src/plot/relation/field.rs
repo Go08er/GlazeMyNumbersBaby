@@ -59,6 +59,11 @@ impl Field {
         })
     }
 
+    /// F in floating point.
+    pub(crate) fn program(&self) -> &Program {
+        &self.f
+    }
+
     /// F at a point, in floating point: a guess, never a proof.
     pub(crate) fn value(&self, x: f64, y: f64) -> f64 {
         self.f.eval(x, y)
@@ -349,7 +354,7 @@ mod tests {
         let (x, y) = ((2.0, 2.25), (0.25, 0.375));
         for text in [
             "sin(x*y) = 0.5",
-            "3 - 2*e^(x*y) = 1",
+            "3 - 2*e^(x*y) = 0",
             "ln(x*y + 1)^2 + sqrt(x*y) = 2",
             "csch(x*y) + 5 = 7",
         ] {

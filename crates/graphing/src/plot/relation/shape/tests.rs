@@ -1191,7 +1191,7 @@ fn a_curve_that_touches_the_middle_of_an_edge_ends_the_fill() {
 
 fn proven(text: &str, vp: &Viewport) -> crate::plot::Plot {
     let opts = PlotOptions::default();
-    crate::plot::relation::plot(&parsed(text), false, vp, &opts, &Cancel(None))
+    crate::plot::relation::plot(&parsed(text), false, vp, &opts, &Cancel(None)).plot
 }
 
 #[test]

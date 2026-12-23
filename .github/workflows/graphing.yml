@@ -99,7 +99,10 @@ jobs:
           # families), each a short fixed run of its own; and its exhaustive
           # slice: every set of up to two proven claims about each feature of
           # a few fixed functions, against every changed row.
+          # relations_oracle judges the plots of relations at points where
+          # they are hard, proves the known answers they are held to, and
+          # fails if faults planted in good plots go unnoticed.
           nix develop -c cargo test --locked -p graphing --features mpfr-oracle \
             --test certify_replay --test interval_oracle --test simplify_rules \
             --test crossfuzz --test crossfuzz_found --test certify_mutants \
-            --test far_invariant --test replay_fuzz
+            --test far_invariant --test replay_fuzz --test relations_oracle

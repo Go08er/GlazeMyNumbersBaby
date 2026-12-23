@@ -16,7 +16,8 @@
 //! within the tolerance of its boundary (or on a line without width, itself
 //! a boundary: `1/x² > 0` is filled across x = 0); nothing of the relation
 //! is outside what is drawn; and what is neither proven nor ruled out is
-//! reported as unknown, never drawn as if it were known.
+//! reported as unknown, never drawn as if it were known. (What samples show
+//! there is added by `plot/guess.rs`, apart from what is proven.)
 //!
 //! One exception: where lines cross, meet or turn too sharply for the
 //! smallest cells, a line is drawn through a group of unknown cells a few
@@ -45,6 +46,7 @@ use crate::viewport::Viewport;
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
 pub(crate) use field::{Costs, Field};
+pub(super) use search::smallest_cell;
 
 /// A closed rectangle of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,6 +224,17 @@ impl Condition {
         self.of(&self.field.enclose(r)) == Truth::True
     }
 
+    /// Whether it holds at a point as floating point sees it: a guess.
+    pub(crate) fn seems_to_hold(&self, x: f64, y: f64) -> bool {
+        let v = self.field.value(x, y);
+        match self.want {
+            Want::Zero => v == 0.0,
+            Want::Negative => v < 0.0,
+            Want::NotPositive => v <= 0.0,
+            Want::Defined => v.is_finite(),
+        }
+    }
+
     /// Whether it holds where the field's values are `v`.
     fn of(&self, v: &DecInterval) -> Truth {
         if v.dec == Dec::Ill {
@@ -252,9 +265,9 @@ impl Condition {
 ///
 /// A curve has one alternative as typed, and more once it is rewritten
 /// (`(x² + y² − 1)·(y − x) = 0`: the circle, and the line); its first
-/// condition is the curve's `= 0`. Filled areas must not overlap: at most
-/// one alternative of a curve is an area (as `|x| = x` is), and those of a
-/// region have no more than lines in common.
+/// condition is the curve's `= 0`. Filled areas must not overlap: the
+/// alternatives of a curve that are areas (as `|x| = x` is), and all those
+/// of a region, have no more than lines in common.
 #[derive(Clone, Debug)]
 pub struct RelationFn {
     pub(crate) any: Vec<Vec<Condition>>,
@@ -348,6 +361,26 @@ pub(crate) struct Shape {
     pub exhausted: bool,
 }
 
+/// The proven plot of a relation, and how many of its unknown areas each
+/// alternative has: they are in the alternatives' order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Found {
+    pub plot: Plot,
+    pub unknown_of: Vec<usize>,
+}
+
+impl Found {
+    fn nothing(strict: bool) -> Found {
+        Found {
+            plot: Plot {
+                boundary_dashed: strict,
+                ..Plot::default()
+            },
+            unknown_of: Vec::new(),
+        }
+    }
+}
+
 /// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
@@ -355,7 +388,7 @@ pub(super) fn plot(
     vp: &Viewport,
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
-) -> Plot {
+) -> Found {
     let mut p = Plotting::new(r, strict, vp, opts, cancel);
     p.go_on(opts.relation_max_work);
     p.finish(opts.relation_max_work)
@@ -371,7 +404,7 @@ pub(crate) struct Plotting<'a> {
     stage: Stage<'a>,
     /// What it has taken, but for what the stage says itself.
     spent: usize,
-    out: Plot,
+    out: Found,
 }
 
 /// What a [`Plotting`] is at. It is drawn as soon as its search is done:
@@ -398,10 +431,7 @@ impl<'a> Plotting<'a> {
             cancel: *cancel,
             stage: Stage::Search(search::Searches::new(&r.any, vp, opts, cancel)),
             spent: 0,
-            out: Plot {
-                boundary_dashed: strict,
-                ..Plot::default()
-            },
+            out: Found::nothing(strict),
         }
     }
 
@@ -439,7 +469,7 @@ impl<'a> Plotting<'a> {
 
     /// Ends it, with what is left of `budget`: what is still open then is
     /// unknown.
-    pub(crate) fn finish(mut self, budget: usize) -> Plot {
+    pub(crate) fn finish(mut self, budget: usize) -> Found {
         // (What it has is dropped then: no work for it.)
         if !self.cancel.is_set() {
             self.draw();
@@ -447,11 +477,8 @@ impl<'a> Plotting<'a> {
             self.end();
         }
         if self.cancel.is_set() {
-            return Plot {
-                boundary_dashed: self.out.boundary_dashed,
-                has_missing_data: true,
-                ..Plot::default()
-            };
+            self.out = Found::nothing(self.out.plot.boundary_dashed);
+            self.out.plot.has_missing_data = true;
         }
         self.out
     }
@@ -466,7 +493,7 @@ impl<'a> Plotting<'a> {
         };
         let found = s.cells();
         self.spent += found.iter().map(|c| c.spent).sum::<usize>();
-        self.out.has_missing_data |= found.iter().any(|c| c.exhausted);
+        self.out.plot.has_missing_data |= found.iter().any(|c| c.exhausted);
         let each = self.any.iter().zip(&found);
         let draw = |(all, cells): (&'a Vec<Condition>, &Cells)| {
             shape::Drawing::new(all, cells, self.vp, self.opts, &self.cancel)
@@ -505,10 +532,12 @@ impl<'a> Plotting<'a> {
         for mut d in all {
             let s = d.finish();
             self.spent += d.spent();
-            self.out.curves.extend(s.curves);
-            self.out.fill.extend(s.fill);
-            self.out.unknown.extend(s.unknown);
-            self.out.has_missing_data |= s.exhausted;
+            self.out.unknown_of.push(s.unknown.len());
+            let plot = &mut self.out.plot;
+            plot.curves.extend(s.curves);
+            plot.fill.extend(s.fill);
+            plot.unknown.extend(s.unknown);
+            plot.has_missing_data |= s.exhausted;
         }
     }
 }
@@ -543,6 +572,7 @@ mod tests {
             &PlotOptions::default(),
             &Cancel(None),
         )
+        .plot
     }
 
     #[test]

@@ -2,38 +2,196 @@
 //! regions `F(x, y) < 0`.
 //!
 //! The lattice is aligned to world multiples of the cell size (stable while
-//! panning). Coarse blocks of `implicit_block²` cells are evaluated at their
-//! corners and centre; blocks where the sign changes (and their neighbours)
-//! are refined to the fine lattice. Crossing points are computed per
-//! lattice edge from node values only, so neighbouring cells agree exactly
-//! and segments can be joined into polylines by edge identity.
+//! panning), and divided into blocks of `implicit_block²` cells. Crossing
+//! points are computed per lattice edge from node values only, so
+//! neighbouring cells agree exactly and segments can be joined into polylines
+//! by edge identity.
+//!
+//! [`contour`] draws all of a view: it looks at the corners and the centre
+//! of each block, and draws those where the sign changes (and their
+//! neighbours) cell by cell. [`contour_within`] draws an [`Area`] and nothing
+//! else, every block of it. Its lattice is one of powers of two, the grid of
+//! the proven plots' cells, and what is in a cell that isn't in the area as a
+//! whole is cut where that ends.
 
 use super::explicit::point_cost;
-use super::{Cancel, PlotOptions, Point, Polyline};
+use super::guess::{Area, Part};
+use super::relation::{Condition, exp2, log2_floor};
+use super::{Cancel, PlotOptions, Point, Polyline, stop_at};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::cmp::Ordering;
+use std::f64::consts::SQRT_2;
 
+#[derive(Default)]
 pub(crate) struct ContourResult {
     pub curves: Vec<Polyline>,
     pub fill: Vec<Polyline>,
+    /// Within an area: where the field changes sign more often than once from
+    /// one node to the next, so that what the nodes show isn't there; and of
+    /// a line, where the field is 0 all over.
+    pub unclear: Vec<Polyline>,
     pub missing: bool,
 }
 
-/// Global edge identity: horizontal edge from node (i, j) to (i+1, j) has
-/// dir 0, vertical edge from (i, j) to (i, j+1) has dir 1.
-type EdgeKey = (i64, i64, u8);
+/// What is drawn of a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// The line on which it is 0.
+    Line,
+    /// Where it is negative, or 0 too unless `strict`, with the edge.
+    Region { strict: bool },
+}
+
+impl Look {
+    /// Whether a point with this value is part of it.
+    fn holds(self, v: f64) -> bool {
+        match self {
+            Look::Line => v == 0.0,
+            Look::Region { strict: true } => v < 0.0,
+            Look::Region { strict: false } => v <= 0.0,
+        }
+    }
+
+    /// Whether what is drawn tells two values apart. An undefined one says
+    /// nothing, but that a line's field isn't 0 all over.
+    fn differ(self, a: f64, b: f64) -> bool {
+        match (self, a.partial_cmp(&0.0), b.partial_cmp(&0.0)) {
+            (Look::Line, None, b) => b == Some(Ordering::Equal),
+            (Look::Line, a, None) => a == Some(Ordering::Equal),
+            (_, None, _) | (_, _, None) => false,
+            (Look::Line, a, b) => a != b,
+            (Look::Region { .. }, ..) => self.holds(a) != self.holds(b),
+        }
+    }
+}
+
+/// An edge of the lattice, its nodes counted from the first: the one from node
+/// (i, j) to (i+1, j) has dir 0, the one to (i, j+1) dir 1. Larger ones are the
+/// ends of lines cut inside cell (i, j), each its own.
+type EdgeKey = (u32, u32, u32);
+
+/// A piece of the contour in one cell, with the edges its ends are on.
+type Segment = (EdgeKey, EdgeKey, Point, Point);
+
+/// Points of a block at which [`Lattice::wrong`] asks for the field.
+const PROBES: usize = 8;
+
+/// From one of them to the next, in blocks: 1/ρ and 1/ρ² with ρ³ = ρ + 1,
+/// which spreads any number of them evenly.
+const STEP: (f64, f64) = (0.754_877_666_246_692_7, 0.569_840_290_998_053_2);
 
 /// Most fine cells in the lattice, whatever the window size.
 const MAX_FINE_CELLS: f64 = 4.0e6;
 
-struct Lattice<'a> {
-    f: &'a Program,
-    hx: f64,
-    hy: f64,
+/// Coarsest fine-cell size the refinement budget may push the lattice to.
+const MAX_CELL_PX: f64 = 32.0;
+
+/// How much larger the cells of [`contour`] become when there would be too
+/// many.
+const COARSER: f64 = 1.5;
+
+/// What a segment costs to join to the next, and a cell to cut where the area
+/// ends, in the units of [`point_cost`].
+const JOIN: usize = 150;
+const CUT: usize = 100;
+
+/// What is looked for: where `f` changes sign, and all of `only` holds too.
+#[derive(Clone, Copy)]
+pub(crate) struct Sampled<'a> {
+    pub f: &'a Program,
+    pub only: &'a [Condition],
 }
 
-impl Lattice<'_> {
+impl<'a> Sampled<'a> {
+    pub(crate) fn typed(f: &'a Program) -> Sampled<'a> {
+        Sampled { f, only: &[] }
+    }
+
+    pub(crate) fn cost(&self) -> usize {
+        self.f.cost()
+            + self
+                .only
+                .iter()
+                .map(|c| c.field.program().cost())
+                .sum::<usize>()
+    }
+
+    /// The field, or NaN where it isn't to be drawn.
+    fn eval(&self, x: f64, y: f64) -> f64 {
+        if self.only.iter().all(|c| c.seems_to_hold(x, y)) {
+            self.f.eval(x, y)
+        } else {
+            f64::NAN
+        }
+    }
+
+    fn eval_batch(&self, xs: Input<'_>, ys: Input<'_>, out: &mut [f64]) {
+        self.f.eval_batch(xs, ys, out);
+        if self.only.is_empty() {
+            return;
+        }
+        let at = |v: Input<'_>, k: usize| match v {
+            Input::Slice(s) => s[k],
+            Input::Scalar(v) => v,
+        };
+        for (k, v) in out.iter_mut().enumerate() {
+            let (x, y) = (at(xs, k), at(ys, k));
+            if !self.only.iter().all(|c| c.seems_to_hold(x, y)) {
+                *v = f64::NAN;
+            }
+        }
+    }
+}
+
+struct Lattice<'a> {
+    f: Sampled<'a>,
+    look: Look,
+    /// The size of a cell.
+    hx: f64,
+    hy: f64,
+    /// Cells along each side of a block.
+    b: i64,
+    /// The first node of the first block, and how many blocks there are side
+    /// by side and one above the other.
+    first: (i64, i64),
+    w: usize,
+    h: usize,
+    /// At how many points the field was asked for since [`Lattice::tell`].
+    asked: Cell<usize>,
+}
+
+impl<'a> Lattice<'a> {
+    /// The blocks that cover `vp`, from a multiple of `step` nodes on.
+    fn new(
+        f: Sampled<'a>,
+        look: Look,
+        (hx, hy): (f64, f64),
+        b: i64,
+        step: i64,
+        vp: &Viewport,
+    ) -> Option<Lattice<'a>> {
+        let from = |min: f64, h: f64| ((min / h).floor() as i64 - 1).div_euclid(step) * step;
+        let first = (from(vp.x_min, hx), from(vp.y_min, hy));
+        let blocks = |first: i64, max: f64, h: f64| ((max / h).ceil() as i64 + b - first) / b;
+        let (w, h) = (blocks(first.0, vp.x_max, hx), blocks(first.1, vp.y_max, hy));
+        if w <= 0 || h <= 0 || w * h > 10_000_000 {
+            return None;
+        }
+        Some(Lattice {
+            f,
+            look,
+            hx,
+            hy,
+            b,
+            first,
+            w: w as usize,
+            h: h as usize,
+            asked: Cell::new(0),
+        })
+    }
+
     #[inline]
     fn x(&self, i: i64) -> f64 {
         i as f64 * self.hx
@@ -44,18 +202,114 @@ impl Lattice<'_> {
         j as f64 * self.hy
     }
 
+    /// The square of `n` cells a side from node (i, j) on.
+    fn square(&self, i: i64, j: i64, n: i64) -> Part {
+        Part {
+            x: (self.x(i), self.x(i + n)),
+            y: (self.y(j), self.y(j + n)),
+        }
+    }
+
+    /// The first node of the `k`th block. (They go row by row.)
+    fn node(&self, k: usize) -> (i64, i64) {
+        let (bx, by) = ((k % self.w) as i64, (k / self.w) as i64);
+        (self.first.0 + bx * self.b, self.first.1 + by * self.b)
+    }
+
+    fn value(&self, x: f64, y: f64) -> f64 {
+        self.asked.set(self.asked.get() + 1);
+        self.f.eval(x, y)
+    }
+
+    fn values(&self, xs: Input<'_>, ys: Input<'_>, out: &mut [f64]) {
+        self.asked.set(self.asked.get() + out.len());
+        self.f.eval_batch(xs, ys, out);
+    }
+
+    /// Tells `cancel` what the points asked for cost.
+    fn tell(&self, cancel: &Cancel<'_>) {
+        cancel.spend(self.asked.take() * point_cost(self.f.cost()));
+    }
+
+    /// At how many of [`PROBES`] points of the block from node (i, j) on the
+    /// field isn't what the nodes around say.
+    ///
+    /// Where the nodes show the field there is hardly one, and where it
+    /// changes sign more than once from one to the next it is every second.
+    /// The points are at no simple fraction of a cell: a pattern in step with
+    /// the nodes would look right at those. And three blocks side by side
+    /// have different ones.
+    fn wrong(&self, i: i64, j: i64) -> usize {
+        let third = |i: i64| (i / self.b).rem_euclid(3) as usize;
+        let first = 1 + PROBES * (third(i) + 3 * third(j));
+        // (Each with the nodes of its cell, and where it is in that.)
+        let mut xs = [0.0; 5 * PROBES];
+        let mut ys = [0.0; 5 * PROBES];
+        let mut within = [(0.0, 0.0); PROBES];
+        for k in 0..PROBES {
+            let along = |step: f64| self.b as f64 * ((first + k) as f64 * step).fract();
+            let (u, v) = (along(STEP.0), along(STEP.1));
+            let (p, q) = (u.fract(), v.fract());
+            let (i, j) = (i + u as i64, j + v as i64);
+            within[k] = (p, q);
+            let (x, y) = (self.x(i), self.y(j));
+            let (x1, y1) = (self.x(i + 1), self.y(j + 1));
+            xs[5 * k..][..5].copy_from_slice(&[x, x1, x, x1, x + p * self.hx]);
+            ys[5 * k..][..5].copy_from_slice(&[y, y, y1, y1, y + q * self.hy]);
+        }
+        let mut is = [0.0; 5 * PROBES];
+        self.values(Input::Slice(&xs), Input::Slice(&ys), &mut is);
+        let is_wrong = |v: &[f64], (p, q): (f64, f64)| {
+            let row = |a: f64, b: f64| a * (1.0 - p) + b * p;
+            let between = row(v[0], v[1]) * (1.0 - q) + row(v[2], v[3]) * q;
+            self.look.differ(v[4], between)
+        };
+        let wrong = is.chunks(5).zip(within).filter(|&(v, at)| is_wrong(v, at));
+        wrong.count()
+    }
+
+    /// The `marked` blocks whose nodes are too far apart to show the field: at
+    /// more than a quarter of the points of a block and those around it they
+    /// are wrong ([`Lattice::wrong`]). A block by itself has too few points:
+    /// one here and there would pass, and show a scrap of a pattern that isn't
+    /// there.
+    fn unclear(&self, marked: &[bool], cancel: &Cancel<'_>) -> Vec<bool> {
+        let (w, h) = (self.w, self.h);
+        let mut wrong = vec![None; w * h];
+        for k in (0..w * h).filter(|&k| marked[k]) {
+            if cancel.is_set() {
+                break;
+            }
+            let (i, j) = self.node(k);
+            wrong[k] = Some(self.wrong(i, j));
+            self.tell(cancel);
+        }
+        let around = |k: usize| {
+            let (bx, by) = (k % w, k / w);
+            let rows = by.saturating_sub(1)..(by + 2).min(h);
+            rows.flat_map(move |by| {
+                (bx.saturating_sub(1)..(bx + 2).min(w)).map(move |bx| by * w + bx)
+            })
+        };
+        let is_unclear = |k: usize| {
+            let asked = around(k).filter_map(|k| wrong[k]);
+            let (blocks, wrong) = asked.fold((0, 0), |(n, sum), w| (n + 1, sum + w));
+            marked[k] && 4 * wrong > blocks * PROBES
+        };
+        (0..w * h).map(is_unclear).collect()
+    }
+
     /// Zero crossing on the lattice edge between nodes `p` and `q` (values
     /// of opposite sign). A few bisection steps tell zeros from poles and
     /// jumps: near a zero |F| shrinks with the bracket, near a pole it grows
     /// and across a jump it stays put. Returns `None` for non-zeros.
     fn crossing(&self, p: (f64, f64), vp: f64, q: (f64, f64), vq: f64) -> Option<Point> {
-        let at = |t: f64| Point::new(p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
         let m0 = vp.abs().max(vq.abs());
         let (mut a, mut fa, mut b, mut fb) = (0.0, vp, 1.0, vq);
         for _ in 0..6 {
             let m = 0.5 * (a + b);
-            let pm = at(m);
-            let fm = self.f.eval(pm.x, pm.y);
+            let pm = between(p, q, m);
+            let fm = self.value(pm.x, pm.y);
             if !fm.is_finite() {
                 return None;
             }
@@ -74,519 +328,692 @@ impl Lattice<'_> {
             return None;
         }
         let t = a + (b - a) * fa / (fa - fb);
-        Some(at(if t.is_finite() { t } else { 0.5 * (a + b) }))
+        Some(between(p, q, if t.is_finite() { t } else { 0.5 * (a + b) }))
     }
 }
 
-/// The coarse stage of [`contour`]: lattice, block corner and centre
-/// values, and the blocks to refine (where the sign changes, dilated).
-struct Coarse<'a> {
-    lat: Lattice<'a>,
-    i0: i64,
-    j0: i64,
-    nbx_u: usize,
-    nby_u: usize,
+/// The point `t` of the way from `p` to `q`.
+fn between(p: (f64, f64), q: (f64, f64), t: f64) -> Point {
+    Point::new(p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
+}
+
+/// The first look of [`contour`]: the field at the corners and the centre of
+/// each block.
+struct Coarse {
+    /// The corners row by row, one more than there are blocks.
     corners: Vec<f64>,
     centres: Vec<f64>,
+    /// The blocks to be drawn cell by cell.
     marked: Vec<bool>,
 }
 
-/// Coarsest fine-cell size the refinement budget may push the lattice to.
-const MAX_CELL_PX: f64 = 32.0;
-
-fn coarse_pass<'a>(f: &'a Program, vp: &Viewport, b: i64, cell_px: f64) -> Option<Coarse<'a>> {
-    let lat = Lattice {
-        f,
-        hx: cell_px * vp.x_per_px(),
-        hy: cell_px * vp.y_per_px(),
-    };
-    let i0 = (vp.x_min / lat.hx).floor() as i64 - 1;
-    let j0 = (vp.y_min / lat.hy).floor() as i64 - 1;
-    let i1 = (vp.x_max / lat.hx).ceil() as i64 + 1;
-    let j1 = (vp.y_max / lat.hy).ceil() as i64 + 1;
-    let nbx = ((i1 - i0) + b - 1) / b;
-    let nby = ((j1 - j0) + b - 1) / b;
-    if nbx <= 0 || nby <= 0 || nbx * nby > 10_000_000 {
-        return None;
-    }
-    let (nbx_u, nby_u) = (nbx as usize, nby as usize);
-
-    // Coarse corner values, row-major (nbx+1) × (nby+1).
-    let cw = nbx_u + 1;
-    let mut corners = vec![0.0; cw * (nby_u + 1)];
-    let xs: Vec<f64> = (0..=nbx).map(|bx| lat.x(i0 + bx * b)).collect();
-    for by in 0..=nby {
-        let y = lat.y(j0 + by * b);
-        let row = by as usize * cw;
-        f.eval_batch(
-            Input::Slice(&xs),
-            Input::Scalar(y),
-            &mut corners[row..row + cw],
-        );
-    }
-    // Block centres.
-    let mut centres = vec![0.0; nbx_u * nby_u];
-    let cxs: Vec<f64> = (0..nbx)
-        .map(|bx| lat.x(i0 + bx * b) + 0.5 * b as f64 * lat.hx)
-        .collect();
-    for by in 0..nby {
-        let y = lat.y(j0 + by * b) + 0.5 * b as f64 * lat.hy;
-        let row = by as usize * nbx_u;
-        f.eval_batch(
-            Input::Slice(&cxs),
-            Input::Scalar(y),
-            &mut centres[row..row + nbx_u],
-        );
+impl Coarse {
+    fn new(lat: &Lattice<'_>, cancel: &Cancel<'_>) -> Option<Coarse> {
+        let (w, h, b) = (lat.w, lat.h, lat.b);
+        let half = 0.5 * b as f64;
+        let mut c = Coarse {
+            corners: vec![0.0; (w + 1) * (h + 1)],
+            centres: vec![0.0; w * h],
+            marked: vec![false; w * h],
+        };
+        let mut xs: Vec<f64> = (0..=w as i64)
+            .map(|bx| lat.x(lat.first.0 + bx * b))
+            .collect();
+        for (by, row) in (0..).zip(c.corners.chunks_mut(w + 1)) {
+            if cancel.is_set() {
+                return None;
+            }
+            let y = lat.y(lat.first.1 + by * b);
+            lat.values(Input::Slice(&xs), Input::Scalar(y), row);
+        }
+        xs.pop();
+        xs.iter_mut().for_each(|x| *x += half * lat.hx);
+        for (by, row) in (0..).zip(c.centres.chunks_mut(w)) {
+            if cancel.is_set() {
+                return None;
+            }
+            let y = lat.y(lat.first.1 + by * b) + half * lat.hy;
+            lat.values(Input::Slice(&xs), Input::Scalar(y), row);
+        }
+        for k in 0..w * h {
+            if !changes_sign(&c.values(w, k)) {
+                continue;
+            }
+            // Dilate by one block so curves that cross a block edge twice
+            // between coarse nodes are still found.
+            let (bx, by) = (k % w, k / w);
+            for by in by.saturating_sub(1)..(by + 2).min(h) {
+                c.marked[by * w..][bx.saturating_sub(1)..(bx + 2).min(w)].fill(true);
+            }
+        }
+        Some(c)
     }
 
-    let block_vals = |bx: usize, by: usize| -> [f64; 5] {
+    /// The field at the five points of the `k`th block, of `w` a row.
+    fn values(&self, w: usize, k: usize) -> [f64; 5] {
+        let below = k + k / w;
+        let above = below + w + 1;
+        let c = &self.corners;
         [
-            corners[by * cw + bx],
-            corners[by * cw + bx + 1],
-            corners[(by + 1) * cw + bx + 1],
-            corners[(by + 1) * cw + bx],
-            centres[by * nbx_u + bx],
+            c[below],
+            c[below + 1],
+            c[above + 1],
+            c[above],
+            self.centres[k],
         ]
-    };
-    let mixed = |v: &[f64; 5]| {
-        let mut neg = false;
-        let mut pos = false;
-        let mut nan = false;
-        for &x in v {
-            if x.is_nan() {
-                nan = true;
-            } else if x < 0.0 {
-                neg = true;
-            } else if x > 0.0 {
-                pos = true;
-            } else {
-                return true;
-            }
-        }
-        (neg && pos) || (nan && (neg || pos))
-    };
-    let mut marked = vec![false; nbx_u * nby_u];
-    for by in 0..nby_u {
-        for bx in 0..nbx_u {
-            if mixed(&block_vals(bx, by)) {
-                // Dilate by one block so curves that cross a block edge twice
-                // between coarse nodes are still found.
-                for dy in -1i64..=1 {
-                    for dx in -1i64..=1 {
-                        let (nx, ny) = (bx as i64 + dx, by as i64 + dy);
-                        if nx >= 0 && ny >= 0 && nx < nbx && ny < nby {
-                            marked[ny as usize * nbx_u + nx as usize] = true;
-                        }
-                    }
-                }
-            }
-        }
     }
-    Some(Coarse {
-        lat,
-        i0,
-        j0,
-        nbx_u,
-        nby_u,
-        corners,
-        centres,
-        marked,
-    })
 }
 
+/// Whether something of a relation may lie between points where its field has
+/// these values.
+fn changes_sign(values: &[f64]) -> bool {
+    let any = |is: fn(&f64) -> bool| values.iter().any(is);
+    let (neg, pos) = (any(|v| *v < 0.0), any(|v| *v > 0.0));
+    any(|v| *v == 0.0) || (neg && pos) || (any(|v| v.is_nan()) && (neg || pos))
+}
+
+/// What samples show of a relation in all of `vp`.
 pub(crate) fn contour(
-    f: &Program,
+    f: Sampled<'_>,
+    look: Look,
     vp: &Viewport,
     opts: &PlotOptions,
-    want_fill: bool,
-    strict: bool,
     cancel: &Cancel<'_>,
 ) -> ContourResult {
     let mut cell_px = opts.implicit_cell_px.max(0.25);
     let cells = |c: f64| (vp.width / c) * (vp.height / c);
     while cells(cell_px) > MAX_FINE_CELLS {
-        cell_px *= 1.5;
+        cell_px *= COARSER;
     }
-    let b = opts.implicit_block.max(1) as i64;
     // Refining every block of a relation that oscillates everywhere costs
     // the whole fine lattice; past the budget, a coarser lattice is used.
-    let point_cost = point_cost(f.cost());
-    let coarse = loop {
-        let Some(c) = coarse_pass(f, vp, b, cell_px) else {
-            return ContourResult {
-                curves: Vec::new(),
-                fill: Vec::new(),
-                missing: true,
-            };
+    let b = opts.implicit_block.max(1) as i64;
+    let (lat, coarse) = loop {
+        let size = (cell_px * vp.x_per_px(), cell_px * vp.y_per_px());
+        let lat = Lattice::new(f, look, size, b, 1, vp);
+        let looked = lat.and_then(|lat| Coarse::new(&lat, cancel).map(|c| (lat, c)));
+        let Some((lat, c)) = looked else {
+            return ContourResult::missing();
         };
-        cancel.spend((c.corners.len() + c.centres.len()) * point_cost);
-        let refined = c.marked.iter().filter(|m| **m).count() as f64 * (b * b) as f64;
-        if refined > opts.implicit_max_refined.max(1.0) && cell_px < MAX_CELL_PX {
-            cell_px *= 1.5;
-            continue;
+        lat.tell(cancel);
+        if cells_of(&c.marked, b) <= opts.implicit_max_refined.max(1.0) || cell_px >= MAX_CELL_PX {
+            break (lat, c);
         }
-        break c;
+        cell_px *= COARSER;
     };
-    let Coarse {
-        lat,
-        i0,
-        j0,
-        nbx_u,
-        nby_u,
-        corners,
-        centres,
-        marked,
-    } = coarse;
-    let cw = nbx_u + 1;
-    let block_vals = |bx: usize, by: usize| -> [f64; 5] {
-        [
-            corners[by * cw + bx],
-            corners[by * cw + bx + 1],
-            corners[(by + 1) * cw + bx + 1],
-            corners[(by + 1) * cw + bx],
-            centres[by * nbx_u + bx],
-        ]
+    let mut drawing = Drawing::new(&lat, None);
+    if look != Look::Line {
+        drawing.fill_unmarked(&coarse);
+    }
+    for k in (0..coarse.marked.len()).filter(|&k| coarse.marked[k]) {
+        if cancel.is_set() {
+            break;
+        }
+        drawing.block(k);
+        lat.tell(cancel);
+    }
+    drawing.finish(cancel)
+}
+
+/// What samples show of a relation in an area of `vp`. A proof couldn't
+/// decide what is in there, so five points of a block can't tell where to
+/// look closer: a pattern in step with the blocks is the same at all of them.
+pub(crate) fn contour_within(
+    f: Sampled<'_>,
+    look: Look,
+    area: &Area,
+    vp: &Viewport,
+    opts: &PlotOptions,
+    cancel: &Cancel<'_>,
+) -> ContourResult {
+    let Some((lat, marked)) = lattice_within(f, look, area, vp, opts, cancel) else {
+        return ContourResult::missing();
     };
+    let unclear = lat.unclear(&marked, cancel);
+    let mut drawing = Drawing::new(&lat, Some(area));
+    for k in (0..marked.len()).filter(|&k| marked[k]) {
+        if cancel.is_set() {
+            break;
+        }
+        if unclear[k] {
+            let (i, j) = lat.node(k);
+            drawing.unclear.extend(
+                area.parts(lat.square(i, j, lat.b))
+                    .iter()
+                    .map(Part::outline),
+            );
+        } else {
+            drawing.block(k);
+        }
+        lat.tell(cancel);
+        cancel.spend(std::mem::take(&mut drawing.cut) * CUT);
+    }
+    drawing.finish(cancel)
+}
 
-    let inside = |v: f64| if strict { v < 0.0 } else { v <= 0.0 };
-    let mut segments: Vec<(EdgeKey, EdgeKey, Point, Point)> = Vec::new();
-    let mut fill: Vec<Polyline> = Vec::new();
+/// The lattice for an area, and the blocks any of that is in. Its cells become
+/// larger in one direction at a time, the one in which they are narrower: each
+/// time there are half as many. The last number above the budget by less than
+/// √2 will do, so that on the average it is the budget.
+fn lattice_within<'a>(
+    f: Sampled<'a>,
+    look: Look,
+    area: &Area,
+    vp: &Viewport,
+    opts: &PlotOptions,
+    cancel: &Cancel<'_>,
+) -> Option<(Lattice<'a>, Vec<bool>)> {
+    let (ax, ay) = (vp.x_per_px(), vp.y_per_px());
+    let px = opts.implicit_cell_px.max(0.25);
+    let (mut hx, mut hy) = (exp2(log2_floor(px * ax)), exp2(log2_floor(px * ay)));
+    let b = opts.implicit_block.max(1) as i64;
+    let most = SQRT_2 * opts.implicit_max_refined.max(1.0);
+    loop {
+        let size = hx / ax * (hy / ay);
+        if vp.width * vp.height / size <= MAX_FINE_CELLS {
+            // (The same blocks whatever the view.)
+            let lat = Lattice::new(f, look, (hx, hy), b, b, vp)?;
+            let marked = area.touched(
+                &lat.square(lat.first.0, lat.first.1, b),
+                (lat.w, lat.h),
+                cancel,
+            );
+            if cells_of(&marked, b) <= most || size >= MAX_CELL_PX * MAX_CELL_PX {
+                return Some((lat, marked));
+            }
+        }
+        if hx / ax <= hy / ay {
+            hx *= 2.0;
+        } else {
+            hy *= 2.0;
+        }
+    }
+}
 
-    // Unmarked blocks that are entirely inside: merged horizontal runs.
-    if want_fill {
-        for by in 0..nby_u {
-            let mut run_start: Option<usize> = None;
-            for bx in 0..=nbx_u {
-                let full = bx < nbx_u
-                    && !marked[by * nbx_u + bx]
-                    && block_vals(bx, by).iter().all(|&v| inside(v));
-                match (full, run_start) {
-                    (true, None) => run_start = Some(bx),
-                    (false, Some(s)) => {
-                        let x0 = lat.x(i0 + s as i64 * b);
-                        let x1 = lat.x(i0 + bx as i64 * b);
-                        let y0 = lat.y(j0 + by as i64 * b);
-                        let y1 = lat.y(j0 + (by as i64 + 1) * b);
-                        fill.push(rect(x0, y0, x1, y1));
-                        run_start = None;
+/// How many cells the marked blocks have, of `b` a side.
+fn cells_of(marked: &[bool], b: i64) -> f64 {
+    marked.iter().filter(|m| **m).count() as f64 * (b * b) as f64
+}
+
+/// A cell of the block at hand, all of its lists counter-clockwise from the
+/// lower left corner.
+struct Square {
+    /// Its first node, counted from the lattice's, and the same of all its
+    /// corners in the block's samples.
+    at: (u32, u32),
+    nodes: [usize; 4],
+    /// The field at the corners.
+    v: [f64; 4],
+    /// What of it is to be drawn, if not all.
+    parts: Option<Vec<Part>>,
+}
+
+impl Square {
+    /// The edge from its `k`th corner to the next.
+    fn edge(&self, k: usize) -> EdgeKey {
+        let (i, j) = self.at;
+        [(i, j, 0), (i + 1, j, 1), (i, j + 1, 0), (i, j, 1)][k]
+    }
+}
+
+/// The samples of one block after the other, and what they show.
+struct Drawing<'a> {
+    lat: &'a Lattice<'a>,
+    within: Option<&'a Area>,
+    /// Nodes along each side of a block.
+    n: usize,
+    /// The nodes of the block at hand, row by row, and the field there.
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    vals: Vec<f64>,
+    /// What [`Drawing::zero`] found on its edges.
+    zeros: Vec<Option<Option<Point>>>,
+    /// For each row of blocks, and the row of the block at hand. (A list of
+    /// all would be long to copy as it grows.)
+    segments: Vec<Vec<Segment>>,
+    row: usize,
+    fill: Vec<Polyline>,
+    unclear: Vec<Polyline>,
+    /// Cells looked at where the area ends, since the last block was told of.
+    cut: usize,
+}
+
+impl<'a> Drawing<'a> {
+    fn new(lat: &'a Lattice<'a>, within: Option<&'a Area>) -> Drawing<'a> {
+        let n = lat.b as usize + 1;
+        Drawing {
+            lat,
+            within,
+            n,
+            xs: vec![0.0; n * n],
+            ys: vec![0.0; n * n],
+            vals: vec![0.0; n * n],
+            zeros: vec![None; 4 * n * n],
+            segments: vec![Vec::new(); lat.h],
+            row: 0,
+            fill: Vec::new(),
+            unclear: Vec::new(),
+            cut: 0,
+        }
+    }
+
+    /// Blocks that needn't be drawn cell by cell and are inside: those side by
+    /// side as one.
+    fn fill_unmarked(&mut self, coarse: &Coarse) {
+        let lat = self.lat;
+        for by in 0..lat.h {
+            let is_inside = |bx: usize| {
+                let k = by * lat.w + bx;
+                let holds = |v: f64| lat.look.holds(v);
+                !coarse.marked[k] && coarse.values(lat.w, k).into_iter().all(holds)
+            };
+            let (i, j) = lat.node(by * lat.w);
+            let x = |bx: usize| lat.x(i + bx as i64 * lat.b);
+            let y = (lat.y(j), lat.y(j + lat.b));
+            self.fill.extend(runs(lat.w, is_inside).map(|(from, to)| {
+                let x = (x(from), x(to));
+                Part { x, y }.outline()
+            }));
+        }
+    }
+
+    /// Draws the `k`th block cell by cell.
+    fn block(&mut self, k: usize) {
+        let (lat, n) = (self.lat, self.n);
+        let (i, j) = lat.node(k);
+        self.row = k / lat.w;
+        for (k, (x, y)) in self.xs.iter_mut().zip(&mut self.ys).enumerate() {
+            (*x, *y) = (lat.x(i + (k % n) as i64), lat.y(j + (k / n) as i64));
+        }
+        lat.values(
+            Input::Slice(&self.xs),
+            Input::Slice(&self.ys),
+            &mut self.vals,
+        );
+        self.zeros.fill(None);
+        let whole = self
+            .within
+            .is_none_or(|a| a.covers(&lat.square(i, j, lat.b)));
+        for row in 0..n - 1 {
+            let mut full_from = None;
+            for column in 0..n {
+                let in_block = column < n - 1;
+                let cell = in_block.then(|| self.cell((i, j), (column, row), whole));
+                let cell = cell.flatten();
+                let full = cell.as_ref().is_some_and(|c| self.is_full(c));
+                match full_from {
+                    None if full => full_from = Some(column),
+                    Some(from) if !full => {
+                        let (from, to) = (i + from as i64, i + column as i64);
+                        self.push_full((from, to), j + row as i64);
+                        full_from = None;
                     }
                     _ => {}
                 }
-            }
-        }
-    }
-
-    // Refine marked blocks.
-    let n = (b + 1) as usize;
-    let mut bxs = vec![0.0; n * n];
-    let mut bys = vec![0.0; n * n];
-    let mut vals = vec![0.0; n * n];
-    let mut hcache: Vec<Option<Option<Point>>> = vec![None; n * n];
-    let mut vcache: Vec<Option<Option<Point>>> = vec![None; n * n];
-    let mut cancelled = false;
-    'rows: for by in 0..nby_u {
-        if cancel.is_set() {
-            cancelled = true;
-            break 'rows;
-        }
-        for bx in 0..nbx_u {
-            if !marked[by * nbx_u + bx] {
-                continue;
-            }
-            let bi = i0 + bx as i64 * b;
-            let bj = j0 + by as i64 * b;
-            for jj in 0..n {
-                for ii in 0..n {
-                    bxs[jj * n + ii] = lat.x(bi + ii as i64);
-                    bys[jj * n + ii] = lat.y(bj + jj as i64);
-                }
-            }
-            f.eval_batch(Input::Slice(&bxs), Input::Slice(&bys), &mut vals);
-            // (About as much again for its crossings.)
-            cancel.spend(2 * n * n * point_cost);
-            hcache.iter_mut().for_each(|c| *c = None);
-            vcache.iter_mut().for_each(|c| *c = None);
-            let node = |ii: usize, jj: usize| (bxs[jj * n + ii], bys[jj * n + ii]);
-            let mut hcross = |ii: usize, jj: usize| -> Option<Point> {
-                let idx = jj * n + ii;
-                if let Some(c) = hcache[idx] {
-                    return c;
-                }
-                let (va, vb) = (vals[idx], vals[idx + 1]);
-                let c = lat.crossing(node(ii, jj), va, node(ii + 1, jj), vb);
-                hcache[idx] = Some(c);
-                c
-            };
-            let mut vcross = |ii: usize, jj: usize| -> Option<Point> {
-                let idx = jj * n + ii;
-                if let Some(c) = vcache[idx] {
-                    return c;
-                }
-                let (va, vb) = (vals[idx], vals[idx + n]);
-                let c = lat.crossing(node(ii, jj), va, node(ii, jj + 1), vb);
-                vcache[idx] = Some(c);
-                c
-            };
-            let mut run_start: Option<usize> = None;
-            for jj in 0..n - 1 {
-                for ii in 0..n {
-                    // Cell (ii, jj) with corners 00, 10, 11, 01 (counter-clockwise).
-                    let in_range = ii < n - 1;
-                    let (v00, v10, v11, v01) = if in_range {
-                        (
-                            vals[jj * n + ii],
-                            vals[jj * n + ii + 1],
-                            vals[(jj + 1) * n + ii + 1],
-                            vals[(jj + 1) * n + ii],
-                        )
-                    } else {
-                        (f64::NAN, f64::NAN, f64::NAN, f64::NAN)
-                    };
-                    let gi = bi + ii as i64;
-                    let gj = bj + jj as i64;
-                    let finite =
-                        v00.is_finite() && v10.is_finite() && v11.is_finite() && v01.is_finite();
-                    // --- contour ---
-                    if in_range && finite {
-                        let bits = (v00 < 0.0) as u8
-                            | ((v10 < 0.0) as u8) << 1
-                            | ((v11 < 0.0) as u8) << 2
-                            | ((v01 < 0.0) as u8) << 3;
-                        let e_bottom: EdgeKey = (gi, gj, 0);
-                        let e_top: EdgeKey = (gi, gj + 1, 0);
-                        let e_left: EdgeKey = (gi, gj, 1);
-                        let e_right: EdgeKey = (gi + 1, gj, 1);
-                        let mut seg =
-                            |ka: EdgeKey, pa: Option<Point>, kb: EdgeKey, pb: Option<Point>| {
-                                if let (Some(pa), Some(pb)) = (pa, pb) {
-                                    segments.push((ka, kb, pa, pb));
-                                }
-                            };
-                        match bits {
-                            0 | 15 => {}
-                            5 | 10 => {
-                                let (cx, cy) = (lat.x(gi) + 0.5 * lat.hx, lat.y(gj) + 0.5 * lat.hy);
-                                let centre_neg = f.eval(cx, cy) < 0.0;
-                                let pb = hcross(ii, jj);
-                                let pr = vcross(ii + 1, jj);
-                                let pt = hcross(ii, jj + 1);
-                                let pl = vcross(ii, jj);
-                                // bits 5: 00 and 11 negative. Connected through the
-                                // centre if the centre has their sign.
-                                let centre_like_00 = centre_neg == (v00 < 0.0);
-                                if centre_like_00 {
-                                    seg(e_bottom, pb, e_right, pr);
-                                    seg(e_top, pt, e_left, pl);
-                                } else {
-                                    seg(e_left, pl, e_bottom, pb);
-                                    seg(e_right, pr, e_top, pt);
-                                }
-                            }
-                            _ => {
-                                let mut ends: [(EdgeKey, Option<Point>); 2] =
-                                    [((0, 0, 0), None); 2];
-                                let mut k = 0;
-                                if (bits & 1 != 0) != (bits & 2 != 0) {
-                                    ends[k] = (e_bottom, hcross(ii, jj));
-                                    k += 1;
-                                }
-                                if (bits & 2 != 0) != (bits & 4 != 0) {
-                                    ends[k] = (e_right, vcross(ii + 1, jj));
-                                    k += 1;
-                                }
-                                if (bits & 4 != 0) != (bits & 8 != 0) && k < 2 {
-                                    ends[k] = (e_top, hcross(ii, jj + 1));
-                                    k += 1;
-                                }
-                                if (bits & 8 != 0) != (bits & 1 != 0) && k < 2 {
-                                    ends[k] = (e_left, vcross(ii, jj));
-                                    k += 1;
-                                }
-                                if k == 2 {
-                                    seg(ends[0].0, ends[0].1, ends[1].0, ends[1].1);
-                                }
-                            }
-                        }
-                    }
-                    // --- fill ---
-                    if want_fill {
-                        let ins = [inside(v00), inside(v10), inside(v11), inside(v01)];
-                        let full = in_range && ins.iter().all(|&b| b);
-                        match (full, run_start) {
-                            (true, None) => run_start = Some(ii),
-                            (false, Some(s)) => {
-                                fill.push(rect(
-                                    lat.x(bi + s as i64),
-                                    lat.y(gj),
-                                    lat.x(gi),
-                                    lat.y(gj + 1),
-                                ));
-                                run_start = None;
-                            }
-                            _ => {}
-                        }
-                        if in_range && !full && ins.iter().any(|&b| b) {
-                            let corners = [
-                                (lat.x(gi), lat.y(gj)),
-                                (lat.x(gi + 1), lat.y(gj)),
-                                (lat.x(gi + 1), lat.y(gj + 1)),
-                                (lat.x(gi), lat.y(gj + 1)),
-                            ];
-                            let vs = [v00, v10, v11, v01];
-                            partial_cell(&lat, &corners, &vs, &ins, &mut fill);
-                        }
+                if let Some(cell) = cell {
+                    self.line(&cell);
+                    if !full {
+                        self.partial(&cell);
                     }
                 }
             }
         }
     }
 
-    if cancelled {
-        return ContourResult {
-            curves: Vec::new(),
-            fill: Vec::new(),
-            missing: true,
+    /// Whether all of a cell is part of the relation. (For the sampled plot of
+    /// a line none is: it has never said anything where a field is 0 all over.)
+    fn is_full(&self, cell: &Square) -> bool {
+        let look = self.lat.look;
+        (look != Look::Line || self.within.is_some())
+            && cell.parts.is_none()
+            && cell.v.iter().all(|&v| look.holds(v))
+    }
+
+    /// Cells of row `j` that are full, side by side.
+    fn push_full(&mut self, (from, to): (i64, i64), j: i64) {
+        let lat = self.lat;
+        let cells = Part {
+            x: (lat.x(from), lat.x(to)),
+            y: (lat.y(j), lat.y(j + 1)),
         };
-    }
-    // Kept as long as the plot is shown: no spare capacity.
-    let mut curves = join_segments(segments);
-    for c in &mut curves {
-        c.shrink_to_fit();
-    }
-    curves.shrink_to_fit();
-    fill.shrink_to_fit();
-    ContourResult {
-        curves,
-        fill,
-        missing: false,
-    }
-}
-
-fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Polyline {
-    vec![
-        Point::new(x0, y0),
-        Point::new(x1, y0),
-        Point::new(x1, y1),
-        Point::new(x0, y1),
-    ]
-}
-
-/// Boundary point between an inside corner and an outside one for fills.
-fn fill_cross(lat: &Lattice<'_>, p: (f64, f64), vp: f64, q: (f64, f64), vq: f64) -> Point {
-    if vp.is_finite() && vq.is_finite() && vp != vq {
-        if let Some(c) = lat.crossing(p, vp, q, vq) {
-            return c;
+        match lat.look {
+            Look::Region { .. } => self.fill.push(cells.outline()),
+            Look::Line => self.unclear.push(cells.outline()),
         }
-        let t = (vp / (vp - vq)).clamp(0.0, 1.0);
-        return Point::new(p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
     }
-    Point::new(0.5 * (p.0 + q.0), 0.5 * (p.1 + q.1))
-}
 
-/// Polygon(s) for the inside part of a partially covered cell.
-fn partial_cell(
-    lat: &Lattice<'_>,
-    c: &[(f64, f64); 4],
-    v: &[f64; 4],
-    ins: &[bool; 4],
-    out: &mut Vec<Polyline>,
-) {
-    let saddle = ins[0] == ins[2] && ins[1] == ins[3] && ins[0] != ins[1];
-    if saddle {
-        let cx = 0.5 * (c[0].0 + c[2].0);
-        let cy = 0.5 * (c[0].1 + c[2].1);
-        let centre_in = {
-            let fc = lat.f.eval(cx, cy);
-            fc <= 0.0
-        };
-        if !centre_in {
-            // Two separate corner triangles.
-            for k in 0..4 {
-                if ins[k] {
-                    let prev = (k + 3) % 4;
-                    let next = (k + 1) % 4;
-                    let a = fill_cross(lat, c[k], v[k], c[next], v[next]);
-                    let b = fill_cross(lat, c[prev], v[prev], c[k], v[k]);
-                    out.push(vec![Point::new(c[k].0, c[k].1), a, b]);
-                }
+    /// The cell in a column and a row of the block from node (i, j) on, if any
+    /// of it is to be drawn.
+    fn cell(&mut self, (i, j): (i64, i64), (c, r): (usize, usize), whole: bool) -> Option<Square> {
+        let (i, j) = (i + c as i64, j + r as i64);
+        let parts = match self.within {
+            Some(area) if !whole => {
+                self.cut += 1;
+                let cell = self.lat.square(i, j, 1);
+                let parts = area.parts(cell);
+                (parts != [cell]).then_some(parts)
             }
+            _ => None,
+        };
+        let below = r * self.n + c;
+        let nodes = [below, below + 1, below + self.n + 1, below + self.n];
+        let first = self.lat.first;
+        let cell = Square {
+            at: ((i - first.0) as u32, (j - first.1) as u32),
+            nodes,
+            v: nodes.map(|k| self.vals[k]),
+            parts,
+        };
+        cell.parts
+            .as_ref()
+            .is_none_or(|p| !p.is_empty())
+            .then_some(cell)
+    }
+
+    /// The pieces of the contour in a cell.
+    fn line(&mut self, cell: &Square) {
+        if !cell.v.iter().all(|v| v.is_finite()) {
             return;
         }
-    }
-    let mut poly = Vec::with_capacity(6);
-    for k in 0..4 {
-        let next = (k + 1) % 4;
-        if ins[k] {
-            poly.push(Point::new(c[k].0, c[k].1));
+        let negative = cell.v.map(|v| v < 0.0);
+        let mut crossed = (0..4).filter(|&k| negative[k] != negative[(k + 1) % 4]);
+        let first = self.segments[self.row].len();
+        let pairs = match [crossed.next(), crossed.next(), crossed.next()] {
+            [Some(a), Some(b), None] => [Some((a, b)), None],
+            [_, _, Some(_)] => {
+                // Two corners across from each other are connected through the
+                // centre if the centre has their sign.
+                let centre = self.lat.value(self.centre(cell).0, self.centre(cell).1);
+                if (centre < 0.0) == negative[0] {
+                    [Some((0, 1)), Some((2, 3))]
+                } else {
+                    [Some((3, 0)), Some((1, 2))]
+                }
+            }
+            _ => [None, None],
+        };
+        for (a, b) in pairs.into_iter().flatten() {
+            let ends = [a, b].map(|k| {
+                let (p, q) = (cell.nodes[k], cell.nodes[(k + 1) % 4]);
+                self.zero(p.min(q), p.max(q))
+            });
+            if let [Some(p), Some(q)] = ends {
+                self.segments[self.row].push((cell.edge(a), cell.edge(b), p, q));
+            }
         }
-        if ins[k] != ins[next] {
-            poly.push(fill_cross(lat, c[k], v[k], c[next], v[next]));
+        if let Some(parts) = &cell.parts {
+            cut_segments(&mut self.segments[self.row], first, cell.at, parts);
         }
     }
-    if poly.len() >= 3 {
-        out.push(poly);
+
+    fn centre(&self, cell: &Square) -> (f64, f64) {
+        let lat = self.lat;
+        let (i, j) = (
+            lat.first.0 + i64::from(cell.at.0),
+            lat.first.1 + i64::from(cell.at.1),
+        );
+        (lat.x(i) + 0.5 * lat.hx, lat.y(j) + 0.5 * lat.hy)
+    }
+
+    /// The zero on the edge between two nodes of the block, if there is one:
+    /// looked for once, from `p` on. (From `q` on it may be a rounding away.)
+    fn zero(&mut self, p: usize, q: usize) -> Option<Point> {
+        let upright = p.abs_diff(q) != 1;
+        let slot = 4 * p.min(q) + 2 * usize::from(upright) + usize::from(p > q);
+        if let Some(known) = self.zeros[slot] {
+            return known;
+        }
+        let at = |k: usize| (self.xs[k], self.ys[k]);
+        let zero = self.lat.crossing(at(p), self.vals[p], at(q), self.vals[q]);
+        self.zeros[slot] = Some(zero);
+        zero
+    }
+
+    /// Where the region ends between a cell's `k`th corner and the next.
+    fn end(&mut self, cell: &Square, k: usize) -> Point {
+        let (mut p, mut q) = (cell.nodes[k], cell.nodes[(k + 1) % 4]);
+        if self.within.is_some() {
+            // (The sampled plot goes around each cell, and finds the zero
+            // again from the other end for the cell beside it.)
+            (p, q) = (p.min(q), p.max(q));
+        }
+        let (vp, vq) = (self.vals[p], self.vals[q]);
+        let (a, b) = ((self.xs[p], self.ys[p]), (self.xs[q], self.ys[q]));
+        if !(vp.is_finite() && vq.is_finite() && vp != vq) {
+            return Point::new(0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+        }
+        let zero = self.zero(p, q);
+        zero.unwrap_or_else(|| between(a, b, (vp / (vp - vq)).clamp(0.0, 1.0)))
+    }
+
+    /// What of a cell that isn't full is part of the relation.
+    fn partial(&mut self, cell: &Square) {
+        let look = self.lat.look;
+        let holds = cell.v.map(|v| look.holds(v));
+        let parts = cell.parts.as_deref();
+        if look == Look::Line {
+            if let Some(parts) = parts.filter(|_| holds == [true; 4]) {
+                self.unclear.extend(parts.iter().map(Part::outline));
+            }
+        } else if holds != [false; 4] {
+            let polygons = self.polygons(cell, holds);
+            match parts {
+                None => self.fill.extend(polygons),
+                Some(parts) => {
+                    let cut = polygons.iter().flat_map(|w| parts.iter().map(|p| p.cut(w)));
+                    self.fill.extend(cut.filter(|p| p.len() >= 3));
+                }
+            }
+        }
+    }
+
+    /// The polygons of the inside part of a cell with these corners inside.
+    fn polygons(&mut self, cell: &Square, inside: [bool; 4]) -> Vec<Polyline> {
+        let corner = |d: &Self, k: usize| Point::new(d.xs[cell.nodes[k]], d.ys[cell.nodes[k]]);
+        let saddle = inside[0] == inside[2] && inside[1] == inside[3] && inside[0] != inside[1];
+        if saddle {
+            let (x0, x1) = (corner(self, 0), corner(self, 2));
+            let (x, y) = (0.5 * (x0.x + x1.x), 0.5 * (x0.y + x1.y));
+            let centre_inside = self.lat.value(x, y) <= 0.0;
+            if !centre_inside {
+                // Two separate corner triangles.
+                let own = (0..4).filter(|&k| inside[k]);
+                let triangle = |k| {
+                    vec![
+                        corner(self, k),
+                        self.end(cell, k),
+                        self.end(cell, (k + 3) % 4),
+                    ]
+                };
+                return own.map(triangle).collect();
+            }
+        }
+        let mut polygon = Vec::with_capacity(6);
+        for k in 0..4 {
+            if inside[k] {
+                polygon.push(corner(self, k));
+            }
+            if inside[k] != inside[(k + 1) % 4] {
+                polygon.push(self.end(cell, k));
+            }
+        }
+        if polygon.len() >= 3 {
+            vec![polygon]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The pieces joined. Kept as long as the plot is shown: no spare
+    /// capacity.
+    fn finish(self, cancel: &Cancel<'_>) -> ContourResult {
+        let rows = self.lat.h * self.lat.b as usize + 1;
+        let mut out = ContourResult {
+            curves: join_segments(self.segments, rows, cancel),
+            fill: self.fill,
+            unclear: self.unclear,
+            missing: false,
+        };
+        if cancel.is_set() {
+            return ContourResult::missing();
+        }
+        out.curves.iter_mut().for_each(Vec::shrink_to_fit);
+        for list in [&mut out.curves, &mut out.fill, &mut out.unclear] {
+            list.shrink_to_fit();
+        }
+        out
+    }
+}
+
+impl ContourResult {
+    fn missing() -> ContourResult {
+        ContourResult {
+            missing: true,
+            ..ContourResult::default()
+        }
+    }
+}
+
+/// The runs of numbers below `n` that all have a property: from which on, and
+/// up to which.
+fn runs(n: usize, mut is: impl FnMut(usize) -> bool) -> impl Iterator<Item = (usize, usize)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let from = (at..n).find(|&k| is(k))?;
+        at = (from..n).find(|&k| !is(k)).unwrap_or(n);
+        Some((from, at))
+    })
+}
+
+/// Leaves of the `segments` from the `first` on, those of `cell`, what is in
+/// `parts` of it.
+fn cut_segments(segments: &mut Vec<Segment>, first: usize, cell: (u32, u32), parts: &[Part]) {
+    let mut own = 2..;
+    for (ka, kb, a, b) in segments.split_off(first) {
+        for (p, q) in parts.iter().filter_map(|part| part.cut_line(a, b)) {
+            let mut key = |p: Point| {
+                // (An end that another part goes on from has its key, so that
+                // the two are joined.)
+                let same = |s: &Segment| [(s.0, s.2), (s.1, s.3)].into_iter().find(|e| e.1 == p);
+                if p == a {
+                    ka
+                } else if p == b {
+                    kb
+                } else if let Some((key, _)) = segments[first..].iter().find_map(same) {
+                    key
+                } else {
+                    (cell.0, cell.1, own.next().unwrap_or(u32::MAX))
+                }
+            };
+            let (from, to) = (key(p), key(q));
+            segments.push((from, to, p, q));
+        }
+    }
+}
+
+/// Which row of segments, and which one of it.
+type Place = (usize, usize);
+
+fn places(segments: &[Vec<Segment>]) -> impl Iterator<Item = Place> {
+    let rows = segments.iter().enumerate();
+    rows.flat_map(|(row, list)| (0..list.len()).map(move |k| (row, k)))
+}
+
+/// Segments to be joined.
+struct Joints {
+    segments: Vec<Vec<Segment>>,
+    used: Vec<Vec<bool>>,
+    /// For each row of the lattice the edges from there with a segment's end
+    /// on them, from left to right, and which segment that is.
+    ends: Vec<Vec<((u32, u32), Place)>>,
+}
+
+impl Joints {
+    /// The lattice has nodes in so many `rows`.
+    fn new(segments: Vec<Vec<Segment>>, rows: usize, cancel: &Cancel<'_>) -> Option<Joints> {
+        let mut ends = vec![Vec::new(); rows];
+        for (step, place) in places(&segments).enumerate() {
+            if stop_at(step, cancel) {
+                return None;
+            }
+            cancel.spend(JOIN);
+            let (a, b, ..) = segments[place.0][place.1];
+            for (i, j, dir) in [a, b] {
+                ends[j as usize].push(((i, dir), place));
+            }
+        }
+        for row in &mut ends {
+            if cancel.is_set() {
+                return None;
+            }
+            row.sort_unstable();
+        }
+        let used = segments.iter().map(|row| vec![false; row.len()]);
+        Some(Joints {
+            used: used.collect(),
+            segments,
+            ends,
+        })
+    }
+
+    /// The first segment not used yet with an end on that edge.
+    fn unused(&self, (i, j, dir): EdgeKey) -> Option<Place> {
+        let row = &self.ends[j as usize];
+        let first = row.partition_point(|e| e.0 < (i, dir));
+        let same = row[first..].iter().take_while(|e| e.0 == (i, dir));
+        same.map(|e| e.1).find(|p| !self.used[p.0][p.1])
+    }
+
+    /// Lets a line that ends on that edge go on as far as it does, and gives
+    /// the edge where it ends then.
+    fn go_on(&mut self, line: &mut Polyline, mut edge: EdgeKey, cancel: &Cancel<'_>) -> EdgeKey {
+        while !stop_at(line.len(), cancel)
+            && let Some((row, k)) = self.unused(edge)
+        {
+            self.used[row][k] = true;
+            let (a, b, p, q) = self.segments[row][k];
+            let (next, point) = if a == edge { (b, q) } else { (a, p) };
+            line.push(point);
+            edge = next;
+        }
+        edge
+    }
+
+    /// The line that a segment is part of, unless it is used already.
+    fn line(&mut self, (row, k): Place, cancel: &Cancel<'_>) -> Option<Polyline> {
+        if std::mem::replace(&mut self.used[row][k], true) {
+            return None;
+        }
+        let (from, to, p, q) = self.segments[row][k];
+        let mut line = vec![p, q];
+        if self.go_on(&mut line, to, cancel) == from {
+            // (It closes exactly.)
+            line.pop();
+            line.push(p);
+            return Some(line);
+        }
+        let mut before = Vec::new();
+        self.go_on(&mut before, from, cancel);
+        before.reverse();
+        before.append(&mut line);
+        Some(before)
     }
 }
 
 /// Joins segments sharing lattice edges into polylines (closed loops end
 /// with their first point repeated).
-fn join_segments(segs: Vec<(EdgeKey, EdgeKey, Point, Point)>) -> Vec<Polyline> {
-    let mut by_edge: HashMap<EdgeKey, Vec<usize>> = HashMap::with_capacity(segs.len() * 2);
-    for (i, s) in segs.iter().enumerate() {
-        by_edge.entry(s.0).or_default().push(i);
-        by_edge.entry(s.1).or_default().push(i);
-    }
-    let mut used = vec![false; segs.len()];
+fn join_segments(segments: Vec<Vec<Segment>>, rows: usize, cancel: &Cancel<'_>) -> Vec<Polyline> {
     let mut out = Vec::new();
-    let mut visited_keys: HashSet<EdgeKey> = HashSet::new();
-    for start in 0..segs.len() {
-        if used[start] {
-            continue;
-        }
-        used[start] = true;
-        let (ka, kb, pa, pb) = segs[start];
-        let mut fwd = vec![pa, pb];
-        let mut key = kb;
-        visited_keys.clear();
-        // Forward.
-        while let Some(next) = by_edge
-            .get(&key)
-            .and_then(|v| v.iter().copied().find(|&i| !used[i]))
-        {
-            used[next] = true;
-            let s = segs[next];
-            let (nk, np) = if s.0 == key { (s.1, s.3) } else { (s.0, s.2) };
-            fwd.push(np);
-            key = nk;
-        }
-        let closed = key == ka;
-        if !closed {
-            // Backward from the start.
-            let mut back = Vec::new();
-            let mut key = ka;
-            while let Some(next) = by_edge
-                .get(&key)
-                .and_then(|v| v.iter().copied().find(|&i| !used[i]))
-            {
-                used[next] = true;
-                let s = segs[next];
-                let (nk, np) = if s.0 == key { (s.1, s.3) } else { (s.0, s.2) };
-                back.push(np);
-                key = nk;
+    let all: Vec<usize> = segments.iter().map(Vec::len).collect();
+    let Some(mut joints) = Joints::new(segments, rows, cancel) else {
+        return out;
+    };
+    for (row, n) in all.into_iter().enumerate() {
+        for k in 0..n {
+            if stop_at(k, cancel) {
+                return out;
             }
-            if !back.is_empty() {
-                back.reverse();
-                back.extend(fwd);
-                fwd = back;
-            }
-        } else if let Some(&first) = fwd.first() {
-            // Ensure the loop closes exactly.
-            if let Some(last) = fwd.last_mut() {
-                *last = first;
-            }
-        }
-        if fwd.len() >= 2 {
-            out.push(fwd);
+            out.extend(joints.line((row, k), cancel));
         }
     }
     out
@@ -597,7 +1024,7 @@ mod tests {
     use super::*;
     use crate::compile::compile_str;
     use crate::functions::TrigUnit;
-    use crate::plot::{total_area, total_length};
+    use crate::plot::{Meter, total_area, total_length};
 
     fn vp() -> Viewport {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
@@ -607,11 +1034,10 @@ mod tests {
     fn circle_contour() {
         let f = compile_str("x^2 + y^2 - 25", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
+            Look::Line,
             &vp(),
             &PlotOptions::default(),
-            false,
-            false,
             &Cancel(None),
         );
         assert_eq!(r.curves.len(), 1, "one closed loop");
@@ -628,11 +1054,10 @@ mod tests {
     fn disc_fill_area() {
         let f = compile_str("x^2 + y^2 - 25", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
+            Look::Region { strict: true },
             &vp(),
             &PlotOptions::default(),
-            true,
-            true,
             &Cancel(None),
         );
         let area = total_area(&r.fill);
@@ -645,16 +1070,62 @@ mod tests {
         }
     }
 
+    /// What a lattice is asked for, and what is joined, is told of as work.
+    #[test]
+    fn zeros_and_joins_are_work() {
+        let f = compile_str("x+y-1/3", TrigUnit::Radians).unwrap();
+        let f = Sampled::typed(&f);
+        let lat = Lattice::new(f, Look::Line, (1.0, 1.0), 8, 8, &vp()).unwrap();
+        let (p, q) = ((0.0, 0.0), (1.0, 0.0));
+        assert!(lat.crossing(p, -1.0 / 3.0, q, 2.0 / 3.0).is_some());
+        assert_eq!(lat.asked.get(), 6);
+
+        let meter = Meter::new(Cancel(None), usize::MAX);
+        let at = |i: u32| Point::new(f64::from(i), 0.0);
+        let piece = |i: u32| ((i, 0, 1), (i + 1, 0, 1), at(i), at(i + 1));
+        let row: Vec<Segment> = (0..100).map(piece).collect();
+        let lines = join_segments(vec![row], 1, &Cancel(Some(&meter)));
+        assert_eq!((lines.len(), lines[0].len()), (1, 101));
+        assert!(meter.spent() >= 100);
+    }
+
+    /// The cells within an area are no smaller than the budget needs, and no
+    /// larger, but for the step from one size to the next.
+    #[test]
+    fn the_cells_of_an_area_fit_the_budget() {
+        let f = compile_str("sin(x*y)", TrigUnit::Radians).unwrap();
+        let whole = Part {
+            x: (-8.0, 8.0),
+            y: (-8.0, 8.0),
+        };
+        let area = Area::new(&[whole.outline()], 1.0, &Cancel(None));
+        for most in (0..60).map(|k| 3e3 + 3e3 * k as f64) {
+            let opts = PlotOptions {
+                implicit_max_refined: most,
+                ..PlotOptions::default()
+            };
+            let f = Sampled::typed(&f);
+            let found = lattice_within(f, Look::Line, &area, &vp(), &opts, &Cancel(None));
+            let (lat, marked) = found.unwrap();
+            let cells = cells_of(&marked, lat.b);
+            assert!(
+                (0.69 * most..1.42 * most).contains(&cells),
+                "{cells} {most}"
+            );
+            let wide = lat.hx / lat.hy;
+            assert!(wide == 1.0 || wide == 2.0 || wide == 0.5, "{wide}");
+        }
+    }
+
     #[test]
     fn poles_are_not_contours() {
         // tan(x·y) = 1 changes sign across its poles too.
         let f = compile_str("tan(x) - y", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
+            Look::Line,
             &vp(),
             &PlotOptions::default(),
-            false,
-            false,
             &Cancel(None),
         );
         let v = vp();
@@ -671,11 +1142,10 @@ mod tests {
         // y = floor(x) + 0.5 is a staircase of horizontal steps without risers.
         let f = compile_str("floor(x) - y + 0.5", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
+            Look::Line,
             &vp(),
             &PlotOptions::default(),
-            false,
-            false,
             &Cancel(None),
         );
         assert!(r.curves.len() >= 20, "{}", r.curves.len());
@@ -691,11 +1161,10 @@ mod tests {
         // x^2 = y^2 is two crossing lines; measure inside the viewport only.
         let f = compile_str("x^2 - y^2", TrigUnit::Radians).unwrap();
         let r = contour(
-            &f,
+            Sampled::typed(&f),
+            Look::Line,
             &vp(),
             &PlotOptions::default(),
-            false,
-            false,
             &Cancel(None),
         );
         let mut len = 0.0;

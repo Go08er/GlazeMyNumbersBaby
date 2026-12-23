@@ -14,8 +14,14 @@ impl Rewriter<'_> {
     /// alternatives have no point in common.
     pub(super) fn sign(&mut self, e: &Expr, s: Sign) -> Option<Any> {
         let p = self.opened(e)?;
+        if let Some(e) = self.cancelled(e, &p) {
+            return Some(vec![vec![Claim::Sign(e, s)]]);
+        }
         if let Some(any) = self.sign_by_range(&p, s) {
             return Some(any);
+        }
+        if let Some(p) = self.without_poles(&p) {
+            return Some(vec![vec![Claim::Sign(self.expr(&p)?, s)]]);
         }
         let m = p.common();
         if !m.is_one() {
@@ -42,7 +48,7 @@ impl Rewriter<'_> {
             && self.atoms[n].head == Head::Sum
         {
             let (sum, c) = (self.atoms[n].e.clone(), c.clone());
-            p = self.read(&sum, false)?.scale(&c)?;
+            p = self.read(&sum, false)?.scale(&c, &self.work)?;
         }
         Some(p)
     }
@@ -109,7 +115,7 @@ impl Rewriter<'_> {
         if !changed {
             return None;
         }
-        let over = mul(over, self.shortest(rest)?);
+        let over = mul(over, self.written(rest, &m.negative())?);
         let above = neg(mul(over.clone(), under.clone()));
         let mut any = self.sign_of_quotient(over, under, s);
         for all in &mut any {
@@ -172,9 +178,12 @@ impl Rewriter<'_> {
             return None;
         };
         if choice.greatest == c.is_negative() {
-            return None;
+            // The least of them: enough if one of them has the sign.
+            let mut offers = choice.offers.iter().filter_map(Poly::as_constant);
+            let holds = |v: Rat| v.mul(c).is_some_and(|v| Claim::Sign(number(0), s).of(&v));
+            return offers.any(holds).then(All::new);
         }
-        let each = |w: &Poly| Some(Claim::Sign(self.expr(&w.scale(c)?)?, s));
+        let each = |w: &Poly| Some(Claim::Sign(self.expr(&w.scale(c, &self.work)?)?, s));
         choice.offers.iter().map(each).collect()
     }
 
@@ -193,10 +202,10 @@ impl Rewriter<'_> {
         Some(match f {
             Sqrt | Cbrt | Sinh | Tanh | Asinh | Atanh | Asin | Atan | Sign | Csch | Coth
             | Acsch | Acoth | Acsc => u,
-            Ln | Log => sub(u, number(1)),
+            Ln | Log => self.difference(&u, &number(1)),
             LogBase => match self.against(&u, 1)? {
-                Ordering::Greater => sub(args[1].clone(), number(1)),
-                Ordering::Less => sub(number(1), args[1].clone()),
+                Ordering::Greater => self.difference(&args[1], &number(1)),
+                Ordering::Less => self.difference(&number(1), &args[1]),
                 Ordering::Equal => return None,
             },
             _ => return None,
@@ -204,9 +213,14 @@ impl Rewriter<'_> {
     }
 
     /// The same of a sum of two terms: Aᵏ − r·Bᵏ has the sign of A − ᵏ√r·B
-    /// for an odd k, and f(a) − f(b) that of a − b for a rising f.
+    /// for an odd k, f(a) − f(b) that of a − b for a rising f, and eᵘ − 1
+    /// that of u.
     pub(super) fn sum_like(&mut self, p: &Poly) -> Option<Expr> {
         let [(m, c), (n, d)] = p.two_terms()?;
+        if m.is_one() && *c == d.clone().neg() {
+            let (_, u, rises) = self.exponential(&self.atoms[n.single()?].e)?;
+            return Some(if rises == d.is_negative() { neg(u) } else { u });
+        }
         if m.is_one() || n.is_one() {
             return None;
         }
@@ -215,8 +229,8 @@ impl Rewriter<'_> {
             let r = d.div(c)?;
             let root = self.root_of(&r.clone().abs(), k)?;
             let root = if r.is_negative() { root.neg() } else { root };
-            let b = Poly::term(Rat::int(1), n.root(k)?).mul(&root)?;
-            let sum = Poly::term(Rat::int(1), m.root(k)?).add(&b)?;
+            let b = Poly::term(Rat::int(1), n.root(k)?).mul(&root, &self.work)?;
+            let sum = Poly::term(Rat::int(1), m.root(k)?).add(&b, &self.work)?;
             return self.expr(&if c.is_negative() { sum.neg() } else { sum });
         }
         let (a, b) = (

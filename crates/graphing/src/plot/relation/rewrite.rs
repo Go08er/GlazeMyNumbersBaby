@@ -16,10 +16,17 @@
 //! where the fill just ends: at a pole, or where F's domain does. So each
 //! claim of a sign says which it is ([`Sign::line`]), and a quotient is
 //! taken apart by the sign of its denominator rather than made a product.
+//! Without its denominator F is 0 at a hole too, which is no line either:
+//! what both have goes first ([`Rewriter::cancelled`]).
+//!
+//! **Products stay products.** Multiplied out, a sum of fractions is
+//! enclosed so widely that nothing near its curve is proven, so a product of
+//! sums is multiplied out only to look at ([`Rewriter::written`]).
 //!
 //! **Only what helps.** Where no rule applies to the relation itself it is
 //! left as typed, its terms in their order.
 
+mod cancel;
 mod domain;
 mod ends;
 mod poly;
@@ -30,7 +37,6 @@ mod sign;
 mod tests;
 mod zero;
 
-use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 
@@ -39,7 +45,7 @@ use crate::ast::{Expr, Func, Lit};
 use crate::big::Rat;
 use crate::compile::{CompileOptions, fold_literals};
 use crate::simplify::div;
-use poly::{Mono, Poly};
+use poly::{Mono, Poly, Work};
 
 /// The largest relation that is rewritten (nodes): the work grows with the
 /// square of it, and a longer one is nothing a person typed.
@@ -49,10 +55,10 @@ const MOST_NODES: usize = 500;
 /// product that would make more stays one condition.
 const MOST_ALTERNATIVES: usize = 16;
 
-/// The most work for one relation, in the units of [`Rewriter::spend`]:
+/// The most work for one relation, in the units of [`Work`]:
 /// past it the relation is left as typed. Counted, not timed, so that every
 /// machine makes the same of it. (What people type takes a few hundred to
-/// 12,000, as sin²x + cos²y = 1 does; each is 0.1 to 0.3 µs.)
+/// a few thousand; each is 0.1 to 0.3 µs.)
 const MOST_WORK: usize = 20_000;
 
 /// The largest whole power that is multiplied out or taken apart.
@@ -103,9 +109,10 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
             settled.push(all);
         }
     }
-    let settled = r.uncovered(settled);
+    let mut settled = r.uncovered(settled);
+    r.guard_holes(&mut settled);
     // (Past its work a rule may have looked at less than it had to.)
-    (r.fills_once(&settled) && !r.exhausted()).then_some(settled)
+    (r.fills_once(&settled) && !r.work.is_out()).then_some(settled)
 }
 
 fn region_claims(
@@ -115,10 +122,12 @@ fn region_claims(
     let mut r = Rewriter::new(opts);
     let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
     let mut helped = false;
+    r.holes = (conditions.len() > 1).then(Vec::new);
     for c in conditions {
         // (None left: a condition before never holds.)
         let most = MOST_ALTERNATIVES / any.len().max(1);
         if let Some(new) = r.condition(c, most) {
+            r.note_holes(&new);
             any = both(&any, &new.any)?;
             domain.extend(new.domain);
             helped |= new.helped;
@@ -126,12 +135,21 @@ fn region_claims(
             typed.push(Claim::sign(c.g.clone(), c.strict));
         }
     }
-    if !helped {
+    let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
+    let settled: Any = settled.collect();
+    // (0 ≤ xy ≤ 0 is xy = 0, though neither half is anything else.)
+    let is_zero = |c: &Claim| matches!(c, Claim::Zero(_));
+    if !helped && !settled.iter().flatten().any(is_zero) {
         return None;
     }
-    let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
-    let settled = settled.collect();
-    let mut any = r.parted(settled);
+    let lines: Any = settled
+        .iter()
+        .cloned()
+        .flat_map(|all| r.lines_of(all))
+        .collect();
+    let few = lines.len() <= MOST_ALTERNATIVES;
+    let mut any = r.parted(if few { lines } else { settled });
+    r.guard_holes(&mut any);
     for all in &mut any {
         all.extend(typed.iter().cloned());
         // Everywhere: 0 ≤ 0.
@@ -139,7 +157,7 @@ fn region_claims(
             all.push(Claim::bound(number(0), false));
         }
     }
-    (!r.exhausted()).then_some(any)
+    (!r.work.is_out()).then_some(any)
 }
 
 /// What the rules make of one condition of a region.
@@ -382,8 +400,15 @@ struct Rewriter<'a> {
     atoms: Vec<Atom>,
     /// What isn't 0 wherever F is defined (for a region, its condition).
     nonzero: Vec<Poly>,
+    /// What is 0 where one condition of several has a hole and would get a
+    /// line along it ([`Rewriter::guard_holes`]). `None` of a single one:
+    /// every hole is its own.
+    holes: Option<Vec<Poly>>,
+    /// The ends of each sine and cosine asked for so far, by its atom: where
+    /// they are taken is long to work out, and every rule asks.
+    waves: Vec<(usize, Ends)>,
     depth: usize,
-    spent: Cell<usize>,
+    work: Work,
 }
 
 impl<'a> Rewriter<'a> {
@@ -392,15 +417,11 @@ impl<'a> Rewriter<'a> {
             opts,
             atoms: Vec::new(),
             nonzero: Vec::new(),
+            holes: None,
+            waves: Vec::new(),
             depth: 0,
-            spent: Cell::new(0),
+            work: Work::new(MOST_WORK),
         }
-    }
-
-    /// Counts the work on so many terms of polynomials, each a list of its
-    /// atoms' exponents.
-    fn spend_terms(&self, terms: usize) {
-        self.spend(terms * (4 + self.atoms.len() / 2));
     }
 
     /// Counts the work of copying `e` and of searching it for x and y.
@@ -410,11 +431,8 @@ impl<'a> Rewriter<'a> {
 
     /// Counts work: about one for a node of an expression.
     fn spend(&self, work: usize) {
-        self.spent.set(self.spent.get().saturating_add(work));
-    }
-
-    fn exhausted(&self) -> bool {
-        self.spent.get() > MOST_WORK
+        // (Too much shows where the next is asked for.)
+        let _ = self.work.spend(work);
     }
 
     /// `f`, one level down; `None` past the last ([`MOST_DEPTH`]).
@@ -435,7 +453,7 @@ impl<'a> Rewriter<'a> {
         // With each, how many of its claims no rule applies to.
         let (mut open, mut done) = (VecDeque::from([(0, all)]), Any::new());
         while let Some((from, mut all)) = open.pop_front() {
-            if self.exhausted() {
+            if self.work.is_out() {
                 return None;
             }
             let others = open.len() + done.len();
@@ -478,7 +496,7 @@ impl<'a> Rewriter<'a> {
         let mut any = self.expand(vec![claim.clone()], Split::Signs(most))?;
         let helped = any != [[claim]];
         for c in any.iter_mut().flatten() {
-            self.without_edge(c, &domain);
+            self.without_edge(c, &domain)?;
         }
         // (As typed it is its own domain: said twice, both would be open at
         // its edge.)
@@ -499,15 +517,6 @@ struct Choice {
 /// The whole number `n`.
 fn number(n: u32) -> Expr {
     Expr::exact(f64::from(n))
-}
-
-/// The number that `p` is wherever the polynomials `known` are 0, if one of
-/// them shows it: what p leaves divided by it.
-fn value(p: &Poly, known: &[Poly]) -> Option<Rat> {
-    p.as_constant().or_else(|| {
-        let left = |k: &Poly| p.div_rem(k)?.1.as_constant();
-        known.iter().find_map(left)
-    })
 }
 
 /// The claims that rule out every alternative of `any`, each of which is

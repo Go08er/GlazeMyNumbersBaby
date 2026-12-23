@@ -9,7 +9,7 @@ use crate::error::EquationError;
 use crate::functions::TrigUnit;
 use crate::lexer::ParseOptions;
 use crate::plot::{
-    Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot, plot_with, proven,
+    Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot, plot_with, proven, with_guess,
 };
 use crate::trace::{TracePoint, nearest_point};
 use crate::variable::Variable;
@@ -42,6 +42,8 @@ pub const MAX_RELATION_WORK: usize = 600_000_000;
 /// ([`crate::compile::Program::cost`]). A relation that changes sign almost
 /// everywhere is drawn on a coarser lattice instead of costing the whole
 /// fine one; 14 of them together then cost about what a few did alone.
+/// The guesses at what proven plots leave unknown ([`Plot::guess`]) share it
+/// too: [`MAX_RELATION_WORK`] doesn't count them.
 pub const MAX_IMPLICIT_WORK: f64 = 1.2e7;
 
 /// Line width of the selected equation (`Grapher::UpdateGraphOptions`).
@@ -602,7 +604,8 @@ impl Graph {
     /// at least, and the next begins after it.) The work itself is
     /// bounded: explicit curves by [`PlotOptions::max_work`], implicit
     /// relations by [`MAX_IMPLICIT_WORK`] or, proven, by
-    /// [`MAX_RELATION_WORK`].
+    /// [`MAX_RELATION_WORK`], with the guesses at what they leave unknown
+    /// by [`MAX_IMPLICIT_WORK`].
     ///
     /// ```
     /// use std::sync::{Arc, atomic::AtomicBool};
@@ -702,11 +705,13 @@ impl Graph {
                 p.go_on((p.used() + more).min(opts.relation_max_work));
             });
         };
-        let plots = in_turn_or_parallel(plots, parallel, |p| match p {
+        let jobs = plots.into_iter().zip(&work).zip(&meters).collect();
+        let plots = in_turn_or_parallel(jobs, parallel, |((p, &(_, c)), meter)| match p {
             Pending::Ready(plot) => plot,
             Pending::Shares(p) => {
                 let budget = p.used().saturating_add(more);
-                p.finish(budget.min(opts.relation_max_work))
+                let found = p.finish(budget.min(opts.relation_max_work));
+                with_guess(found, c, vp, opts, &Cancel(Some(meter)))
             }
         });
         let done = work.iter().zip(plots).zip(&meters);
@@ -1156,9 +1161,11 @@ mod tests {
             assert!(!together[n].0.has_missing_data);
             assert!(together[n] == alone[0], "{}", texts[n]);
         }
-        // (What those two left went to the others.)
-        assert!(together[1].1 > MAX_RELATION_WORK / 4);
-        let all: usize = together.iter().map(|p| p.1).sum();
+        // (What those two left went to the others. The guesses at what is
+        // unknown have a budget of their own.)
+        let proofs: Vec<usize> = together.iter().map(|(p, all)| all - p.guess.work).collect();
+        assert!(proofs[1] > MAX_RELATION_WORK / 4);
+        let all: usize = proofs.iter().sum();
         assert!(all <= MAX_RELATION_WORK / 4 * 5, "{all}");
     }
 
@@ -1180,7 +1187,7 @@ mod tests {
         // graph next to nothing.)
         let one_hungry = ["x*y = sin(exp(x))", "x^2 + y^2 = 25", "x^2 + y^2 < 9"];
         let graphs: [(&[&str], [usize; 6]); 10] = [
-            (&["sin(x^2+y^2) = cos(x*y)"], [20, 40, 60, 80, 120, 300]),
+            (&["sin(x^2+y^2) = cos(x*y)"], [20, 40, 60, 80, 120, 400]),
             (&["x! + y! = 3"], [20, 40, 60, 80, 120, 300]),
             (&["x*y = sin(1/x)"], [20, 50, 80, 120, 200, 400]),
             (&["tan(x*y) = 1"], [10, 20, 40, 60, 80, 200]),
@@ -1209,7 +1216,8 @@ mod tests {
                 let plots = g.plot_each(&vp, budget, &Cancel(None), true);
                 let area = |p: &EquationPlot| crate::plot::total_area(&p.plot.unknown);
                 let unknown: f64 = plots.iter().map(area).sum();
-                let work: usize = plots.iter().map(|p| p.work).sum();
+                let proof = |p: &EquationPlot| p.work - p.plot.guess.work;
+                let work: usize = plots.iter().map(proof).sum();
                 let at = format!("{} at {budget}: {unknown} unknown, {work}", texts[0]);
                 assert!(unknown <= before, "{at}: {before} with less");
                 before = unknown;
