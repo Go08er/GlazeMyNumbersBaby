@@ -123,7 +123,7 @@ impl Default for PlotOptions {
             implicit_block: 8,
             implicit_max_refined: 4.0e6,
             relations: Relations::Sampled,
-            relation_max_work: 300_000_000,
+            relation_max_work: crate::graph::MAX_RELATION_WORK,
         }
     }
 }

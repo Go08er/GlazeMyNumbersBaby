@@ -51,7 +51,7 @@ use super::{
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
 use crate::plot::{Point, sort_by, stop_at};
-use arcs::{Arcs, Tracer};
+use arcs::{Arcs, Trace, Tracer};
 pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
 use outline::Outline;
@@ -79,21 +79,26 @@ impl Scale {
     }
 }
 
-/// The work a shape may still do.
+/// The work a shape may do, and what it has done.
 struct Budget<'a> {
-    left: cell::Cell<usize>,
+    most: cell::Cell<usize>,
+    spent: cell::Cell<usize>,
     /// Told of the work done.
     cancel: Cancel<'a>,
 }
 
 impl Budget<'_> {
+    fn left(&self) -> usize {
+        self.most.get().saturating_sub(self.spent.get())
+    }
+
     fn has(&self, work: usize) -> bool {
-        self.left.get() >= work
+        self.left() >= work
     }
 
     fn spend(&self, work: usize) {
         self.cancel.spend(work);
-        self.left.set(self.left.get().saturating_sub(work));
+        self.spent.set(self.spent.get() + work);
     }
 }
 
@@ -169,6 +174,7 @@ struct Unknown {
 /// The shape of the relation that `cells` are of. It takes no more than
 /// `most` work, in the units of [`PlotOptions::relation_max_work`]: what
 /// can't be drawn with that is unknown.
+#[cfg(test)]
 pub(crate) fn shape(
     all: &[Condition],
     cells: &Cells,
@@ -177,76 +183,175 @@ pub(crate) fn shape(
     most: usize,
     cancel: &Cancel<'_>,
 ) -> Shape {
-    let scale = Scale {
-        x_per_px: vp.x_per_px(),
-        y_per_px: vp.y_per_px(),
-        tolerance_px: opts.tolerance_px,
-    };
-    let cells = &cells.cells;
-    let mut grid = Grid::new(cells.iter().map(|(c, _)| c.rect()), cancel);
-    let mut fill = Outline::default();
-    let mut unknown = Vec::new();
-    for (k, (c, state)) in cells.iter().enumerate() {
-        if stop_at(k, cancel) {
+    let mut drawing = Drawing::new(all, cells, vp, opts, cancel);
+    drawing.go_on(most);
+    drawing.finish()
+}
+
+/// A shape being drawn, which may be given more work once it is known what
+/// others need.
+pub(crate) struct Drawing<'a> {
+    all: &'a [Condition],
+    scale: Scale,
+    budget: Budget<'a>,
+    grid: Grid,
+    fill: Outline,
+    unknown: Vec<Unknown>,
+    arcs: Arcs,
+    /// Those of each condition. (Fewer if it was cancelled before it began.)
+    traces: Vec<Trace>,
+}
+
+impl<'a> Drawing<'a> {
+    pub(crate) fn new(
+        all: &'a [Condition],
+        cells: &Cells,
+        vp: &Viewport,
+        opts: &PlotOptions,
+        cancel: &Cancel<'a>,
+    ) -> Drawing<'a> {
+        let cells = &cells.cells;
+        let mut d = Drawing {
+            all,
+            scale: Scale {
+                x_per_px: vp.x_per_px(),
+                y_per_px: vp.y_per_px(),
+                tolerance_px: opts.tolerance_px,
+            },
+            budget: Budget {
+                most: cell::Cell::new(0),
+                spent: cell::Cell::new(0),
+                cancel: *cancel,
+            },
+            grid: Grid::new(cells.iter().map(|(c, _)| c.rect()), cancel),
+            fill: Outline::default(),
+            unknown: Vec::new(),
+            arcs: Arcs::default(),
+            traces: Vec::new(),
+        };
+        for (k, (c, state)) in cells.iter().enumerate() {
+            if stop_at(k, cancel) {
+                return d;
+            }
+            let rect = c.rect();
+            match *state {
+                State::Inside => d.fill.add_cell(&d.grid.around(&rect)),
+                State::Unknown { exists } => d.unknown.push(Unknown {
+                    rect,
+                    ring: d.grid.around(&rect),
+                    exists,
+                }),
+                State::Arc { .. } => {}
+            }
+        }
+        for n in 0..all.len() {
+            let mine: Vec<_> = arcs_of(n, cells).collect();
+            d.budget.spend(mine.len() * JOIN);
+            d.traces.push(Trace::new(d.grid.corners()));
+            d.trace(n, 0, |t, list, out| t.list(&mine, list, out, cancel));
+        }
+        d
+    }
+
+    /// What it has taken.
+    pub(crate) fn spent(&self) -> usize {
+        self.budget.spent.get()
+    }
+
+    /// Whether more work would draw nothing more.
+    pub(crate) fn is_done(&self) -> bool {
+        self.traces.iter().all(Trace::is_done)
+    }
+
+    /// Goes on until it has taken `most`, what it took before included.
+    ///
+    /// Each condition gets an equal part, and those it wasn't enough for
+    /// share what the others left.
+    pub(crate) fn go_on(&mut self, most: usize) {
+        self.budget.most.set(most);
+        let cancel = self.budget.cancel;
+        let mut before = usize::MAX;
+        loop {
+            let open = |d: &Drawing, n: usize| !d.traces[n].is_done();
+            let unfinished = (0..self.traces.len()).filter(|&n| open(self, n)).count();
+            if unfinished == 0 || unfinished == before {
+                break;
+            }
+            before = unfinished;
+            let part = self.budget.left() / unfinished;
+            for n in 0..self.traces.len() {
+                if open(self, n) {
+                    let keep = self.budget.left().saturating_sub(part);
+                    self.trace(n, keep, |t, list, out| t.go_on(list, out, &cancel));
+                }
+            }
+        }
+    }
+
+    /// Has `f` go on with the arcs of condition `n`, and leave `keep` of the
+    /// budget to others.
+    fn trace(
+        &mut self,
+        n: usize,
+        keep: usize,
+        f: impl FnOnce(Tracer<'_>, &mut arcs::List, &mut Arcs),
+    ) {
+        let Trace { sides, list } = &mut self.traces[n];
+        let probe = Probe::new(&self.all[n], &self.budget);
+        let (grid, fill) = (&mut self.grid, &mut self.fill);
+        let tracer = Tracer::new(n, probe, self.scale, keep, grid, fill, sides);
+        f(tracer, list, &mut self.arcs);
+    }
+
+    /// Ends the drawing. The arcs that aren't drawn yet stay unknown.
+    pub(crate) fn finish(&mut self) -> Shape {
+        let cancel = &self.budget.cancel.clone();
+        if cancel.is_set() {
             return Shape::default();
         }
-        let rect = c.rect();
-        match *state {
-            State::Inside => fill.add_cell(&grid.around(&rect)),
-            State::Unknown { exists } => unknown.push(Unknown {
-                rect,
-                ring: grid.around(&rect),
-                exists,
-            }),
-            State::Arc { .. } => {}
+        for n in 0..self.traces.len() {
+            self.trace(n, 0, |t, list, out| {
+                t.end(std::mem::take(list), out, cancel);
+            });
         }
-    }
-    let budget = Budget {
-        left: cell::Cell::new(most),
-        cancel: *cancel,
-    };
-    let mut to_draw: usize = (0..all.len()).map(|n| arcs_of(n, cells).count()).sum();
-    budget.spend(to_draw * JOIN);
-    let mut arcs = Arcs::default();
-    let all: Vec<Probe> = all.iter().map(|c| Probe::new(c, &budget)).collect();
-    for (n, probe) in all.iter().enumerate() {
-        let mine: Vec<_> = arcs_of(n, cells).collect();
-        let others = to_draw - mine.len();
-        let keep = budget.left.get() / to_draw.max(1) * others;
-        to_draw = others;
-        Tracer::new(n, *probe, scale, keep, &mut grid, &mut fill).trace(&mine, &mut arcs, cancel);
-    }
-    if cancel.is_set() {
-        return Shape::default();
-    }
-    unknown.extend(arcs.unproven.drain(..).map(|u| Unknown {
-        rect: u.cell,
-        ring: u.ring,
-        exists: u.zero.is_some_and(|p| all.iter().all(|c| c.holds_at(p))),
-    }));
-    let through = clusters::cross(&all, &unknown, &mut grid, &fill, &mut arcs, scale);
-    let mut rest = Outline::default();
-    let left = unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d);
-    for (k, (u, _)) in left.enumerate() {
-        if stop_at(k, cancel) {
+        let Drawing {
+            budget,
+            grid,
+            fill,
+            unknown,
+            arcs,
+            ..
+        } = self;
+        let all: Vec<Probe> = self.all.iter().map(|c| Probe::new(c, budget)).collect();
+        unknown.extend(arcs.unproven.drain(..).map(|u| Unknown {
+            rect: u.cell,
+            ring: u.ring,
+            exists: u.zero.is_some_and(|p| all.iter().all(|c| c.holds_at(p))),
+        }));
+        let through = clusters::cross(&all, unknown, grid, fill, arcs, self.scale);
+        let mut rest = Outline::default();
+        let left = unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d);
+        for (k, (u, _)) in left.enumerate() {
+            if stop_at(k, cancel) {
+                return Shape::default();
+            }
+            rest.add_cell(&u.ring);
+        }
+        let mut curves = lines::join(grid, &arcs.pieces, cancel);
+        curves.extend(through.dots);
+        curves.shrink_to_fit();
+        let shape = Shape {
+            curves,
+            fill: std::mem::take(fill).polygons(grid, cancel),
+            unknown: rest.polygons(grid, cancel),
+            exhausted: arcs.exhausted,
+        };
+        // (Cancelled, any of these may have been left half done.)
+        if cancel.is_set() {
             return Shape::default();
         }
-        rest.add_cell(&u.ring);
+        shape
     }
-    let mut curves = lines::join(&grid, &arcs.pieces, cancel);
-    curves.extend(through.dots);
-    curves.shrink_to_fit();
-    let shape = Shape {
-        curves,
-        fill: fill.polygons(&grid, cancel),
-        unknown: rest.polygons(&grid, cancel),
-        exhausted: arcs.exhausted,
-    };
-    // (Cancelled, any of these may have been left half done.)
-    if cancel.is_set() {
-        return Shape::default();
-    }
-    shape
 }
 
 /// The cells of arcs of condition `n`, with the axis along each and the

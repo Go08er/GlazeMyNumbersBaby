@@ -369,6 +369,18 @@ pub(crate) struct Found {
     pub unknown_of: Vec<usize>,
 }
 
+impl Found {
+    fn nothing(strict: bool) -> Found {
+        Found {
+            plot: Plot {
+                boundary_dashed: strict,
+                ..Plot::default()
+            },
+            unknown_of: Vec::new(),
+        }
+    }
+}
+
 /// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
@@ -379,19 +391,29 @@ pub(super) fn plot(
 ) -> Found {
     let mut p = Plotting::new(r, strict, vp, opts, cancel);
     p.go_on(opts.relation_max_work);
-    p.finish()
+    p.finish(opts.relation_max_work)
 }
 
 /// The proven plot of a relation that shares a budget with others: it may
 /// be given more once it is known what they need.
 pub(crate) struct Plotting<'a> {
     any: &'a [Vec<Condition>],
-    strict: bool,
     vp: &'a Viewport,
     opts: &'a PlotOptions,
     cancel: Cancel<'a>,
-    search: search::Searches<'a>,
-    budget: usize,
+    stage: Stage<'a>,
+    /// What it has taken, but for what the stage says itself.
+    spent: usize,
+    out: Found,
+}
+
+/// What a [`Plotting`] is at. It is drawn as soon as its search is done:
+/// only then is it known what that takes.
+enum Stage<'a> {
+    Search(search::Searches<'a>),
+    /// Each alternative.
+    Draw(Vec<shape::Drawing<'a>>),
+    Done,
 }
 
 impl<'a> Plotting<'a> {
@@ -404,72 +426,118 @@ impl<'a> Plotting<'a> {
     ) -> Plotting<'a> {
         Plotting {
             any: &r.any,
-            strict,
             vp,
             opts,
             cancel: *cancel,
-            search: search::Searches::new(&r.any, vp, opts, cancel),
-            budget: 0,
+            stage: Stage::Search(search::Searches::new(&r.any, vp, opts, cancel)),
+            spent: 0,
+            out: Found::nothing(strict),
         }
     }
 
     /// Goes on until it has used `budget`, what it used before included.
     pub(crate) fn go_on(&mut self, budget: usize) {
-        self.budget = budget;
-        self.search.go_on(budget);
+        if let Stage::Search(s) = &mut self.stage {
+            s.go_on(budget);
+            if s.is_done() {
+                self.draw();
+            }
+        }
+        self.go_on_drawing(budget);
+        if let Stage::Draw(all) = &self.stage
+            && all.iter().all(shape::Drawing::is_done)
+        {
+            self.end();
+        }
     }
 
-    /// What it takes as it is now, the drawing included.
+    /// What it has taken. In the search, with what drawing takes of what it
+    /// has found, about.
     pub(crate) fn used(&self) -> usize {
-        self.search.used()
+        self.spent
+            + match &self.stage {
+                Stage::Search(s) => s.used(),
+                Stage::Draw(all) => all.iter().map(shape::Drawing::spent).sum(),
+                Stage::Done => 0,
+            }
     }
 
     /// Whether more work would bring nothing.
     pub(crate) fn is_done(&self) -> bool {
-        self.search.is_done()
+        matches!(self.stage, Stage::Done)
     }
 
-    /// Draws what is found, with what the search has left of the budget.
-    pub(crate) fn finish(self) -> Found {
-        let mut out = Plot {
-            boundary_dashed: self.strict,
-            ..Plot::default()
+    /// Ends it, with what is left of `budget`: what is still open then is
+    /// unknown.
+    pub(crate) fn finish(mut self, budget: usize) -> Found {
+        // (What it has is dropped then: no work for it.)
+        if !self.cancel.is_set() {
+            self.draw();
+            self.go_on_drawing(budget);
+            self.end();
+        }
+        if self.cancel.is_set() {
+            self.out = Found::nothing(self.out.plot.boundary_dashed);
+            self.out.plot.has_missing_data = true;
+        }
+        self.out
+    }
+
+    /// Ends the search, if it is at that.
+    fn draw(&mut self) {
+        if !matches!(self.stage, Stage::Search(_)) {
+            return;
+        }
+        let Stage::Search(s) = std::mem::replace(&mut self.stage, Stage::Done) else {
+            unreachable!("it is at the search");
         };
-        let mut unknown_of = Vec::new();
-        let found = self.search.cells();
-        // (Lines through unknown cells take some work too.)
-        let work = |c: &Cells| c.reserved + c.cells.len() * search::JOIN;
-        let mut to_draw: usize = found.iter().map(work).sum();
-        let searched: usize = found.iter().map(|c| c.spent).sum();
-        let meter = super::Meter::new(self.cancel, usize::MAX);
-        let cancel = &Cancel(Some(&meter));
-        for (all, cells) in self.any.iter().zip(&found) {
-            if cancel.is_set() {
-                break;
-            }
-            // (What one alternative leaves is for those after it.)
-            let left = self.budget.saturating_sub(searched + meter.spent());
-            let part = work(cells) as f64 / to_draw.max(1) as f64;
-            to_draw -= work(cells);
-            let most = (left as f64 * part) as usize;
-            let s = shape::shape(all, cells, self.vp, self.opts, most, cancel);
-            out.curves.extend(s.curves);
-            out.fill.extend(s.fill);
-            unknown_of.push(s.unknown.len());
-            out.unknown.extend(s.unknown);
-            out.has_missing_data |= cells.exhausted || s.exhausted;
-        }
-        if cancel.is_set() {
-            unknown_of.clear();
-            out = Plot {
-                boundary_dashed: self.strict,
-                has_missing_data: true,
-                ..Plot::default()
+        let found = s.cells();
+        self.spent += found.iter().map(|c| c.spent).sum::<usize>();
+        self.out.plot.has_missing_data |= found.iter().any(|c| c.exhausted);
+        let each = self.any.iter().zip(&found);
+        let draw = |(all, cells): (&'a Vec<Condition>, &Cells)| {
+            shape::Drawing::new(all, cells, self.vp, self.opts, &self.cancel)
+        };
+        self.stage = Stage::Draw(each.map(draw).collect());
+    }
+
+    /// Goes on drawing, if it is at that. Each alternative gets an equal
+    /// part, and those it wasn't enough for share what the others left.
+    fn go_on_drawing(&mut self, budget: usize) {
+        let mut before = usize::MAX;
+        loop {
+            let left = budget.saturating_sub(self.used());
+            let Stage::Draw(all) = &mut self.stage else {
+                return;
             };
+            let unfinished = all.iter().filter(|d| !d.is_done()).count();
+            if unfinished == 0 || unfinished == before {
+                // (Lines through unknown cells take some work too.)
+                let part = left / all.len().max(1);
+                all.iter_mut().for_each(|d| d.go_on(d.spent() + part));
+                return;
+            }
+            before = unfinished;
+            for d in all.iter_mut().filter(|d| !d.is_done()) {
+                d.go_on(d.spent() + left / unfinished);
+            }
         }
-        Found {
-            plot: out,
-            unknown_of,
+    }
+
+    /// Ends the drawing, if it is at that.
+    fn end(&mut self) {
+        let Stage::Draw(all) = std::mem::replace(&mut self.stage, Stage::Done) else {
+            return;
+        };
+        for mut d in all {
+            let s = d.finish();
+            self.spent += d.spent();
+            self.out.unknown_of.push(s.unknown.len());
+            let plot = &mut self.out.plot;
+            plot.curves.extend(s.curves);
+            plot.fill.extend(s.fill);
+            plot.unknown.extend(s.unknown);
+            plot.has_missing_data |= s.exhausted;
         }
     }
 }

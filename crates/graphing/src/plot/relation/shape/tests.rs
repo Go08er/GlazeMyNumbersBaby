@@ -6,7 +6,7 @@
 //! hold whatever `search` gives, for cells of arcs of any size. The view is
 //! [−8, 8]² at 50 pixels a unit, and the cells end exactly at its edges.
 
-use super::shape;
+use super::{Drawing, shape};
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
 use crate::plot::relation::search::JOIN;
@@ -353,8 +353,12 @@ fn the_judge_catches_planted_faults() {
         !faults(&p).is_empty()
     }
     assert!(!spoilt(|_| {}));
-    // A point off by a pixel.
-    assert!(spoilt(|s| s.curves[0][3].x += 1.0 / PX));
+    // A point off by a pixel, away from the middle.
+    assert!(spoilt(|s| {
+        let p = &mut s.curves[0][3];
+        let by = 1.0 + 1.0 / (PX * p.x.hypot(p.y));
+        *p = Point::new(p.x * by, p.y * by);
+    }));
     // A line missing, a stretch of one missing, one that goes across.
     assert!(spoilt(|s| drop(s.curves.pop())));
     assert!(spoilt(|s| s.curves[1].truncate(20)));
@@ -1305,6 +1309,80 @@ fn a_budget_that_pays_for_it_draws_all_of_it() {
             total_length(&wanted.curves),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn more_work_draws_the_same_arcs_and_more_the_largest_first() {
+    let p = picture_with("(x^2+y^2)^2 = 36*(x^2-y^2)", 0, -8..8);
+    let is_arc = |c: &&(Cell, State)| matches!(c.1, State::Arc { .. });
+    let arcs: Vec<Cell> = p.cells.cells.iter().filter(is_arc).map(|c| c.0).collect();
+    let opts = PlotOptions::default();
+    let draw = |most: usize| {
+        let meter = Meter::new(Cancel(None), usize::MAX);
+        let cancel = Cancel(Some(&meter));
+        let s = shape(&p.all, &p.cells, &viewport(&p.x), &opts, most, &cancel);
+        let is_drawn = |c: &Cell| {
+            let r = c.rect();
+            winding(&s.unknown, Point::new(r.x.mid(), r.y.mid())) == 0
+        };
+        let drawn: Vec<bool> = arcs.iter().map(is_drawn).collect();
+        (meter.spent(), drawn)
+    };
+    let (all, _) = draw(usize::MAX);
+    let mut before = vec![false; arcs.len()];
+    let mut some = 0;
+    for percent in [30, 40, 50, 60, 70, 80, 90, 100] {
+        let (_, drawn) = draw(all / 100 * percent);
+        assert!(before.iter().zip(&drawn).all(|(a, b)| a <= b), "{percent}%");
+        let sizes = |wanted: bool| {
+            let those = arcs.iter().zip(&drawn).filter(move |(_, d)| **d == wanted);
+            those.map(|(c, _)| c.kx + c.ky)
+        };
+        if let Some((least, most)) = sizes(true).min().zip(sizes(false).max()) {
+            assert!(most <= least, "{percent}%: {most}, {least}");
+            some += 1;
+        }
+        before = drawn;
+    }
+    assert!(some >= 4, "{some}");
+}
+
+#[test]
+fn a_shape_drawn_bit_by_bit_is_the_same() {
+    for text in [
+        "(x^2+y^2)^2 = 36*(x^2-y^2)",
+        "x*sin(x) + y*cos(y) = 1",
+        "4 < x^2 + y^2 < 25",
+        "x^2 < y < x + 2",
+    ] {
+        let p = picture(text);
+        let (vp, opts) = (viewport(&p.x), PlotOptions::default());
+        let begin = || Drawing::new(&p.all, &p.cells, &vp, &opts, &Cancel(None));
+        let mut at_once = begin();
+        at_once.go_on(usize::MAX);
+        let mut drawing = begin();
+        let (first, all) = (drawing.spent(), at_once.spent());
+        let mut most = first;
+        let mut steps = 0;
+        while !drawing.is_done() {
+            most += (all - first) / 40;
+            drawing.go_on(most);
+            assert!(drawing.spent() <= most, "{text}");
+            steps += 1;
+        }
+        // (An arc it stops in is begun again.)
+        assert!((40..80).contains(&steps), "{text}: {steps}");
+        let (a, b) = (at_once.finish(), drawing.finish());
+        assert!(!b.exhausted, "{text}");
+        let sizes = |s: &Shape| {
+            let (lines, fill) = (total_length(&s.curves), total_area(&s.fill));
+            (s.curves.len(), s.fill.len(), s.unknown.len(), lines, fill)
+        };
+        let (one, other) = (sizes(&a), sizes(&b));
+        assert_eq!((one.0, one.1, one.2), (other.0, other.1, other.2), "{text}");
+        assert!(close_to(one.3, other.3, 1e-12), "{text}");
+        assert!(close_to(one.4, other.4, 1e-12), "{text}");
     }
 }
 
