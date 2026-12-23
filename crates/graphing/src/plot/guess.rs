@@ -610,6 +610,32 @@ mod tests {
         }
     }
 
+    /// An alternative is guessed at in its own unknown areas: what is proven
+    /// of it elsewhere may be unknown of another.
+    #[test]
+    fn each_alternative_is_guessed_at_where_it_is_unknown() {
+        let eq = compiled("(x-1)*(y-1)=0");
+        assert_eq!(eq.relation().unwrap().0.any.len(), 2);
+        let left = vec![at(-8.0, -8.0), at(0.0, -8.0), at(0.0, 8.0), at(-8.0, 8.0)];
+        let right = vec![at(0.0, -8.0), at(8.0, -8.0), at(8.0, 8.0), at(0.0, 8.0)];
+        // (The one is on the right only, the other on both sides.)
+        let long = |areas: [&Polyline; 2]| {
+            let found = Found {
+                plot: Plot {
+                    unknown: areas.map(Clone::clone).to_vec(),
+                    ..Plot::default()
+                },
+                unknown_of: vec![1, 1],
+            };
+            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            crate::plot::total_length(&guess.curves)
+        };
+        let mut both = [long([&left, &right]), long([&right, &left])];
+        both.sort_by(f64::total_cmp);
+        let is = |long: f64, should: f64| (long - should).abs() < 1e-6;
+        assert!(is(both[0], 8.0) && is(both[1], 24.0), "{both:?}");
+    }
+
     /// Where a field is 0 all over, `<=` holds and `<` doesn't; and a curve
     /// is neither guessed at nor left out without a word.
     #[test]
@@ -634,6 +660,52 @@ mod tests {
             let guess = guess_in(text, &[whole()], &opts());
             assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");
         }
+    }
+
+    /// Where the cells are larger than the area's, what is cut out of one goes
+    /// on in the next part of it: a line stays one.
+    #[test]
+    fn a_line_is_one_where_cells_are_cut() {
+        let opts = PlotOptions {
+            implicit_cell_px: 8.0,
+            ..opts()
+        };
+        // Steps an eighth of a cell high along the line.
+        let step = smallest_cell(&view()).1;
+        let row = |k: i32| {
+            let (y, x) = (k as f64 * step, (3 * k) as f64 * step);
+            let (from, to) = (x - 8.0 * step, x + 11.0 * step);
+            vec![at(from, y), at(to, y), at(to, y + step), at(from, y + step)]
+        };
+        let rows: Vec<Polyline> = (-60..60).map(row).collect();
+        // (Not through the corners of cells: a piece without length is none.)
+        let guess = guess_in("(x-3*y-1/1000)*(x+20)=0", &rows, &opts);
+        let long = crate::plot::total_length(&guess.curves);
+        assert!((long - 120.0 * step * 10f64.sqrt()).abs() < 1e-6, "{long}");
+        assert_eq!(guess.curves.len(), 1);
+    }
+
+    /// Two that share a line, each going along it in its own direction, cut it
+    /// at the same point.
+    #[test]
+    fn a_line_is_cut_at_the_same_point_from_both_ends() {
+        let part = Part {
+            x: (0.3, 0.7),
+            y: (0.1, 0.9),
+        };
+        let mut seed = 1u64;
+        let mut random = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut cut = 0;
+        for _ in 0..1000 {
+            let (a, b) = (at(random(), random()), at(random(), random()));
+            let back = part.cut_line(b, a).map(|(b, a)| (a, b));
+            assert_eq!(part.cut_line(a, b), back);
+            cut += usize::from(back.is_some_and(|c| c != (a, b)));
+        }
+        assert!(cut > 300, "{cut}");
     }
 
     /// The most work told of from one question to the next, and all of it.

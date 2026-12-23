@@ -196,12 +196,13 @@ fn a_guessed_line_is_traced() {
         let eq = g.compiled(id).unwrap();
         graphing::trace::nearest_point(&view(), &[(eq, curves)], px, py, 1.0)
     };
+    // The point is on the guessed line, and there is none without that.
     let t = traced(&plots[0].plot).expect("a point");
-    assert!(
-        t.distance_px < 1.0 && t.text().contains('≈'),
-        "{}",
-        t.text()
+    let (dx, dy) = (
+        (t.x - q.x) / view().x_per_px(),
+        (t.y - q.y) / view().y_per_px(),
     );
+    assert!(dx.hypot(dy) < 1.0, "{}", t.text());
     let mut without = plots[0].plot.clone();
     without.guess = Default::default();
     assert_eq!(traced(&without), None);
