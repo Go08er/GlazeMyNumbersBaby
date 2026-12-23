@@ -187,8 +187,8 @@ pub(crate) struct Condition {
 impl Condition {
     /// Whether it holds on `r`, the rectangle of a [`Cell`] and nothing
     /// else: what [`Truth`] leaves out is right only where cells fill the
-    /// plane. For any other rectangle, ask [`Field::enclose`]. `parts` is
-    /// scratch space.
+    /// plane. For any other rectangle, ask [`Condition::holds_on`]. `parts`
+    /// is scratch space.
     #[cfg(test)]
     pub(crate) fn on(&self, r: &Rect, parts: &mut Vec<DecInterval>) -> Truth {
         self.decide(r, &self.field.enclose(r), parts).0
@@ -214,6 +214,12 @@ impl Condition {
             Truth::Unknown
         };
         (truth, work)
+    }
+
+    /// Whether it is proven to hold at every point of `r`, any rectangle, its
+    /// edges included.
+    pub(crate) fn holds_on(&self, r: &Rect) -> bool {
+        self.of(&self.field.enclose(r)) == Truth::True
     }
 
     /// Whether it holds where the field's values are `v`.

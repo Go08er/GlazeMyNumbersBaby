@@ -172,7 +172,7 @@ fn cost(all: &[Condition]) -> usize {
 }
 
 /// The work of drawing an arc in so many `chords`: about the most of the
-/// averages measured on seventeen relations, which were 0.5 to 1 of it.
+/// averages measured on seventeen relations, which were 0.3 to 1 of it.
 ///
 /// The cell is joined to its neighbours. With them it shares the sides of
 /// its corners and the zeros on its edges. Each chord takes the curve's
@@ -621,7 +621,7 @@ impl<'a> Search<'a> {
     fn others_hold(&mut self, r: &Rect) -> bool {
         self.all.iter().filter(|c| c.want != Want::Zero).all(|c| {
             self.spend(c.field.costs().enclosure);
-            holds(c, r)
+            c.holds_on(r)
         })
     }
 
@@ -639,7 +639,7 @@ impl<'a> Search<'a> {
         if let Some(&(x, y)) = corners.iter().find(|&&(x, y)| self.seems_to_hold(x, y)) {
             self.spend(cost(self.all));
             let corner = Rect::point(x, y);
-            if self.all.iter().all(|c| holds(c, &corner)) {
+            if self.all.iter().all(|c| c.holds_on(&corner)) {
                 return true;
             }
         }
@@ -770,12 +770,6 @@ fn inverse([[a, b], [c, d]]: [[f64; 2]; 2]) -> Option<[Gradient; 2]> {
     let inverse = [[d / det, -b / det], [-c / det, a / det]];
     let finite = inverse.iter().flatten().all(|v| v.is_finite());
     finite.then(|| inverse.map(|row| row.map(Interval::point)))
-}
-
-/// Whether a condition holds at every point of `r`, which needn't be a cell
-/// ([`Condition::on`] may leave out a cell's edges).
-fn holds(c: &Condition, r: &Rect) -> bool {
-    c.of(&c.field.enclose(r)) == Truth::True
 }
 
 /// The variable the zeros in `c` are proven to be a graph over: the one F
@@ -1220,7 +1214,7 @@ mod tests {
         for (c, s) in &found.cells {
             if let State::Arc { condition, .. } = s {
                 arcs[*condition] += 1;
-                assert!(holds(&all[1 - condition], &c.rect()), "{c:?}");
+                assert!(all[1 - condition].holds_on(&c.rect()), "{c:?}");
             }
         }
         assert!(arcs[0] > 5 && arcs[1] > 5, "{arcs:?}");
