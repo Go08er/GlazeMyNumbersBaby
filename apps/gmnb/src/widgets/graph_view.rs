@@ -29,7 +29,11 @@ use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
-use appcore::graph::{NOT_ALL_DRAWN, Stripes, TRACE_TICK, TraceKeys, trace_cursor, trace_ticks};
+use appcore::color::{over, red_shifted};
+use appcore::graph::{
+    KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, guess_line, striped, trace_cursor,
+    trace_ticks,
+};
 use appcore::metrics::graph as mg;
 use appcore::plots::{LeftOut, Plan, PlotJobs};
 use gmnb_theme::Style;
@@ -54,7 +58,7 @@ mod imp {
         pub jobs: RefCell<PlotJobs>,
         /// What `jobs` shows, as paths on the canvas.
         pub paths: KeptPaths,
-        /// The equations not drawn in full.
+        /// The equations of which not all is certain.
         pub left_out: RefCell<LeftOut>,
         pub dirty: Cell<bool>,
         pub colors: RefCell<HashMap<EquationId, [f32; 3]>>,
@@ -683,7 +687,7 @@ impl GraphView {
     }
 
     /// Other plots are shown: their paths are to be made, and assistive
-    /// technology is told which equations aren't drawn in full.
+    /// technology is told of which equations not all is certain.
     fn plots_changed(&self) {
         let imp = self.imp();
         imp.paths.forget();
@@ -850,8 +854,10 @@ impl GraphView {
             draw_line(s, &layout, x, (y + cap / 2.0).round(), &label_color);
         }
 
-        self.draw_plots(s, &style, &look, &vp);
-        self.draw_note(s, &style, &look, h);
+        let (width, most) = (imp.line_width.get(), self.group_points());
+        let paths = imp.paths.get(&imp.jobs.borrow().plots, &vp, width, most);
+        self.draw_plots(s, &style, &look, &vp, &paths);
+        self.draw_key(s, &style, &look, &paths);
 
         // Trace.
         if let Some((id, tp)) = imp.trace.borrow().as_ref() {
@@ -947,26 +953,47 @@ impl GraphView {
         }
     }
 
+    /// The colours of the `i`th plot: of what is certain, and of what is a
+    /// guess (the same if nothing is).
+    fn plot_colors(&self, style: &Style, look: &Look, i: usize, p: &PlotPaths) -> [[f32; 3]; 2] {
+        let series = &style.tokens.colors.series;
+        let color = self
+            .color(p.id)
+            .unwrap_or_else(|| rgb3(series[i % series.len()]));
+        let guess = if p.guessed {
+            red_shifted(color, &look.grounds)
+        } else {
+            color
+        };
+        [color, guess]
+    }
+
+    fn line_style(&self, id: EquationId) -> LineStyle {
+        match self.imp().graph.borrow().as_ref() {
+            Some(g) => g.borrow().line_style(id),
+            None => LineStyle::default(),
+        }
+    }
+
     /// The plots: each one's filled region, what isn't known of it, and its
     /// curve on top.
-    fn draw_plots(&self, s: &gtk::Snapshot, style: &Style, look: &Look, vp: &Viewport) {
-        let series = &style.tokens.colors.series;
-        let imp = self.imp();
-        let (width, most) = (imp.line_width.get(), self.group_points());
-        let paths = imp.paths.get(&imp.jobs.borrow().plots, vp, width, most);
+    fn draw_plots(&self, s: &gtk::Snapshot, style: &Style, look: &Look, vp: &Viewport, paths: &Paths) {
         for (i, p) in paths.of.iter().enumerate() {
-            let color = self
-                .color(p.id)
-                .unwrap_or_else(|| rgb3(series[i % series.len()]));
+            let [color, guess] = self.plot_colors(style, look, i, p);
             let drawn = self.drawn_in(p.id);
-            if let Some(fill) = &p.fill {
-                let color = rgba3(color, look.fill_opacity * drawn);
-                s.append_fill(fill, gsk::FillRule::Winding, &color);
+            for (part, color, opacity) in [
+                (&p.certain, color, look.fill_opacity),
+                (&p.guess, guess, look.fill_opacity * mg::GUESS_FILL),
+            ] {
+                if let Some(fill) = &part.fill {
+                    let color = rgba3(color, opacity * drawn);
+                    s.append_fill(fill, gsk::FillRule::Winding, &color);
+                }
             }
-            if let Some(unknown) = &p.unknown {
-                append_striped(s, unknown, &Stripes::of(i, vp), color, drawn);
+            if let Some(area) = &p.striped {
+                append_striped(s, area, &Stripes::of(i, vp), color, drawn);
             }
-            self.draw_curve(s, look, p, color, drawn);
+            self.draw_curve(s, look, p, [color, guess], drawn);
         }
     }
 
@@ -976,37 +1003,38 @@ impl GraphView {
         s: &gtk::Snapshot,
         look: &Look,
         p: &PlotPaths,
-        color: [f32; 3],
+        [color, guess]: [[f32; 3]; 2],
         drawn: f32,
     ) {
-        let imp = self.imp();
-        let width = imp.line_width.get() as f32;
+        let width = self.imp().line_width.get() as f32;
         // The curve is cut away inside its holes ((x²−1)/(x−1) at 1).
         if let Some(holes) = &p.holes {
             s.push_mask(gsk::MaskMode::InvertedAlpha);
             s.append_fill(holes, gsk::FillRule::Winding, &gdk::RGBA::WHITE);
             s.pop();
         }
-        if !p.curve.is_empty() {
-            let line_style = match imp.graph.borrow().as_ref() {
-                Some(g) => g.borrow().line_style(p.id),
-                None => LineStyle::default(),
-            };
-            let growing;
-            let dash: &[f32] = if drawn < 1.0 {
-                let length = p.length();
-                growing = [length * drawn, length + 1.0];
-                &growing
-            } else {
-                dashes(p.dashed, line_style)
-            };
+        let growing;
+        let dash: &[f32] = if drawn < 1.0 {
+            let length = p.length();
+            growing = [length * drawn, length + 1.0];
+            &growing
+        } else {
+            dashes(p.dashed, self.line_style(p.id))
+        };
+        for (part, color, (width, dash)) in [
+            (&p.guess, guess, guess_line(width, dash)),
+            (&p.certain, color, (width, dash)),
+        ] {
+            if part.curve.is_empty() {
+                continue;
+            }
             // A theme's glow: a blurred, wider copy under the line.
             if let Some((blur, times, opacity)) = look.glow {
                 s.push_blur(f64::from(blur));
-                p.stroke(s, width * times, dash, color, opacity);
+                part.stroke(s, width * times, dash, color, opacity);
                 s.pop();
             }
-            p.stroke(s, width, dash, color, 1.0);
+            part.stroke(s, width, dash, color, 1.0);
         }
         if let Some(points) = &p.points {
             s.append_fill(points, gsk::FillRule::Winding, &rgba3(color, drawn));
@@ -1018,34 +1046,79 @@ impl GraphView {
         }
     }
 
-    /// In the corner of the canvas, `h` high, that not everything is drawn:
-    /// a dot in the colour of each equation it is about, then the words.
-    fn draw_note(&self, s: &gtk::Snapshot, style: &Style, look: &Look, h: f32) {
+    /// The key in the corner of the canvas, while not all it shows is
+    /// certain.
+    fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
         let left_out = self.imp().left_out.borrow();
-        if left_out.is_empty() {
+        let bubble = &look.bubble;
+        let rows = left_out.key().into_iter();
+        let rows: Vec<_> = rows
+            .map(|(known, of)| (known, of, self.label_layout(known.words(), &bubble.font)))
+            .collect();
+        if rows.is_empty() {
             return;
         }
-        let bubble = &look.bubble;
-        let words = self.label_layout(NOT_ALL_DRAWN, &bubble.font);
-        let dots = left_out.ids().len() as f32 * mg::NOTE_DOT_STEP;
-        let (x, y) = (mg::BUBBLE_EDGE, h - mg::BUBBLE_EDGE - mg::BUBBLE_H);
-        let width = layout_width(&words) + dots + mg::BUBBLE_PAD;
-        bubble.draw(s, &graphene::Rect::new(x, y, width, mg::BUBBLE_H));
-
-        let (x, middle) = (x + mg::BUBBLE_PAD / 2.0, y + mg::BUBBLE_H / 2.0);
-        for (k, id) in left_out.ids().enumerate() {
-            let color = self
-                .color(id)
-                .unwrap_or_else(|| rgb3(style.tokens.colors.fg));
-            let r = mg::NOTE_DOT_RADIUS;
-            let left = x + k as f32 * mg::NOTE_DOT_STEP;
-            let dot = graphene::Rect::new(left, middle - r, 2.0 * r, 2.0 * r);
-            s.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, r));
-            s.append_color(&rgba3(color, 1.0), &dot);
-            s.pop();
+        let words = rows.iter().map(|r| layout_width(&r.2)).fold(0.0, f32::max);
+        let canvas = (self.width() as f32, self.height() as f32);
+        let key = KeyLayout::new(rows.len(), left_out.ids().len(), words, canvas);
+        let [x, y, w, h] = key.bubble;
+        bubble.draw(s, &graphene::Rect::new(x, y, w, h));
+        let cap = self.cap(&bubble.font);
+        for (n, (known, of, words)) in rows.iter().enumerate() {
+            let middle = key.middle(n);
+            for (k, id) in left_out.ids().enumerate().filter(|(k, _)| of[*k]) {
+                if let Some((i, p)) = paths.of.iter().enumerate().find(|(_, p)| p.id == id) {
+                    let colors = self.plot_colors(style, look, i, p);
+                    self.draw_sample(s, look, *known, (i, p), colors, key.sample(k), middle);
+                }
+            }
+            let base = (middle + cap / 2.0).round();
+            draw_line(s, words, key.words, base, &rgba(bubble.color));
         }
-        let base = (middle + self.cap(&bubble.font) / 2.0).round();
-        draw_line(s, &words, x + dots, base, &rgba(bubble.color));
+    }
+
+    /// A piece of the `i`th plot as the canvas has it where it is so
+    /// `known`: on a row of the key, from `x0` to `x1`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sample(
+        &self,
+        s: &gtk::Snapshot,
+        look: &Look,
+        known: Known,
+        (i, p): (usize, &PlotPaths),
+        [color, guess]: [[f32; 3]; 2],
+        (x0, x1): (f32, f32),
+        middle: f32,
+    ) {
+        let top = middle - mg::KEY_SAMPLE_H / 2.0;
+        let area = graphene::Rect::new(x0, top, x1 - x0, mg::KEY_SAMPLE_H);
+        let line = (
+            self.imp().line_width.get() as f32,
+            dashes(p.dashed, self.line_style(p.id)),
+        );
+        let (color, opacity, (width, dash)) = match known {
+            Known::Certain => (color, look.fill_opacity, line),
+            Known::Guess => (
+                guess,
+                look.fill_opacity * mg::GUESS_FILL,
+                guess_line(line.0, line.1),
+            ),
+            Known::TooFine => {
+                let b = gsk::PathBuilder::new();
+                b.add_rect(&area);
+                let stripes = Stripes::at(i, (f64::from(x0), f64::from(top)));
+                append_striped(s, &b.to_path(), &stripes, color, 1.0);
+                return;
+            }
+        };
+        if p.is_region() {
+            s.append_color(&rgba3(color, opacity), &area);
+        }
+        let b = gsk::PathBuilder::new();
+        // (Its ends are round.)
+        b.move_to(x0 + width / 2.0, middle);
+        b.line_to((x1 - width / 2.0).max(x0 + width / 2.0 + 0.1), middle);
+        s.append_stroke(&b.to_path(), &stroke(width, dash), &rgba3(color, 1.0));
     }
 }
 
@@ -1091,11 +1164,11 @@ struct Paths {
 /// An equation's plot, each part `None` where it has none.
 struct PlotPaths {
     id: EquationId,
-    fill: Option<gsk::Path>,
-    unknown: Option<gsk::Path>,
-    /// The curve's lines in [`groups`], and how far along its line each
-    /// starts: 0 but for the later parts of a line that was divided.
-    curve: Vec<(gsk::Path, f32)>,
+    certain: Part,
+    guess: Part,
+    striped: Option<gsk::Path>,
+    /// The plot says that some of it is a guess.
+    guessed: bool,
     /// The curve's length, once asked for.
     length: OnceCell<f32>,
     /// The relation's points alone, filled, and the curve's holes.
@@ -1105,15 +1178,28 @@ struct PlotPaths {
     dashed: bool,
 }
 
+/// What is certain of a plot, or a guess.
+struct Part {
+    fill: Option<gsk::Path>,
+    /// The curve's lines in [`groups`], and how far along its line each
+    /// starts: 0 but for the later parts of a line that was divided.
+    curve: Vec<(gsk::Path, f32)>,
+}
+
 impl Paths {
     fn new(plots: &[EquationPlot], made_from: (Viewport, f64, usize)) -> Paths {
         let (vp, line_width, most) = &made_from;
         let dot = graphing::graph::trace_point_radius(*line_width) as f32;
+        let part = |fill: &[Polyline], lines: &[Polyline]| Part {
+            fill: path(vp, fill, true),
+            curve: curve(vp, lines, *most),
+        };
         let of = plots.iter().map(|EquationPlot { id, plot, .. }| PlotPaths {
             id: *id,
-            fill: path(vp, &plot.fill, true),
-            unknown: path(vp, &plot.unknown, true),
-            curve: curve(vp, &plot.curves, *most),
+            certain: part(&plot.fill, &plot.curves),
+            guess: part(&plot.guess.fill, &plot.guess.curves),
+            guessed: plot.is_guessed(),
+            striped: path(vp, striped(plot), true),
             length: OnceCell::new(),
             // A line of one point is a point alone (x² + y² = 0).
             points: circles(
@@ -1131,11 +1217,18 @@ impl Paths {
 
 impl PlotPaths {
     fn length(&self) -> f32 {
+        let lines = || self.certain.curve.iter().chain(&self.guess.curve);
         *self
             .length
-            .get_or_init(|| self.curve.iter().map(|(path, _)| length(path)).sum())
+            .get_or_init(|| lines().map(|(path, _)| length(path)).sum())
     }
 
+    fn is_region(&self) -> bool {
+        self.certain.fill.is_some() || self.guess.fill.is_some()
+    }
+}
+
+impl Part {
     /// Strokes the curve, as see-through where its groups meet as elsewhere.
     fn stroke(&self, s: &gtk::Snapshot, width: f32, dash: &[f32], color: [f32; 3], opacity: f32) {
         let as_one = opacity < 1.0 && self.curve.len() > 1;
@@ -1158,7 +1251,7 @@ fn length(path: &gsk::Path) -> f32 {
     gsk::PathMeasure::new(path).length()
 }
 
-/// A curve's `lines` on the canvas of `vp`, as [`PlotPaths::curve`] has them,
+/// A curve's `lines` on the canvas of `vp`, as [`Part::curve`] has them,
 /// in groups of `most` points.
 fn curve(vp: &Viewport, lines: &[Polyline], most: usize) -> Vec<(gsk::Path, f32)> {
     let mut curve: Vec<(gsk::Path, f32)> = Vec::new();
@@ -1285,6 +1378,8 @@ fn append_striped(
 /// What the canvas is drawn with, from the style (`graph.canvas`).
 struct Look {
     background: Paint,
+    /// The colours of that and of the key's bubble: what a line is seen on.
+    grounds: Vec<[f32; 3]>,
     radius: f32,
     border: Option<Border>,
     grid_minor: Rgba,
@@ -1392,11 +1487,15 @@ impl Look {
                 _ => Vec::new(),
             },
         };
+        let background = match style.get("graph.canvas.background") {
+            Some(Value::Paint(p)) => p.clone(),
+            _ => Paint::Color(c.surface),
+        };
+        let mut grounds = background.samples();
+        grounds.push(over(bubble.background, over(grounds[0], c.bg)));
         Look {
-            background: match style.get("graph.canvas.background") {
-                Some(Value::Paint(p)) => p.clone(),
-                _ => Paint::Color(c.surface),
-            },
+            background,
+            grounds: grounds.iter().map(|g| rgb3(over(*g, c.bg))).collect(),
             radius: style.number("graph.canvas.radius"),
             border: border(style.get("graph.canvas.border")),
             grid_minor: style.color("graph.canvas.grid_minor"),

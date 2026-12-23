@@ -180,6 +180,16 @@ impl Plot {
         self.has_missing_data || self.unknown.iter().any(|a| across(a) > UNNOTICED_PX)
     }
 
+    /// Whether some of what isn't proven is a guess: samples show a line or
+    /// a region there, or that there is none. (False if they can't tell in
+    /// any of it, [`Guess::unclear`].)
+    pub fn is_guessed(&self) -> bool {
+        let area = |of: &[Polyline]| of.iter().map(|a| signed_area(a)).sum::<f64>().abs();
+        let (unknown, unclear) = (area(&self.unknown), area(&self.guess.unclear));
+        let shown = !self.guess.curves.is_empty() || !self.guess.fill.is_empty();
+        shown || unknown - unclear > 1e-6 * unknown || (self.has_missing_data && unknown == 0.0)
+    }
+
     /// Total number of curve points (diagnostics).
     pub fn point_count(&self) -> usize {
         self.curves.iter().map(|c| c.len()).sum()

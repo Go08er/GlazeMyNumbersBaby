@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use graphing::equation::LineStyle;
 use graphing::trace;
 use graphing::variable::Variable;
-use graphing::{Plot, Viewport};
+use graphing::{Plot, Polyline, Viewport};
 use serde::{Deserialize, Serialize};
 
 use crate::input::{Key, KeyPress, Named};
@@ -284,11 +284,16 @@ impl Stripes {
     /// of the way on from the last pair's, so that areas on top of each
     /// other all show.
     pub fn of(n: usize, view: &Viewport) -> Stripes {
+        Stripes::at(n, view.to_screen(0.0, 0.0))
+    }
+
+    /// Those of the `n`th plot, one of the first plot's starting at a point
+    /// of the canvas.
+    pub fn at(n: usize, (x, y): (f64, f64)) -> Stripes {
         let period = f64::from(mg::UNKNOWN_PERIOD);
         let lean = if n.is_multiple_of(2) { 1.0 } else { -1.0 };
         // One pixel across the stripes.
         let (dx, dy) = (FRAC_1_SQRT_2, lean * FRAC_1_SQRT_2);
-        let (x, y) = view.to_screen(0.0, 0.0);
         let start = (x * dx + y * dy + (n / 2) as f64 * period / 3.0).rem_euclid(period);
         let point = |t: f64| ((t * dx) as f32, (t * dy) as f32);
 
@@ -315,31 +320,107 @@ impl Stripes {
     }
 }
 
-/// How far across an unknown area can be, in pixels, without a word: a
-/// speck where a curve crosses itself is striped like any other.
-const UNNOTICED_PX: f64 = 4.0;
-
-/// Whether `plot`, as `view` shows it, leaves enough of its equation out to
-/// say so ([`NOT_ALL_DRAWN`]): its work budget ran out, or an area of it
-/// large enough to be seen is unknown (it is finer than the pixels there).
-pub fn leaves_out(plot: &Plot, view: &Viewport) -> bool {
-    let across = |area: &graphing::Polyline| {
-        let (mut from, mut to) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-        for p in area {
-            let (x, y) = view.to_screen(p.x, p.y);
-            from = (from.0.min(x), from.1.min(y));
-            to = (to.0.max(x), to.1.max(y));
-        }
-        (to.0 - from.0).max(to.1 - from.1)
-    };
-    plot.has_missing_data || plot.unknown.iter().any(|a| across(a) > UNNOTICED_PX)
+/// What isn't known of a plot ([`Plot::unknown`]) and is striped: where not
+/// even samples tell ([`graphing::plot::Guess::unclear`]). A speck, too small
+/// to be guessed at, is striped as a whole.
+pub fn striped(plot: &Plot) -> &[Polyline] {
+    if plot.guess.work == 0 {
+        &plot.unknown
+    } else {
+        &plot.guess.unclear
+    }
 }
 
-/// What the note on the graph says when an equation isn't drawn in full.
-/// Zooming in helps, whatever the reason. (Upstream is told too and says
-/// nothing: `hasMissingData`, RenderMain.cpp:257-258.)
-// TODO: a placeholder until its wording is decided.
-pub const NOT_ALL_DRAWN: &str = "Not everything is drawn";
+/// The width and the dashes of a line that is a guess, by those of one that
+/// is certain.
+pub fn guess_line(width: f32, dash: &[f32]) -> (f32, &[f32]) {
+    (width * mg::GUESS_WIDTH, dash)
+}
+
+/// How the parts of a graph are to be taken: what the rows of its key
+/// ([`crate::plots::LeftOut::key`]) stand for, from first to last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Known {
+    Certain,
+    /// Samples show it, but nothing proves it.
+    Guess,
+    /// Finer than samples can tell: striped.
+    TooFine,
+}
+
+impl Known {
+    pub fn words(self) -> &'static str {
+        match self {
+            Known::Certain => "Certain",
+            Known::Guess => "Best guess",
+            Known::TooFine => "Too fine to draw",
+        }
+    }
+
+    /// What else a row says when it is pointed at.
+    pub fn tip(self) -> Option<&'static str> {
+        match self {
+            Known::Certain => None,
+            Known::Guess => {
+                Some("Found by sampling, not proven; zooming in usually makes it certain")
+            }
+            Known::TooFine => Some("Zooming in helps"),
+        }
+    }
+}
+
+/// Where a graph's key is on its canvas, in the bottom left corner: a bubble
+/// with a row for each [`Known`] it explains, and in each a sample for each
+/// equation, in columns, then the words.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyLayout {
+    /// The bubble: x, y, width and height.
+    pub bubble: [f32; 4],
+    /// From one equation's samples to the next's.
+    step: f32,
+    /// Where the words start.
+    pub words: f32,
+}
+
+impl KeyLayout {
+    /// For so many `rows` and `equations`, `words` being the widest row's
+    /// width. The samples get shorter where they would run under the
+    /// toolbar, or out of the canvas.
+    pub fn new(rows: usize, equations: usize, words: f32, canvas: (f32, f32)) -> KeyLayout {
+        let height = rows as f32 * mg::KEY_ROW + 2.0 * mg::KEY_PAD_Y;
+        let y = canvas.1 - mg::BUBBLE_EDGE - height;
+        let toolbar = mg::TOOLBAR_TOP + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP;
+        let beside = if y < toolbar + 2.0 * mg::TOOLBAR_PAD_Y + mg::BUBBLE_EDGE {
+            mg::TOOLBAR_RIGHT
+        } else {
+            0.0
+        };
+        let room = canvas.0 - beside - 2.0 * mg::BUBBLE_EDGE - mg::BUBBLE_PAD - words;
+        let step = (room / equations.max(1) as f32).clamp(1.0, mg::KEY_SAMPLE + mg::KEY_GAP);
+        let samples = step * equations as f32;
+        KeyLayout {
+            bubble: [
+                mg::BUBBLE_EDGE,
+                y,
+                samples + words + mg::BUBBLE_PAD,
+                height,
+            ],
+            step,
+            words: mg::BUBBLE_EDGE + mg::BUBBLE_PAD / 2.0 + samples,
+        }
+    }
+
+    /// The middle of the `n`th row.
+    pub fn middle(&self, n: usize) -> f32 {
+        self.bubble[1] + mg::KEY_PAD_Y + (n as f32 + 0.5) * mg::KEY_ROW
+    }
+
+    /// From where to where the `n`th equation's samples go.
+    pub fn sample(&self, n: usize) -> (f32, f32) {
+        let from = mg::BUBBLE_EDGE + mg::BUBBLE_PAD / 2.0 + n as f32 * self.step;
+        (from, from + self.step * mg::KEY_SAMPLE / (mg::KEY_SAMPLE + mg::KEY_GAP))
+    }
+}
 
 /// "Number precision": how many significant digits each number typed in
 /// a graph equation keeps, rounded on entry as a TI-84 does; or Off, the
@@ -673,35 +754,6 @@ mod tests {
             let off = off_stripe(&Stripes::of(n, &view), on_first);
             assert!(off > f64::from(mg::UNKNOWN_STRIPE), "{n}: {off}");
         }
-    }
-
-    /// A plot says it isn't whole when its budget ran out or a patch of it
-    /// is unknown, not for a speck.
-    #[test]
-    fn a_plot_says_when_it_leaves_something_out() {
-        let view = Viewport::new(0.0, 100.0, 0.0, 100.0, 1000.0, 1000.0);
-        let square = |side: f64| {
-            let at = graphing::Point::new;
-            vec![
-                at(5.0, 5.0),
-                at(5.0 + side, 5.0),
-                at(5.0 + side, 5.0 + side),
-                at(5.0, 5.0 + side),
-            ]
-        };
-        let unknown = |side| Plot {
-            unknown: vec![square(side)],
-            ..Plot::default()
-        };
-        assert!(!leaves_out(&Plot::default(), &view));
-        // A unit is 10 pixels.
-        assert!(!leaves_out(&unknown(0.39), &view));
-        assert!(leaves_out(&unknown(0.41), &view));
-        let spent = Plot {
-            has_missing_data: true,
-            ..Plot::default()
-        };
-        assert!(leaves_out(&spent, &view));
     }
 
     /// The held arrows make up for the ticks a slow frame took, but for a

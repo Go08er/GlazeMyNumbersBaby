@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
 use graphing::{EquationId, Graph, Viewport};
 
-use crate::graph::{NOT_ALL_DRAWN, leaves_out};
+use crate::graph::Known;
 
 /// The plots a graph shows, and the requests that replace them: plotted at
 /// once when that takes little work ([`INLINE_WORK`]), so a light graph
@@ -117,11 +117,20 @@ impl PlotJobs {
         std::mem::take(&mut self.again)
     }
 
-    /// What `view` shows of the plots leaves out ([`leaves_out`]).
+    /// What `view` shows of the plots leaves out ([`Plot::leaves_out`]).
+    ///
+    /// [`Plot::leaves_out`]: graphing::Plot::leaves_out
     pub fn left_out(&self, view: &Viewport) -> LeftOut {
-        let plots = self.plots.iter().filter(|p| leaves_out(&p.plot, view));
-        let text = |id| self.texts.iter().find(|(of, _)| *of == id);
-        LeftOut(plots.filter_map(|p| text(p.id).cloned()).collect())
+        let plots = self.plots.iter().filter(|p| p.plot.leaves_out(view));
+        let left = |EquationPlot { id, plot, .. }: &EquationPlot| {
+            let (_, text) = self.texts.iter().find(|(of, _)| of == id)?;
+            Some(Left {
+                equation: (*id, text.clone()),
+                guessed: plot.is_guessed(),
+                too_fine: !plot.guess.unclear.is_empty(),
+            })
+        };
+        LeftOut(plots.filter_map(left).collect())
     }
 }
 
@@ -130,10 +139,28 @@ fn texts(graph: &Graph) -> Texts {
     graph.graphable_ids().into_iter().filter_map(text).collect()
 }
 
-/// The equations a graph doesn't show in full, each as it was typed when it
-/// was plotted. The graph says so in a note ([`NOT_ALL_DRAWN`]).
+/// The equations of which a graph shows something that isn't proven. It has
+/// a key then ([`LeftOut::key`]).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct LeftOut(Vec<(EquationId, String)>);
+pub struct LeftOut(Vec<Left>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Left {
+    /// The text as it was typed when it was plotted.
+    equation: (EquationId, String),
+    guessed: bool,
+    too_fine: bool,
+}
+
+impl Left {
+    fn has(&self, known: Known) -> bool {
+        match known {
+            Known::Certain => true,
+            Known::Guess => self.guessed,
+            Known::TooFine => self.too_fine,
+        }
+    }
+}
 
 impl LeftOut {
     pub fn is_empty(&self) -> bool {
@@ -141,23 +168,50 @@ impl LeftOut {
     }
 
     pub fn ids(&self) -> impl ExactSizeIterator<Item = EquationId> + '_ {
-        self.0.iter().map(|(id, _)| *id)
+        self.0.iter().map(|left| left.equation.0)
     }
 
-    /// The note as a screen reader says it, which can't tell the equations
-    /// by the colours of its dots. Empty if there is none.
+    /// The key's rows: what each stands for, and for which of [`ids`] it has
+    /// a sample. Empty if there is none.
+    ///
+    /// [`ids`]: LeftOut::ids
+    pub fn key(&self) -> Vec<(Known, Vec<bool>)> {
+        let rows = [Known::Certain, Known::Guess, Known::TooFine];
+        let row = |known| (known, self.0.iter().map(|left| left.has(known)).collect());
+        let is_needed = |(_, of): &(Known, Vec<bool>)| of.contains(&true);
+        rows.map(row).into_iter().filter(is_needed).collect()
+    }
+
+    /// The key as a screen reader says it, which can't tell the equations by
+    /// their colours. Empty if there is none.
     pub fn spoken(&self) -> String {
-        if self.is_empty() {
-            return String::new();
+        let of = |known| {
+            let has = self.0.iter().filter(|left| left.has(known));
+            let texts: Vec<&str> = has.map(|left| &*left.equation.1).collect();
+            texts.join("; ")
+        };
+        let (guess, too_fine) = (of(Known::Guess), of(Known::TooFine));
+        let guess = (!guess.is_empty()).then(|| format!("Partly a best guess: {guess}."));
+        let too_fine =
+            (!too_fine.is_empty()).then(|| format!("Too fine to draw, shown as stripes: {too_fine}."));
+        match (guess, too_fine) {
+            (Some(guess), Some(too_fine)) => {
+                format!("{guess} {too_fine} Zooming in helps with both.")
+            }
+            (Some(guess), None) => format!(
+                "{guess} Some of it is found by sampling, not proven; \
+                 zooming in usually makes it certain."
+            ),
+            (None, Some(too_fine)) => format!("{too_fine} Zooming in helps."),
+            (None, None) => String::new(),
         }
-        let texts: Vec<&str> = self.0.iter().map(|(_, text)| &**text).collect();
-        format!("{NOT_ALL_DRAWN}: {}", texts.join("; "))
     }
 
     /// Whether it names an equation that `before` didn't, or that was
     /// another then: news to a screen reader.
     pub fn is_news(&self, before: &LeftOut) -> bool {
-        self.0.iter().any(|equation| !before.0.contains(equation))
+        let is_new = |left: &Left| before.0.iter().all(|b| b.equation != left.equation);
+        self.0.iter().any(is_new)
     }
 }
 
@@ -298,7 +352,13 @@ mod tests {
         jobs.finish(job, missing(&graph));
         let first = jobs.left_out(&vp);
         assert_eq!(first.ids().collect::<Vec<_>>(), [a, b]);
-        assert_eq!(first.spoken(), format!("{NOT_ALL_DRAWN}: {}; y=x", heavy()));
+        let guess = |of: &str| {
+            format!(
+                "Partly a best guess: {of}. Some of it is found by sampling, not proven; \
+                 zooming in usually makes it certain."
+            )
+        };
+        assert_eq!(first.spoken(), guess(&format!("{}; y=x", heavy())));
         assert!(first.is_news(&LeftOut::default()) && !first.is_news(&first));
 
         // Typed on while the next worker plots: the picture stays, and so
@@ -309,15 +369,12 @@ mod tests {
         assert_eq!(jobs.left_out(&vp), first);
         jobs.finish(job, missing(&graph));
         let second = jobs.left_out(&vp);
-        assert_eq!(
-            second.spoken(),
-            format!("{NOT_ALL_DRAWN}: {}+x; y=x", heavy())
-        );
+        assert_eq!(second.spoken(), guess(&format!("{}+x; y=x", heavy())));
         assert!(second.is_news(&first), "the same row, another equation");
 
         jobs.plots[0].plot.has_missing_data = false;
         let less = jobs.left_out(&vp);
-        assert_eq!(less.spoken(), format!("{NOT_ALL_DRAWN}: y=x"));
+        assert_eq!(less.spoken(), guess("y=x"));
         assert!(less != second && !less.is_news(&second));
     }
 }

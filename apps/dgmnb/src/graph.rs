@@ -180,6 +180,29 @@ fn var_step(v: &graphing::variable::Variable) -> f64 {
     }
 }
 
+/// The dashes of a plot's line (empty: a whole line); the boundary of a
+/// strict inequality is dashed whatever its style.
+fn dashes(plot: &graphing::Plot, style: LineStyle) -> &'static [f32] {
+    match (plot.boundary_dashed, style) {
+        (true, _) | (_, LineStyle::Dash) => &[8.0, 6.0],
+        (_, LineStyle::Dot) => &[0.1, 5.0],
+        (_, LineStyle::DashDot) => &[8.0, 5.0, 0.1, 5.0],
+        (_, LineStyle::DashDotDot) => &[8.0, 5.0, 0.1, 5.0, 0.1, 5.0],
+        _ => &[],
+    }
+}
+
+/// The colour of what is a guess of `plot`, whose own is `color`.
+fn guess_color(t: &Theme, plot: &graphing::Plot, color: Color) -> Color {
+    if !plot.is_guessed() {
+        return color;
+    }
+    let [r, g, b, a] = color.0;
+    let [sr, sg, sb, _] = t.surface.0;
+    let [r, g, b] = appcore::color::red_shifted([r, g, b], &[[sr, sg, sb]]);
+    Color([r, g, b, a])
+}
+
 fn canvas_id() -> ui::Id {
     id("graph-canvas")
 }
@@ -1710,23 +1733,26 @@ impl GraphPage {
                 }
                 pb.finish()
             };
+            let guess = &ep.plot.guess;
+            let guess_color = guess_color(t, &ep.plot, color);
             if let Some(p) = path(&ep.plot.fill, true) {
                 f.cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
             }
-            if let Some(p) = path(&ep.plot.unknown, true) {
+            if let Some(p) = path(&guess.fill, true) {
+                let opacity = mg::FILL_OPACITY * mg::GUESS_FILL;
+                f.cv.fill_path(&p, guess_color.alpha(opacity));
+            }
+            if let Some(p) = path(session::striped(&ep.plot), true) {
                 let stripes = session::Stripes::of(i, &vp);
                 f.cv.fill_striped(&p, color, &stripes, (r.x, r.y));
             }
+            let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
+            if let Some(p) = path(&guess.curves, false) {
+                let (width, dash) = session::guess_line(self.line_width as f32, dash);
+                f.cv.stroke_path(&p, guess_color, width, Some(dash));
+            }
             if let Some(p) = path(&ep.plot.curves, false) {
-                let style = self.graph.line_style(ep.id);
-                let dash: Option<&[f32]> = match (ep.plot.boundary_dashed, style) {
-                    (true, _) | (_, LineStyle::Dash) => Some(&[8.0, 6.0]),
-                    (_, LineStyle::Dot) => Some(&[0.1, 5.0]),
-                    (_, LineStyle::DashDot) => Some(&[8.0, 5.0, 0.1, 5.0]),
-                    (_, LineStyle::DashDotDot) => Some(&[8.0, 5.0, 0.1, 5.0, 0.1, 5.0]),
-                    _ => None,
-                };
-                f.cv.stroke_path(&p, color, self.line_width as f32, dash);
+                f.cv.stroke_path(&p, color, self.line_width as f32, Some(dash));
                 // Dev hook (DGMNB_TEXT_BOXES): the curve's box, clipped to the plot.
                 let b = p.bounds();
                 let pad = self.line_width as f32 / 2.0;
@@ -1768,7 +1794,7 @@ impl GraphPage {
                 }
             }
         }
-        self.note(f, r, &vp, &colors);
+        self.key_to_plots(f, r, &vp, &colors);
         // Trace.
         if let Some((eid, tp)) = &self.trace {
             let color = colors
@@ -1890,9 +1916,15 @@ impl GraphPage {
         }
     }
 
-    /// In the corner of the canvas `r`, that not everything is drawn: a dot
-    /// in the colour of each equation it is about, then the words.
-    fn note(&mut self, f: &mut Frame, r: Rect, vp: &Viewport, colors: &[(EquationId, Color)]) {
+    /// The key in the corner of the canvas `r`, while not all it shows is
+    /// certain.
+    fn key_to_plots(
+        &mut self,
+        f: &mut Frame,
+        r: Rect,
+        vp: &Viewport,
+        colors: &[(EquationId, Color)],
+    ) {
         let left_out = self.jobs.left_out(vp);
         if left_out != self.noted.0 {
             let news = left_out.is_news(&self.noted.0);
@@ -1902,35 +1934,73 @@ impl GraphPage {
             return;
         }
         let t = f.t;
-        let line = f.layout(session::NOT_ALL_DRAWN, SMALL);
-        let dots = left_out.ids().len() as f32 * mg::NOTE_DOT_STEP;
-        let bubble = Rect::new(
-            r.x + mg::BUBBLE_EDGE,
-            r.bottom() - mg::BUBBLE_EDGE - mg::BUBBLE_H,
-            line.width + dots + mg::BUBBLE_PAD,
-            mg::BUBBLE_H,
-        );
+        let rows: Vec<_> = left_out
+            .key()
+            .into_iter()
+            .map(|(known, of)| (known, of, f.layout(known.words(), SMALL)))
+            .collect();
+        let words = rows.iter().map(|row| row.2.width).fold(0.0, f32::max);
+        let key = session::KeyLayout::new(rows.len(), left_out.ids().len(), words, (r.w, r.h));
+        let [x, y, w, h] = key.bubble;
+        let bubble = Rect::new(r.x + x, r.y + y, w, h);
         f.surface(bubble, shape::BUBBLE_RADIUS);
-        let inner = bubble.inset_xy(mg::BUBBLE_PAD / 2.0, 0.0);
-        for (k, eq) in left_out.ids().enumerate() {
-            let color = colors.iter().find(|c| c.0 == eq).map_or(t.fg, |c| c.1);
-            let x = inner.x + k as f32 * mg::NOTE_DOT_STEP + mg::NOTE_DOT_RADIUS;
-            f.cv.circle(x, inner.cy(), mg::NOTE_DOT_RADIUS, color);
+        for (n, (known, of, words)) in rows.iter().enumerate() {
+            let middle = r.y + key.middle(n);
+            for (k, eq) in left_out.ids().enumerate().filter(|(k, _)| of[*k]) {
+                let Some(i) = self.jobs.plots.iter().position(|p| p.id == eq) else {
+                    continue;
+                };
+                let color = colors.iter().find(|c| c.0 == eq).map_or(t.fg, |c| c.1);
+                let (x0, x1) = key.sample(k);
+                let half = mg::KEY_SAMPLE_H / 2.0;
+                let area = Rect::new(r.x + x0, middle - half, x1 - x0, 2.0 * half);
+                self.sample(f, *known, i, color, area);
+            }
+            let row = Rect::new(r.x + key.words, middle - mg::KEY_ROW / 2.0, words.width, mg::KEY_ROW);
+            f.draw_line(words, row, Align::Start, t.fg);
         }
-        f.draw_line(&line, inner, Align::End, t.fg);
         // (A Status, as what tells something and takes nothing: it stays
         // while a popup covers the page, whose closing isn't news. Words
         // that change are read out while it is live: an equation gone from
         // them isn't news either.)
         let spoken = left_out.spoken();
-        if let Some(n) = f.node(
-            id("not-all-drawn"),
-            accesskit::Role::Status,
-            &spoken,
-            bubble,
-        ) {
+        if let Some(n) = f.node(id("graph-key"), accesskit::Role::Status, &spoken, bubble) {
             n.live = self.noted.1;
             n.value = Some(spoken);
+        }
+    }
+
+    /// A piece of the `i`th plot, in `area` on a row of the key, as the canvas
+    /// has it where it is so `known`.
+    fn sample(&self, f: &mut Frame, known: session::Known, i: usize, color: Color, area: Rect) {
+        let EquationPlot { id, plot, .. } = &self.jobs.plots[i];
+        let line = (self.line_width as f32, dashes(plot, self.graph.line_style(*id)));
+        let (color, opacity, (width, dash)) = match known {
+            session::Known::Certain => (color, mg::FILL_OPACITY, line),
+            session::Known::Guess => (
+                guess_color(f.t, plot, color),
+                mg::FILL_OPACITY * mg::GUESS_FILL,
+                session::guess_line(line.0, line.1),
+            ),
+            session::Known::TooFine => {
+                let side = tiny_skia::Rect::from_xywh(area.x, area.y, area.w, area.h);
+                if let Some(p) = side.map(PathBuilder::from_rect) {
+                    let stripes = session::Stripes::at(i, (0.0, 0.0));
+                    f.cv.fill_striped(&p, color, &stripes, (area.x, area.y));
+                }
+                return;
+            }
+        };
+        if !plot.fill.is_empty() || !plot.guess.fill.is_empty() {
+            f.cv.fill_rect(area, color.alpha(opacity));
+        }
+        // (Its ends are round.)
+        let (x0, x1) = (area.x + width / 2.0, area.right() - width / 2.0);
+        let mut line = PathBuilder::new();
+        line.move_to(x0, area.cy());
+        line.line_to(x1.max(x0 + 0.1), area.cy());
+        if let Some(p) = line.finish() {
+            f.cv.stroke_path(&p, color, width, Some(dash));
         }
     }
 

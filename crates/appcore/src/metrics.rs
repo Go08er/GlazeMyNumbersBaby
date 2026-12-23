@@ -749,6 +749,11 @@ pub mod graph {
     pub const AXIS_WIDTH: f32 = 1.3;
     /// `graph.canvas.fill_opacity`.
     pub const FILL_OPACITY: f32 = 0.18;
+    /// The same of a region that is a guess, times that.
+    pub const GUESS_FILL: f32 = 1.5;
+    /// The width of a line that is a guess, times that of one that is
+    /// certain.
+    pub const GUESS_WIDTH: f32 = 1.0;
     /// The stripes over an area where a relation isn't known
     /// (`appcore::graph::Stripes`): from one to the next, how wide one is,
     /// its opacity, and that of the wash between them.
@@ -769,11 +774,15 @@ pub mod graph {
     pub const BUBBLE_H: f32 = 28.0;
     pub const BUBBLE_OFFSET: f32 = 14.0;
     pub const BUBBLE_EDGE: f32 = 6.0;
-    /// The note that not everything is drawn, a bubble in the canvas's
-    /// bottom left corner: a dot for each equation it is about, its radius,
-    /// and the step from one to the next (and to the words).
-    pub const NOTE_DOT_RADIUS: f32 = 4.0;
-    pub const NOTE_DOT_STEP: f32 = 13.0;
+    /// The key to what isn't certain of a graph (`appcore::graph::KeyLayout`),
+    /// a bubble in the canvas's bottom left corner: a row's height, the
+    /// bubble's padding above and below them, a sample's length and height,
+    /// and what is between it and the next (or the words).
+    pub const KEY_ROW: f32 = 20.0;
+    pub const KEY_PAD_Y: f32 = 5.0;
+    pub const KEY_SAMPLE: f32 = 24.0;
+    pub const KEY_SAMPLE_H: f32 = 12.0;
+    pub const KEY_GAP: f32 = 8.0;
     /// `graph.toolbar`: its distance from the canvas's right and top,
     /// width, padding left and top (the same below), the button's size
     /// and the step past it.
