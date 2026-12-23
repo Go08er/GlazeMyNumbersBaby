@@ -79,13 +79,14 @@ pub(crate) fn with_guess(
 /// and where the lines of `sin(x²+y²) = cos(xy)` cross they see bends. Each
 /// alternative by itself has its line, and it runs through.
 ///
-/// One that is an area has the field 0 (`|x| = x` is 0 = 0 where x ≥ 0): no
-/// line, but unclear where its conditions hold ([`Look::Line`]).
+/// One that is an area has the field 0 (`|x| = x` is 0 = 0 where x ≥ 0), and is
+/// filled where its conditions hold ([`Look::Line`]).
 fn alternatives(rel: &RelationFn) -> Vec<Sampled<'_>> {
     let conditions = rel.any.iter().filter_map(|all| all.split_first());
     let sampled = conditions.map(|(zero, only)| Sampled {
         f: zero.field.program(),
         only,
+        flat: Some(&zero.field),
     });
     sampled.collect()
 }
@@ -118,6 +119,7 @@ fn of_lines(
     for f in looked_for {
         let found = contour_within(*f, Look::Line, within, vp, &opts, cancel);
         out.curves.extend(found.curves);
+        out.fill.extend(found.fill);
         out.unclear.extend(found.unclear);
     }
     out
@@ -780,8 +782,7 @@ mod tests {
         }
     }
 
-    /// Where a field is 0 all over, `<=` holds and `<` doesn't; and a curve
-    /// is neither guessed at nor left out without a word.
+    /// Where a field is 0 all over, `<=` and `=` hold and `<` doesn't.
     #[test]
     fn a_field_that_is_0_all_over_is_told_from_one_that_is_not() {
         let area = |polygons: &[Polyline]| crate::plot::total_area(polygons);
@@ -795,10 +796,10 @@ mod tests {
             assert!(guess.unclear.is_empty(), "{text}");
         }
         let guess = guess_in("floor(mod(x,2))*(1+0*y)=0", &[whole()], &opts());
-        assert!(guess.curves.is_empty() && guess.fill.is_empty());
-        let unclear = area(&guess.unclear);
+        assert!(guess.curves.is_empty() && guess.unclear.is_empty());
+        let filled = area(&guess.fill);
         // (Each of the 8 bands lacks a cell at its edge, 1/16 wide at most.)
-        assert!((119.9..=128.0).contains(&unclear), "{unclear}");
+        assert!((119.9..=128.0).contains(&filled), "{filled}");
         // Much finer than samples, all of it is unclear.
         for text in [
             "floor(mod(997*x,2))=0*y",
@@ -807,6 +808,32 @@ mod tests {
         ] {
             let guess = guess_in(text, &[whole()], &opts());
             assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");
+        }
+    }
+
+    /// A field that is 0 because its terms cancel is an area; one that is so by
+    /// rounding alone, or because it is too small for a number, isn't.
+    #[test]
+    fn a_field_that_rounds_to_0_is_no_area() {
+        let share = |polygons: &[Polyline]| crate::plot::total_area(polygons) / 256.0;
+        for (text, filled) in [
+            ("abs(sin(x-2y))=sin(x-2y)", 0.5),
+            ("sqrt(sin(x+y)^2)=sin(x+y)", 0.5),
+            // (0 but for a rounding here and there.)
+            ("ln(abs(x))+ln(abs(y))=ln(x*y)", 0.5),
+            ("sin(2x*y)=2sin(x*y)*cos(x*y)", 1.0),
+            ("(sin(x)+10^17)-10^17=0", 0.0),
+            ("10^17+sin(x*y)=10^17+0.1sin(x)", 0.0),
+            ("sin(10^17*x*y)=0", 0.0),
+            ("exp(-(99*x)^2)=exp(-2*(99*x)^2)*(2+sin(y))", 0.0),
+        ] {
+            let guess = guess_in(text, &[whole()], &opts());
+            let is = share(&guess.fill);
+            // (Bands of 22 cells or more lack one at each edge at most.)
+            assert!((is - filled).abs() < 0.05, "{text}: {is}");
+            // What isn't filled for that reason is said to be unclear.
+            let unclear = share(&guess.unclear);
+            assert_eq!(unclear > 0.9, filled == 0.0, "{text}: {unclear}");
         }
     }
 

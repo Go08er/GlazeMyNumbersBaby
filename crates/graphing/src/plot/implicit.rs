@@ -16,7 +16,7 @@
 
 use super::explicit::costs;
 use super::guess::{Area, Part};
-use super::relation::{Condition, exp2, log2_floor};
+use super::relation::{Condition, Field, exp2, log2_floor};
 use super::{Cancel, PlotOptions, Point, Polyline, stop_at};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
@@ -30,7 +30,7 @@ pub(crate) struct ContourResult {
     pub fill: Vec<Polyline>,
     /// Within an area: where the field changes sign more often than once from
     /// one node to the next, so that what the nodes show isn't there; and of
-    /// a line, where the field is 0 all over.
+    /// a line, where the field is 0 all over by rounding alone.
     pub unclear: Vec<Polyline>,
     pub missing: bool,
 }
@@ -38,7 +38,7 @@ pub(crate) struct ContourResult {
 /// What is drawn of a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Look {
-    /// The line on which it is 0.
+    /// The line on which it is 0, and within an area what it is 0 all over.
     Line,
     /// Where it is negative, or 0 too unless `strict`, with the edge.
     Region { strict: bool },
@@ -102,11 +102,18 @@ const CUT: usize = 100;
 pub(crate) struct Sampled<'a> {
     pub f: &'a Program,
     pub only: &'a [Condition],
+    /// Of a line, the same as `f`: to ask where it is an area. (Without, none is:
+    /// the sampled plot has never said anything where a field is 0 all over.)
+    pub flat: Option<&'a Field>,
 }
 
 impl<'a> Sampled<'a> {
     pub(crate) fn typed(f: &'a Program) -> Sampled<'a> {
-        Sampled { f, only: &[] }
+        Sampled {
+            f,
+            only: &[],
+            flat: None,
+        }
     }
 
     pub(crate) fn cost(&self) -> usize {
@@ -232,14 +239,14 @@ impl<'a> Lattice<'a> {
     }
 
     /// At how many of [`PROBES`] points of the block from node (i, j) on the
-    /// field isn't what the nodes around say.
+    /// field isn't what the nodes around say. (`rounding`: see [`near_0`].)
     ///
     /// Where the nodes show the field there is hardly one, and where it
     /// changes sign more than once from one to the next it is every second.
     /// The points are at no simple fraction of a cell: a pattern in step with
     /// the nodes would look right at those. And three blocks side by side
     /// have different ones.
-    fn wrong(&self, i: i64, j: i64) -> usize {
+    fn wrong(&self, i: i64, j: i64, rounding: f64) -> usize {
         let third = |i: i64| (i / self.b).rem_euclid(3) as usize;
         let first = 1 + PROBES * (third(i) + 3 * third(j));
         // (Each with the nodes of its cell, and where it is in that.)
@@ -262,7 +269,8 @@ impl<'a> Lattice<'a> {
         let is_wrong = |v: &[f64], (p, q): (f64, f64)| {
             let row = |a: f64, b: f64| a * (1.0 - p) + b * p;
             let between = row(v[0], v[1]) * (1.0 - q) + row(v[2], v[3]) * q;
-            self.look.differ(v[4], between)
+            self.look
+                .differ(near_0(v[4], rounding), near_0(between, rounding))
         };
         let wrong = is.chunks(5).zip(within).filter(|&(v, at)| is_wrong(v, at));
         wrong.count()
@@ -281,7 +289,7 @@ impl<'a> Lattice<'a> {
                 break;
             }
             let (i, j) = self.node(k);
-            wrong[k] = Some(self.wrong(i, j));
+            wrong[k] = Some(self.wrong(i, j, 0.0));
             self.tell(cancel);
         }
         let around = |k: usize| {
@@ -297,6 +305,33 @@ impl<'a> Lattice<'a> {
             marked[k] && 4 * wrong > blocks * PROBES
         };
         (0..w * h).map(is_unclear).collect()
+    }
+
+    /// How far rounding may take a line's field from 0 in the block from node
+    /// (i, j) on, if it is 0 there but for that (`ln|x| + ln|y| = ln(xy)`), or
+    /// not defined: samples then show a pattern where there is none. But what
+    /// it is made of may have one, finer than samples (`|sin 1000x| = sin 1000x`
+    /// is 0 in bands): then its slopes round to more than its value does.
+    fn rounding(&self, i: i64, j: i64, cancel: &Cancel<'_>) -> Option<f64> {
+        let field = self.f.flat?;
+        let mut most: f64 = 0.0;
+        for (u, v) in [(0.29, 0.23), (0.71, 0.31), (0.27, 0.69), (0.77, 0.73)] {
+            let (x, y) = (i as f64 + u * self.b as f64, j as f64 + v * self.b as f64);
+            let (x, y) = (x * self.hx, y * self.hy);
+            if self.value(x, y).is_finite() {
+                cancel.spend(field.costs().slopes);
+                let [value, dx, dy] = field.flat_but_for(x, y)?;
+                // (A wave of length λ rounds to 2π/λ as much: half of one from
+                // one node to the next is too fine.)
+                if dx * self.hx + dy * self.hy > 3.0 * value {
+                    return None;
+                }
+                most = most.max(value);
+            }
+        }
+        // (At other points it may be a few times that.)
+        let rounding = 4.0 * most;
+        (most > 0.0 && 4 * self.wrong(i, j, rounding) <= PROBES).then_some(rounding)
     }
 
     /// Zero crossing on the lattice edge between nodes `p` and `q` (values
@@ -330,6 +365,11 @@ impl<'a> Lattice<'a> {
         let t = a + (b - a) * fa / (fa - fb);
         Some(between(p, q, if t.is_finite() { t } else { 0.5 * (a + b) }))
     }
+}
+
+/// A value, or 0 if it is that but for rounding.
+fn near_0(v: f64, rounding: f64) -> f64 {
+    if v.abs() <= rounding { 0.0 } else { v }
 }
 
 /// The point `t` of the way from `p` to `q`.
@@ -449,7 +489,7 @@ pub(crate) fn contour(
         if cancel.is_set() {
             break;
         }
-        drawing.block(k);
+        drawing.block(k, 0.0);
         lat.tell(cancel);
     }
     drawing.finish(cancel)
@@ -475,18 +515,20 @@ pub(crate) fn contour_within(
         if cancel.is_set() {
             break;
         }
-        if unclear[k] {
-            let (i, j) = lat.node(k);
-            drawing.unclear.extend(
-                area.parts(lat.square(i, j, lat.b))
-                    .iter()
-                    .map(Part::outline),
-            );
+        let (i, j) = lat.node(k);
+        let rounding = if unclear[k] {
+            lat.rounding(i, j, cancel)
         } else {
-            drawing.block(k);
+            Some(0.0)
+        };
+        if let Some(rounding) = rounding {
+            drawing.block(k, rounding);
+        } else {
+            let parts = area.parts(lat.square(i, j, lat.b));
+            drawing.unclear.extend(parts.iter().map(Part::outline));
         }
         lat.tell(cancel);
-        cancel.spend(std::mem::take(&mut drawing.cut) * CUT);
+        cancel.spend(std::mem::take(&mut drawing.work));
     }
     drawing.finish(cancel)
 }
@@ -568,14 +610,17 @@ struct Drawing<'a> {
     vals: Vec<f64>,
     /// What [`Drawing::zero`] found on its edges.
     zeros: Vec<Option<Option<Point>>>,
+    /// Whether a line is an area where its field is 0 all over, once asked.
+    flat: Option<bool>,
     /// For each row of blocks, and the row of the block at hand. (A list of
     /// all would be long to copy as it grows.)
     segments: Vec<Vec<Segment>>,
     row: usize,
     fill: Vec<Polyline>,
     unclear: Vec<Polyline>,
-    /// Cells looked at where the area ends, since the last block was told of.
-    cut: usize,
+    /// What cells cost to cut, and areas to ask about, since the last block was
+    /// told of.
+    work: usize,
 }
 
 impl<'a> Drawing<'a> {
@@ -589,11 +634,12 @@ impl<'a> Drawing<'a> {
             ys: vec![0.0; n * n],
             vals: vec![0.0; n * n],
             zeros: vec![None; 4 * n * n],
+            flat: None,
             segments: vec![Vec::new(); lat.h],
             row: 0,
             fill: Vec::new(),
             unclear: Vec::new(),
-            cut: 0,
+            work: 0,
         }
     }
 
@@ -617,8 +663,8 @@ impl<'a> Drawing<'a> {
         }
     }
 
-    /// Draws the `k`th block cell by cell.
-    fn block(&mut self, k: usize) {
+    /// Draws the `k`th block cell by cell. (`rounding`: see [`near_0`].)
+    fn block(&mut self, k: usize, rounding: f64) {
         let (lat, n) = (self.lat, self.n);
         let (i, j) = lat.node(k);
         self.row = k / lat.w;
@@ -630,7 +676,9 @@ impl<'a> Drawing<'a> {
             Input::Slice(&self.ys),
             &mut self.vals,
         );
+        self.vals.iter_mut().for_each(|v| *v = near_0(*v, rounding));
         self.zeros.fill(None);
+        self.flat = None;
         let whole = self
             .within
             .is_none_or(|a| a.covers(&lat.square(i, j, lat.b)));
@@ -660,11 +708,10 @@ impl<'a> Drawing<'a> {
         }
     }
 
-    /// Whether all of a cell is part of the relation. (For the sampled plot of
-    /// a line none is: it has never said anything where a field is 0 all over.)
+    /// Whether all of a cell is part of the relation.
     fn is_full(&self, cell: &Square) -> bool {
         let look = self.lat.look;
-        (look != Look::Line || self.within.is_some())
+        (look != Look::Line || self.lat.f.flat.is_some())
             && cell.parts.is_none()
             && cell.v.iter().all(|&v| look.holds(v))
     }
@@ -676,9 +723,25 @@ impl<'a> Drawing<'a> {
             x: (lat.x(from), lat.x(to)),
             y: (lat.y(j), lat.y(j + 1)),
         };
-        match lat.look {
-            Look::Region { .. } => self.fill.push(cells.outline()),
-            Look::Line => self.unclear.push(cells.outline()),
+        self.full(cells).push(cells.outline());
+    }
+
+    /// The list for what is full of a cell. Where a line's field is 0 all over
+    /// that is an area, or if it is by rounding alone, it is unclear what is
+    /// there: asked once for a block, at one point.
+    fn full(&mut self, cell: Part) -> &mut Vec<Polyline> {
+        let lat = self.lat;
+        let middle = |(from, to): (f64, f64)| 0.5 * (from + to);
+        let is_flat = || {
+            let Some(field) = lat.f.flat else { return true };
+            self.work += field.costs().slopes;
+            let at = (middle(cell.x), middle(cell.y));
+            field.flat_but_for(at.0, at.1).is_some()
+        };
+        if *self.flat.get_or_insert_with(is_flat) {
+            &mut self.fill
+        } else {
+            &mut self.unclear
         }
     }
 
@@ -688,7 +751,7 @@ impl<'a> Drawing<'a> {
         let (i, j) = (i + c as i64, j + r as i64);
         let parts = match self.within {
             Some(area) if !whole => {
-                self.cut += 1;
+                self.work += CUT;
                 let cell = self.lat.square(i, j, 1);
                 let parts = area.parts(cell);
                 (parts != [cell]).then_some(parts)
@@ -792,8 +855,9 @@ impl<'a> Drawing<'a> {
         let holds = cell.v.map(|v| look.holds(v));
         let parts = cell.parts.as_deref();
         if look == Look::Line {
-            if let Some(parts) = parts.filter(|_| holds == [true; 4]) {
-                self.unclear.extend(parts.iter().map(Part::outline));
+            let parts = parts.filter(|_| holds == [true; 4] && self.lat.f.flat.is_some());
+            for part in parts.into_iter().flatten() {
+                self.full(*part).push(part.outline());
             }
         } else if holds != [false; 4] {
             let polygons = self.polygons(cell, holds);

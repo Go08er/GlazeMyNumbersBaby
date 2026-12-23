@@ -213,10 +213,9 @@ fn a_guessed_line_is_traced() {
     assert_eq!(traced(&without), None);
 }
 
-/// A curve that is an area: samples show nothing of it where its field is 0
-/// all over, so it isn't clear there.
+/// A curve that is an area is filled where its field is 0 all over.
 #[test]
-fn an_unknown_area_of_a_curve_is_guessed_at_or_unclear() {
+fn an_area_from_an_equation_is_guessed_at() {
     for text in [
         "abs(sin(x^2+y^2))=sin(x^2+y^2)",
         "abs(sin(3x*y))=sin(3x*y)",
@@ -224,6 +223,6 @@ fn an_unknown_area_of_a_curve_is_guessed_at_or_unclear() {
     ] {
         let p = plotted(text);
         assert!(p.leaves_out(&view()), "{text}: something is unknown");
-        assert!(!p.guess.unclear.is_empty(), "{text}");
+        assert!(!p.guess.fill.is_empty(), "{text}");
     }
 }
