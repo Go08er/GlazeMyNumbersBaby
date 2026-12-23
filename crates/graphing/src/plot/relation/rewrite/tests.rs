@@ -206,8 +206,18 @@ const REWRITTEN: &[(&str, &str)] = &[
          -(-(y*(x+1))+1) < 0, [x+1 < 0], [x^2-1 < 0] or \
          -(-(y*(x+1))+1) < 0, [x+1 < 0], [-(x^2-1) < 0]",
     ),
+    // Nor at one that nothing divides away: x·|x| is x's sign.
+    (
+        "sin(x)/x<y",
+        "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0] or \
+         -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0]",
+    ),
     ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
     ("x*y/x=1", "y-1 = 0, [x != 0]"),
+    (
+        "sin(x)/x*(y-1)=0",
+        "sin(x) = 0, [-x^2 < 0] or y-1 = 0, [x != 0]",
+    ),
     // By the sign of the denominator, and no line at a pole.
     ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
     ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
@@ -351,6 +361,24 @@ fn a_hole_is_no_line_beside_other_factors() {
     ] {
         let (_, found) = drawn(text);
         if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Nor is one that no division takes away, as of sin(x)/x.
+#[test]
+fn a_hole_of_a_function_is_no_line() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("sin(x)/x<y", 16.4),
+        ("sin(x)/x=y^2", 20.8),
+        ("(e^x-1)/x<y", 16.1),
+    ] {
+        let (_, found) = drawn(text);
+        // (The line x = 0 would be 16 more.)
+        if (found - length).abs() > 0.05 * length {
             wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
         }
     }

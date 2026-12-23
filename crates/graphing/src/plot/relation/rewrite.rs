@@ -109,7 +109,8 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
             settled.push(all);
         }
     }
-    let settled = r.uncovered(settled);
+    let mut settled = r.uncovered(settled);
+    r.guard_holes(&mut settled);
     // (Past its work a rule may have looked at less than it had to.)
     (r.fills_once(&settled) && !r.work.is_out()).then_some(settled)
 }
@@ -138,6 +139,7 @@ fn region_claims(
         return None;
     }
     let mut any = r.parted(settled);
+    r.guard_holes(&mut any);
     for all in &mut any {
         all.extend(typed.iter().cloned());
         // Everywhere: 0 ≤ 0.

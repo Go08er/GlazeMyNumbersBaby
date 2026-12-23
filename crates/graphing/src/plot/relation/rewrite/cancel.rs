@@ -7,10 +7,11 @@
 //! division: `x + 2 < y`.
 
 use super::poly::{Mono, Poly};
-use super::{Head, Rewriter, number};
-use crate::ast::{BinOp, Expr};
+use super::{Any, Claim, Head, Rewriter, number};
+use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
-use crate::simplify::{add, div, mul};
+use crate::compile::fold_literals;
+use crate::simplify::{add, div, mul, neg, pow_rat, sub};
 
 /// over·m, the atoms below the line those with exponents below 0 in `m`.
 struct Fraction {
@@ -133,6 +134,96 @@ impl Rewriter<'_> {
         Some(false)
     }
 
+    /// Keeps a line of an alternative from being drawn along a hole that no
+    /// division takes away: sin(x)/x < y is sin(x) < xy for x > 0, and that
+    /// is 0 = 0 all along x = 0. A cell beside it, [0, w), has x > 0 but on
+    /// its edge ([`super::super::Truth::True`]), and the line would be an arc
+    /// on that edge. Of x·|x| > 0, the same, that isn't proven there, so the
+    /// cells beside the hole are unknown, a pixel wide.
+    pub(super) fn guard_holes(&mut self, any: &mut Any) {
+        for all in any {
+            let lines = all.iter().filter(|c| c.has_line());
+            let lines: Vec<Expr> = lines.map(|c| c.expr().clone()).collect();
+            for c in all.iter_mut() {
+                let beside = match c {
+                    Claim::NonZero(e, false) => neg(pow_rat(e.clone(), 2, 1)),
+                    Claim::Sign(e, s) if s.strict && !s.line => {
+                        mul(e.clone(), Expr::call1(Func::Abs, e.clone()))
+                    }
+                    _ => continue,
+                };
+                let edges = self.edges(c.expr());
+                let mut pairs = lines.iter().flat_map(|e| edges.iter().map(move |q| (e, q)));
+                if pairs.any(|(e, q)| self.is_zero_along(e, q)) {
+                    *c = Claim::bound(beside, true);
+                }
+            }
+        }
+    }
+
+    /// What is 0 where `e` is: its factors, and the angle of a sine.
+    fn edges(&mut self, e: &Expr) -> Vec<Poly> {
+        let Some(p) = self.read(e, false) else {
+            return Vec::new();
+        };
+        let factors: Vec<usize> = match p.only_term() {
+            Some((m, _)) => m.factors().map(|(n, _)| n).collect(),
+            None => return vec![p],
+        };
+        let mut all = Vec::new();
+        for n in factors {
+            all.extend(match self.atoms[n].e.clone() {
+                Expr::Call(Func::Sin, u) => self.read(&u[0], true),
+                Expr::Call(Func::Cos, u) => {
+                    let quarter = div(self.half_turn(), number(2));
+                    self.read(&sub(u[0].clone(), quarter), true)
+                }
+                _ => Some(self.inside(n)),
+            });
+        }
+        all
+    }
+
+    /// Whether `e` seems to be 0 wherever `q` is. By division for a
+    /// polynomial; for anything else at a few points, where x or y can be
+    /// worked out from q = 0: a guess, but no proof rests on it.
+    fn is_zero_along(&mut self, e: &Expr, q: &Poly) -> bool {
+        let p = self.read(e, true);
+        if p.is_some_and(|p| p.divided(q, &self.work).is_some()) {
+            return true;
+        }
+        let is_plain = !e.any(&|n| matches!(n, Expr::Call(..)) || is_exponential(n));
+        let ways = [(Expr::X, Expr::Y), (Expr::Y, Expr::X)];
+        !is_plain
+            && ways.iter().any(|(v, other)| {
+                let Some(zero) = self.solved(q, v) else {
+                    return false;
+                };
+                let values = [0.375, 1.625, 4.25].map(|t| {
+                    let t = Expr::exact(t);
+                    let zero = zero.map(&|n| (n == other).then(|| t.clone()));
+                    let here = |n: &Expr| match n {
+                        n if n == v => Some(zero.clone()),
+                        n if n == other => Some(t.clone()),
+                        _ => None,
+                    };
+                    self.enclosed(&fold_literals(&e.map(&here), self.opts))
+                });
+                let defined = || values.iter().filter(|v| !v.is_empty());
+                defined().next().is_some() && defined().all(|v| !v.ne0())
+            })
+    }
+
+    /// The `v` for which `d` is 0, where that is a·v + b.
+    fn solved(&self, d: &Poly, v: &Expr) -> Option<Expr> {
+        let n = self.atoms.iter().position(|a| a.e == *v)?;
+        let (with, without) = d.parted(|m| m.exponent(n) == 1);
+        let a = self.expr(&with.over(&Mono::atom(n)))?;
+        let b = self.expr(&without.neg())?;
+        let once = !with.is_zero() && ![&a, &b].iter().any(|e| e.any(&|n| n == v));
+        once.then(|| div(b, a))
+    }
+
     /// A sum in the product `m` that `q` divides, and what that leaves.
     fn sum_divided(&self, m: &Mono, q: &Poly) -> Option<(usize, Poly)> {
         let above = m.factors().filter(|(_, k)| *k > 0);
@@ -248,4 +339,9 @@ fn is_divided(e: &Expr, factor: bool) -> bool {
         Expr::Bin(BinOp::Pow, a, _) => is_divided(a, true),
         _ => false,
     }
+}
+
+/// Whether `e` is a power with x or y in its exponent.
+fn is_exponential(e: &Expr) -> bool {
+    matches!(e, Expr::Bin(BinOp::Pow, _, k) if Rewriter::varies(k))
 }
