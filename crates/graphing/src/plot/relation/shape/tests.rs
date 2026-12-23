@@ -642,6 +642,20 @@ fn a_curve_ends_where_its_domain_does() {
 }
 
 #[test]
+fn a_curve_ends_where_another_condition_does_within_a_cell() {
+    for arc in ARC_SIZES {
+        for (stop, end) in [("3x >= 1", 1.0 / 3.0), ("x + x^3 >= 1", 0.682_327_8)] {
+            let all = vec![condition("y + y^3 = 0", true), condition(stop, false)];
+            let s = picture_of(all, arc, -8..8).shape;
+            assert_eq!(lines(&s), (1, 0), "{stop}, 2^{arc}");
+            assert!(s.unknown.is_empty(), "{stop}, 2^{arc}: {:?}", s.unknown);
+            let first = s.curves[0].iter().map(|p| p.x).fold(8.0, f64::min);
+            assert!(close_to(first, end, 1e-3), "{stop}, 2^{arc}: {first}");
+        }
+    }
+}
+
+#[test]
 fn a_step_or_a_pole_is_not_joined() {
     let s = picture("y + y^3 = floor(x)").shape;
     assert_eq!(lines(&s), (16, 0));

@@ -48,13 +48,17 @@ const SURE: f64 = 0.125;
 /// of them is about.
 const BESIDE: f64 = 2.0;
 
+/// The part of a line's way that goes across an edge below which it runs
+/// along it.
+const ALONG: f64 = 1.0 / 64.0;
+
 /// Largest size of a group in which a single line may turn anywhere, however
 /// it is headed, in parts of the tolerance.
 const TINY: f64 = 4.0;
 
-/// Steps of the search for where a line turns back, and how far the first of
-/// them goes (pixels). It looks so many times as far to either side as the
-/// line's own two sides are from its middle.
+/// Steps of the search for where a line turns back or ends, and how far the
+/// first of them goes (pixels). For a turn it looks so many times as far to
+/// either side as the line's own two sides are from its middle.
 const TURN: usize = 16;
 const ASIDE: f64 = 8.0;
 const FIRST_STEP_PX: f64 = 1.0 / 16.0;
@@ -179,6 +183,8 @@ struct Way {
     to: (f64, f64),
     /// Whether F grows to the left of it.
     grows_left: bool,
+    /// By how much, for a pixel.
+    slope: f64,
 }
 
 /// What two ends that may be one line's are to each other.
@@ -237,7 +243,7 @@ impl Group<'_> {
             return dot.is_some();
         }
         let each: usize = self.all.iter().map(|p| p.costs.enclosure).sum();
-        let values = |e: &End| (4 + 2 * TURN) * self.all[e.condition].costs.value;
+        let values = |e: &End| 4 * self.all[e.condition].costs.value;
         let ways: usize = self.ends.iter().map(values).sum();
         if !self.all[0].budget.has(self.cells.len() * each + ways) || !self.is_continuous() {
             return false;
@@ -256,6 +262,12 @@ impl Group<'_> {
         }
         let ways: Vec<Way> = lines.meeting().map(|k| ways[k]).collect();
         let mut place = self.meeting(&ways);
+        if let ([], [only]) = (&lines.meet[..], &lines.left[..]) {
+            let Some(end) = self.stop(&self.ends[*only], ways[0]) else {
+                return false;
+            };
+            place = end;
+        }
         let single = lines.meet.len() == 1 && lines.left.is_empty();
         if !(single && self.is_tiny() || self.all_lead_to(place, &ways)) {
             return false;
@@ -401,10 +413,12 @@ impl Group<'_> {
     }
 
     /// Where a single line turns back, given how it enters at either end. F
-    /// has one sign between its two sides: how far on it does is found by
-    /// doubling a step and then halving. (A guess, by F's values; `None` if
-    /// they don't tell.)
+    /// has one sign between its two sides, up to there. (A guess, by F's
+    /// values; `None` if they don't tell, or if the work for it isn't left.)
     fn turn(&self, probe: &Probe, a: Way, b: Way) -> Option<Point> {
+        if !probe.budget.has((4 * TURN + 1) * probe.costs.value) {
+            return None;
+        }
         let dot = |a: (f64, f64), b: (f64, f64)| a.0 * b.0 + a.1 * b.1;
         // The end that is behind, carried on until it is level.
         let on = (a.to.0 + b.to.0, a.to.1 + b.to.1);
@@ -430,8 +444,38 @@ impl Group<'_> {
                 (here > 0.0, if here > 0.0 { p } else { top })
             }
         };
+        self.first_past(start, on, across)
+    }
+
+    /// Where a line that is alone ends, as another condition stops holding
+    /// there. (A guess, by the values; `None` if they don't tell, if the line
+    /// has bent away before, or if the work for it isn't left.)
+    fn stop(&self, end: &End, way: Way) -> Option<Point> {
+        let each: usize = self.all.iter().map(|p| p.costs.value).sum();
+        if !self.all[0].budget.has((TURN + 1) * each) {
+            return None;
+        }
+        let holds = |p: Point| {
+            let mut others = (0..self.all.len()).filter(|&k| k != end.condition);
+            (others.all(|k| self.all[k].value(p.x, p.y) <= 0.0), p)
+        };
+        let place = self.first_past(way.at, way.to, holds)?;
+        let off = self.all[end.condition].value(place.x, place.y).abs() / way.slope;
+        (off <= MISS * self.scale.tolerance_px).then_some(place)
+    }
+
+    /// The first point on the way `to` somewhere from `start` that is past
+    /// something, as far as `is_before` tells for those tried, by doubling a
+    /// step and then halving. (It may give a better point for the one tried.)
+    /// `None` if there is none in the group.
+    fn first_past(
+        &self,
+        start: Point,
+        to: (f64, f64),
+        is_before: impl Fn(Point) -> (bool, Point),
+    ) -> Option<Point> {
         let mut near = start;
-        let mut far = self.scale.step(start, on, FIRST_STEP_PX);
+        let mut far = self.scale.step(start, to, FIRST_STEP_PX);
         let mut is_past = false;
         for _ in 0..TURN {
             let next = if is_past {
@@ -439,13 +483,13 @@ impl Group<'_> {
             } else {
                 far
             };
-            let (is_between, top) = across(next);
-            if !is_between {
-                (far, is_past) = (top, true);
+            let (is_before, at) = is_before(next);
+            if !is_before {
+                (far, is_past) = (at, true);
             } else if is_past {
-                near = top;
+                near = at;
             } else {
-                (near, far) = (top, between(start, top, 2.0));
+                (near, far) = (at, between(start, at, 2.0));
             }
         }
         (is_past && self.bounds.meets(&Rect::point(far.x, far.y))).then_some(far)
@@ -505,9 +549,15 @@ impl Group<'_> {
         } else {
             self.scale.between(from, at)
         };
-        let forward = match edge {
-            Axis::X => y * v,
-            Axis::Y => x * u,
+        let (across, forward) = match edge {
+            Axis::X => (y, y * v),
+            Axis::Y => (x, x * u),
+        };
+        // (A line along the edge doesn't cross it.)
+        let forward = if across.abs() < ALONG * length(x, y) {
+            x * u + y * v
+        } else {
+            forward
         };
         // (F grows to the right of (x, y).)
         let length = length(x, y).copysign(forward);
@@ -515,6 +565,8 @@ impl Group<'_> {
             at,
             to: (x / length, y / length),
             grows_left: forward < 0.0,
+            // (Over twice the step.)
+            slope: length.abs() / 2.0,
         }
     }
 
