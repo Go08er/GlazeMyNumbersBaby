@@ -162,7 +162,6 @@ impl FieldSlopes {
     /// other, F changes by 0, and so does u: the slope is a value of −Fx/Fy
     /// and of −ux/uy. In the second φ′ is cancelled, which intervals
     /// don't see in the first: `sin(x·y) = ½` has the slope −y/x.
-    #[allow(dead_code, reason = "for the search and the arcs, which don't ask yet")]
     pub(crate) fn of_curve(&self, along: Axis) -> Option<Interval> {
         let ratio = |[dx, dy]: [Interval; 2]| {
             let (own, across) = match along {

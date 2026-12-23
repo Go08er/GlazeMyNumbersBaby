@@ -20,7 +20,6 @@ pub(crate) struct Costs {
     /// (With the enclosure it is made of.)
     pub(crate) gradient: usize,
     /// (With the gradient.)
-    #[allow(dead_code, reason = "for the search and the arcs, which don't ask yet")]
     pub(crate) slopes: usize,
 }
 
@@ -134,7 +133,6 @@ impl Field {
 
     /// [`Field::gradient`], and with it the slopes of the curve F = 0 itself
     /// ([`FieldSlopes::of_curve`]): some more work ([`Costs::slopes`]).
-    #[allow(dead_code, reason = "for the search and the arcs, which don't ask yet")]
     pub(crate) fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
         self.enclose_with_slopes(r, |_| true).1
     }

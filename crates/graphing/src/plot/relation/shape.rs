@@ -96,11 +96,12 @@ impl<'a> Probe<'a> {
     }
 
     fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.slopes(r).map(|s| s.gradient)
+        self.cancel.spend(self.costs.gradient);
+        self.condition.field.gradient(r)
     }
 
     fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
-        self.cancel.spend(self.costs.gradient);
+        self.cancel.spend(self.costs.slopes);
         self.condition.field.slopes(r)
     }
 }

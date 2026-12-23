@@ -35,9 +35,9 @@ const TILES_PART: usize = 4;
 /// x = 0 one of this many pixels would hold hundreds of its swings.
 const BEND_PX: f64 = 32.0;
 
-/// The work of drawing one piece of an arc, in gradients. (Measured: 1.3 to
-/// 3.6 where slopes are bounded, on twenty relations.)
-const PIECE_GRADIENTS: usize = 4;
+/// The work of drawing one piece of an arc, in evaluations with slopes.
+/// (Measured: 1.3 to 3.6 where slopes are bounded, on twenty relations.)
+const PIECE_SLOPES: usize = 4;
 
 /// The work of joining a cell that is no arc to its neighbours, for the
 /// outline of an area (2 to 4 µs).
@@ -289,7 +289,7 @@ impl<'a> Search<'a> {
 
     /// The most that [`Search::look`] can cost, about.
     fn look_cost(&self) -> usize {
-        let each = self.all.iter().map(|c| c.field.costs().gradient);
+        let each = self.all.iter().map(|c| c.field.costs().slopes);
         each.sum::<usize>() + self.dearest_cuts
     }
 
@@ -505,7 +505,7 @@ impl<'a> Search<'a> {
             let (truth, work) = cond.decide(&r, &v, &mut self.parts);
             cuts += work;
             self.dearest_cuts = self.dearest_cuts.max(cuts);
-            self.spend(work + slopes.map_or(costs.enclosure, |_| costs.gradient));
+            self.spend(work + slopes.map_or(costs.enclosure, |_| costs.slopes));
             match truth {
                 Truth::False => return Found::Outside,
                 Truth::True => {}
@@ -532,7 +532,7 @@ impl<'a> Search<'a> {
         };
         let bend = self.bend(c, slopes.of_curve(along), along);
         if within(c, self.floor) || bend <= BEND_PX {
-            let gradient_cost = self.all[condition].field.costs().gradient;
+            let each = PIECE_SLOPES * self.all[condition].field.costs().slopes;
             return Found::Arc(Arc {
                 cell: c,
                 state: State::Arc {
@@ -540,7 +540,7 @@ impl<'a> Search<'a> {
                     along,
                     gradient,
                 },
-                work: self.pieces(bend) * PIECE_GRADIENTS * gradient_cost,
+                work: self.pieces(bend) * each,
             });
         }
         // Shorter arcs bend less.
@@ -1056,8 +1056,8 @@ mod tests {
             .cells
             .iter()
             .filter(|(_, s)| matches!(s, State::Arc { .. }));
-        let gradient = all[0].field.costs().gradient;
-        assert!(budget / 400 < 5 * (gradient + JOIN), "{gradient}");
+        let slopes = all[0].field.costs().slopes;
+        assert!(budget / 400 < 5 * (slopes + JOIN), "{slopes}");
         let n = arcs.count();
         assert!(n > 20, "{n}");
     }
