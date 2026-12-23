@@ -9,10 +9,11 @@
 //! noticed.
 //!
 //! `cargo test -p graphing --features mpfr-oracle --test relations_oracle`;
-//! `RELATION=text` keeps the relations that contain `text`. The long run,
-//! `-- --ignored`, has pictures of 1000 × 1000 pixels. (The example
-//! `relation_table` writes what this finds to a file, to compare two
-//! versions of the plotter.)
+//! `RELATION=text` keeps the relations that contain `text`. The relations
+//! marked `slow` in the list are only judged where they are asked for: so,
+//! or by the long runs, `the_whole_list…` and `large…`. (The example
+//! `relation_table` writes what this finds of the whole list to a file, to
+//! compare two versions of the plotter.)
 #![cfg(feature = "mpfr-oracle")]
 
 #[path = "relations/mod.rs"]
@@ -20,7 +21,7 @@ mod relations;
 
 use graphing::plot::Relations;
 use relations::judge::{Drawing, Report, SPOILS, Spoil};
-use relations::list::Case;
+use relations::list::{Case, TUPPER};
 use relations::truth::Relation;
 
 /// Side of the everyday picture, in pixels.
@@ -32,9 +33,19 @@ fn judged(c: &'static Case, side: f64) -> Report {
     Drawing::new(&plot, &vp).judge(&Relation::new(c))
 }
 
-fn proven_plots_are_true(side: f64) {
-    let cases = relations::all();
-    let failed: Vec<String> = relations::each(&cases, |(group, c)| {
+/// A relation with the name of its group.
+type Listed = (&'static str, &'static Case);
+
+/// Those that aren't slow to judge, or all that `RELATION` asks for.
+fn quick() -> Vec<Listed> {
+    let asked_for = std::env::var_os("RELATION").is_some();
+    let mut cases = relations::all();
+    cases.retain(|(_, c)| asked_for || !c.slow);
+    cases
+}
+
+fn proven_plots_are_true(cases: &[Listed], side: f64) {
+    let failed: Vec<String> = relations::each(cases, |(group, c)| {
         let r = judged(c, side);
         // (A judge that can't tell has judged nothing.)
         let blind = r.unsure * 2 > r.asked;
@@ -59,15 +70,27 @@ fn proven_plots_are_true(side: f64) {
     );
 }
 
+/// CI's run, without the slow relations.
 #[test]
 fn proven_plots_are_true_by_mpfr() {
-    proven_plots_are_true(EVERYDAY_PX);
+    proven_plots_are_true(&quick(), EVERYDAY_PX);
+}
+
+/// The whole list, by hand: before a release, and for each new version of
+/// the plotter.
+///
+/// `cargo test -p graphing --features mpfr-oracle --test relations_oracle
+/// the_whole_list -- --ignored`
+#[test]
+#[ignore = "long: the slow relations too; before a release"]
+fn the_whole_list_is_true_by_mpfr() {
+    proven_plots_are_true(&relations::all(), EVERYDAY_PX);
 }
 
 #[test]
-#[ignore = "long: the same on pictures of 1000 x 1000 pixels"]
+#[ignore = "long: the whole list on pictures of 1000 x 1000 pixels"]
 fn large_proven_plots_are_true_by_mpfr() {
-    proven_plots_are_true(1000.0);
+    proven_plots_are_true(&relations::all(), 1000.0);
 }
 
 #[test]
@@ -85,7 +108,8 @@ fn the_known_answers_are_true() {
 }
 
 /// Relations whose proven plots have something of everything: a fill cut by
-/// arcs, two edges, jumps, a curve alone, and much that is unknown.
+/// arcs, two edges, jumps, a curve alone, and much that is unknown. (Not a
+/// slow one: each is judged once for every fault.)
 const SPOILED: [&str; 7] = [
     "x^2 + y^2 < 9",
     "1 < x^2 + y^2 < 9",
@@ -93,7 +117,7 @@ const SPOILED: [&str; 7] = [
     "floor(x) < floor(y)",
     "x^2 + y^2 = 25",
     "x^3 + y^3 = 3x y",
-    "sin(1000(x + y)) < 0",
+    TUPPER,
 ];
 
 /// All but a circle's line: a pixel to the right it is still that.
