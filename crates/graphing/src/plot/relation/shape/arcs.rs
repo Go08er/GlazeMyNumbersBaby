@@ -109,11 +109,13 @@ pub(super) struct Edge {
     doubt: f64,
     /// F may be 0 between its ends where the curve doesn't cross it.
     touched: bool,
+    /// Its zeros were looked for.
+    known: bool,
 }
 
 /// The side of the boundary a point is on.
 #[derive(Clone, Copy)]
-struct Side {
+pub(super) struct Side {
     inside: bool,
     doubt: f64,
     /// F may be 0.
@@ -258,6 +260,38 @@ fn turned([x, y]: [Interval; 2], along: Axis) -> (Interval, Interval) {
     }
 }
 
+/// The arcs of one condition, as far as they are drawn.
+#[derive(Default)]
+pub(super) struct Trace {
+    /// The corners' sides, as far as they were asked for.
+    pub sides: Vec<Option<Side>>,
+    pub list: List,
+}
+
+#[derive(Default)]
+pub(super) struct List {
+    arcs: Vec<Arc>,
+    /// Those still to be drawn, the next one last.
+    open: Vec<usize>,
+    edges: Vec<Edge>,
+    pieces: Vec<Piece>,
+    /// Those that are drawn, and which pieces are theirs.
+    drawn: Vec<(usize, Range<usize>)>,
+}
+
+impl Trace {
+    pub(super) fn new(corners: usize) -> Trace {
+        Trace {
+            sides: vec![None; corners],
+            list: List::default(),
+        }
+    }
+
+    pub(super) fn is_done(&self) -> bool {
+        self.list.open.is_empty()
+    }
+}
+
 /// Finds the arcs of one condition.
 pub(super) struct Tracer<'a> {
     /// The condition's number.
@@ -269,16 +303,15 @@ pub(super) struct Tracer<'a> {
     scale: Scale,
     grid: &'a mut Grid,
     fill: &'a mut Outline,
-    /// The corners' sides, as far as they were asked for.
-    sides: Vec<Option<Side>>,
+    /// The corners' sides ([`Trace::sides`]).
+    sides: &'a mut [Option<Side>],
     /// What is left of [`LOOKS`] for the edge or the arc at hand.
     looks: u32,
-    /// What the budget has to have left after it, and after all of them.
-    stop: usize,
+    /// What the budget has to have left after all of them.
     keep: usize,
     /// The most that a look can cost.
     look: usize,
-    /// An edge or an arc ran out of its share of the budget.
+    /// There wasn't enough left for a look.
     exhausted: bool,
     /// The edge at hand is [`Edge::touched`].
     touched: bool,
@@ -292,6 +325,7 @@ impl<'a> Tracer<'a> {
         keep: usize,
         grid: &'a mut Grid,
         fill: &'a mut Outline,
+        sides: &'a mut [Option<Side>],
     ) -> Tracer<'a> {
         let costs = probe.costs;
         Tracer {
@@ -300,9 +334,8 @@ impl<'a> Tracer<'a> {
             want: probe.condition.want,
             line: probe.condition.line,
             scale,
-            sides: vec![None; grid.corners()],
+            sides,
             looks: 0,
-            stop: keep,
             keep,
             // (Two zeros and what tells of them, on the halves of an edge.)
             look: 2
@@ -314,12 +347,12 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    /// Adds the arcs in `cells` (each with the axis along it and F's
-    /// gradient) to `out`, and for a region what is inside of them to the
-    /// fill. It leaves `keep` of the budget to others.
-    pub(super) fn trace(
-        mut self,
+    /// Lists the arcs in `cells` (each with the axis along it and F's
+    /// gradient), to be drawn.
+    pub(super) fn list(
+        &self,
         cells: &[(Rect, Axis, [Interval; 2])],
+        list: &mut List,
         out: &mut Arcs,
         cancel: &Cancel<'_>,
     ) {
@@ -334,58 +367,61 @@ impl<'a> Tracer<'a> {
                 Err(unproven) => out.unproven.push(unproven),
             }
         }
-        let mut edges = self.edges(&arcs);
-        let mut steps = edges.len() + arcs.len();
-        for e in &mut edges {
-            self.begin(steps);
-            steps -= 1;
-            self.find_zeros(e);
-            if cancel.is_set() {
-                return;
-            }
-        }
-        let first = out.pieces.len();
-        let mut drawn = Vec::new();
-        for arc in arcs {
-            self.begin(steps);
-            steps -= 1;
-            let end = self.grid.end();
-            match self.pieces(&arc, &edges) {
-                Some(pieces) => {
-                    let from = out.pieces.len();
-                    out.pieces.extend(pieces);
-                    drawn.push((arc, from..out.pieces.len()));
-                }
-                None => {
-                    self.grid.cut_back(end);
-                    out.unproven.push(arc.unproven(None));
-                }
-            }
-            if cancel.is_set() {
-                return;
-            }
-        }
-        if self.want != Want::Negative {
-            self.find_missing(&drawn, &edges, first, out, cancel);
-        }
-        out.exhausted |= self.exhausted;
-        out.edges
-            .extend(edges.into_iter().filter(|e| !e.zeros.is_empty()));
+        list.edges = self.edges(&arcs);
+        // The largest first, so that little is left where the work ends.
+        let area = |k: usize| arcs[k].cell.x.width() * arcs[k].cell.y.width();
+        let smaller = |a: &usize, b: &usize| area(*a).total_cmp(&area(*b)).then(b.cmp(a));
+        list.open = (0..arcs.len()).collect();
+        sort_by(&mut list.open, &smaller, cancel);
+        list.arcs = arcs;
     }
 
-    /// Begins an edge or an arc, `steps` of them left with it.
-    fn begin(&mut self, steps: usize) {
-        let left = self.probe.budget.left.get();
-        let share = (left.saturating_sub(self.keep) / steps).max(self.look);
-        self.stop = left.saturating_sub(share).max(self.keep);
-        self.looks = LOOKS;
+    /// Goes on drawing the arcs of `list`, and for a region adds what is
+    /// inside of them to the fill, while there is work for it.
+    ///
+    /// None has a limit that depends on the budget: a larger one draws what
+    /// a smaller one does, and goes on.
+    pub(super) fn go_on(mut self, list: &mut List, out: &mut Arcs, cancel: &Cancel<'_>) {
+        while let Some(&k) = list.open.last() {
+            let arc = &list.arcs[k];
+            self.find_edges(arc, &mut list.edges);
+            let end = self.grid.end();
+            self.looks = LOOKS;
+            let pieces = self.pieces(arc, &list.edges);
+            if pieces.is_none() {
+                self.grid.cut_back(end);
+            }
+            if self.exhausted || cancel.is_set() {
+                return;
+            }
+            list.open.pop();
+            if let Some(pieces) = pieces {
+                let from = list.pieces.len();
+                list.pieces.extend(pieces);
+                list.drawn.push((k, from..list.pieces.len()));
+            } else {
+                out.unproven.push(arc.unproven(None));
+            }
+        }
+    }
+
+    /// Adds what is drawn of `list` to `out`. The rest stays unknown.
+    pub(super) fn end(mut self, mut list: List, out: &mut Arcs, cancel: &Cancel<'_>) {
+        out.exhausted |= !list.open.is_empty();
+        let left = list.open.iter().map(|&k| list.arcs[k].unproven(None));
+        out.unproven.extend(left);
+        if self.want != Want::Negative {
+            self.find_missing(&mut list, out, cancel);
+        }
+        out.pieces.append(&mut list.pieces);
+        out.edges
+            .extend(list.edges.into_iter().filter(|e| !e.zeros.is_empty()));
     }
 
     /// Counts a look; false where there is nothing left for it, or no more
     /// use.
     fn may_look(&mut self) -> bool {
-        let left = self.probe.budget.left.get();
-        let paid = left > self.stop && left >= self.keep + self.look;
+        let paid = self.probe.budget.left() >= self.keep.saturating_add(self.look);
         self.exhausted |= !paid;
         let more = self.looks > 0 && paid && !self.probe.budget.cancel.is_set();
         self.looks = self.looks.saturating_sub(1);
@@ -447,6 +483,7 @@ impl<'a> Tracer<'a> {
                     zeros: 0..0,
                     doubt: f64::INFINITY,
                     touched: false,
+                    known: false,
                 });
             }
         }
@@ -476,7 +513,30 @@ impl<'a> Tracer<'a> {
 
     // ---------------------------------------------------- zeros on a line
 
-    /// (Its doubt stays infinite if there is nothing left for it.)
+    /// Finds the zeros on the edges of an arc's cell, unless its neighbours
+    /// did, up to the first where they can't all be told.
+    /// Those it has no work left for are still to be found then.
+    fn find_edges(&mut self, arc: &Arc, edges: &mut [Edge]) {
+        for (a, b) in arc.ways() {
+            let e = &mut edges[edge(edges, a, b)];
+            if !e.known {
+                let end = self.grid.end();
+                self.looks = LOOKS;
+                self.find_zeros(e);
+                e.known = !self.exhausted;
+                if self.exhausted {
+                    self.grid.cut_back(end);
+                    e.zeros = end..end;
+                    e.doubt = f64::INFINITY;
+                }
+            }
+            if e.doubt.is_infinite() {
+                break;
+            }
+        }
+    }
+
+    /// (Its doubt stays infinite where they can't all be told.)
     fn find_zeros(&mut self, e: &mut Edge) {
         if !self.may_look() {
             return;
@@ -737,7 +797,7 @@ impl<'a> Tracer<'a> {
                 zero: None,
                 inside,
             });
-            let e = edge(edges, a, b);
+            let e = &edges[edge(edges, a, b)];
             doubt = doubt.max(e.doubt);
             let [from, to] = [a, b].map(|id| coordinate(self.grid.at(id), arc.along));
             let starts = from == extent(&arc.cell, arc.along).lo();
@@ -902,35 +962,36 @@ impl<'a> Tracer<'a> {
     /// at the edge of, where F may be 0 there and nothing drawn has that
     /// point: neither the fill nor one of the pieces `out` has from `first`
     /// on.
-    fn find_missing(
-        &mut self,
-        drawn: &[(Arc, Range<usize>)],
-        edges: &[Edge],
-        first: usize,
-        out: &mut Arcs,
-        cancel: &Cancel<'_>,
-    ) {
-        let seen = self.seen(edges, &out.pieces[first..], cancel);
+    fn find_missing(&mut self, list: &mut List, out: &mut Arcs, cancel: &Cancel<'_>) {
+        let List {
+            arcs,
+            edges,
+            pieces: all,
+            drawn,
+            ..
+        } = list;
+        let seen = self.seen(edges, all, cancel);
         let missing = |&id: &u32| self.known(id).is_some_and(|s| s.zero) && !seen[id as usize];
         let mut points = Vec::new();
         for (k, (arc, pieces)) in drawn.iter().enumerate() {
             if stop_at(k, cancel) {
                 return;
             }
+            let arc = &arcs[*arc];
             let corner = arc.ring.iter().copied().find(missing);
             let within = arc.ways().any(|(a, b)| {
-                let e = edge(edges, a, b);
+                let e = &edges[edge(edges, a, b)];
                 e.touched && !self.is_filled(a) && !e.zeros.clone().any(|z| seen[z as usize])
             });
             if (corner.is_some() || within) && self.may_end_beside(&arc.cell) {
                 let zero = corner.map(|id| self.grid.at(id));
                 out.unproven.push(arc.unproven(zero));
-                points.extend(pieces.clone().filter(|&k| self.is_point(&out.pieces[k])));
+                points.extend(pieces.clone().filter(|&k| self.is_point(&all[k])));
             }
         }
         // (No line comes to such a point: the cell stands for it.)
         let mut place = 0..;
-        out.pieces.retain(|_| {
+        all.retain(|_| {
             place
                 .next()
                 .is_some_and(|k| points.binary_search(&k).is_err())
@@ -1014,13 +1075,13 @@ impl<'a> Tracer<'a> {
     }
 }
 
-/// The edge between two corners that follow each other.
-fn edge(edges: &[Edge], a: u32, b: u32) -> &Edge {
+/// The place of the edge between two corners that follow each other.
+fn edge(edges: &[Edge], a: u32, b: u32) -> usize {
     let ends = (a.min(b), a.max(b));
     let Ok(k) = edges.binary_search_by_key(&ends, |e| e.ends) else {
         unreachable!("every edge of an arc's cell is among the edges");
     };
-    &edges[k]
+    k
 }
 
 /// From the zero `stops[k]` along its piece to the zero at the other end,

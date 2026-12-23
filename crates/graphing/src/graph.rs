@@ -618,7 +618,7 @@ impl Graph {
 
     /// Geometry of every drawn equation for a viewport.
     pub fn plot(&self, vp: &Viewport) -> Vec<EquationPlot> {
-        self.plot_each(vp, &Cancel(None), false)
+        self.plot_each(vp, MAX_RELATION_WORK, &Cancel(None), false)
     }
 
     /// Geometry of every drawn equation, computed on several threads.
@@ -671,16 +671,22 @@ impl Graph {
     }
 
     fn plot_parallel_with(&self, vp: &Viewport, cancel: &Cancel<'_>) -> Vec<EquationPlot> {
-        self.plot_each(vp, cancel, true)
+        self.plot_each(vp, MAX_RELATION_WORK, cancel, true)
     }
 
     /// Every plot, each on a thread of its own if `parallel`, which changes
     /// nothing else.
     ///
-    /// Proven relations share [`MAX_RELATION_WORK`]. Each gets an equal part
-    /// first, and those it wasn't enough for share what the others left:
-    /// none has less because another is dear.
-    fn plot_each(&self, vp: &Viewport, cancel: &Cancel<'_>, parallel: bool) -> Vec<EquationPlot> {
+    /// Proven relations share `most` ([`MAX_RELATION_WORK`]). Each gets an
+    /// equal part first, and those it wasn't enough for share what the
+    /// others left: none has less because another is dear.
+    fn plot_each(
+        &self,
+        vp: &Viewport,
+        most: usize,
+        cancel: &Cancel<'_>,
+        parallel: bool,
+    ) -> Vec<EquationPlot> {
         let work = self.plot_work();
         let opts = &self.shared_options(&work);
         let meters: Vec<_> = work
@@ -689,7 +695,7 @@ impl Graph {
             .collect();
         let shares = |c: &CompiledEquation| proven(c, vp, opts).is_some();
         let relations = work.iter().filter(|(_, c)| shares(c)).count();
-        let part = MAX_RELATION_WORK / relations.max(1);
+        let part = most / relations.max(1);
         let jobs = work.iter().zip(&meters).collect();
         let mut plots = in_turn_or_parallel(jobs, parallel, |(&(_, c), meter)| {
             let cancel = Cancel(Some(meter));
@@ -705,8 +711,8 @@ impl Graph {
         // (A round after which as many are unfinished as before has used
         // what there was. Less than an eighth more would show little.)
         let mut before = relations;
-        loop {
-            let mut left = MAX_RELATION_WORK;
+        let more = loop {
+            let mut left = most;
             let mut unfinished = Vec::new();
             for p in &mut plots {
                 if let Pending::Shares(p) = p {
@@ -718,16 +724,19 @@ impl Graph {
             }
             let more = left / unfinished.len().max(1);
             if unfinished.len() == before || more < part / 8 {
-                break;
+                break more;
             }
             before = unfinished.len();
             in_turn_or_parallel(unfinished, parallel, |p| {
                 p.go_on((p.used() + more).min(opts.relation_max_work));
             });
-        }
+        };
         let plots = in_turn_or_parallel(plots, parallel, |p| match p {
             Pending::Ready(plot) => plot,
-            Pending::Shares(p) => p.finish(),
+            Pending::Shares(p) => {
+                let budget = p.used().saturating_add(more);
+                p.finish(budget.min(opts.relation_max_work))
+            }
         });
         let done = work.iter().zip(plots).zip(&meters);
         done.map(|((&(id, _), plot), meter)| EquationPlot {
