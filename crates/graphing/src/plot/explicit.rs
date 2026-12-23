@@ -412,22 +412,52 @@ impl<'a> ExplicitSampler<'a> {
         for first in &mut firsts {
             *first = self.without_unsure(first);
         }
-        let mut boxes: Vec<(f64, f64, Kind)> = Vec::new();
-        for (k, first) in firsts.into_iter().enumerate() {
+        let mut shapes = Vec::with_capacity(chunks);
+        // Those whose share ran out, and what it was.
+        let mut short = Vec::new();
+        for (k, first) in firsts.iter().enumerate() {
             self.chunk_limit = share(self.opts.max_work, self.work, k, CHUNK_SHARE);
-            for (a, b, kind) in first {
-                match kind {
-                    Kind::Proven(flo, fhi) => self.shape(iv, a, b, flo, fhi, &mut boxes),
-                    _ => boxes.push((a, b, kind)),
-                }
+            let had = self.chunk_limit - self.work;
+            shapes.push(self.shapes(iv, first));
+            if self.is_spent() {
+                short.push((k, had));
             }
         }
+        // They have what the others left: in a wide view a share isn't
+        // enough for the sides of a hole.
+        for (n, &(k, had)) in short.iter().enumerate() {
+            let left = self.opts.max_work.saturating_sub(self.work) / (short.len() - n);
+            if left > had && !self.exhausted {
+                self.chunk_limit = self.work + left;
+                shapes[k] = self.shapes(iv, &firsts[k]);
+            }
+        }
+        self.partial |= shapes.iter().any(|(_, partial)| *partial);
+        let boxes: Vec<_> = shapes.into_iter().flat_map(|(boxes, _)| boxes).collect();
         self.chunk_limit = usize::MAX;
         // (Cancelled, no one looks at the drawing, and with a proof for each
         // of its points it takes longer than all before it may have.)
         if !self.cancel.is_set() {
             self.draw(iv, &boxes, h);
         }
+    }
+
+    /// Second pass, of one first box: its parts with their shapes, and
+    /// whether one isn't resolved.
+    fn shapes(
+        &mut self,
+        iv: &IntervalFn,
+        first: &[(f64, f64, Kind)],
+    ) -> (Vec<(f64, f64, Kind)>, bool) {
+        let before = std::mem::take(&mut self.partial);
+        let mut out = Vec::new();
+        for &(a, b, kind) in first {
+            match kind {
+                Kind::Proven(flo, fhi) => self.shape(iv, a, b, flo, fhi, &mut out),
+                _ => out.push((a, b, kind)),
+            }
+        }
+        (out, std::mem::replace(&mut self.partial, before))
     }
 
     /// The narrowest box worth splitting around t (in t units).

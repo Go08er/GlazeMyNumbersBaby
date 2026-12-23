@@ -75,6 +75,33 @@ fn a_hole_is_where_the_limit_is() {
     assert!(off.is_empty(), "{off:#?}");
 }
 
+/// The sides of a hole take more than a part of a wide view has of the
+/// budget, which the parts after it leave: near its left edge the curve was
+/// said to be incomplete.
+#[test]
+fn a_hole_in_a_wide_view_isnt_noted() {
+    let mut noted = Vec::new();
+    for (text, at, limit) in HOLES {
+        for (w, from_left) in [
+            (2560.0, 20.0),
+            (3840.0, 100.0),
+            (5120.0, 3.0),
+            (5120.0, 140.0),
+        ] {
+            let px = 20.0 / 2160.0;
+            let left = at - from_left * px;
+            let (low, high) = (limit - 10.0, limit + 10.0);
+            let vp = Viewport::new(left, left + w * px, low, high, w, 2160.0);
+            let mut g = Graph::new();
+            g.add_equation(text);
+            if g.plot(&vp)[0].plot.has_missing_data {
+                noted.push(format!("{text}, {from_left} of {w}"));
+            }
+        }
+    }
+    assert!(noted.is_empty(), "{noted:#?}");
+}
+
 /// What is known beside a break stays: a dense curve's stroke, which an
 /// end known only to be in -1..1 took for a level line, and the end of
 /// atanh, which goes on rising to the last double.
