@@ -29,7 +29,7 @@ use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
-use appcore::color::{over, red_shifted};
+use appcore::color::{greyed, over};
 use appcore::graph::{
     KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, striped, trace_cursor,
     trace_ticks,
@@ -970,19 +970,11 @@ impl GraphView {
         }
     }
 
-    /// The colours of the `i`th plot: of what is certain, and of what is a
-    /// guess (the same if nothing is).
-    fn plot_colors(&self, style: &Style, look: &Look, i: usize, p: &PlotPaths) -> [[f32; 3]; 2] {
+    /// The colour of the `i`th plot.
+    fn plot_color(&self, style: &Style, i: usize, p: &PlotPaths) -> [f32; 3] {
         let series = &style.tokens.colors.series;
-        let color = self
-            .color(p.id)
-            .unwrap_or_else(|| rgb3(series[i % series.len()]));
-        let guess = if p.guess.fill.is_some() || !p.guess.curve.is_empty() {
-            red_shifted(color, &look.grounds)
-        } else {
-            color
-        };
-        [color, guess]
+        self.color(p.id)
+            .unwrap_or_else(|| rgb3(series[i % series.len()]))
     }
 
     fn line_style(&self, id: EquationId) -> LineStyle {
@@ -1003,11 +995,11 @@ impl GraphView {
         paths: &Paths,
     ) {
         for (i, p) in paths.of.iter().enumerate() {
-            let [color, guess] = self.plot_colors(style, look, i, p);
+            let color = self.plot_color(style, i, p);
             let drawn = self.drawn_in(p.id);
             for (part, color, opacity) in [
                 (&p.certain, color, look.fill_opacity),
-                (&p.guess, guess, look.fill_opacity * mg::GUESS_FILL),
+                (&p.guess, greyed(color), look.fill_opacity * mg::GUESS_FILL),
             ] {
                 if let Some(fill) = &part.fill {
                     let color = rgba3(color, opacity * drawn);
@@ -1017,7 +1009,7 @@ impl GraphView {
             if let Some(area) = &p.striped {
                 append_striped(s, area, &Stripes::of(i, vp), color, drawn);
             }
-            self.draw_curve(s, look, p, [color, guess], drawn);
+            self.draw_curve(s, look, p, color, drawn);
         }
     }
 
@@ -1027,7 +1019,7 @@ impl GraphView {
         s: &gtk::Snapshot,
         look: &Look,
         p: &PlotPaths,
-        [color, guess]: [[f32; 3]; 2],
+        color: [f32; 3],
         drawn: f32,
     ) {
         let width = self.imp().line_width.get() as f32;
@@ -1046,7 +1038,7 @@ impl GraphView {
             dashes(p.dashed, self.line_style(p.id))
         };
         for (part, color, width) in [
-            (&p.guess, guess, guess_width(width)),
+            (&p.guess, greyed(color), guess_width(width)),
             (&p.certain, color, width),
         ] {
             if part.curve.is_empty() {
@@ -1094,8 +1086,8 @@ impl GraphView {
             let middle = key.middle(n);
             for (k, id) in of.iter().enumerate() {
                 if let Some((i, p)) = paths.of.iter().enumerate().find(|(_, p)| Some(p.id) == *id) {
-                    let colors = self.plot_colors(style, look, i, p);
-                    self.draw_sample(s, look, *known, (i, p), colors, key.sample(k), middle);
+                    let color = self.plot_color(style, i, p);
+                    self.draw_sample(s, look, *known, (i, p), color, key.sample(k), middle);
                 }
             }
             let base = (middle + cap / 2.0).round();
@@ -1114,7 +1106,7 @@ impl GraphView {
         look: &Look,
         known: Known,
         (i, p): (usize, &PlotPaths),
-        [color, guess]: [[f32; 3]; 2],
+        color: [f32; 3],
         (x0, x1): (f32, f32),
         middle: f32,
     ) {
@@ -1125,7 +1117,7 @@ impl GraphView {
         let (color, opacity, width) = match known {
             Known::Certain => (color, look.fill_opacity, width),
             Known::Guess => (
-                guess,
+                greyed(color),
                 look.fill_opacity * mg::GUESS_FILL,
                 guess_width(width),
             ),
@@ -1402,8 +1394,6 @@ fn append_striped(
 /// What the canvas is drawn with, from the style (`graph.canvas`).
 struct Look {
     background: Paint,
-    /// The colours of that: what a line is seen on.
-    grounds: Vec<[f32; 3]>,
     radius: f32,
     border: Option<Border>,
     grid_minor: Rgba,
@@ -1519,11 +1509,8 @@ impl Look {
             Some(Value::Paint(p)) => p.clone(),
             _ => Paint::Color(c.surface),
         };
-        let grounds: Vec<_> = (background.samples().iter())
-            .map(|g| over(*g, c.bg))
-            .collect();
         let key = Bubble {
-            background: grounds.last().copied().unwrap_or(c.surface),
+            background: (background.samples().last()).map_or(c.surface, |g| over(*g, c.bg)),
             color: c.fg,
             border: Some(Border {
                 width: shape::BORDER,
@@ -1532,7 +1519,6 @@ impl Look {
             ..bubble.clone()
         };
         Look {
-            grounds: grounds.into_iter().map(rgb3).collect(),
             background,
             radius: style.number("graph.canvas.radius"),
             border: border(style.get("graph.canvas.border")),

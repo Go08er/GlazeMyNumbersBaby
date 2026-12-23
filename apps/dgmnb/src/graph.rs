@@ -25,7 +25,6 @@ use crate::app::{Cx, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::{Color, Rect};
 use crate::menu::Item;
-use crate::theme::Theme;
 use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
 
 pub const WIDE: f32 = mg::WIDE;
@@ -194,10 +193,9 @@ fn dashes(plot: &graphing::Plot, style: LineStyle) -> &'static [f32] {
 }
 
 /// The colour of what is a guess of a plot whose own is `color`.
-fn guess_color(t: Theme, color: Color) -> Color {
+fn guess_color(color: Color) -> Color {
     let [r, g, b, a] = color.0;
-    let [sr, sg, sb, _] = t.surface.0;
-    let [r, g, b] = appcore::color::red_shifted([r, g, b], &[[sr, sg, sb]]);
+    let [r, g, b] = appcore::color::greyed([r, g, b]);
     Color([r, g, b, a])
 }
 
@@ -1737,7 +1735,7 @@ impl GraphPage {
             }
             if let Some(p) = path(&guess.fill, true) {
                 let opacity = mg::FILL_OPACITY * mg::GUESS_FILL;
-                f.cv.fill_path(&p, guess_color(t, color).alpha(opacity));
+                f.cv.fill_path(&p, guess_color(color).alpha(opacity));
             }
             if let Some(p) = path(session::striped(&ep.plot), true) {
                 let stripes = session::Stripes::of(i, &vp);
@@ -1746,7 +1744,7 @@ impl GraphPage {
             let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
             if let Some(p) = path(&guess.curves, false) {
                 let width = session::guess_width(self.line_width as f32);
-                f.cv.stroke_path(&p, guess_color(t, color), width, Some(dash));
+                f.cv.stroke_path(&p, guess_color(color), width, Some(dash));
             }
             if let Some(p) = path(&ep.plot.curves, false) {
                 f.cv.stroke_path(&p, color, self.line_width as f32, Some(dash));
@@ -1987,7 +1985,7 @@ impl GraphPage {
         let (color, opacity, width) = match known {
             session::Known::Certain => (color, mg::FILL_OPACITY, width),
             session::Known::Guess => (
-                guess_color(f.t, color),
+                guess_color(color),
                 mg::FILL_OPACITY * mg::GUESS_FILL,
                 session::guess_width(width),
             ),

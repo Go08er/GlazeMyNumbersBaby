@@ -749,11 +749,11 @@ pub mod graph {
     pub const AXIS_WIDTH: f32 = 1.3;
     /// `graph.canvas.fill_opacity`.
     pub const FILL_OPACITY: f32 = 0.18;
-    /// The same of a region that is a guess, times that.
-    pub const GUESS_FILL: f32 = 1.5;
+    /// The same of a region that is a guess, times that: fainter, not darker.
+    pub const GUESS_FILL: f32 = 0.6;
     /// The width of a line that is a guess, times that of one that is
     /// certain, and its least.
-    pub const GUESS_WIDTH: f32 = 0.65;
+    pub const GUESS_WIDTH: f32 = 0.5;
     pub const GUESS_WIDTH_LEAST: f32 = 0.8;
     /// The stripes over an area where a relation isn't known
     /// (`appcore::graph::Stripes`): from one to the next, how wide one is,

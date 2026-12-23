@@ -120,127 +120,29 @@ fn from_linear(v: f32) -> f32 {
     }
 }
 
-fn times(m: &[[f32; 3]; 3], v: Rgb) -> Rgb {
-    m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
-}
-
-/// OKLab (B. Ottosson, 2020): lightness, green to red, blue to yellow. Its
-/// distances are about as large as the differences one sees.
-pub fn to_oklab(c: Rgb) -> [f32; 3] {
-    linear_to_oklab(c.map(to_linear))
-}
-
-fn linear_to_oklab(c: Rgb) -> [f32; 3] {
-    const LMS: [[f32; 3]; 3] = [
+/// `c` with three quarters of its colourfulness gone, as light as it was and
+/// of the same hue: what is only a guess of a graph in that colour. (In
+/// OKLab, B. Ottosson, 2020, where a colour's cones respond alike if it is
+/// grey: to its lightness.)
+pub fn greyed(c: Rgb) -> Rgb {
+    const KEPT: f32 = 0.25;
+    const CONES: [Rgb; 3] = [
         [0.412_221_46, 0.536_332_55, 0.051_445_995],
         [0.211_903_5, 0.680_699_5, 0.107_396_96],
         [0.088_302_46, 0.281_718_85, 0.629_978_7],
     ];
-    const LAB: [[f32; 3]; 3] = [
-        [0.210_454_26, 0.793_617_8, -0.004_072_047],
-        [1.977_998_5, -2.428_592_2, 0.450_593_7],
-        [0.025_904_037, 0.782_771_77, -0.808_675_77],
-    ];
-    times(&LAB, times(&LMS, c).map(f32::cbrt))
-}
-
-/// The colour in linear light; outside 0..1 if sRGB lacks it.
-fn oklab_to_linear(lab: [f32; 3]) -> Rgb {
-    const LMS: [[f32; 3]; 3] = [
-        [1.0, 0.396_337_78, 0.215_803_76],
-        [1.0, -0.105_561_346, -0.063_854_17],
-        [1.0, -0.089_484_18, -1.291_485_5],
-    ];
-    const RGB: [[f32; 3]; 3] = [
+    const LIGHTNESS: Rgb = [0.210_454_26, 0.793_617_8, -0.004_072_047];
+    const BACK: [Rgb; 3] = [
         [4.076_741_7, -3.307_711_6, 0.230_969_94],
         [-1.268_438, 2.609_757_4, -0.341_319_38],
         [-0.004_196_086_3, -0.703_418_6, 1.707_614_7],
     ];
-    times(&RGB, times(&LMS, lab).map(|v| v * v * v))
-}
-
-/// How a colour in linear light looks without the cones for red, for green
-/// or for blue (Machado, Oliveira and Fernandes, 2009, at full strength).
-const COLOR_BLIND: [[[f32; 3]; 3]; 3] = [
-    [
-        [0.152_286, 1.052_583, -0.204_868],
-        [0.114_503, 0.786_281, 0.099_216],
-        [-0.003_882, -0.048_116, 1.051_998],
-    ],
-    [
-        [0.367_322, 0.860_646, -0.227_968],
-        [0.280_085, 0.672_501, 0.047_413],
-        [-0.011_82, 0.042_94, 0.968_881],
-    ],
-    [
-        [1.255_528, -0.076_749, -0.178_779],
-        [-0.078_411, 0.930_809, 0.147_602],
-        [0.004_733, 0.691_367, 0.303_9],
-    ],
-];
-
-/// How different two colours look (the distance in OKLab, times 100): to
-/// most, and to who is colour blind, at the least.
-pub fn difference(a: Rgb, b: Rgb) -> (f32, f32) {
-    let (a, b) = (a.map(to_linear), b.map(to_linear));
-    let blind = COLOR_BLIND.iter().map(|m| {
-        let seen = |c| times(m, c).map(|v| v.clamp(0.0, 1.0));
-        distance(linear_to_oklab(seen(a)), linear_to_oklab(seen(b)))
-    });
-    let blind = blind.fold(f32::INFINITY, f32::min);
-    let most = distance(linear_to_oklab(a), linear_to_oklab(b));
-    (100.0 * most, 100.0 * blind)
-}
-
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-}
-
-/// Red in OKLab: its hue in degrees, its chroma, and its lightness in
-/// fiftieths.
-const RED: (f32, f32, i32) = (27.0, 0.22, 30);
-/// How far a hue goes toward red, of the whole way. (A grey, of a chroma
-/// less than `GREY`, has none: red's.)
-const TOWARD_RED: f32 = 0.8;
-const GREY: f32 = 0.03;
-/// The least [`difference`] of a colour and the one it is shifted to.
-pub const SHIFT_DIFFERENCE: (f32, f32) = (17.0, 13.0);
-
-/// `c` shifted toward red, for what is only guessed of a graph in that
-/// colour: as light as red, or as near to that as looks different enough
-/// from `c` to anyone ([`SHIFT_DIFFERENCE`]) and stands out from all of
-/// `grounds` as a line must ([`UI_CONTRAST`]). (If nothing does, what comes
-/// closest to it.)
-pub fn red_shifted(c: Rgb, grounds: &[Rgb]) -> Rgb {
-    let [_, a, b] = to_oklab(c);
-    let hue = b.atan2(a).to_degrees();
-    let way = (RED.0 - hue + 180.0).rem_euclid(360.0) - 180.0;
-    let toward = if a.hypot(b) < GREY { 1.0 } else { TOWARD_RED };
-    let (sin, cos) = (hue + toward * way).to_radians().sin_cos();
-    let is_srgb = |v: f32| (-1e-3..=1.001).contains(&v);
-    let mut best = (-1.0, c);
-    for l in (0..RED.2).flat_map(|k| [RED.2 + k, RED.2 - k]) {
-        // As much chroma as sRGB has there, up to red's.
-        let rgb = |of: i32| {
-            let chroma = RED.1 * of as f32 / 22.0;
-            oklab_to_linear([l as f32 / 50.0, chroma * cos, chroma * sin])
-        };
-        let of = (0..=22).rev().find(|of| rgb(*of).into_iter().all(is_srgb));
-        let shifted = rgb(of.unwrap_or(0)).map(from_linear);
-        let (most, blind) = difference(c, shifted);
-        // (A little more than asked for: it is painted in 8 bits.)
-        let enough = (worst_contrast(shifted, grounds) / (UI_CONTRAST + 0.05))
-            .min(most / (SHIFT_DIFFERENCE.0 + 0.2))
-            .min(blind / (SHIFT_DIFFERENCE.1 + 0.2));
-        if enough > best.0 {
-            best = (enough, shifted);
-        }
-        if enough >= 1.0 {
-            break;
-        }
-    }
-    best.1
+    let sum = |a: Rgb, b: Rgb| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let c = c.map(to_linear);
+    let cones = CONES.map(|row| sum(row, c).cbrt());
+    let lightness = sum(LIGHTNESS, cones);
+    let cones = cones.map(|v| (lightness + KEPT * (v - lightness)).powi(3));
+    BACK.map(|row| from_linear(sum(row, cones)))
 }
 
 /// WCAG relative luminance.
@@ -364,35 +266,29 @@ mod tests {
     }
 
     /// Whatever accent the desktop has, a guess in any of the six colours
-    /// that follow from it is told from what is certain, with and without
-    /// colour blindness, is seen on the canvas, and is nearer to red.
+    /// that follow from it is much greyer, not paler, and is seen on the
+    /// canvas.
     #[test]
-    fn a_shifted_colour_is_told_from_its_own() {
+    fn a_greyed_colour_is_as_light_and_is_seen() {
         use crate::palette::Palette;
+        let spread =
+            |c: Rgb| c.iter().fold(0.0, |m, v| v.max(m)) - c.iter().fold(1.0, |m, v| v.min(m));
         for dark in [false, true] {
             for hue in (0..360).step_by(5) {
                 let palette = Palette::new(dark, Some(from_hsl(hue as f32, 0.7, 0.5)));
                 let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
-                let ground = rgb(palette.surface);
                 for c in palette.series.map(rgb) {
-                    let shifted = to_u8(red_shifted(c, &[ground])).map(|v| f32::from(v) / 255.0);
-                    let at = format!("{} to {}", to_hex(c), to_hex(shifted));
-                    let (most, blind) = difference(c, shifted);
-                    assert!(most >= SHIFT_DIFFERENCE.0, "{at}: {most}");
-                    assert!(blind >= SHIFT_DIFFERENCE.1, "{at}: {blind}");
-                    let contrast = contrast(shifted, ground);
-                    assert!(contrast >= UI_CONTRAST, "{at}: {contrast}");
-                    let [_, a, b] = to_oklab(shifted);
-                    let off_red = (b.atan2(a).to_degrees() - RED.0 + 180.0).rem_euclid(360.0);
-                    assert!((off_red - 180.0).abs() < 40.0, "{at}");
+                    let grey = greyed(c);
+                    let at = format!("{} to {}", to_hex(c), to_hex(grey));
+                    assert!(spread(grey) < 0.4 * spread(c), "{at}");
+                    assert!(contrast(grey, c) < 1.4, "{at}");
+                    assert!(contrast(grey, rgb(palette.surface)) >= UI_CONTRAST, "{at}");
                 }
             }
         }
-        // Greys, and grounds on which no colour is different enough.
-        let shifted = red_shifted(hex(0x2c313a), &[WHITE]);
-        assert!(difference(hex(0x2c313a), shifted).0 >= SHIFT_DIFFERENCE.0);
-        let shifted = red_shifted(hex(0xff0000), &[WHITE, BLACK, hex(0x777777)]);
-        assert!(shifted.iter().all(|v| (0.0..=1.0).contains(v)));
+        for v in [0.0, 0.2, 0.6, 1.0] {
+            assert!(greyed([v; 3]).iter().all(|g| (g - v).abs() < 0.002));
+        }
     }
 
     #[test]
