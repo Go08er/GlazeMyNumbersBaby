@@ -52,8 +52,8 @@ mod imp {
         /// The geometry shown, and the plot requests and worker job that
         /// replace it.
         pub jobs: RefCell<PlotJobs>,
-        /// What `jobs` shows, as paths on the canvas ([`GraphView::paths`]).
-        pub paths: RefCell<Option<Rc<Paths>>>,
+        /// What `jobs` shows, as paths on the canvas.
+        pub paths: KeptPaths,
         /// The equations not drawn in full.
         pub left_out: RefCell<LeftOut>,
         pub dirty: Cell<bool>,
@@ -92,7 +92,7 @@ mod imp {
                 vp: Cell::new(None),
                 anim: Cell::new(None),
                 jobs: RefCell::default(),
-                paths: RefCell::default(),
+                paths: KeptPaths::default(),
                 left_out: RefCell::default(),
                 dirty: Cell::new(true),
                 colors: RefCell::default(),
@@ -182,7 +182,7 @@ mod imp {
         /// again when it is next drawn.
         fn unmap(&self) {
             self.parent_unmap();
-            self.paths.replace(None);
+            self.paths.forget();
             if self.jobs.borrow_mut().cancel() {
                 self.dirty.set(true);
             }
@@ -686,7 +686,7 @@ impl GraphView {
     /// technology is told which equations aren't drawn in full.
     fn plots_changed(&self) {
         let imp = self.imp();
-        imp.paths.replace(None);
+        imp.paths.forget();
         let Some(vp) = imp.vp.get() else { return };
         let left_out = imp.jobs.borrow().left_out(&vp);
         let before = imp.left_out.replace(left_out.clone());
@@ -700,22 +700,17 @@ impl GraphView {
         }
     }
 
-    /// The plots shown as paths on the canvas of `vp`. The same ones from
-    /// frame to frame until the plots or the view change: GTK knows a path
-    /// by its identity, and draws one again only where something else
-    /// changed (a trace moves over it), where it would draw all of a new
-    /// one, on the processor.
-    fn paths(&self, vp: &Viewport) -> Rc<Paths> {
-        let imp = self.imp();
-        let line_width = imp.line_width.get();
-        let mut kept = imp.paths.borrow_mut();
-        match kept.as_ref() {
-            Some(p) if p.vp == *vp && p.line_width == line_width => p.clone(),
-            _ => {
-                let new = Rc::new(Paths::new(&imp.jobs.borrow().plots, vp, line_width));
-                *kept = Some(new.clone());
-                new
-            }
+    /// The points a group of a curve's lines has at most ([`groups`]), for
+    /// the renderer the window has now. GTK's cairo renderer takes far
+    /// longer over one path of them all (`y = sin(50x)`, `sin(x² + y²) =
+    /// cos(xy)`). The others keep a picture of each path they draw, and
+    /// many groups are many pictures: they get one path.
+    fn group_points(&self) -> usize {
+        let renderer = self.native().and_then(|n| n.renderer());
+        if renderer.is_some_and(|r| r.is::<gsk::CairoRenderer>()) {
+            1000
+        } else {
+            usize::MAX
         }
     }
 
@@ -956,7 +951,10 @@ impl GraphView {
     /// curve on top.
     fn draw_plots(&self, s: &gtk::Snapshot, style: &Style, look: &Look, vp: &Viewport) {
         let series = &style.tokens.colors.series;
-        for (i, p) in self.paths(vp).of.iter().enumerate() {
+        let imp = self.imp();
+        let (width, most) = (imp.line_width.get(), self.group_points());
+        let paths = imp.paths.get(&imp.jobs.borrow().plots, vp, width, most);
+        for (i, p) in paths.of.iter().enumerate() {
             let color = self
                 .color(p.id)
                 .unwrap_or_else(|| rgb3(series[i % series.len()]));
@@ -1051,10 +1049,42 @@ impl GraphView {
     }
 }
 
-/// Plots as paths on a canvas: of what view, and for lines how wide.
-pub struct Paths {
-    vp: Viewport,
-    line_width: f64,
+/// The plots shown as paths on the canvas: the same ones from frame to frame
+/// until the plots or something else they are made from changes. GTK knows a
+/// path by its identity, and draws one again only where something else
+/// changed (a trace moves over it), where it would draw all of a new one, on
+/// the processor.
+#[derive(Default)]
+pub struct KeptPaths(RefCell<Option<Rc<Paths>>>);
+
+impl KeptPaths {
+    /// Other plots are shown, or none.
+    fn forget(&self) {
+        self.0.replace(None);
+    }
+
+    /// `plots` on the canvas of `vp`, for lines `line_width` wide, in groups
+    /// of `most` points.
+    fn get(
+        &self,
+        plots: &[EquationPlot],
+        vp: &Viewport,
+        line_width: f64,
+        most: usize,
+    ) -> Rc<Paths> {
+        let made_from = (*vp, line_width, most);
+        let mut kept = self.0.borrow_mut();
+        if kept.as_ref().is_none_or(|p| p.made_from != made_from) {
+            *kept = Some(Rc::new(Paths::new(plots, made_from)));
+        }
+        kept.clone().unwrap()
+    }
+}
+
+/// Plots as paths on a canvas.
+struct Paths {
+    /// Of what view, for lines how wide, and in groups of how many points.
+    made_from: (Viewport, f64, usize),
     of: Vec<PlotPaths>,
 }
 
@@ -1076,13 +1106,14 @@ struct PlotPaths {
 }
 
 impl Paths {
-    fn new(plots: &[EquationPlot], vp: &Viewport, line_width: f64) -> Paths {
-        let dot = graphing::graph::trace_point_radius(line_width) as f32;
+    fn new(plots: &[EquationPlot], made_from: (Viewport, f64, usize)) -> Paths {
+        let (vp, line_width, most) = &made_from;
+        let dot = graphing::graph::trace_point_radius(*line_width) as f32;
         let of = plots.iter().map(|EquationPlot { id, plot, .. }| PlotPaths {
             id: *id,
             fill: path(vp, &plot.fill, true),
             unknown: path(vp, &plot.unknown, true),
-            curve: curve(vp, &plot.curves),
+            curve: curve(vp, &plot.curves, *most),
             length: OnceCell::new(),
             // A line of one point is a point alone (x² + y² = 0).
             points: circles(
@@ -1093,11 +1124,8 @@ impl Paths {
             holes: circles(vp, plot.holes.iter().copied(), dot + 1.0),
             dashed: plot.boundary_dashed,
         });
-        Paths {
-            vp: *vp,
-            line_width,
-            of: of.collect(),
-        }
+        let of = of.collect();
+        Paths { made_from, of }
     }
 }
 
@@ -1130,10 +1158,11 @@ fn length(path: &gsk::Path) -> f32 {
     gsk::PathMeasure::new(path).length()
 }
 
-/// A curve's `lines` on the canvas of `vp`, as [`PlotPaths::curve`] has them.
-fn curve(vp: &Viewport, lines: &[Polyline]) -> Vec<(gsk::Path, f32)> {
+/// A curve's `lines` on the canvas of `vp`, as [`PlotPaths::curve`] has them,
+/// in groups of `most` points.
+fn curve(vp: &Viewport, lines: &[Polyline], most: usize) -> Vec<(gsk::Path, f32)> {
     let mut curve: Vec<(gsk::Path, f32)> = Vec::new();
-    for Group { lines, goes_on } in groups(lines) {
+    for Group { lines, goes_on } in groups(lines, most) {
         let start = match curve.last() {
             Some((before, start)) if goes_on => start + length(before),
             _ => 0.0,
@@ -1143,9 +1172,6 @@ fn curve(vp: &Viewport, lines: &[Polyline]) -> Vec<(gsk::Path, f32)> {
     curve
 }
 
-/// The points a group of a curve's lines has at most.
-const GROUP_POINTS: usize = 1000;
-
 /// Lines of a curve that are stroked as one path.
 #[derive(Debug, PartialEq)]
 struct Group<'a> {
@@ -1154,11 +1180,10 @@ struct Group<'a> {
     goes_on: bool,
 }
 
-/// A curve's lines in groups: cairo takes far longer over one path of them
-/// all (`y = sin(50x)`, `sin(x² + y²) = cos(xy)`). A line that is too long
-/// for one is divided, and its parts are groups of their own: dashes begin
-/// anew at each line, and go on only from part to part.
-fn groups(lines: &[Polyline]) -> Vec<Group<'_>> {
+/// A curve's lines in groups of at most `most` points. A line that is too
+/// long for one is divided, and its parts are groups of their own: dashes
+/// begin anew at each line, and go on only from part to part.
+fn groups(lines: &[Polyline], most: usize) -> Vec<Group<'_>> {
     let mut groups: Vec<Group> = Vec::new();
     // What the last group has room for.
     let mut room = 0;
@@ -1170,16 +1195,12 @@ fn groups(lines: &[Polyline]) -> Vec<Group<'_>> {
             continue;
         }
         let (mut rest, mut goes_on) = (&line[..], false);
-        while rest.len() > GROUP_POINTS {
-            let lines = vec![&rest[..GROUP_POINTS]];
+        while rest.len() > most {
+            let lines = vec![&rest[..most]];
             groups.push(Group { lines, goes_on });
-            (rest, goes_on) = (&rest[GROUP_POINTS - 1..], true);
+            (rest, goes_on) = (&rest[most - 1..], true);
         }
-        room = if goes_on {
-            0
-        } else {
-            GROUP_POINTS - rest.len()
-        };
+        room = if goes_on { 0 } else { most - rest.len() };
         let lines = vec![rest];
         groups.push(Group { lines, goes_on });
     }
@@ -1500,7 +1521,7 @@ mod tests {
     /// too long for a group goes on from the point where a part of it ends.
     #[test]
     fn a_curve_in_groups_is_all_its_lines() {
-        let most = GROUP_POINTS;
+        let most = 1000;
         let of = |lengths: &[usize]| -> Vec<(Vec<usize>, bool)> {
             let point = |k| graphing::Point {
                 x: k as f64,
@@ -1510,7 +1531,7 @@ mod tests {
                 .iter()
                 .map(|n| (0..*n).map(point).collect())
                 .collect();
-            let groups = groups(&lines);
+            let groups = groups(&lines, most);
             let mut again: Vec<Polyline> = Vec::new();
             for g in &groups {
                 let mut parts = g.lines.iter();
@@ -1527,7 +1548,7 @@ mod tests {
         };
         assert!(of(&[]).is_empty());
         assert_eq!(of(&[5, 2, most - 7]), [(vec![5, 2, most - 7], false)]);
-        assert!(groups(&[vec![], vec![graphing::Point { x: 0.0, y: 0.0 }]]).is_empty());
+        assert!(groups(&[vec![], vec![graphing::Point { x: 0.0, y: 0.0 }]], most).is_empty());
         assert_eq!(
             of(&[5, most - 4, 3, 2 * most, 7, 8]),
             [
@@ -1539,5 +1560,69 @@ mod tests {
                 (vec![7, 8], false),
             ]
         );
+    }
+
+    /// A line of `n` points a unit apart, 10 pixels each on [`canvas`].
+    fn line(y: f64, n: usize) -> Polyline {
+        let point = |k| graphing::Point {
+            x: k as f64 - 100.0,
+            y,
+        };
+        (0..n).map(point).collect()
+    }
+
+    fn canvas() -> Viewport {
+        Viewport::new(-10.0, 10.0, -10.0, 10.0, 200.0, 200.0)
+    }
+
+    /// A line's dashes go on from group to group, as they would along all
+    /// of it, and begin anew at the next line; in one path they do so by
+    /// themselves.
+    #[test]
+    fn dashes_go_on_from_part_to_part_of_a_line() {
+        let lines = [line(0.0, 5), line(1.0, 25), line(2.0, 3)];
+        let starts = |most| -> Vec<f32> {
+            let curve = curve(&canvas(), &lines, most);
+            curve.iter().map(|(_, start)| start.round()).collect()
+        };
+        // (Parts of 10 points are 9 units long.)
+        assert_eq!(starts(10), [0.0, 0.0, 90.0, 180.0, 0.0]);
+        assert_eq!(starts(usize::MAX), [0.0]);
+        let long = |most| -> f32 {
+            let curve = curve(&canvas(), &lines, most);
+            curve.iter().map(|(path, _)| length(path)).sum()
+        };
+        assert!((long(10) - 300.0).abs() < 0.1 && (long(usize::MAX) - 300.0).abs() < 0.1);
+    }
+
+    /// The paths are kept from frame to frame, and made again for another
+    /// view, another size of the canvas, lines of another width, groups of
+    /// another size (another renderer) and other plots. Of a colour they
+    /// know nothing.
+    #[test]
+    fn the_paths_are_kept_until_what_they_show_changes() {
+        let mut graph = Graph::new();
+        graph.add_equation("y=x");
+        let (view, kept) = (canvas(), KeptPaths::default());
+        let plots = graph.plot(&view);
+        let get = |vp: &Viewport, width, most| kept.get(&plots, vp, width, most);
+        let first = get(&view, 2.0, 1000);
+        assert!(Rc::ptr_eq(&first, &get(&view, 2.0, 1000)));
+        let mut moved = view;
+        moved.pan_pixels(1.0, 0.0);
+        for (vp, width, most) in [
+            (moved, 2.0, 1000),
+            (view.with_size(201.0, 200.0), 2.0, 1000),
+            (view, 3.0, 1000),
+            (view, 2.0, usize::MAX),
+        ] {
+            let before = get(&view, 2.0, 1000);
+            let other = get(&vp, width, most);
+            assert!(!Rc::ptr_eq(&before, &other));
+            assert!(Rc::ptr_eq(&other, &get(&vp, width, most)));
+        }
+        let before = get(&view, 2.0, 1000);
+        kept.forget();
+        assert!(!Rc::ptr_eq(&before, &get(&view, 2.0, 1000)));
     }
 }
