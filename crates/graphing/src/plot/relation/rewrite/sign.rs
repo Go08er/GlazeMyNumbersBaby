@@ -20,6 +20,9 @@ impl Rewriter<'_> {
         if let Some(any) = self.sign_by_range(&p, s) {
             return Some(any);
         }
+        if let Some(p) = self.without_poles(&p) {
+            return Some(vec![vec![Claim::Sign(self.expr(&p)?, s)]]);
+        }
         let m = p.common();
         if !m.is_one() {
             let rest = p.over(&m);

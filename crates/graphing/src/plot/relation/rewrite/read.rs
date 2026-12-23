@@ -130,6 +130,44 @@ impl Rewriter<'_> {
         Some(self.atom(e, Head::Sum, vec![d]))
     }
 
+    /// `p` with each tan, cot, sec and csc in it as a quotient of sine and
+    /// cosine, where one stands beside something else: brought to the other
+    /// side, their denominators leave no pole. `None` if there is none.
+    pub(super) fn without_poles(&mut self, p: &Poly) -> Option<Poly> {
+        if p.only_term().is_some_and(|(m, _)| m.factors().count() == 1) {
+            return None;
+        }
+        let mut sum = Poly::zero();
+        let mut found = false;
+        for (m, c) in p.terms() {
+            let mut t = Poly::term(c.clone(), m.clone());
+            for (n, k) in m.factors() {
+                let Expr::Call(f, u) = self.atoms[n].e.clone() else {
+                    continue;
+                };
+                let (over, under) = match f {
+                    Func::Tan => (Some(Func::Sin), Func::Cos),
+                    Func::Cot => (Some(Func::Cos), Func::Sin),
+                    Func::Sec => (None, Func::Cos),
+                    Func::Csc => (None, Func::Sin),
+                    _ => continue,
+                };
+                found = true;
+                let mut of = |f, k| {
+                    let atom = self.opaque(&Expr::Call(f, u.clone()));
+                    atom.powi(k, &self.work)
+                };
+                let under = of(under, -k)?;
+                let over = over.map_or(Some(Poly::constant(Rat::int(1))), |f| of(f, k))?;
+                let quotient = over.mul(&under, &self.work)?;
+                let gone = Poly::term(Rat::int(1), Mono::atom(n).pow(-k));
+                t = t.mul(&gone, &self.work)?.mul(&quotient, &self.work)?;
+            }
+            sum = sum.add(&t, &self.work)?;
+        }
+        found.then_some(sum)
+    }
+
     /// `e` multiplied out, or in factors where that is too long, to tell
     /// whether two expressions are one, or a number times each other. None
     /// of them may be missed: the relation is given up if there is no such

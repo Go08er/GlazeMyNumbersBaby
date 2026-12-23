@@ -150,6 +150,13 @@ impl Mono {
         }
     }
 
+    /// The atom it is a power of, if it is of just one.
+    pub(super) fn root_atom(&self) -> Option<usize> {
+        let mut f = self.factors();
+        let (n, _) = f.next()?;
+        f.next().is_none().then_some(n)
+    }
+
     fn degree(&self) -> i32 {
         self.0.iter().sum()
     }

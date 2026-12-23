@@ -175,6 +175,22 @@ const REWRITTEN: &[(&str, &str)] = &[
     // Identities, whole and in part.
     ("(x+y)^2=x^2+2x*y+y^2", "[0 = 0]"),
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
+    // tan, cot, sec and csc beside something else.
+    ("tan(x)=y^3+y", "(-y^3-y)*cos(x)+sin(x) = 0"),
+    (
+        "tan(x)+tan(y)=1",
+        "-(cos(x)*cos(y))+cos(x)*sin(y)+cos(y)*sin(x) = 0, [cos(x) != 0], [cos(y) != 0]",
+    ),
+    (
+        "tan(x)*tan(y)=1",
+        "-(cos(x)*cos(y))+sin(x)*sin(y) = 0, [cos(x) != 0], [cos(y) != 0]",
+    ),
+    ("sec(x)+y=0", "cos(x)*y+1 = 0"),
+    (
+        "tan(x)<y^3+y",
+        "(-y^3-y)*cos(x)+sin(x) < 0, [-cos(x) < 0] or \
+         -((-y^3-y)*cos(x)+sin(x)) < 0, [cos(x) < 0]",
+    ),
     // Regions.
     ("(x-y)^2<=0", "x-y = 0"),
     ("(x-y)^2<0", ""),
@@ -1048,6 +1064,16 @@ mod oracle {
         "sin(x)^2+cos(y)^2=1",
         "sin(x)^2=sin(y)^2",
         "sec(x)*y=0",
+        "tan(x)=y",
+        "cot(x)=y",
+        "tan(x)+tan(y)=1",
+        "tan(x)*tan(y)=1",
+        "sec(x)+y=0",
+        "csc(x)*y=2",
+        "tan(x)^2=y",
+        "tan(x)=sec(y)",
+        "tan(x)*x=y",
+        "tan(x)-sin(x)=y*tan(x)",
         "asin(x)*acos(y)=0",
         "arcsin(x)=arcsin(y)",
         "arccos(x)+y^2=0",
@@ -1156,6 +1182,12 @@ mod oracle {
         "1<min(x,y)",
         "max(abs(x),abs(y))<1",
         "max(x^2,y)<=0",
+        "tan(x)<y",
+        "tan(x)<=y",
+        "cot(x)*y<=1",
+        "sec(x)<y",
+        "0<tan(x)*tan(y)",
+        "tan(x)^2<=y",
         "sin(x)<=-1",
         "sin(x)<=1",
         "cosh(x)<=1",

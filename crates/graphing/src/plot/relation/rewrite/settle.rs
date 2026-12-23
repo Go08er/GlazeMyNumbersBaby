@@ -8,7 +8,9 @@
 use std::collections::VecDeque;
 
 use super::poly::{Mono, Poly};
-use super::{All, Any, Claim, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, Split, number};
+use super::{
+    All, Any, Claim, Head, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, Split, number,
+};
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
 use crate::simplify::{mul, neg};
@@ -147,6 +149,36 @@ impl Rewriter<'_> {
             let at_zero = self.read(k.expr(), true);
             let at_zero = at_zero.and_then(|k| self.value(&k, std::slice::from_ref(p)));
             at_zero.is_some_and(|v| !k.of(&v))
+        }) || self.turned(p, kept)
+    }
+
+    /// The same for sin u or cos u as p: where it is 0 the other is 1 or −1,
+    /// so tan(u) − y = 0, or sin(u) − y·cos(u) = 0, holds nowhere there.
+    fn turned(&mut self, p: &Poly, kept: &All) -> bool {
+        let head = |r: &Self, p: &Poly| {
+            let n = p.only_term()?.0.single()?;
+            match r.atoms[n].head {
+                Head::Call(f @ (Func::Sin | Func::Cos)) => Some((f, r.atoms[n].args[0].clone())),
+                _ => None,
+            }
+        };
+        let Some((f, u)) = head(self, p) else {
+            return false;
+        };
+        let zeros = kept.iter().filter(|k| matches!(k, Claim::Zero(_)));
+        let mut left = zeros.filter_map(|k| {
+            let k = self.read(k.expr(), true)?;
+            Some(k.div_rem(p, &self.work)?.1)
+        });
+        let left: Vec<Poly> = left.by_ref().collect();
+        left.iter().any(|left| {
+            let one = left.only_term().map(|(m, _)| m.root_atom());
+            let one = one.flatten().and_then(|n| head(self, &Poly::atom(n)));
+            one.is_some_and(|(g, v)| {
+                g != f
+                    && v.multiple_of(&u, &self.work)
+                        .is_some_and(|k| k.abs_is_one())
+            })
         })
     }
 

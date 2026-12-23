@@ -113,6 +113,10 @@ impl Rewriter<'_> {
             .or_else(|| self.zero_of_sizes(p))
             .or_else(|| self.zero_of_choice(p))
             .or_else(|| self.zero_of_root(p))
+            .or_else(|| {
+                let p = self.without_poles(p)?;
+                Some(zero_at(self.expr(&p)?))
+            })
             .or_else(|| self.zero_multiplied_out(p))
     }
 
