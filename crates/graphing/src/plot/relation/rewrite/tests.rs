@@ -453,6 +453,78 @@ fn a_region_that_is_an_edge_of_its_domain_is_a_line() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A product that is never below 0 is ≤ 0 on the lines of its factors, as
+/// it is = 0 there: `√x·√y ≤ 0` is two half lines. (As typed they are
+/// drawn; as one product = 0, neither is.)
+#[test]
+fn a_product_that_is_not_above_zero_is_the_lines_of_its_factors() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("sqrt(x)*sqrt(y)<=0", 16.0),
+        ("sqrt(x)*abs(y)<=0", 24.0),
+        ("y*sqrt(y)^3<=0", 16.0),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A slider at 0.1 gets the rules that 0.1 typed in gets: its number is
+/// longer, but the work for an ordinary quotient isn't past the limit.
+#[test]
+fn a_decimal_slider_is_rewritten_as_its_number_is() {
+    let mut wrong = Vec::new();
+    for text in [
+        "(x^2+1)/(x-d)<y",
+        "(x^2-d)/(x-1)<y",
+        "(x^2+d*x+1)/(x-1)<y",
+        "(x^2-y^2)/(x-d*y)<1",
+        "(x-d)*(y-d)/(x-y)=x",
+        "x/(x-d)+y/(y-d)<1",
+        "(x+y)/(x^2+y^2-d)<1",
+    ] {
+        let typed_in = text.replace('d', "0.1");
+        assert!(
+            rewritten(&typed_in, TrigUnit::Radians).is_some(),
+            "{typed_in}"
+        );
+        if rewritten(text, TrigUnit::Radians).is_none() {
+            wrong.push(text);
+        }
+    }
+    assert!(wrong.is_empty(), "as typed: {}", wrong.join(", "));
+}
+
+/// The root of a number is work too, and the more the higher it is: its
+/// bits are found one by one, by a power of the whole number at each.
+/// (By the clock, so on a machine with nothing else to do.)
+#[test]
+#[ignore = "timing"]
+fn a_high_root_takes_no_time() {
+    let mut slow = Vec::new();
+    for text in [
+        "x^64=d*y^64",
+        "x^16=d^5*y^16",
+        "x^64=d^2*y^64",
+        "(x/d)^8=(y/3)^8",
+        "tan(x)^63<=d",
+    ] {
+        let once = |_| {
+            let start = std::time::Instant::now();
+            let _ = rewritten(text, TrigUnit::Radians);
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+        let ms = (0..5).map(once).fold(f64::INFINITY, f64::min);
+        if ms > 5.0 {
+            slow.push(format!("{ms:.1} ms: {text}"));
+        }
+    }
+    assert!(slow.is_empty(), "{}", slow.join("\n"));
+}
+
 /// Without its denominators a relation is enclosed about as well as with
 /// them: far from the curve an ordinary cell is proven outside. (Multiplied
 /// out, `x⁴y² − 10x³y² + 35x²y² − …`, it isn't, and at ±10 the whole curve
