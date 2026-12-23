@@ -296,11 +296,34 @@ impl Rewriter<'_> {
         area.iter().all(&mut holds)
     }
 
-    /// Whether at most one of a curve's alternatives may be an area: two
-    /// fills could lie on each other.
+    /// Whether no two of a curve's alternatives may be areas that lie on
+    /// each other.
     pub(super) fn fills_once(&mut self, any: &Any) -> bool {
+        if any.len() <= 1 {
+            return true;
+        }
         let areas = any.iter().filter(|all| self.may_fill(all[0].expr()));
-        any.len() <= 1 || areas.count() <= 1
+        let areas: Vec<&All> = areas.collect();
+        let mut pairs = areas
+            .iter()
+            .enumerate()
+            .flat_map(|(n, a)| areas[..n].iter().map(move |b| (*a, *b)));
+        pairs.all(|(a, b)| self.apart(a, b))
+    }
+
+    /// Whether the two have no more than a line in common: p ≤ 0 in one and
+    /// −p ≤ 0 in the other, for a p that is 0 over no area.
+    fn apart(&mut self, a: &All, b: &All) -> bool {
+        let is_sign = |c: &&Claim| matches!(c, Claim::Sign(..));
+        a.iter().filter(is_sign).any(|c| {
+            b.iter().filter(is_sign).any(|d| {
+                let forms = self.form(c.expr()).zip(self.form(d.expr()));
+                forms.is_some_and(|(p, q)| {
+                    p.multiple_of(&q, &self.work)
+                        .is_some_and(|k| k.is_negative())
+                }) && !self.may_fill(c.expr())
+            })
+        })
     }
 
     /// Whether `e` may be 0 over an area, as |x| − x and ⌊x⌋ − ⌊y⌋ are:

@@ -243,8 +243,16 @@ const REWRITTEN: &[(&str, &str)] = &[
         "0<x/y<1",
         "-x < 0, [-y < 0], -y+x < 0 or x < 0, [y < 0], -(-y+x) < 0",
     ),
-    // An area, and no line at its edge.
+    // An area, and no line at its edge; two that meet in a line.
     ("abs(x)=x", "[0 = 0], [-(2*x) <= 0]"),
+    (
+        "abs(x+y)=abs(x)+abs(y)",
+        "[0 = 0], [-y <= 0], [-x <= 0], [-x-y <= 0] or [0 = 0], [y <= 0], [x <= 0], [x+y <= 0]",
+    ),
+    (
+        "min(x,y)+max(x,y)=x+y",
+        "[0 = 0], [-x+y <= 0] or [0 = 0], [x-y <= 0]",
+    ),
 ];
 
 /// Relations left as they are typed.
@@ -991,6 +999,11 @@ mod oracle {
         "abs(x-y)=x-y",
         "abs(abs(x)-abs(y))=0",
         "abs(x)*x=x^2",
+        "abs(x+y)=abs(x)+abs(y)",
+        "abs(x-y)=abs(x)+abs(y)",
+        "abs(x)+abs(y-1)=x+y-1",
+        "abs(x)-abs(y)=x-y",
+        "min(x,y)+max(x,y)=x+y",
         "max(x,y)=x",
         "max(abs(x),abs(y))=0",
         "max(0,x^2+y^2-4)=0",
