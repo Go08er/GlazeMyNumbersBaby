@@ -16,7 +16,10 @@ impl Rewriter<'_> {
     pub(super) fn low(&mut self, p: &Poly) -> Option<End> {
         self.spend(p.len());
         self.low_by_terms(p).or_else(|| {
-            let (squares, rest) = p.squares(&self.work)?;
+            if !p.may_have_least() {
+                return None;
+            }
+            let (squares, rest) = p.squares(p.len(), &self.work)?;
             let value = rest.as_constant()?;
             let zero = |(c, l): &(Rat, Poly)| {
                 let above = !c.is_negative();

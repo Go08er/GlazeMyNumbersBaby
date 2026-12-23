@@ -289,8 +289,17 @@ impl Poly {
         if d == e {
             (sum, other) = (self.clone(), None);
         } else {
-            work.spend_steps(d.bits().max(e.bits()))?;
-            let shared = d.gcd(e);
+            let (twos_d, twos_e) = (d.trailing_zeros(), e.trailing_zeros());
+            let shared = if d.shr(twos_d) == e.shr(twos_e) {
+                if twos_d < twos_e {
+                    d.clone()
+                } else {
+                    e.clone()
+                }
+            } else {
+                work.spend_steps(d.bits().max(e.bits()))?;
+                d.gcd(e)
+            };
             sum = self.over_multiple(&e.div_rem(&shared).0)?;
             other = Some(o.over_multiple(&d.div_rem(&shared).0)?);
         }
@@ -325,7 +334,19 @@ impl Poly {
                 p.insert(&m.times(n), &c.mul(d)?)?;
             }
         }
-        Some(p)
+        Some(p.without_twos())
+    }
+
+    /// The same, the powers of 2 that all its coefficients and their
+    /// denominator have in common taken out: of a slider's double there are
+    /// 55 at a time.
+    fn without_twos(self) -> Poly {
+        let twos = self.0.values().map(Rat::twos).min().unwrap_or(0);
+        if twos == 0 {
+            return self;
+        }
+        let all = self.0.into_iter().map(|(m, c)| (m, c.without_twos(twos)));
+        Poly(all.collect())
     }
 
     /// Its k-th power (k < 0 only of a single term).
@@ -395,6 +416,11 @@ impl Poly {
             return None;
         }
         let k = a.div(b)?;
+        if k.abs_is_one() {
+            let one = Rat::int(1);
+            return Some(if k.is_negative() { one.neg() } else { one });
+        }
+        let k = k.without_twos(k.twos());
         work.spend_steps(k.bits())?;
         Some(k.reduced())
     }
@@ -466,6 +492,11 @@ impl Poly {
             return None;
         }
         let first = m.root(2)?;
+        // (The last term is a square too, times the same c.)
+        let (last, d) = self.0.first_key_value()?;
+        if last.root(2).is_none() || c.is_negative() != d.is_negative() {
+            return None;
+        }
         let mut s = Poly::term(Rat::int(1), first.clone());
         let square = s.mul(&s, work)?;
         let mut left = self.scale(&Rat::int(1).div(c)?, work)?.sub(&square, work)?;
@@ -497,9 +528,20 @@ impl Poly {
             && self.0.keys().any(|m| m.degree() == 2)
     }
 
+    /// Whether a quadratic polynomial may have a least value, by its signs:
+    /// along an atom that is in it without a square above 0 it has none.
+    pub(super) fn may_have_least(&self) -> bool {
+        let mut atoms = self.0.keys().flat_map(Mono::factors);
+        atoms.all(|(n, _)| {
+            let square = self.0.get(&Mono::atom(n).pow(2));
+            square.is_some_and(|c| !c.is_negative())
+        })
+    }
+
     /// A quadratic polynomial as Σ cᵢ·ℓᵢ² + r, each ℓᵢ linear and no square
-    /// of an atom left in r: completing the square, atom by atom.
-    pub(super) fn squares(&self, work: &Work) -> Option<(Vec<(Rat, Poly)>, Poly)> {
+    /// of an atom left in r: completing the square, atom by atom. `None` if
+    /// there are more than `most`.
+    pub(super) fn squares(&self, most: usize, work: &Work) -> Option<(Vec<(Rat, Poly)>, Poly)> {
         if !self.is_quadratic() {
             return None;
         }
@@ -511,8 +553,12 @@ impl Poly {
         };
         let (mut done, mut rest) = (Vec::new(), self.clone());
         while let Some((n, c)) = square(&rest) {
+            if done.len() == most {
+                return None;
+            }
             // c·a² + a·L + N = c·(a + L/2c)² + (N − L²/4c)
             let half = Rat::int(1).div(&c.mul(&Rat::int(2))?)?;
+            let half = half.without_twos(half.twos());
             let l = Poly::atom(n).add(&rest.beside(n).scale(&half, work)?, work)?;
             let square = l.mul(&l, work)?.scale(&c, work)?;
             rest = rest.sub(&square, work)?;

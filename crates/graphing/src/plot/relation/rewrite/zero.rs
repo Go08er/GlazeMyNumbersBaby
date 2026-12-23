@@ -317,7 +317,7 @@ impl Rewriter<'_> {
     /// A quadratic polynomial that is two lines (in its atoms): c·ℓ² = d·k²
     /// after completing the squares, or a product of two linear ones.
     pub(super) fn zero_of_squares(&mut self, p: &Poly) -> Option<Any> {
-        let (squares, rest) = p.squares(&self.work)?;
+        let (squares, rest) = p.squares(2, &self.work)?;
         let lines = match squares.as_slice() {
             [] => p.linear_factors(&self.work)?,
             [(c, l), (d, k)] if rest.is_zero() && c.is_negative() != d.is_negative() => {

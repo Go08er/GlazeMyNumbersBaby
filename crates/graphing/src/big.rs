@@ -738,6 +738,26 @@ impl Rat {
         }
     }
 
+    /// How often 2 divides both its numerator and its denominator. (Of 0:
+    /// as often as its denominator.)
+    pub(crate) fn twos(&self) -> u64 {
+        let d = self.d.trailing_zeros();
+        if self.is_zero() {
+            return d;
+        }
+        d.min(self.n.trailing_zeros())
+    }
+
+    /// The same value, both divided by 2ᵏ, which divides them. (What a
+    /// double makes long is powers of 2, and this is no more than a shift.)
+    pub(crate) fn without_twos(&self, k: u64) -> Rat {
+        Rat {
+            neg: self.neg,
+            n: self.n.shr(k),
+            d: self.d.shr(k),
+        }
+    }
+
     /// The sum of two with the same denominator, which it keeps. (Of
     /// [`Rat::add`] it would be the square.)
     pub(crate) fn add_alike(&self, o: &Rat) -> Option<Rat> {
