@@ -50,7 +50,7 @@ use super::{
 };
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
-use crate::plot::Point;
+use crate::plot::{Point, stop_at};
 use arcs::{Arcs, Tracer};
 pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
@@ -78,12 +78,6 @@ impl Scale {
             Axis::Y => self.y_per_px,
         }
     }
-}
-
-/// Whether to stop, asked at every 64th of many small steps: that is within
-/// a millisecond, and the steps cost more than the questions.
-fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
-    step.is_multiple_of(64) && cancel.is_set()
 }
 
 /// Sorts `v`, asking on the way whether to stop, which leaves it half

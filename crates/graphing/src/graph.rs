@@ -9,7 +9,7 @@ use crate::error::EquationError;
 use crate::functions::TrigUnit;
 use crate::lexer::ParseOptions;
 use crate::plot::{
-    Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot, plot_with, proven,
+    Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot, plot_with, proven, with_guess,
 };
 use crate::trace::{TracePoint, nearest_point};
 use crate::variable::Variable;
@@ -725,9 +725,10 @@ impl Graph {
                 p.go_on((p.used() + more).min(opts.relation_max_work));
             });
         }
-        let plots = in_turn_or_parallel(plots, parallel, |p| match p {
+        let jobs = plots.into_iter().zip(&work).zip(&meters).collect();
+        let plots = in_turn_or_parallel(jobs, parallel, |((p, &(_, c)), meter)| match p {
             Pending::Ready(plot) => plot,
-            Pending::Shares(p) => p.finish(),
+            Pending::Shares(p) => with_guess(p.finish(), c, vp, opts, &Cancel(Some(meter))),
         });
         let done = work.iter().zip(plots).zip(&meters);
         done.map(|((&(id, _), plot), meter)| EquationPlot {

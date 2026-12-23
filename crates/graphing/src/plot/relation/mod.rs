@@ -16,7 +16,8 @@
 //! within the tolerance of its boundary (or on a line without width, itself
 //! a boundary: `1/x² > 0` is filled across x = 0); nothing of the relation
 //! is outside what is drawn; and what is neither proven nor ruled out is
-//! reported as unknown, never drawn as if it were known.
+//! reported as unknown, never drawn as if it were known. (What samples show
+//! there is added by `plot/guess.rs`, apart from what is proven.)
 //!
 //! One exception: where lines cross, meet or turn too sharply for the
 //! smallest cells, a line is drawn through a group of unknown cells a few
@@ -45,6 +46,7 @@ use crate::viewport::Viewport;
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
 pub(crate) use field::{Costs, Field};
+pub(super) use search::smallest_cell;
 
 /// A closed rectangle of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
