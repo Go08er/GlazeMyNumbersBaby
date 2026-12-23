@@ -49,6 +49,10 @@ type Slopes = [Slope; 2];
 
 const FREE: Slopes = [None; 2];
 
+fn or_zero(s: Slopes) -> [Interval; 2] {
+    s.map(|d| d.unwrap_or(Interval::point(0.0)))
+}
+
 /// What an exponent is that isn't written as an integer or a ratio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Exponent {
@@ -158,6 +162,7 @@ impl FieldSlopes {
     /// other, F changes by 0, and so does u: the slope is a value of −Fx/Fy
     /// and of −ux/uy. In the second φ′ is cancelled, which intervals
     /// don't see in the first: `sin(x·y) = ½` has the slope −y/x.
+    #[allow(dead_code, reason = "for the search and the arcs, which don't ask yet")]
     pub(crate) fn of_curve(&self, along: Axis) -> Option<Interval> {
         let ratio = |[dx, dy]: [Interval; 2]| {
             let (own, across) = match along {
@@ -213,6 +218,14 @@ impl Tape {
         SCRATCH.with_borrow_mut(|s| self.values(r, &mut s.values))
     }
 
+    /// [`FieldSlopes::gradient`] alone, which is less work.
+    pub(super) fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
+        SCRATCH.with_borrow_mut(|s| {
+            let f = self.values(r, &mut s.values);
+            (f.dec >= Dec::Dac).then(|| self.gradient_from(&s.values, &mut s.slopes))
+        })
+    }
+
     /// F's values on `r`, and, if they are `wanted` and F is proven defined
     /// and continuous there, its slopes. (`wanted` may not evaluate a tape:
     /// the registers are in use.)
@@ -224,7 +237,11 @@ impl Tape {
         SCRATCH.with_borrow_mut(|s| {
             let f = self.values(r, &mut s.values);
             let known = f.dec >= Dec::Dac && wanted(&f);
-            (f, known.then(|| self.slopes(&s.values, &mut s.slopes)))
+            let slopes = known.then(|| FieldSlopes {
+                gradient: self.gradient_from(&s.values, &mut s.slopes),
+                inner: self.inner_from(&s.values, &mut s.slopes),
+            });
+            (f, slopes)
         })
     }
 
@@ -248,26 +265,31 @@ impl Tape {
         values[self.out]
     }
 
-    /// F's slopes, from the registers' `values`.
-    fn slopes(&self, values: &[DecInterval], slopes: &mut Vec<Slopes>) -> FieldSlopes {
+    /// F's slopes, and every register's in `slopes`, from their `values`.
+    fn gradient_from(&self, values: &[DecInterval], slopes: &mut Vec<Slopes>) -> [Interval; 2] {
         let one = Some(Interval::point(1.0));
-        let known = |s: Slopes| s.map(|d| d.unwrap_or(Interval::point(0.0)));
         slopes.clear();
         slopes.resize(self.constants.len(), FREE);
         slopes.push([one, None]);
         slopes.push([None, one]);
         self.slopes_from(0, values, slopes);
-        let gradient = known(slopes[self.out]);
-        let inner = self.inner.and_then(|Inner { u, first, result }| {
-            let of_u = known(slopes[u]);
-            // φ's own slopes: those of F if u is the variable.
-            slopes.truncate(result);
-            slopes[u] = [one, None];
-            self.slopes_from(first, values, slopes);
-            let [outer, _] = known(slopes[self.out]);
-            (values[u].dec >= Dec::Dac && !outer.contains_zero()).then_some(of_u)
-        });
-        FieldSlopes { gradient, inner }
+        or_zero(slopes[self.out])
+    }
+
+    /// [`FieldSlopes::inner`], from the registers' `values` and `slopes`.
+    fn inner_from(
+        &self,
+        values: &[DecInterval],
+        slopes: &mut Vec<Slopes>,
+    ) -> Option<[Interval; 2]> {
+        let Inner { u, first, result } = self.inner?;
+        let of_u = or_zero(slopes[u]);
+        // φ's own slopes: those of F if u is the variable.
+        slopes.truncate(result);
+        slopes[u] = [Some(Interval::point(1.0)), None];
+        self.slopes_from(first, values, slopes);
+        let [outer, _] = or_zero(slopes[self.out]);
+        (values[u].dec >= Dec::Dac && !outer.contains_zero()).then_some(of_u)
     }
 
     /// Fills the registers of the operations from the `first` on.

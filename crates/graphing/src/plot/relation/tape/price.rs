@@ -7,23 +7,26 @@ use crate::ast::Func;
 use crate::interval::elem::small_count;
 
 /// The work of an enclosure, and of one with both slopes.
-pub(in super::super) type Price = [usize; 2];
+type Price = [usize; 2];
 
 /// What an evaluation costs before its first operation.
 const START: Price = [15, 20];
 
 impl Tape {
-    /// The work of [`Tape::enclose`] and of [`Tape::with_slopes`].
-    pub(in super::super) fn price(&self) -> Price {
-        let mut sum = START;
-        // (The slopes of the operations after [`Inner`]'s are taken twice.)
+    /// The work of [`Tape::enclose`], of [`Tape::gradient`] and of
+    /// [`Tape::with_slopes`].
+    pub(in super::super) fn price(&self) -> [usize; 3] {
+        let [mut value, mut gradient] = START;
+        let mut again = 0;
+        // ([`Tape::with_slopes`] takes the slopes of φ's operations twice.)
         let twice = self.inner.map_or(self.code.len(), |i| i.first);
         for (n, i) in self.code.iter().enumerate() {
-            let [value, both] = self.instruction(i);
-            sum[0] += value;
-            sum[1] += both + if n < twice { 0 } else { both - value };
+            let [own, both] = self.instruction(i);
+            value += own;
+            gradient += both;
+            again += if n < twice { 0 } else { both - own };
         }
-        sum
+        [value, gradient, gradient + again]
     }
 
     fn instruction(&self, i: &Instr) -> Price {
@@ -90,7 +93,7 @@ fn function(f: Func) -> Price {
 #[cfg(test)]
 mod tests {
     use super::super::super::{Field, Rect};
-    use super::Tape;
+    use super::{Op, Tape, operation};
     use crate::Equation;
     use crate::compile::{CompileOptions, fold_literals};
     use crate::interval::Interval;
@@ -107,6 +110,20 @@ mod tests {
         let price = |text: &str| tape(text).price()[0];
         assert_eq!(price("sin(x*y) + sin(x*y) = 1"), price("sin(x*y) + 1 = 1"));
         assert!(price("sin(x*y) + sin(x+y) = 1") > price("sin(x*y) + sin(x*y) = 1"));
+    }
+
+    #[test]
+    fn the_slopes_of_a_curve_are_paid_by_who_asks() {
+        // sin and −½ once more, for φ.
+        let [value, gradient, slopes] = tape("sin(x*y) = 0.5").price();
+        let [sin, sub] = [Op::SinCos, Op::Sub].map(|op| {
+            let [value, both] = operation(op);
+            both - value
+        });
+        assert_eq!(slopes, gradient + sin + sub);
+        assert!(gradient > value);
+        let [_, gradient, slopes] = tape("x^2 + y^2 = 25").price();
+        assert_eq!(slopes, gradient);
     }
 
     #[test]
