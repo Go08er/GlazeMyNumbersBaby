@@ -84,8 +84,8 @@ fn outside(p: &Plot) -> Option<Vec<Point>> {
 }
 
 /// Whether `curves` or `fill` has something where nothing is proven. (Only
-/// for a relation of one alternative: what is unknown of one may be proven
-/// of another.)
+/// for a relation of one alternative: a line that one proves may run through
+/// what is unknown of another.)
 fn passes_for_proven(p: &Plot) -> bool {
     let inside = |q: Point| {
         let (dx, dy) = (view().x_per_px() * 1e-3, view().y_per_px() * 1e-3);
@@ -104,6 +104,11 @@ fn a_guess_lies_in_the_unknown_areas() {
         assert!(!p.guess.is_empty(), "{text}");
         assert_eq!(outside(&p), None, "{text}");
     }
+    // Some unknown areas end at what another alternative proves.
+    let p = plotted("ln(y*y)<tan(x)");
+    let is_slanted = |w: &[Point]| w[0].x != w[1].x && w[0].y != w[1].y;
+    assert!(p.unknown.iter().any(|a| a.windows(2).any(is_slanted)));
+    assert_eq!(outside(&p), None);
     // A pixel to the side, some of it isn't.
     for text in HARD {
         let mut p = plotted(text);
@@ -208,10 +213,9 @@ fn a_guessed_line_is_traced() {
     assert_eq!(traced(&without), None);
 }
 
-/// A curve that is an area: samples show nothing of it where its field is 0
-/// all over, so it isn't clear there.
+/// A curve that is an area is filled where its field is 0 all over.
 #[test]
-fn an_unknown_area_of_a_curve_is_guessed_at_or_unclear() {
+fn an_area_from_an_equation_is_guessed_at() {
     for text in [
         "abs(sin(x^2+y^2))=sin(x^2+y^2)",
         "abs(sin(3x*y))=sin(3x*y)",
@@ -219,6 +223,6 @@ fn an_unknown_area_of_a_curve_is_guessed_at_or_unclear() {
     ] {
         let p = plotted(text);
         assert!(p.leaves_out(&view()), "{text}: something is unknown");
-        assert!(!p.guess.unclear.is_empty(), "{text}");
+        assert!(!p.guess.fill.is_empty(), "{text}");
     }
 }

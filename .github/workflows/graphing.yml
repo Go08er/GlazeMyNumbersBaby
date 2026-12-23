@@ -101,7 +101,9 @@ jobs:
           # a few fixed functions, against every changed row.
           # relations_oracle judges the plots of relations at points where
           # they are hard, proves the known answers they are held to, and
-          # fails if faults planted in good plots go unnoticed.
+          # fails if faults planted in good plots go unnoticed. (Relations
+          # marked slow in its list are left to its `the_whole_list` run, by
+          # hand before a release.)
           nix develop -c cargo test --locked -p graphing --features mpfr-oracle \
             --test certify_replay --test interval_oracle --test simplify_rules \
             --test crossfuzz --test crossfuzz_found --test certify_mutants \

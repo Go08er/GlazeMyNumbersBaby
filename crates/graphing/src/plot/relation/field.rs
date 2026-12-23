@@ -123,6 +123,18 @@ impl Field {
         }
     }
 
+    /// If F may be 0 at a point and all around it, as far as its value and
+    /// slopes there tell ([`cancels`]): by how much rounding may take each of
+    /// them from 0. `(x + 10¹⁷) − 10¹⁷` is 0 for every small x, but it rises.
+    pub(crate) fn flat_but_for(&self, x: f64, y: f64) -> Option<[f64; 3]> {
+        let (v, slopes) = self.enclose_with_slopes(&Rect::point(x, y), |_| true);
+        let [dx, dy] = slopes?.gradient;
+        let all = [v.iv, dx, dy];
+        all.into_iter()
+            .all(cancels)
+            .then(|| all.map(|v| v.hi().max(-v.lo())))
+    }
+
     /// ∂F/∂x and ∂F/∂y of F as it is on `r`; `None` unless F is proven
     /// defined and continuous there.
     ///
@@ -199,6 +211,14 @@ impl Field {
     pub(crate) fn costs(&self) -> Costs {
         self.costs
     }
+}
+
+/// Whether what is enclosed is 0, or may be because its terms cancel: then it
+/// may as well be a little less as a little more. What may only be more, or
+/// is too small for a number, as `exp(−x²)` soon is, is something else.
+fn cancels(v: Interval) -> bool {
+    const LEAST: f64 = f64::MIN_POSITIVE;
+    v == Interval::point(0.0) || (v.lo() <= -LEAST && LEAST <= v.hi())
 }
 
 /// Where F is least and most in one variable, and what F may differ by from

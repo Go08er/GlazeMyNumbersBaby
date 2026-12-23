@@ -19,9 +19,9 @@ pub fn wrong(c: &Case, plot: &Plot, vp: &Viewport) -> Vec<String> {
     if let Some(length) = c.length {
         // Within half a percent and four pixels (the ends at the edge of
         // the picture, a dot for a point). A curve crosses an unknown cell
-        // of half a pixel in at most three times its area.
+        // of 1/16 of a pixel in at most 23 times its area.
         let (drawn, slack) = (d.length(), 0.005 * length + 4.0 * px);
-        let hidden = 3.0 * unknown * px;
+        let hidden = 23.0 * unknown * px;
         check(
             drawn <= length + slack && drawn + hidden >= length - slack,
             format!("{drawn} long, not {length}"),
