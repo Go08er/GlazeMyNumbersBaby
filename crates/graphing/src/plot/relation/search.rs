@@ -1078,7 +1078,14 @@ mod tests {
     /// cell of the full search is in one of those listed.
     #[test]
     fn what_is_given_up_is_unknown_and_never_missing() {
-        for text in ["x^2 + y^2 = 25", "x*y = 0", "x^2 = y^2", "x^2 + y^2 < 25"] {
+        for text in [
+            "x^2 + y^2 = 25",
+            "x*y = 0",
+            "x^2 = y^2",
+            "x^2 + y^2 < 25",
+            // (A tile has many of the smallest cells while others are open.)
+            "1/(3x - 1) + y < 0",
+        ] {
             let all = conditions(text);
             let full = cells(&all, &square(), 100_000_000);
             assert!(!full.exhausted);
