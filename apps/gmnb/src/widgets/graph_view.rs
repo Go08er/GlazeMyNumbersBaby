@@ -16,12 +16,10 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use graphing::equation::LineStyle;
-use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
+use graphing::graph::EquationPlot;
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
 use graphing::{EquationId, Graph, Polyline, Viewport};
@@ -31,11 +29,9 @@ use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
-use appcore::graph::{
-    NOT_ALL_DRAWN, Stripes, TRACE_TICK, TraceKeys, leaves_out, not_all_drawn, trace_cursor,
-    trace_ticks,
-};
+use appcore::graph::{NOT_ALL_DRAWN, Stripes, TRACE_TICK, TraceKeys, trace_cursor, trace_ticks};
 use appcore::metrics::graph as mg;
+use appcore::plots::{LeftOut, Plan, PlotJobs};
 use gmnb_theme::Style;
 use gmnb_theme::types::{
     Border, Fill, Font, GradientKind, Paint, Rgba, Shadow, TRANSPARENT, Text, Value, alpha,
@@ -59,7 +55,7 @@ mod imp {
         /// What `jobs` shows, as paths on the canvas ([`GraphView::paths`]).
         pub paths: RefCell<Option<Rc<Paths>>>,
         /// The equations not drawn in full.
-        pub left_out: RefCell<Vec<EquationId>>,
+        pub left_out: RefCell<LeftOut>,
         pub dirty: Cell<bool>,
         pub colors: RefCell<HashMap<EquationId, [f32; 3]>>,
         pub style: RefCell<Option<Rc<Style>>>,
@@ -691,29 +687,15 @@ impl GraphView {
     fn plots_changed(&self) {
         let imp = self.imp();
         imp.paths.replace(None);
-        let (Some(vp), Some(graph)) = (imp.vp.get(), imp.graph.borrow().clone()) else {
-            return;
-        };
-        let jobs = imp.jobs.borrow();
-        let left_out: Vec<EquationId> = jobs
-            .plots
-            .iter()
-            .filter(|p| leaves_out(&p.plot, &vp))
-            .map(|p| p.id)
-            .collect();
+        let Some(vp) = imp.vp.get() else { return };
+        let left_out = imp.jobs.borrow().left_out(&vp);
         let before = imp.left_out.replace(left_out.clone());
         if before == left_out {
             return;
         }
-        let graph = graph.borrow();
-        let texts: Vec<&str> = left_out.iter().filter_map(|id| graph.text(*id)).collect();
-        let note = if texts.is_empty() {
-            String::new()
-        } else {
-            not_all_drawn(&texts)
-        };
+        let note = left_out.spoken();
         self.update_property(&[gtk::accessible::Property::Description(&note)]);
-        if left_out.iter().any(|id| !before.contains(id)) {
+        if left_out.is_news(&before) {
             self.announce(&note, gtk::AccessibleAnnouncementPriority::Medium);
         }
     }
@@ -1047,15 +1029,15 @@ impl GraphView {
         }
         let bubble = &look.bubble;
         let words = self.label_layout(NOT_ALL_DRAWN, &bubble.font);
-        let dots = left_out.len() as f32 * mg::NOTE_DOT_STEP;
+        let dots = left_out.ids().len() as f32 * mg::NOTE_DOT_STEP;
         let (x, y) = (mg::BUBBLE_EDGE, h - mg::BUBBLE_EDGE - mg::BUBBLE_H);
         let width = layout_width(&words) + dots + mg::BUBBLE_PAD;
         bubble.draw(s, &graphene::Rect::new(x, y, width, mg::BUBBLE_H));
 
         let (x, middle) = (x + mg::BUBBLE_PAD / 2.0, y + mg::BUBBLE_H / 2.0);
-        for (k, id) in left_out.iter().enumerate() {
+        for (k, id) in left_out.ids().enumerate() {
             let color = self
-                .color(*id)
+                .color(id)
                 .unwrap_or_else(|| rgb3(style.tokens.colors.fg));
             let r = mg::NOTE_DOT_RADIUS;
             let left = x + k as f32 * mg::NOTE_DOT_STEP;
@@ -1502,106 +1484,6 @@ fn surface(
     }
 }
 
-/// The geometry a [`GraphView`] shows, and the plot requests that replace
-/// it: inline when that takes little work ([`INLINE_WORK`]), so a light
-/// graph keeps in step with panning, else on a worker, one job at a time.
-/// A request made while a job runs waits for it to report back. If only the
-/// view has moved since, the job's plots are shown (they are in the graph's
-/// coordinates, so they lie where they should), and a long pan shows some
-/// on the way. A graph that changed cancels the job, and a cancelled job's
-/// plots are never shown (R12-M-06: an old worker finishing after a quick
-/// inline plot put its old graph's curves back).
-#[derive(Default)]
-pub struct PlotJobs {
-    /// The geometry shown.
-    pub plots: Vec<EquationPlot>,
-    /// The latest job (jobs are numbered from 1).
-    latest: u64,
-    /// The worker job running, if any.
-    running: Option<Job>,
-    /// A request is waiting for the running job to report back.
-    again: bool,
-    /// The graph took too much work to plot inline when last plotted or
-    /// tried, and hasn't changed since: it goes straight to a worker.
-    too_long: bool,
-}
-
-struct Job {
-    number: u64,
-    cancel: Arc<AtomicBool>,
-}
-
-/// How a plot request is answered.
-pub enum Plan {
-    /// Plotted inline: [`PlotJobs::plots`] are the new ones.
-    Shown,
-    /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
-    /// this job's number.
-    Worker(u64, Arc<AtomicBool>),
-    /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
-    /// request to be made again.
-    Wait,
-}
-
-impl PlotJobs {
-    /// The equations, a slider or a setting changed: what the graph took
-    /// to plot says nothing of what it takes now, and what is being plotted
-    /// is an older graph.
-    pub fn graph_changed(&mut self) {
-        self.too_long = false;
-        self.cancel();
-    }
-
-    /// Cancels the running job, whose plots then won't be shown. True if
-    /// there was one.
-    pub fn cancel(&mut self) -> bool {
-        if let Some(job) = &self.running {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
-        self.running.is_some()
-    }
-
-    /// A new request: `graph` as `vp` shows it.
-    pub fn request(&mut self, graph: &Graph, vp: &Viewport) -> Plan {
-        if !self.too_long {
-            if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
-                self.again = false;
-                self.plots = plots;
-                return Plan::Shown;
-            }
-            self.too_long = true;
-        }
-        if self.running.is_some() {
-            self.again = true;
-            return Plan::Wait;
-        }
-        self.latest += 1;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.running = Some(Job {
-            number: self.latest,
-            cancel: cancel.clone(),
-        });
-        Plan::Worker(self.latest, cancel)
-    }
-
-    /// The worker job `number` reported back with its plots (`None`:
-    /// cancelled or failed). They are shown unless it was cancelled, even
-    /// if it finished before it saw that. True if a request is waiting:
-    /// make it again.
-    pub fn finish(&mut self, number: u64, plots: Option<Vec<EquationPlot>>) -> bool {
-        let Some(job) = self.running.take_if(|j| j.number == number) else {
-            return false;
-        };
-        if !job.cancel.load(Ordering::Relaxed)
-            && let Some(plots) = plots
-        {
-            self.too_long = !is_quick(&plots);
-            self.plots = plots;
-        }
-        std::mem::take(&mut self.again)
-    }
-}
-
 /// Wheel units per scroll "line" (GTK reports discrete steps as ±1).
 trait WheelLine {
     const WHEEL_DELTA_LINE: f64;
@@ -1613,13 +1495,6 @@ impl WheelLine for Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use graphing::plot::Plot;
-
-    /// A row that takes too much work to plot inline.
-    fn heavy() -> String {
-        let terms: Vec<String> = (1..=30).map(|k| format!("sin({k}x)")).collect();
-        format!("y={}", terms.join("+"))
-    }
 
     /// Every line is in the groups, in order and with no point missing; one
     /// too long for a group goes on from the point where a part of it ends.
@@ -1664,84 +1539,5 @@ mod tests {
                 (vec![7, 8], false),
             ]
         );
-    }
-
-    fn geometry(plots: &[EquationPlot]) -> Vec<(EquationId, &Plot)> {
-        plots.iter().map(|p| (p.id, &p.plot)).collect()
-    }
-
-    /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
-    /// is plotted inline and cancels it; the worker's report, arriving
-    /// after (it finished before it saw the flag), is dropped: it plotted
-    /// the old row.
-    #[test]
-    fn a_stale_worker_never_replaces_a_newer_inline_plot() {
-        let vp = Viewport::default_for_size(760.0, 700.0);
-        let mut graph = Graph::new();
-        let id = graph.add_equation(&heavy());
-        let mut jobs = PlotJobs::default();
-        let Plan::Worker(job, cancel) = jobs.request(&graph, &vp) else {
-            panic!("a heavy first plot is a worker's");
-        };
-        let old = graph.clone();
-
-        graph.set_equation_text(id, "y=x");
-        jobs.graph_changed();
-        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
-        let new = graph.plot_parallel(&vp);
-        assert_eq!(geometry(&jobs.plots), geometry(&new));
-        assert!(cancel.load(Ordering::Relaxed), "the old job is cancelled");
-
-        let stale = old
-            .plot_parallel_cancellable(&vp, &AtomicBool::new(false))
-            .expect("not cancelled");
-        assert_ne!(geometry(&stale), geometry(&new));
-        assert!(!jobs.finish(job, Some(stale)), "nothing waits");
-        assert_eq!(geometry(&jobs.plots), geometry(&new));
-        // The graph is still a quick one.
-        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
-    }
-
-    /// A view moved while a job runs waits for it: its plots are shown, and
-    /// the request is made again, which then runs. A graph that changed
-    /// cancels the job, and its report (stale) is dropped. A report from no
-    /// running job changes nothing.
-    #[test]
-    fn a_request_during_a_job_is_made_again_after_it() {
-        let mut vp = Viewport::default_for_size(760.0, 700.0);
-        let mut graph = Graph::new();
-        graph.add_equation(&heavy());
-        let mut jobs = PlotJobs::default();
-        let Plan::Worker(first, cancel) = jobs.request(&graph, &vp) else {
-            panic!("a heavy first plot is a worker's");
-        };
-        let plots = graph.plot_parallel(&vp);
-        vp.pan_pixels(3.0, 1.0);
-        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
-        assert!(!cancel.load(Ordering::Relaxed), "only the view moved");
-        assert!(jobs.finish(first, Some(plots.clone())));
-        assert_eq!(geometry(&jobs.plots), geometry(&plots));
-
-        let Plan::Worker(second, cancel) = jobs.request(&graph, &vp) else {
-            panic!("the waiting request runs");
-        };
-        assert!(second > first && !cancel.load(Ordering::Relaxed));
-        let old = graph.plot_parallel(&vp);
-        graph.add_equation("y=x");
-        jobs.graph_changed();
-        assert!(cancel.load(Ordering::Relaxed), "the graph changed");
-        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
-        assert!(jobs.finish(second, Some(old)));
-        assert_eq!(geometry(&jobs.plots), geometry(&plots), "stale");
-
-        let Plan::Worker(third, _) = jobs.request(&graph, &vp) else {
-            panic!("the waiting request runs");
-        };
-        let new = graph.plot_parallel(&vp);
-        assert!(!jobs.finish(third, Some(new.clone())));
-        assert_eq!(geometry(&jobs.plots), geometry(&new));
-        assert!(!jobs.finish(third, Some(Vec::new())));
-        assert!(!jobs.finish(first, Some(Vec::new())));
-        assert_eq!(geometry(&jobs.plots), geometry(&new));
     }
 }

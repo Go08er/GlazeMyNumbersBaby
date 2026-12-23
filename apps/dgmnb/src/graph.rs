@@ -11,9 +11,10 @@ use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::GRAPH_PAD;
 use appcore::metrics::{graph as mg, shape, text as txt};
+use appcore::plots::{Plan, PlotJobs};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
-use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
+use graphing::graph::EquationPlot;
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
 use graphing::{EquationId, Graph, TrigUnit, Viewport};
@@ -100,21 +101,9 @@ pub struct GraphPage {
     /// The view was set by hand (zoomed, moved or typed), and an equation
     /// edited leaves it; else it is the automatic best fit.
     manual: bool,
-    plots: Vec<EquationPlot>,
-    /// The graph took too much work to plot inline ([`INLINE_WORK`]) when
-    /// last plotted or tried, and hasn't changed since: it goes straight to
-    /// a worker.
-    too_long: bool,
+    /// The plots shown, and the requests and worker job that replace them.
+    jobs: PlotJobs,
     dirty: bool,
-    /// The latest worker job (jobs are numbered from 1), and the one
-    /// running.
-    plot_seq: u64,
-    plot_job: Option<u64>,
-    /// A request is waiting for the running job to report back.
-    again: bool,
-    /// Cancels the running plot job, once it plots an older graph or the
-    /// page is left.
-    plot_cancel: Option<Arc<AtomicBool>>,
     /// Tests: worker jobs are held here, to be reported back by hand.
     #[cfg(test)]
     held_jobs: Option<Vec<HeldJob>>,
@@ -234,30 +223,18 @@ impl GraphPage {
     }
 
     /// The equations, a slider or a setting changed: the graph is plotted
-    /// again, what it took says nothing of what it takes now, and what is
-    /// being plotted is an older graph.
+    /// again ([`PlotJobs::graph_changed`]).
     fn graph_changed(&mut self) {
         self.dirty = true;
-        self.too_long = false;
-        self.cancel_plot();
+        self.jobs.graph_changed();
     }
 
     /// Another page is shown: a plot still running is made again when this
     /// one is next drawn.
     pub fn left(&mut self) {
-        if self.cancel_plot() {
+        if self.jobs.cancel() {
             self.dirty = true;
-            self.again = false;
         }
-    }
-
-    /// Cancels the running plot job, whose plots then won't be shown. True
-    /// if there was one.
-    fn cancel_plot(&self) -> bool {
-        if let Some(c) = &self.plot_cancel {
-            c.store(true, Ordering::Relaxed);
-        }
-        self.plot_cancel.is_some()
     }
 
     pub fn new(saved: Vec<SavedEquation>, proxy: EventLoopProxy<UserEvent>) -> GraphPage {
@@ -276,13 +253,8 @@ impl GraphPage {
             next_color: session::next_color(&saved),
             vp: None,
             manual: false,
-            plots: Vec::new(),
-            too_long: false,
+            jobs: PlotJobs::default(),
             dirty: true,
-            plot_seq: 0,
-            plot_job: None,
-            again: false,
-            plot_cancel: None,
             #[cfg(test)]
             held_jobs: None,
             analysis_seq: 0,
@@ -1008,7 +980,7 @@ impl GraphPage {
         {
             let (x, y) = session::trace_cursor(self.trace_at, self.canvas_size());
             let radius = graphing::trace::DEFAULT_TRACE_RADIUS_PX;
-            self.trace = self.graph.trace(&vp, &self.plots, x, y, radius);
+            self.trace = self.graph.trace(&vp, &self.jobs.plots, x, y, radius);
         }
     }
 
@@ -1113,25 +1085,9 @@ impl GraphPage {
         }
     }
 
-    /// A worker plot finished (`None`: it was cancelled). Its plots are
-    /// shown unless it was cancelled, even if it finished before it saw
-    /// that (R12-M-06: an old job finishing after a quick inline plot put
-    /// its old graph's curves back). If only the view moved since it began,
-    /// they lie where they should: they are in the graph's coordinates.
+    /// A worker plot finished (`None`: it was cancelled): [`PlotJobs::finish`].
     pub fn plot_done(&mut self, seq: u64, plots: Option<Vec<EquationPlot>>, _cx: &mut Cx) {
-        if self.plot_job != Some(seq) {
-            return;
-        }
-        self.plot_job = None;
-        let cancel = self.plot_cancel.take();
-        if !cancel.is_some_and(|c| c.load(Ordering::Relaxed))
-            && let Some(plots) = plots
-        {
-            self.too_long = !is_quick(&plots);
-            self.plots = plots;
-        }
-        if self.again {
-            self.again = false;
+        if self.jobs.finish(seq, plots) {
             self.dirty = true;
         } else {
             // A worker's plot is a heavy one, or replaces one. Its scratch
@@ -1146,32 +1102,20 @@ impl GraphPage {
 
     fn replot(&mut self) {
         let Some(vp) = self.vp else { return };
-        if !self.dirty {
+        if !std::mem::take(&mut self.dirty) {
             return;
         }
-        self.dirty = false;
-        if !self.too_long {
-            if let Some(plots) = self.graph.plot_parallel_within(&vp, INLINE_WORK) {
-                self.again = false;
-                self.plots = plots;
-                self.update_trace();
-                return;
-            }
-            self.too_long = true;
+        match self.jobs.request(&self.graph, &vp) {
+            Plan::Shown => self.update_trace(),
+            Plan::Wait => {}
+            Plan::Worker(seq, cancel) => self.start_worker(seq, vp, cancel),
         }
-        // Heavy graph: plot on a worker and keep drawing the last result
-        // (curves are in graph coordinates, so they still line up while
-        // panning). One job at a time: a request made while one runs is
-        // made again once it reports back.
-        if self.plot_job.is_some() {
-            self.again = true;
-            return;
-        }
-        self.plot_seq += 1;
-        let seq = self.plot_seq;
-        self.plot_job = Some(seq);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.plot_cancel = Some(cancel.clone());
+    }
+
+    /// Heavy graph: plot on a worker and keep drawing the last result
+    /// (curves are in graph coordinates, so they still line up while
+    /// panning).
+    fn start_worker(&mut self, seq: u64, vp: Viewport, cancel: Arc<AtomicBool>) {
         let graph = self.graph.clone();
         #[cfg(test)]
         if let Some(held) = &mut self.held_jobs {
@@ -1196,10 +1140,7 @@ impl GraphPage {
             // No thread to be had (or a test's page, with no app to report
             // to): plot here, one equation after another (plot_parallel
             // would need threads too), rather than wait.
-            self.plot_job = None;
-            self.plot_cancel = None;
-            self.plots = self.graph.plot(&vp);
-            self.too_long = !is_quick(&self.plots);
+            self.jobs.finish(seq, Some(self.graph.plot(&vp)));
             self.update_trace();
         }
     }
@@ -1742,7 +1683,7 @@ impl GraphPage {
             .iter()
             .map(|row| (row.id, t.series[row.color % t.series.len()]))
             .collect();
-        for (i, ep) in self.plots.iter().enumerate() {
+        for (i, ep) in self.jobs.plots.iter().enumerate() {
             let color = colors
                 .iter()
                 .find(|c| c.0 == ep.id)
@@ -1949,18 +1890,13 @@ impl GraphPage {
     /// In the corner of the canvas `r`, that not everything is drawn: a dot
     /// in the colour of each equation it is about, then the words.
     fn note(&self, f: &mut Frame, r: Rect, vp: &Viewport, colors: &[(EquationId, Color)]) {
-        let left_out: Vec<EquationId> = self
-            .plots
-            .iter()
-            .filter(|p| session::leaves_out(&p.plot, vp))
-            .map(|p| p.id)
-            .collect();
+        let left_out = self.jobs.left_out(vp);
         if left_out.is_empty() {
             return;
         }
         let t = f.t;
         let line = f.layout(session::NOT_ALL_DRAWN, SMALL);
-        let dots = left_out.len() as f32 * mg::NOTE_DOT_STEP;
+        let dots = left_out.ids().len() as f32 * mg::NOTE_DOT_STEP;
         let bubble = Rect::new(
             r.x + mg::BUBBLE_EDGE,
             r.bottom() - mg::BUBBLE_EDGE - mg::BUBBLE_H,
@@ -1969,19 +1905,23 @@ impl GraphPage {
         );
         f.surface(bubble, shape::BUBBLE_RADIUS);
         let inner = bubble.inset_xy(mg::BUBBLE_PAD / 2.0, 0.0);
-        for (k, eq) in left_out.iter().enumerate() {
-            let color = colors.iter().find(|c| c.0 == *eq).map_or(t.fg, |c| c.1);
+        for (k, eq) in left_out.ids().enumerate() {
+            let color = colors.iter().find(|c| c.0 == eq).map_or(t.fg, |c| c.1);
             let x = inner.x + k as f32 * mg::NOTE_DOT_STEP + mg::NOTE_DOT_RADIUS;
             f.cv.circle(x, inner.cy(), mg::NOTE_DOT_RADIUS, color);
         }
         f.draw_line(&line, inner, Align::End, t.fg);
-        let texts: Vec<&str> = left_out
-            .iter()
-            .filter_map(|e| self.graph.text(*e))
-            .collect();
-        let spoken = session::not_all_drawn(&texts);
-        if let Some(n) = f.node(id("not-all-drawn"), accesskit::Role::Label, &spoken, bubble) {
+        // (A Status, as what tells something and takes nothing: it stays
+        // while a popup covers the page, whose closing isn't news.)
+        let spoken = left_out.spoken();
+        if let Some(n) = f.node(
+            id("not-all-drawn"),
+            accesskit::Role::Status,
+            &spoken,
+            bubble,
+        ) {
             n.live = true;
+            n.value = Some(spoken);
         }
     }
 
@@ -2869,7 +2809,7 @@ mod tests {
         let mut g = GraphPage::for_test(session::from_list("y=(x^2-1)/(x-1)"));
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
         draw_into(&mut g, &mut pm);
-        let holes = &g.plots[0].plot.holes;
+        let holes = &g.jobs.plots[0].plot.holes;
         assert_eq!(holes.len(), 1, "{holes:?}");
         let (vp, c) = (g.vp.unwrap(), g.canvas);
         let at = |x: f64, y: f64| {
@@ -2899,7 +2839,7 @@ mod tests {
             let at = graphing::Point::new;
             vec![at(x0, -8.0), at(x1, -8.0), at(x1, -4.0), at(x0, -4.0)]
         };
-        let plot = &mut g.plots[0].plot;
+        let plot = &mut g.jobs.plots[0].plot;
         plot.curves.clear();
         plot.fill = vec![square(1.0, 5.0)];
         plot.unknown = vec![square(-5.0, -1.0)];
@@ -3024,7 +2964,7 @@ mod tests {
         g.replot();
         let job = g.held_jobs.as_mut().unwrap().pop();
         let job = job.expect("a heavy first plot is a worker's");
-        assert!(g.plots.is_empty());
+        assert!(g.jobs.plots.is_empty());
 
         let (mut toasts, mut focus) = (Vec::new(), None);
         let mut cx = Cx {
@@ -3044,7 +2984,7 @@ mod tests {
             "the old job is cancelled"
         );
         let new = g.graph.plot_parallel(&vp);
-        assert_eq!(geometry(&g.plots), geometry(&new));
+        assert_eq!(geometry(&g.jobs.plots), geometry(&new));
 
         let stale = job
             .graph
@@ -3052,7 +2992,7 @@ mod tests {
             .expect("not cancelled");
         assert_ne!(geometry(&stale), geometry(&new));
         g.plot_done(job.seq, Some(stale), &mut cx);
-        assert_eq!(geometry(&g.plots), geometry(&new));
+        assert_eq!(geometry(&g.jobs.plots), geometry(&new));
         assert!(!g.dirty, "nothing waits");
         // The graph is still a quick one.
         g.dirty = true;
@@ -3085,7 +3025,7 @@ mod tests {
         assert!(next_job(&mut g).is_none(), "waits");
         assert!(!first.cancel.load(Ordering::Relaxed), "only the view moved");
         g.plot_done(first.seq, Some(plots.clone()), &mut cx);
-        assert_eq!(geometry(&g.plots), geometry(&plots));
+        assert_eq!(geometry(&g.jobs.plots), geometry(&plots));
         assert!(g.dirty, "the waiting request is made again");
 
         let second = next_job(&mut g).unwrap();
@@ -3095,22 +3035,125 @@ mod tests {
         assert!(second.cancel.load(Ordering::Relaxed), "the graph changed");
         assert!(next_job(&mut g).is_none(), "waits");
         g.plot_done(second.seq, Some(old), &mut cx);
-        assert_eq!(geometry(&g.plots), geometry(&plots), "stale");
+        assert_eq!(geometry(&g.jobs.plots), geometry(&plots), "stale");
 
         let third = next_job(&mut g).unwrap();
         g.left();
         assert!(third.cancel.load(Ordering::Relaxed), "the page is left");
         g.plot_done(third.seq, None, &mut cx);
-        assert_eq!(geometry(&g.plots), geometry(&plots));
+        assert_eq!(geometry(&g.jobs.plots), geometry(&plots));
         assert!(g.dirty, "plotted when it is back");
 
         let fourth = next_job(&mut g).unwrap();
         let new = fourth.graph.plot_parallel(&fourth.vp);
         g.plot_done(fourth.seq, Some(new.clone()), &mut cx);
-        assert_eq!(geometry(&g.plots), geometry(&new));
+        assert_eq!(geometry(&g.jobs.plots), geometry(&new));
         g.plot_done(fourth.seq, Some(Vec::new()), &mut cx);
         g.plot_done(first.seq, Some(Vec::new()), &mut cx);
-        assert_eq!(geometry(&g.plots), geometry(&new));
+        assert_eq!(geometry(&g.jobs.plots), geometry(&new));
         assert!(!g.dirty);
+    }
+
+    /// A graph a worker plotted with little work is plotted here from then
+    /// on: it keeps in step with the view again.
+    #[test]
+    fn a_graph_comes_back_from_the_worker_after_a_quick_job() {
+        let (mut g, _) = heavy_page();
+        g.replot();
+        let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        // As if the view had been moved to where it is light.
+        g.graph.set_equation_text(g.rows[0].id, "y=x");
+        let plots = g.graph.plot_parallel(&job.vp);
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        g.plot_done(job.seq, Some(plots), &mut cx);
+        g.zoom(|vp| vp.pan_pixels(3.0, 1.0));
+        g.replot();
+        assert!(g.held_jobs.as_ref().unwrap().is_empty());
+        assert_eq!(
+            geometry(&g.jobs.plots),
+            geometry(&g.graph.plot_parallel(&g.vp.unwrap()))
+        );
+    }
+
+    /// The live nodes of a frame: what a screen reader is told when they
+    /// come or change.
+    fn live(nodes: &[ui::Node]) -> Vec<String> {
+        nodes
+            .iter()
+            .filter(|n| n.live)
+            .map(|n| n.label.clone())
+            .collect()
+    }
+
+    /// Typing in an equation whose plot is a worker's. The picture
+    /// stays the last one until the worker reports, so what is said of it
+    /// has no reason to change at each key, nor to name a text that hasn't
+    /// been plotted.
+    #[test]
+    fn the_note_is_not_said_again_at_each_key_typed() {
+        let (mut g, _) = heavy_page();
+        g.replot();
+        let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        let mut plots = job.graph.plot_parallel(&job.vp);
+        plots[0].plot.has_missing_data = true;
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        g.plot_done(job.seq, Some(plots), &mut cx);
+        let first = live(&frame_nodes(&mut g));
+        assert_eq!(first.len(), 1);
+        let id = g.rows[0].id;
+        let typed = g.graph.text(id).unwrap().to_string();
+        // (A curve that leaves the view, at +123, is plotted at once.)
+        for more in ["+1", "+1.2", "+1.25"] {
+            g.graph.set_equation_text(id, &format!("{typed}{more}"));
+            g.graph_changed();
+            assert_eq!(live(&frame_nodes(&mut g)), first, "after {more}");
+        }
+    }
+
+    /// A popup over the graph and away again changes nothing of
+    /// what is drawn. Its nodes are the only ones while it is open, but for
+    /// live ones of the role Status (`Frame::take_nodes`); a live node that
+    /// comes back is announced again (accesskit_atspi_common's `add_node`).
+    #[test]
+    fn the_note_stays_while_a_popup_is_open() {
+        let mut g = GraphPage::for_test(session::from_list("y=x"));
+        frame_nodes(&mut g);
+        g.jobs.plots[0].plot.has_missing_data = true;
+        assert_eq!(live(&frame_nodes(&mut g)).len(), 1);
+        g.popup = Some(Popup::Settings);
+        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+        let (mut text, mut icons, input) = (
+            crate::text::Text::new(),
+            ui::Icons::default(),
+            ui::Input::default(),
+        );
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            true,
+        );
+        let body = Rect::new(0.0, 46.0, 760.0, 654.0);
+        g.view(&mut f, body);
+        g.overlay(&mut f, body);
+        assert_eq!(live(&f.take_nodes().unwrap()).len(), 1);
     }
 }

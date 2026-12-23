@@ -320,7 +320,7 @@ impl Stripes {
 const UNNOTICED_PX: f64 = 4.0;
 
 /// Whether `plot`, as `view` shows it, leaves enough of its equation out to
-/// say so ([`not_all_drawn`]): its work budget ran out, or an area of it
+/// say so ([`NOT_ALL_DRAWN`]): its work budget ran out, or an area of it
 /// large enough to be seen is unknown (it is finer than the pixels there).
 pub fn leaves_out(plot: &Plot, view: &Viewport) -> bool {
     let across = |area: &graphing::Polyline| {
@@ -340,12 +340,6 @@ pub fn leaves_out(plot: &Plot, view: &Viewport) -> bool {
 /// nothing: `hasMissingData`, RenderMain.cpp:257-258.)
 // TODO: a placeholder until its wording is decided.
 pub const NOT_ALL_DRAWN: &str = "Not everything is drawn";
-
-/// The note as a screen reader says it, which can't tell the equations by
-/// the colours of its dots: with `equations`, as typed.
-pub fn not_all_drawn(equations: &[&str]) -> String {
-    format!("{NOT_ALL_DRAWN}: {}", equations.join("; "))
-}
 
 /// "Number precision": how many significant digits each number typed in
 /// a graph equation keeps, rounded on entry as a TI-84 does; or Off, the
