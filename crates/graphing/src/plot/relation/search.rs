@@ -701,14 +701,33 @@ impl<'a> Search<'a> {
             Some(across) if v.lo() >= 0.0 && self.is_next_inside(c, across, &slopes.gradient) => {
                 Found::Outside
             }
-            _ => {
-                let sides = std::mem::take(&mut self.out.sides);
-                let one = (self.all.len() + side, &sides[side]);
-                let found = self.look_for_arc(c, one, v.iv, &slopes);
-                self.out.sides = sides;
-                found
-            }
+            _ => self.look_for_side(c, side, v.iv, &slopes),
         }
+    }
+
+    /// Looks at a cell that the line of the jump `side` may cross, whose field
+    /// has the values `v`.
+    fn look_for_side(&mut self, c: Cell, side: usize, v: Interval, slopes: &FieldSlopes) -> Found {
+        let sides = std::mem::take(&mut self.out.sides);
+        let one = &sides[side];
+        // A line along an edge isn't told from one that crosses it while the
+        // field, though 0 there, has a wide enclosure: `(x + y)/x − 1` on
+        // y = 0. Such a cell would stay unknown, so it has to be a small one.
+        let is_told = |s: &Rect| one.of(&one.field.enclose(s)) != Truth::Unknown;
+        let along = arc_along(c, &slopes.gradient).filter(|along| {
+            let d = match along {
+                Axis::X => &slopes.gradient[0],
+                Axis::Y => &slopes.gradient[1],
+            };
+            !within(c, self.floor) && !is_clear(d) && !d.is_point()
+        });
+        let found = match along {
+            Some(along) if !c.rect().sides(along).iter().all(is_told) => Found::Open(None),
+            _ => self.look_for_arc(c, (self.all.len() + side, one), v, slopes),
+        };
+        self.spend(along.map_or(0, |_| 2 * one.field.costs().enclosure));
+        self.out.sides = sides;
+        found
     }
 
     /// The number in [`Cells::sides`] of the side of `cut` where a condition
@@ -1084,14 +1103,18 @@ fn inverse([[a, b], [c, d]]: [[f64; 2]; 2]) -> Option<[Gradient; 2]> {
 /// changes less in, if it may be either. The slopes across an arc are clear
 /// of 0; those along it may be anything.
 fn arc_along(c: Cell, [dx, dy]: &Gradient) -> Option<Axis> {
-    let clear = |d: &Interval| d.gt0() || d.lt0();
     let [in_x, in_y] = change(c, &[*dx, *dy]);
-    match (clear(dy), clear(dx)) {
+    match (is_clear(dy), is_clear(dx)) {
         (true, true) if in_y >= in_x => Some(Axis::X),
         (_, true) => Some(Axis::Y),
         (true, false) => Some(Axis::X),
         (false, false) => None,
     }
+}
+
+/// Whether a slope is clear of 0.
+fn is_clear(d: &Interval) -> bool {
+    d.gt0() || d.lt0()
 }
 
 /// The variable in which F may change more across a cell.
