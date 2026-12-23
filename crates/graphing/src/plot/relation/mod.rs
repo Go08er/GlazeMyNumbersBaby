@@ -14,8 +14,10 @@
 //!
 //! What is promised: no point of a filled area is outside the relation but
 //! within the tolerance of its boundary (or on a line without width, itself
-//! a boundary: `1/x² > 0` is filled across x = 0); nothing of the relation
-//! is outside what is drawn; and what is neither proven nor ruled out is
+//! a boundary: `1/x² > 0` is filled across x = 0, and a fill that ends at a
+//! jump, a pole or the end of a domain ends at that line, whichever side has
+//! it); nothing of the relation is outside what is drawn, but for such a
+//! line at the end of a fill; and what is neither proven nor ruled out is
 //! reported as unknown, never drawn as if it were known. Nothing is ever
 //! neither filled, nor outside, nor unknown, and nothing is two of them: a
 //! relation has one set of areas, whatever alternatives it is made of.
@@ -45,6 +47,7 @@ use crate::error::EquationError;
 use crate::interval::{Dec, DecInterval, Interval};
 use crate::viewport::Viewport;
 
+use cuts::{Cut, Holds};
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
 pub(crate) use field::{Costs, Field};
@@ -252,6 +255,23 @@ impl Condition {
         self.of(&self.field.enclose(r)) == Truth::True
     }
 
+    /// The cut that alone decides on `r`, a cell's rectangle, whether it
+    /// holds, if one does; and the work of finding it. `whole` as for
+    /// [`Condition::decide`].
+    pub(crate) fn deciding(&self, r: &Rect, whole: &DecInterval) -> (Option<Cut>, usize) {
+        self.field.deciding(r, whole, |v| self.of(v))
+    }
+
+    /// The condition that a point is on the side of `cut`, one of its own,
+    /// where it holds. No line is drawn at a jump: the fill just ends.
+    pub(crate) fn side_of(&self, cut: Cut) -> Option<Condition> {
+        Some(Condition {
+            field: self.field.level(cut)?,
+            want: Want::Negative,
+            line: false,
+        })
+    }
+
     /// Whether its field, monotone in the variable that isn't `along` on `r`,
     /// may turn back just beside it, as |x| does at x = 0: it may be 0 at an
     /// edge then and nowhere change its sign.
@@ -352,6 +372,10 @@ pub(crate) enum State {
     /// graph `y = g(x)` (`Axis::X`) or `x = g(y)` (`Axis::Y`). There may be
     /// none. `gradient` is that field's [`Field::gradient`] on the cell: the
     /// part across is clear of 0, the part `along` may be all of ℝ.
+    ///
+    /// A number past the relation's conditions is one of [`Cells::sides`]: in
+    /// this cell one of the relation's own holds just where that one does,
+    /// but maybe for the line between.
     Arc {
         condition: usize,
         along: Axis,
@@ -363,6 +387,14 @@ pub(crate) enum State {
     Unknown { exists: bool },
 }
 
+/// The other variable.
+pub(crate) fn other(axis: Axis) -> Axis {
+    match axis {
+        Axis::X => Axis::Y,
+        Axis::Y => Axis::X,
+    }
+}
+
 /// The cells of a view, for one alternative of a relation.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Cells {
@@ -371,6 +403,8 @@ pub(crate) struct Cells {
     /// two cells is the upper one's own: the lower one may be missing here
     /// though the point is in the relation, and then the upper one isn't.)
     pub cells: Vec<(Cell, State)>,
+    /// The sides of jumps and poles that arcs lie along.
+    pub sides: Vec<Condition>,
     /// Work done, in the units of [`Costs`].
     pub spent: usize,
     /// The work kept back for drawing the arcs.

@@ -90,7 +90,9 @@ pub(super) fn cross(all: &[Probe], part: &mut Part, picture: &mut Picture) -> Ve
     let unknown = std::mem::take(&mut part.unknown);
     let mut groups = Groups::new(unknown.len());
     let at_corner = group_touching(&unknown, &picture.grid, &mut groups, cancel);
-    let ends = loose_ends(&picture.grid, &part.arcs, &at_corner, &mut groups, cancel);
+    let mut ends = loose_ends(&picture.grid, &part.arcs, &at_corner, &mut groups, cancel);
+    // (Beside a jump no field is continuous: nothing goes on there.)
+    ends.retain(|e| e.condition < all.len());
     let mut members: Vec<(u32, u32)> = (0..unknown.len() as u32)
         .map(|k| (groups.of(k), k))
         .collect();
@@ -356,7 +358,7 @@ impl Group<'_> {
             let next = u.ring.iter().cycle().skip(1);
             for (&a, &b) in u.ring.iter().zip(next) {
                 let mut from = a;
-                let zeros = self.arcs.zeros_between(a, b, self.all.len());
+                let zeros = self.arcs.zeros_between(a, b);
                 for to in zeros.into_iter().chain([b]) {
                     if self.fill.has_side(from, to) {
                         out.push((from, to, true));

@@ -15,15 +15,19 @@
 //! they are divided further, each a tile of its own, so that what is left of
 //! them is too small to be seen.
 //!
+//! Beside a jump, a pole or the end of a domain no field is continuous, and
+//! no arc of one is found. If the jump itself is the boundary, the cell has
+//! an arc of its line ([`Cells::sides`]).
+//!
 //! An arc is taken only with the work of drawing it, so the budget is the
 //! whole plot's.
 
 use super::tape::FieldSlopes;
 use super::{Cancel, Cell, Cells, Condition, Costs, Field, PlotOptions};
-use super::{Rect, State, Truth, Viewport, Want, exp2, in_shares, log2_floor};
+use super::{Cut, Holds, Rect, State, Truth, Viewport, Want, exp2, in_shares, log2_floor, other};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How far past the view the relation is plotted (pixels), so that a
 /// stroke cut at the edge isn't seen.
@@ -202,6 +206,8 @@ struct Search<'a> {
     having: HashSet<Cell>,
     /// The tiles are those small groups now, or were.
     deeper: bool,
+    /// The places in [`Cells::sides`] of those found so far.
+    sides: HashMap<(usize, Cut), usize>,
     out: Cells,
 }
 
@@ -306,6 +312,7 @@ impl<'a> Search<'a> {
             smallest: Vec::new(),
             having: HashSet::new(),
             deeper: false,
+            sides: HashMap::new(),
             out: Cells::default(),
             bounds,
         }
@@ -618,11 +625,12 @@ impl<'a> Search<'a> {
 
     fn look(&mut self, c: Cell) -> Found {
         let (r, small) = (c.rect(), within(c, self.arc));
+        let all = self.all;
         // (The slopes go on from the values, so they are asked for at once.
         // There are none beside a jump or a pole.)
-        let mut open = None;
+        let (mut open, mut alone, mut told_apart) = (None, true, false);
         let mut cuts = 0;
-        for (n, cond) in self.all.iter().enumerate() {
+        for (n, cond) in all.iter().enumerate() {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
             let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
             let costs = cond.field.costs();
@@ -635,7 +643,9 @@ impl<'a> Search<'a> {
                 Truth::True => {}
                 Truth::Unknown => {
                     // (A second one has no slopes: it isn't asked for them.)
-                    open = Some((n, v.iv, slopes));
+                    alone = open.is_none();
+                    told_apart = self.parts.iter().all(|p| cond.of(p) != Truth::Unknown);
+                    open = Some((n, v, slopes));
                 }
             }
         }
@@ -643,17 +653,87 @@ impl<'a> Search<'a> {
             None => Found::Is(State::Inside),
             // (Never a [`Want::Defined`]: it is open only where its field
             // isn't defined throughout, and has no slopes there.)
-            Some((n, v, Some(slopes))) => self.look_for_arc(c, n, v, &slopes),
+            Some((n, v, Some(slopes))) => self.look_for_arc(c, (n, &all[n]), v.iv, &slopes),
+            Some((n, v, None)) if small && alone && told_apart => self.look_for_cut(c, n, &v),
             Some(_) => Found::Open(None),
         }
     }
 
-    /// Looks at a cell in which only `condition` is open, whose field has the
-    /// values `v`.
+    /// Looks at a cell in which only `condition` is open, whose field isn't
+    /// continuous there: `whole` is its enclosure.
+    fn look_for_cut(&mut self, c: Cell, condition: usize, whole: &DecInterval) -> Found {
+        let (cut, work) = self.all[condition].deciding(&c.rect(), whole);
+        self.spend(work);
+        // (The sides were told apart before, and may be in the next cell.)
+        self.dearest_cuts = self.dearest_cuts.max(3 * work);
+        let side = cut.and_then(|cut| Some((cut, self.side(condition, cut)?)));
+        let Some((cut, side)) = side else {
+            return Found::Open(None);
+        };
+        let field = &self.out.sides[side].field;
+        let (v, slopes) = field.enclose_with_slopes(&c.rect(), |_| true);
+        self.spend(slopes.map_or(field.costs().enclosure, |_| field.costs().slopes));
+        let Some(slopes) = slopes else {
+            return Found::Open(None);
+        };
+        // (Strictly monotone, so 0 on a line without width at most: on an
+        // edge, if it is nowhere on one side of 0.)
+        let across = arc_along(c, &slopes.gradient).map(other);
+        match across {
+            Some(_) if cut.holds == Holds::OnBothSides || v.hi() <= 0.0 => Found::Is(State::Inside),
+            Some(across) if v.lo() >= 0.0 && self.is_next_inside(c, across, &slopes.gradient) => {
+                Found::Outside
+            }
+            _ => {
+                let sides = std::mem::take(&mut self.out.sides);
+                let one = (self.all.len() + side, &sides[side]);
+                let found = self.look_for_arc(c, one, v.iv, &slopes);
+                self.out.sides = sides;
+                found
+            }
+        }
+    }
+
+    /// The number in [`Cells::sides`] of the side of `cut` where a condition
+    /// holds.
+    fn side(&mut self, condition: usize, cut: Cut) -> Option<usize> {
+        if let Some(&k) = self.sides.get(&(condition, cut)) {
+            return Some(k);
+        }
+        let k = self.out.sides.len();
+        self.out.sides.push(self.all[condition].side_of(cut)?);
+        self.sides.insert((condition, cut), k);
+        Some(k)
+    }
+
+    /// Whether nothing has to be drawn in a cell that is outside the relation
+    /// but maybe for one edge `across` a variable, where a field with this
+    /// `gradient` is least: the edge is the next cell's own, or that cell is
+    /// inside, and the fill ends at the edge.
+    fn is_next_inside(&mut self, c: Cell, across: Axis, gradient: &Gradient) -> bool {
+        let (next, rises) = match across {
+            Axis::X => (Cell { i: c.i - 1, ..c }, gradient[0].gt0()),
+            Axis::Y => (Cell { j: c.j - 1, ..c }, gradient[1].gt0()),
+        };
+        if !rises {
+            return true;
+        }
+        let r = next.rect();
+        let all = self.all;
+        all.iter().all(|cond| {
+            let v = cond.field.enclose(&r);
+            let (truth, work) = cond.decide(&r, &v, &mut self.parts);
+            self.spend(work + cond.field.costs().enclosure);
+            truth == Truth::True
+        })
+    }
+
+    /// Looks at a cell in which only `one` is open, the condition of this
+    /// number, whose field has the values `v`.
     fn look_for_arc(
         &mut self,
         c: Cell,
-        condition: usize,
+        (condition, one): (usize, &Condition),
         v: Interval,
         slopes: &FieldSlopes,
     ) -> Found {
@@ -661,7 +741,6 @@ impl<'a> Search<'a> {
         let Some(along) = arc_along(c, &gradient) else {
             return Found::Open(steeper(c, &gradient));
         };
-        let one = &self.all[condition];
         let field = &one.field;
         let bend = self.bend(c, slopes.of_curve(along), along);
         let small = within(c, self.floor);
@@ -1397,17 +1476,20 @@ mod tests {
     }
 
     #[test]
-    fn a_domain_alone_has_no_arcs() {
+    fn a_domain_alone_has_no_arcs_but_along_its_end() {
         let mut all = conditions("sqrt(x + 3y) - 1 < 0");
         all[0].want = Want::Defined;
         let found = cells(&all, &square(), 100_000_000);
         assert!(found.cells.iter().any(|(_, s)| *s == State::Inside));
-        assert!(
-            found
-                .cells
-                .iter()
-                .all(|(_, s)| !matches!(s, State::Arc { .. }))
-        );
+        assert!(unknown(&found).is_empty() && !found.sides.is_empty());
+        assert!(found.sides.iter().all(|c| !c.line));
+        for (c, s) in &found.cells {
+            if let State::Arc { condition, .. } = s {
+                let (r, k) = (c.rect(), condition - all.len());
+                assert!((r.x + r.y * Interval::point(3.0)).contains_zero());
+                assert!(k < found.sides.len());
+            }
+        }
     }
 
     #[test]

@@ -45,7 +45,7 @@ use super::outline::{Outline, Ring};
 use super::{Picture, Probe, Scale, Unknown, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
-use crate::plot::relation::{Cancel, Cell, Rect, Want};
+use crate::plot::relation::{Cancel, Cell, Rect, Want, other};
 use crate::plot::{Point, axis_point};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -91,8 +91,9 @@ pub(super) struct Arcs {
 
 impl Arcs {
     /// The zeros between two corners that follow each other, on the way from
-    /// `a` to `b`, of any of the `conditions`.
-    pub(super) fn zeros_between(&self, a: u32, b: u32, conditions: usize) -> Vec<u32> {
+    /// `a` to `b`, of any of the conditions.
+    pub(super) fn zeros_between(&self, a: u32, b: u32) -> Vec<u32> {
+        let conditions = self.edges.last().map_or(0, |e| e.condition + 1);
         let ends = (a.min(b), a.max(b));
         let of = |n: usize| {
             let k = self
@@ -240,13 +241,6 @@ struct Stop {
     inside: bool,
 }
 
-fn other(axis: Axis) -> Axis {
-    match axis {
-        Axis::X => Axis::Y,
-        Axis::Y => Axis::X,
-    }
-}
-
 fn coordinate(p: Point, axis: Axis) -> f64 {
     match axis {
         Axis::X => p.x,
@@ -287,7 +281,7 @@ fn turned([x, y]: [Interval; 2], along: Axis) -> (Interval, Interval) {
 #[derive(Default)]
 pub(super) struct Trace {
     /// The corners' sides, as far as they were asked for.
-    pub sides: Vec<Option<Side>>,
+    pub sides: Sides,
     pub list: List,
 }
 
@@ -302,14 +296,31 @@ pub(super) struct List {
     drawn: Vec<(usize, Range<usize>)>,
 }
 
-impl Trace {
-    pub(super) fn new(corners: usize) -> Trace {
-        Trace {
-            sides: vec![None; corners],
-            list: List::default(),
-        }
+/// The sides of corners, by their numbers. In pages, each made when it is
+/// first needed: a relation may have hundreds of jumps, each with an outline
+/// of its own through few of the corners.
+#[derive(Default)]
+pub(super) struct Sides(Vec<Vec<Option<Side>>>);
+
+/// Corners to a page.
+const PAGE: usize = 256;
+
+impl Sides {
+    fn get(&self, id: u32) -> Option<Side> {
+        *self.0.get(id as usize / PAGE)?.get(id as usize % PAGE)?
     }
 
+    fn insert(&mut self, id: u32, side: Side) {
+        let page = id as usize / PAGE;
+        if page >= self.0.len() {
+            self.0.resize_with(page + 1, Vec::new);
+        }
+        self.0[page].resize(PAGE, None);
+        self.0[page][id as usize % PAGE] = Some(side);
+    }
+}
+
+impl Trace {
     pub(super) fn is_done(&self) -> bool {
         self.list.open.is_empty()
     }
@@ -330,7 +341,7 @@ pub(super) struct Tracer<'a> {
     shared: &'a HashSet<Cell>,
     halves: &'a mut HashMap<Cell, Vec<Ring>>,
     /// The corners' sides ([`Trace::sides`]).
-    sides: &'a mut [Option<Side>],
+    sides: &'a mut Sides,
     /// What is left of [`LOOKS`] for the edge or the arc at hand.
     looks: u32,
     /// What the budget has to have left after all of them.
@@ -350,7 +361,7 @@ impl<'a> Tracer<'a> {
         keep: usize,
         picture: &'a mut Picture,
         fill: &'a mut Outline,
-        sides: &'a mut [Option<Side>],
+        sides: &'a mut Sides,
     ) -> Tracer<'a> {
         let costs = probe.costs;
         Tracer {
@@ -586,11 +597,11 @@ impl<'a> Tracer<'a> {
     }
 
     fn corner(&mut self, id: u32) -> Side {
-        if let Some(side) = self.sides[id as usize] {
+        if let Some(side) = self.known(id) {
             return side;
         }
         let side = self.side(self.grid.at(id));
-        self.sides[id as usize] = Some(side);
+        self.sides.insert(id, side);
         side
     }
 
@@ -1080,7 +1091,7 @@ impl<'a> Tracer<'a> {
 
     /// A corner's side, if it was asked for.
     fn known(&self, id: u32) -> Option<Side> {
-        self.sides[id as usize]
+        self.sides.get(id)
     }
 
     /// Whether a corner is part of the relation as a zero is.

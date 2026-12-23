@@ -106,8 +106,8 @@ fn a_field_without_steps_poles_and_ends_has_no_cuts() {
     for text in [
         "x^2+y^2=25",
         "sin(x*y)+e^x=y",
-        "abs(x)+ln(y)=3",
-        "sqrt(x^2+y^2)=3",
+        "abs(x)+atan(y)=3",
+        "abs(x^2+y^2)=3",
         "cbrt(x)+x^(1/3)=y",
         "x/2+y/3=1",
         "x*y=floor(2.5)",
@@ -467,11 +467,73 @@ fn the_end_of_a_domain_is_an_edges() {
             "{text}: {parts:?}"
         );
     }
-    // An argument not known to end on an edge stays as it is.
-    assert!(Cuts::new(&tree("sqrt(1-x^2)=y"), &CompileOptions::default()).is_none());
+    // An end that isn't known to lie on an edge is a cut like a jump.
+    let (inner, edges) = parts("sqrt(x-y)=2", (0.0, 1.0), y);
+    assert!(inner.iter().any(DecInterval::is_empty) && edges.is_empty());
+    assert!(inner.iter().any(|v| v.lt0()), "{inner:?}");
     // An end at 1 for arsech, no value at 0.
     let (inner, edges) = parts("arcsech(x)=0*y", (1.0, 1.5), y);
     assert!(inner.iter().all(DecInterval::is_empty) && edges[0].iv.contains_zero());
+}
+
+/// Where the cut that decides on a cell says that a condition holds, it does,
+/// and where not, not: by F's values off the cut's line.
+#[test]
+fn the_cut_that_decides_tells_where_a_condition_holds() {
+    let sizes =
+        (-2..=0).flat_map(|k| (-12..12).flat_map(move |i| (-12..12).map(move |j| (i, j, k))));
+    let cells: Vec<Cell> = sizes.map(|(i, j, k)| Cell { i, j, kx: k, ky: k }).collect();
+    // With whether some cut has it above, below, and on both sides.
+    for (text, all) in [
+        ("floor(x+y) = 1", [true, true, false]),
+        ("ceil(x-2y) = 3", [true, true, false]),
+        ("mod(x+y,2) < 1", [true, false, false]),
+        ("tan(x+y) < 1", [true, false, false]),
+        ("tan(x-y) > 1", [false, true, false]),
+        ("ln(x*y) < 1", [true, false, false]),
+        ("sqrt(4-x^2-y^2) < 3", [true, false, false]),
+        ("1/(3x-1)^2 > 0", [false, false, true]),
+        ("x*floor(x+y) > 0", [true, true, false]),
+    ] {
+        let c = condition(text, true);
+        let mut met = [false; 3];
+        for cell in &cells {
+            let r = cell.rect();
+            let Some(cut) = c.deciding(&r, &c.field.enclose(&r)).0 else {
+                continue;
+            };
+            met[cut.holds as usize] = true;
+            let side = c.side_of(cut).expect("its argument compiles");
+            let at = |n: i32| (f64::from(n) + 0.37) / 9.0;
+            for (a, b) in (0..9).flat_map(|a| (0..9).map(move |b| (at(a), at(b)))) {
+                let (x, y) = (r.x.lo() + a * r.x.width(), r.y.lo() + b * r.y.width());
+                let off = side.field.value(x, y);
+                if off.abs() < 1e-9 {
+                    continue;
+                }
+                let v = c.field.value(x, y);
+                let holds = !v.is_nan() && c.of(&DecInterval::point(v)) == Truth::True;
+                let said = off < 0.0 || cut.holds == Holds::OnBothSides;
+                assert_eq!(holds, said, "{text} at {x}, {y}: {cut:?}");
+            }
+        }
+        assert_eq!(met, all, "{text}");
+    }
+}
+
+/// Where two lines meet, or F's sign isn't known on one side, none does.
+#[test]
+fn no_cut_decides_where_another_or_a_zero_is() {
+    for (text, x, y) in [
+        ("floor(x) = floor(y)", (0.5, 1.5), (0.5, 1.5)),
+        ("floor(x+y)*(x-y) < 0", (0.25, 0.75), (0.25, 0.75)),
+        ("floor(x+y) = 1", (0.0, 2.0), (0.0, 1.0)),
+        ("x^2+y^2 < 1", (0.5, 1.0), (0.5, 1.0)),
+    ] {
+        let c = condition(text, true);
+        let r = rect(x, y);
+        assert_eq!(c.deciding(&r, &c.field.enclose(&r)).0, None, "{text}");
+    }
 }
 
 #[test]
@@ -691,6 +753,7 @@ fn positions_of_steps() {
 #[test]
 fn a_cut_taken_two_ways_is_seen() {
     let site = |arg| Site {
+        field: None,
         arg,
         lattice: Lattice::Halves,
         jumps: Jumps::of(Func::Floor),

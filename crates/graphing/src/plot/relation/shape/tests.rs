@@ -1694,3 +1694,55 @@ fn cells_of_two_alternatives_are_cut_alike() {
     let both = overlaps::shared(&cut, &Cancel(None));
     assert_eq!(both.into_iter().collect::<Vec<_>>(), [cell(2, 3, -2)]);
 }
+
+// ------------------------------------------------- along jumps and poles
+
+/// Whether a point is in a relation.
+type Holds = fn(f64, f64) -> bool;
+
+/// The fill goes up to the line where a function jumps, has a pole or ends,
+/// and nothing is unknown there, but for specks where such lines meet.
+#[test]
+fn a_fill_goes_up_to_a_jump_a_pole_and_the_end_of_a_domain() {
+    let relations: [(&str, Holds); 14] = [
+        ("ln(x) < 1", |x, _| x > 0.0 && x < 1f64.exp()),
+        ("ln(x*y) < 1", |x, y| x * y > 0.0 && x * y < 1f64.exp()),
+        ("sqrt(x-y) < 2", |x, y| x >= y && x - y < 4.0),
+        ("floor(x+y) = 1", |x, y| (x + y).floor() == 1.0),
+        ("mod(x+y,2) < 1", |x, y| (x + y).rem_euclid(2.0) < 1.0),
+        ("tan(x+y) < 1", |x, y| (x + y).tan() < 1.0),
+        ("ceil(x) = -2", |x, _| x.ceil() == -2.0),
+        ("ceil(x) = floor(y)", |x, y| x.ceil() == y.floor()),
+        ("round(x) = -2", |x, _| x.round() == -2.0),
+        ("round(x+y) = 3", |x, y| (x + y).round() == 3.0),
+        ("floor(0.1*x) = floor(y)", |x, y| {
+            (0.1 * x).floor() == y.floor()
+        }),
+        ("1/(3x-1)^2 > 0", |_, _| true),
+        ("x*floor(x+y) > 0", |x, y| x * (x + y).floor() > 0.0),
+        ("floor(x+y)*(x-y) < 0", |x, y| {
+            (x + y).floor() * (x - y) < 0.0
+        }),
+    ];
+    for (text, holds) in relations {
+        let p = whole(text);
+        let unknown = total_area(&p.unknown) * PX * PX;
+        assert!(unknown < 1.0 && !p.has_missing_data, "{text}: {unknown}");
+        // (Not a grid that a line may lie on.)
+        for (i, j) in (0..150).flat_map(|i| (0..150).map(move |j| (i, j))) {
+            let q = Point::new(
+                -7.93 + 0.10607 * f64::from(i),
+                -7.91 + 0.10603 * f64::from(j),
+            );
+            let near = [(-0.02, 0.0), (0.02, 0.0), (0.0, -0.02), (0.0, 0.02)];
+            let is_in = holds(q.x, q.y);
+            // (Within a pixel of its boundary it may be on either side.)
+            if near
+                .iter()
+                .all(|(dx, dy)| holds(q.x + dx, q.y + dy) == is_in)
+            {
+                assert_eq!(winding(&p.fill, q), i32::from(is_in), "{text} at {q:?}");
+            }
+        }
+    }
+}

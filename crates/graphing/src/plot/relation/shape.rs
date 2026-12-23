@@ -275,7 +275,9 @@ struct Part {
     fill: Outline,
     unknown: Vec<Unknown>,
     arcs: Arcs,
-    /// Those of each condition.
+    /// [`Cells::sides`].
+    sides: Vec<Condition>,
+    /// The arcs of each condition, and then of each of `sides`.
     traces: Vec<Trace>,
 }
 
@@ -287,7 +289,8 @@ impl<'a> Drawing<'a> {
         opts: &PlotOptions,
         cancel: &Cancel<'a>,
     ) -> Drawing<'a> {
-        let mut cells: Vec<_> = found.into_iter().map(|c| c.cells).collect();
+        let (mut cells, sides): (Vec<_>, Vec<_>) =
+            found.into_iter().map(|c| (c.cells, c.sides)).unzip();
         if any.len() > 1 {
             cells = overlaps::cut(cells, cancel);
         }
@@ -310,16 +313,19 @@ impl<'a> Drawing<'a> {
             },
             parts: Vec::new(),
         };
-        for (n, cells) in cells.iter().enumerate() {
-            d.parts.push(Part::new(cells, &d.picture.grid, cancel));
-            for condition in 0..any[n].len() {
+        for (n, (cells, sides)) in cells.iter().zip(sides).enumerate() {
+            let conditions = any[n].len() + sides.len();
+            d.parts.push(Part {
+                sides,
+                ..Part::new(cells, &d.picture.grid, cancel)
+            });
+            for condition in 0..conditions {
                 if cancel.is_set() {
                     return d;
                 }
                 let mine: Vec<_> = arcs_of(condition, cells).collect();
                 d.budget.spend(mine.len() * JOIN);
-                let trace = Trace::new(d.picture.grid.corners());
-                d.parts[n].traces.push(trace);
+                d.parts[n].traces.push(Trace::default());
                 d.trace((n, condition), 0, |t, list, out| {
                     t.list(&mine, list, out, cancel);
                 });
@@ -377,7 +383,8 @@ impl<'a> Drawing<'a> {
     ) {
         let part = &mut self.parts[n];
         let Trace { sides, list } = &mut part.traces[condition];
-        let probe = Probe::new(&self.any[n][condition], &self.budget);
+        let mut conditions = self.any[n].iter().chain(&part.sides);
+        let probe = Probe::new(conditions.nth(condition).expect("its trace"), &self.budget);
         let (picture, fill) = (&mut self.picture, &mut part.fill);
         let tracer = Tracer::new(condition, probe, keep, picture, fill, sides);
         f(tracer, list, &mut part.arcs);
