@@ -20,7 +20,7 @@
 
 use super::tape::FieldSlopes;
 use super::{Cancel, Cell, Cells, Condition, Costs, Field, PlotOptions};
-use super::{Rect, State, Truth, Viewport, Want, exp2, log2_floor};
+use super::{Rect, State, Truth, Viewport, Want, exp2, in_shares, log2_floor};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
 use std::collections::HashSet;
@@ -261,24 +261,17 @@ impl<'a> Searches<'a> {
         self.0.iter().all(Search::is_done)
     }
 
-    /// Goes on until it has used `budget`, what it used before included.
-    ///
-    /// Each alternative gets an equal part, and those it wasn't enough for
-    /// share what the others left: their order changes nothing.
+    /// Goes on until it has used `budget`, what it used before included,
+    /// shared by the alternatives ([`in_shares`]).
     pub(crate) fn go_on(&mut self, budget: usize) {
-        let mut before = usize::MAX;
-        loop {
-            let left = budget.saturating_sub(self.used());
-            let unfinished = self.0.iter().filter(|s| !s.is_done()).count();
-            // (A round that finished none has used what there was.)
-            if unfinished == 0 || unfinished == before {
-                break;
-            }
-            before = unfinished;
-            for s in self.0.iter_mut().filter(|s| !s.is_done()) {
-                s.go_on(left / unfinished);
-            }
-        }
+        let n = self.0.len();
+        in_shares(
+            self,
+            n,
+            |s| budget.saturating_sub(s.used()),
+            |s, k| s.0[k].is_done(),
+            |s, k, part| s.0[k].go_on(part),
+        );
     }
 
     /// Ends the search. What is still open is unknown.
@@ -366,6 +359,10 @@ impl<'a> Search<'a> {
             }
             let mut next = Vec::new();
             for c in std::mem::take(&mut self.level) {
+                if self.cancel.is_set() {
+                    next.push(c);
+                    continue;
+                }
                 match self.look(c) {
                     Found::Outside => self.held -= 1,
                     Found::Is(s) => self.settle(c, s),
@@ -429,6 +426,9 @@ impl<'a> Search<'a> {
             if !moved {
                 every *= 2;
                 for t in tiles.iter_mut().filter(|t| t.order > u64::MAX / every) {
+                    if self.cancel.is_set() {
+                        break;
+                    }
                     self.fold(t);
                 }
             }
@@ -1058,7 +1058,7 @@ mod tests {
     use crate::compile::CompileOptions;
     use crate::equation::Equation;
     use crate::plot::{Meter, relation::shape, total_length};
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn vp(x: (f64, f64), y: (f64, f64)) -> Viewport {
         Viewport::new(x.0, x.1, y.0, y.1, 800.0, 800.0)
@@ -1247,7 +1247,14 @@ mod tests {
     /// cell of the full search is in one of those listed.
     #[test]
     fn what_is_given_up_is_unknown_and_never_missing() {
-        for text in ["x^2 + y^2 = 25", "x*y = 0", "x^2 = y^2", "x^2 + y^2 < 25"] {
+        for text in [
+            "x^2 + y^2 = 25",
+            "x*y = 0",
+            "x^2 = y^2",
+            "x^2 + y^2 < 25",
+            // (A tile has many of the smallest cells while others are open.)
+            "1/(3x - 1) + y < 0",
+        ] {
             let all = conditions(text);
             let full = cells(&all, &square(), 100_000_000);
             assert!(!full.exhausted);
@@ -1268,6 +1275,37 @@ mod tests {
                     assert!(listed, "{text} on {budget}: {c:?}, {state:?}");
                 }
             }
+        }
+    }
+
+    /// Asked between any two cells, it stops within one look at a cell.
+    #[test]
+    fn a_search_asks_after_every_cell_whether_to_stop() {
+        #[derive(Default)]
+        struct Asked {
+            since: AtomicUsize,
+            most: AtomicUsize,
+        }
+        impl crate::plot::Stop for Asked {
+            fn is_set(&self) -> bool {
+                let since = self.since.swap(0, Ordering::Relaxed);
+                self.most.fetch_max(since, Ordering::Relaxed);
+                false
+            }
+            fn spend(&self, work: usize) {
+                self.since.fetch_add(work, Ordering::Relaxed);
+            }
+        }
+        let view = Viewport::default_for_size(1280.0, 800.0);
+        for text in ["sin(x*y) = 0.5", "mod(mod(mod(x*y, 3), 2), 1) < 0.5"] {
+            let all = conditions(text);
+            let asked = Asked::default();
+            let opts = options(20_000_000);
+            let mut s = Search::new(&all, &view, &opts, &Cancel(Some(&asked)));
+            s.go_on(20_000_000);
+            let look = s.look_cost() + JOIN;
+            let most = asked.most.load(Ordering::Relaxed);
+            assert!(most <= 2 * look, "{text}: {most}, a look is {look}");
         }
     }
 

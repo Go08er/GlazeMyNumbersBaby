@@ -390,6 +390,31 @@ pub(crate) struct Shape {
     pub exhausted: bool,
 }
 
+/// Has each of `n` that isn't done go on with an equal part of what is
+/// left, and those it wasn't enough for share what the others left: none
+/// has less because another is dear, and their order changes nothing.
+fn in_shares<T>(
+    all: &mut T,
+    n: usize,
+    left: impl Fn(&T) -> usize,
+    is_done: impl Fn(&T, usize) -> bool,
+    mut go_on: impl FnMut(&mut T, usize, usize),
+) {
+    let mut before = usize::MAX;
+    loop {
+        let open: Vec<usize> = (0..n).filter(|&k| !is_done(all, k)).collect();
+        // (A round that finished none has used what there was.)
+        if open.is_empty() || open.len() == before {
+            break;
+        }
+        before = open.len();
+        let part = left(all) / before;
+        for k in open {
+            go_on(all, k, part);
+        }
+    }
+}
+
 /// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
@@ -547,7 +572,7 @@ pub(crate) fn parsed(text: &str) -> RelationFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plot::{total_area, total_length};
+    use crate::plot::{Meter, Point, total_area, total_length};
 
     fn vp() -> Viewport {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
@@ -593,5 +618,62 @@ mod tests {
         let [a, b] = c.split_y();
         assert_eq!(a.rect().y.hi(), b.rect().y.lo());
         assert_eq!(b.rect().y.hi(), c.rect().y.hi());
+    }
+
+    /// It takes no more than its budget, or hardly.
+    fn on_budget(text: &str, vp: &Viewport, budget: usize) -> Plot {
+        let opts = PlotOptions {
+            relation_max_work: budget,
+            ..PlotOptions::default()
+        };
+        let meter = Meter::new(Cancel(None), usize::MAX);
+        let p = plot(&parsed(text), false, vp, &opts, &Cancel(Some(&meter)));
+        let spent = meter.spent();
+        assert!(spent <= budget / 10 * 11, "{text}: {spent}");
+        p
+    }
+
+    /// Whichever of the two the work ends in.
+    #[test]
+    fn a_plot_cut_short_in_its_search_or_its_drawing_says_so() {
+        let vp = Viewport::default_for_size(640.0, 400.0);
+        for (text, budget) in [
+            ("sin(1000x*y) = 0", 20_000_000),
+            ("x*y = sin(exp(x))", 60_000_000),
+            (
+                "(x*y - sin(exp(x)))*(x*y - sin(exp(x)) - 3) = 0",
+                60_000_000,
+            ),
+        ] {
+            let p = on_budget(text, &vp, budget);
+            assert!(!p.unknown.is_empty() && p.has_missing_data, "{text}");
+        }
+        assert!(!on_budget("x^2 + y^2 = 25", &vp, 20_000_000).has_missing_data);
+    }
+
+    /// Neither of two alternatives, nor of two boundaries, is drawn at the
+    /// other's cost.
+    #[test]
+    fn a_dear_drawing_leaves_the_others_theirs() {
+        let vp = Viewport::default_for_size(640.0, 400.0);
+        let on_circle = |p: &Point| (p.x.hypot(p.y) - 5.0).abs() < 0.02;
+        for text in [
+            "(x*y - sin(exp(x)))*(x^2 + y^2 - 25) = 0",
+            "(x^2 + y^2 - 25)*(x*y - sin(exp(x))) = 0",
+            "x*y - sin(exp(x)) + 25 < 25 < x^2 + y^2",
+            "x^2 + y^2 > 25 > x*y - sin(exp(x)) + 25",
+        ] {
+            let p = on_budget(text, &vp, 60_000_000);
+            assert!(p.has_missing_data, "{text}");
+            // (As far as it is a boundary: it is that where the other holds.)
+            let mut circle = 0.0;
+            for l in &p.curves {
+                for w in l.windows(2).filter(|w| w.iter().all(on_circle)) {
+                    circle += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+                }
+            }
+            let least = if text.contains('=') { 31.0 } else { 14.0 };
+            assert!(circle > least, "{text}: {circle}");
+        }
     }
 }

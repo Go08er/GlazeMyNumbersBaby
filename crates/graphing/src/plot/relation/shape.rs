@@ -56,6 +56,7 @@ use super::search::JOIN;
 use super::tape::FieldSlopes;
 use super::{
     Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport,
+    in_shares,
 };
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
@@ -347,26 +348,23 @@ impl<'a> Drawing<'a> {
         out
     }
 
-    /// Goes on until it has taken `most`, what it took before included.
-    ///
-    /// Each condition gets an equal part, and those it wasn't enough for
-    /// share what the others left.
+    /// Goes on until it has taken `most`, what it took before included,
+    /// shared by the conditions ([`in_shares`]).
     pub(crate) fn go_on(&mut self, most: usize) {
         self.budget.most.set(most);
         let cancel = self.budget.cancel;
-        let mut before = usize::MAX;
-        loop {
-            let open = self.open();
-            if open.is_empty() || open.len() == before {
-                break;
-            }
-            before = open.len();
-            let part = self.budget.left() / open.len();
-            for at in open {
-                let keep = self.budget.left().saturating_sub(part);
-                self.trace(at, keep, |t, list, out| t.go_on(list, out, &cancel));
-            }
-        }
+        let open = self.open();
+        let is_done = |d: &Drawing, k: usize| d.parts[open[k].0].traces[open[k].1].is_done();
+        in_shares(
+            self,
+            open.len(),
+            |d| d.budget.left(),
+            is_done,
+            |d, k, part| {
+                let keep = d.budget.left().saturating_sub(part);
+                d.trace(open[k], keep, |t, list, out| t.go_on(list, out, &cancel));
+            },
+        );
     }
 
     /// Has `f` go on with the arcs of a condition of an alternative, and
