@@ -71,7 +71,7 @@ pub(super) fn cross(
     let mut groups = Groups::new(unknown.len());
     let cancel = &all[0].budget.cancel;
     let at_corner = group_touching(unknown, grid, &mut groups, cancel);
-    let ends = loose_ends(grid, arcs, &at_corner, &mut groups);
+    let ends = loose_ends(grid, arcs, &at_corner, &mut groups, cancel);
     let filled = fill.touched(grid.corners());
     let mut beside_fill = vec![false; unknown.len()];
     for (&cell, _) in at_corner
@@ -172,10 +172,19 @@ fn way(probe: &Probe, end: &End, bounds: &Rect, scale: Scale) -> (f64, f64) {
 }
 
 /// The points where a boundary ends at a group of unknown cells, by group.
-fn loose_ends(grid: &Grid, arcs: &Arcs, at_corner: &[u32], groups: &mut Groups) -> Vec<End> {
+fn loose_ends(
+    grid: &Grid,
+    arcs: &Arcs,
+    at_corner: &[u32],
+    groups: &mut Groups,
+    cancel: &Cancel<'_>,
+) -> Vec<End> {
     let mut pieces_at = vec![0u8; grid.end() as usize];
     let mut before: Vec<u32> = (0..grid.end()).collect();
-    for p in &arcs.pieces {
+    for (k, p) in arcs.pieces.iter().enumerate() {
+        if stop_at(k, cancel) {
+            break;
+        }
         let next = p.inner.clone().next().unwrap_or(p.ends[1]);
         let last = p.inner.clone().last().unwrap_or(p.ends[0]);
         for (id, from) in p.ends.into_iter().zip([next, last]) {
@@ -184,7 +193,10 @@ fn loose_ends(grid: &Grid, arcs: &Arcs, at_corner: &[u32], groups: &mut Groups) 
         }
     }
     let mut out = Vec::new();
-    for e in &arcs.edges {
+    for (k, e) in arcs.edges.iter().enumerate() {
+        if stop_at(k, cancel) {
+            break;
+        }
         let (a, b) = (at_corner[e.ends.0 as usize], at_corner[e.ends.1 as usize]);
         if a == NONE || b == NONE || groups.of(a) != groups.of(b) {
             continue;

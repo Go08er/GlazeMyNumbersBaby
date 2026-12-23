@@ -78,6 +78,7 @@ const HALVINGS: usize = 24;
 #[derive(Default)]
 pub(super) struct Arcs {
     pub pieces: Vec<Piece>,
+    /// The edges with zeros on them.
     pub edges: Vec<Edge>,
     /// Cells of arcs that couldn't be drawn as promised.
     pub unproven: Vec<Unproven>,
@@ -368,7 +369,8 @@ impl<'a> Tracer<'a> {
             self.find_missing(&drawn, &edges, first, out, cancel);
         }
         out.exhausted |= self.exhausted;
-        out.edges.extend(edges);
+        out.edges
+            .extend(edges.into_iter().filter(|e| !e.zeros.is_empty()));
     }
 
     /// Begins an edge or an arc, `steps` of them left with it.
@@ -424,8 +426,12 @@ impl<'a> Tracer<'a> {
 
     /// The edges of the cells of `arcs`, each once, in order.
     fn edges(&self, arcs: &[Arc]) -> Vec<Edge> {
-        let mut edges: Vec<Edge> = Vec::new();
-        for arc in arcs {
+        let cancel = &self.probe.budget.cancel;
+        let mut edges: Vec<Edge> = Vec::with_capacity(arcs.iter().map(|a| a.ring.len()).sum());
+        for (k, arc) in arcs.iter().enumerate() {
+            if stop_at(k, cancel) {
+                return edges;
+            }
             for (a, b) in arc.ways() {
                 let ends = (a.min(b), a.max(b));
                 let runs_along = self.line(ends).runs == arc.along;
@@ -446,7 +452,7 @@ impl<'a> Tracer<'a> {
         }
         // (What either of its two cells knows of an edge holds for both.)
         let order = |a: &Edge, b: &Edge| a.ends.cmp(&b.ends);
-        sort_by(&mut edges, &order, &self.probe.budget.cancel);
+        sort_by(&mut edges, &order, cancel);
         edges.dedup_by(|e, kept| {
             let same = e.ends == kept.ends;
             if same {
@@ -904,7 +910,7 @@ impl<'a> Tracer<'a> {
         out: &mut Arcs,
         cancel: &Cancel<'_>,
     ) {
-        let seen = self.seen(edges, &out.pieces[first..]);
+        let seen = self.seen(edges, &out.pieces[first..], cancel);
         let missing = |&id: &u32| self.known(id).is_some_and(|s| s.zero) && !seen[id as usize];
         let mut points = Vec::new();
         for (k, (arc, pieces)) in drawn.iter().enumerate() {
@@ -932,7 +938,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// Of all points, those a line has or, for corners, the fill.
-    fn seen(&self, edges: &[Edge], pieces: &[Piece]) -> Vec<bool> {
+    fn seen(&self, edges: &[Edge], pieces: &[Piece], cancel: &Cancel<'_>) -> Vec<bool> {
         let mut seen = vec![false; self.grid.end() as usize];
         for id in pieces
             .iter()
@@ -941,7 +947,10 @@ impl<'a> Tracer<'a> {
         {
             seen[id as usize] = true;
         }
-        for e in edges {
+        for (k, e) in edges.iter().enumerate() {
+            if stop_at(k, cancel) {
+                break;
+            }
             for end in [e.ends.0, e.ends.1] {
                 let same = |z: &u32| self.grid.at(*z) == self.grid.at(end);
                 seen[end as usize] |= match e.zeros.clone().find(same) {
