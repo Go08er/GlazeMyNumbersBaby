@@ -135,7 +135,9 @@ fn region_claims(
     }
     let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
     let settled: Any = settled.collect();
-    if !helped {
+    // (0 ≤ xy ≤ 0 is xy = 0, though neither half is anything else.)
+    let is_zero = |c: &Claim| matches!(c, Claim::Zero(_));
+    if !helped && !settled.iter().flatten().any(is_zero) {
         return None;
     }
     let mut any = r.parted(settled);

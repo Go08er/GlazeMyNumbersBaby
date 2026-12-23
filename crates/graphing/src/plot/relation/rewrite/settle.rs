@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 
 use super::poly::{Mono, Poly};
-use super::{All, Any, Claim, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, number};
+use super::{All, Any, Claim, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, Split, number};
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
 use crate::simplify::{mul, neg};
@@ -38,10 +38,19 @@ impl Rewriter<'_> {
         for c in &kept {
             carried.extend(self.conditions(c.expr()).unwrap_or_default());
         }
-        for c in others.iter().chain(domain) {
+        let mut rest = others.iter().chain(domain);
+        while let Some(c) = rest.next() {
             let c = self.at_zero_base(c, &known);
             if carried.contains(&c) || kept.contains(&c) {
                 continue;
+            }
+            if let Some(n) = self.opposite(&c, &known, &kept) {
+                // Neither above 0 nor below it: 0, a line, where the search
+                // would see two areas that end at each other.
+                kept[n] = Claim::Zero(kept[n].expr().clone());
+                kept.extend(rest.cloned());
+                let all = self.expand(kept, Split::Never)?.pop()?;
+                return self.settle(all, &All::new());
             }
             if self.join(&mut kept, &c) {
                 continue;
@@ -160,6 +169,21 @@ impl Rewriter<'_> {
             }
         }
         None
+    }
+
+    /// Which of `kept` says −p ≤ 0 where `c` says p ≤ 0, `known` being 0.
+    fn opposite(&mut self, c: &Claim, known: &[Poly], kept: &All) -> Option<usize> {
+        let not_above = |c: &Claim| matches!(c, Claim::Sign(_, s) if !s.strict);
+        if !not_above(c) {
+            return None;
+        }
+        let p = self.form(c.expr())?;
+        let p = self.remainder(&p, known);
+        kept.iter().position(|k| {
+            let q = self.form(k.expr()).filter(|_| not_above(k));
+            let ratio = q.and_then(|q| p.multiple_of(&self.remainder(&q, known), &self.work));
+            ratio.is_some_and(|r| r.is_negative())
+        })
     }
 
     /// The number that `p` is wherever the polynomials `known` are 0, if they
