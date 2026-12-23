@@ -171,6 +171,10 @@ pub(crate) struct ExplicitSampler<'a> {
     pt_cost: usize,
     iv0_cost: usize,
     iv2_cost: usize,
+    /// How many times more an interval evaluation takes than it is charged:
+    /// the budget leaves out the factors of nCr and nPr, and what `cancel`
+    /// is told of doesn't.
+    iv_more: usize,
     /// Some detail wasn't resolved (a box over its share of the budget, a
     /// continuous box finer than [`CONTINUOUS_FLOOR_PX`]).
     partial: bool,
@@ -186,6 +190,8 @@ pub(crate) struct ExplicitSampler<'a> {
     opts: PlotOptions,
     /// Work done so far (see [`costs`]).
     work: usize,
+    /// Work `cancel` is told of beside it.
+    uncharged: usize,
     /// The part of it `cancel` has been told of.
     reported: usize,
     exhausted: bool,
@@ -234,6 +240,7 @@ impl<'a> ExplicitSampler<'a> {
             pt_cost,
             iv0_cost: 0,
             iv2_cost: 0,
+            iv_more: 0,
             partial: false,
             axis,
             t0,
@@ -244,6 +251,7 @@ impl<'a> ExplicitSampler<'a> {
             band_hi: d1 + h,
             opts: *opts,
             work: 0,
+            uncharged: 0,
             reported: 0,
             exhausted: false,
             cancel: Cancel(None),
@@ -257,6 +265,9 @@ impl<'a> ExplicitSampler<'a> {
         self.iv = iv;
         if let Some(iv) = iv {
             (_, self.iv0_cost, self.iv2_cost) = costs(iv.cost());
+            // (Measured: a factor takes about as long as a sine.)
+            let whole = costs(iv.cost() + 9 * iv.count_factors()).2;
+            self.iv_more = whole / self.iv2_cost - 1;
         }
     }
 
@@ -286,8 +297,9 @@ impl<'a> ExplicitSampler<'a> {
 
     /// Tells `cancel` of the work since the last time; whether it is set.
     fn stopped(&mut self) -> bool {
-        self.cancel.spend(self.work - self.reported);
-        self.reported = self.work;
+        let work = self.work + self.uncharged;
+        self.cancel.spend(work - self.reported);
+        self.reported = work;
         self.cancel.is_set()
     }
 
@@ -329,10 +341,11 @@ impl<'a> ExplicitSampler<'a> {
         self.break_piece();
     }
 
-    /// Charges `n` work to the budget; false once it is spent (or the
+    /// Charges `n` work of interval evaluations to the budget; false once it is spent (or the
     /// caller cancelled), or the box's or the pass's share is.
     fn charge(&mut self, n: usize) -> bool {
         self.work += n;
+        self.uncharged += n * self.iv_more;
         if self.stopped() || self.work >= self.opts.max_work {
             self.exhausted = true;
         }
@@ -823,6 +836,7 @@ impl<'a> ExplicitSampler<'a> {
             return;
         }
         self.work += self.iv0_cost;
+        self.uncharged += self.iv0_cost * self.iv_more;
         let e = iv.enclose(t, t);
         let tol = self.opts.tolerance_px / self.d_px;
         match super::drawn_value(d, e.lo(), e.hi(), tol, e.dec >= Dec::Def) {
@@ -1204,6 +1218,30 @@ mod tests {
 
     fn vp() -> Viewport {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
+    }
+
+    #[test]
+    fn the_factors_of_a_count_are_told_of() {
+        let told = |src: &str| {
+            let meter = crate::plot::Meter::new(Cancel(None), usize::MAX);
+            let eq = crate::Equation::parse(&format!("y = {src}")).unwrap();
+            let e = eq.explicit().unwrap().1.clone();
+            let opts = crate::compile::CompileOptions::default();
+            let (p, iv) = (
+                compile_str(src, TrigUnit::Radians).unwrap(),
+                IntervalFn::new(e, &opts),
+            );
+            let (view, opts) = (vp(), PlotOptions::default());
+            let mut s = ExplicitSampler::new(&p, Axis::X, &view, &opts);
+            s.set_interval(Some(&iv));
+            s.set_cancel(Cancel(Some(&meter)));
+            s.run();
+            (s.work, meter.spent())
+        };
+        let (charged, spent) = told("sin(x)");
+        assert_eq!(charged, spent);
+        let (charged, spent) = told("nCr(x, 30)");
+        assert!(spent > 4 * charged, "{spent} of {charged}");
     }
 
     /// No stroked segment may cross the visible area vertically by more

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
-use crate::functions::TrigUnit;
+use crate::functions::{SMALL_COUNT, TrigUnit};
 use crate::interval::{Ctx, DecInterval, Interval, Series, apply, enclose, taylor};
 use crate::simplify::Q;
 
@@ -151,6 +151,31 @@ impl IntervalFn {
             }
         }
         c(&self.expr)
+    }
+
+    /// The factors of f's nCr and nPr with a constant r: the interval form
+    /// multiplies them one by one, which [`IntervalFn::cost`] leaves out.
+    pub(crate) fn count_factors(&self) -> usize {
+        fn factors(e: &Expr, f: &IntervalFn) -> usize {
+            match e {
+                Expr::Neg(a) | Expr::Degrees(a) => factors(a, f),
+                Expr::Bin(_, a, b) => factors(a, f) + factors(b, f),
+                Expr::Call(g, args) => {
+                    let own = match (g, args.last()) {
+                        (Func::NCr | Func::NPr, Some(Expr::Num(r, _))) => Some(*r),
+                        (Func::NCr | Func::NPr, Some(Expr::Var(n))) => {
+                            f.vars.0.get(n).map(|(r, _)| *r)
+                        }
+                        _ => None,
+                    };
+                    let own = own.filter(|r| (0.0..=SMALL_COUNT).contains(r));
+                    own.map_or(0, |r| r as usize)
+                        + args.iter().map(|a| factors(a, f)).sum::<usize>()
+                }
+                _ => 0,
+            }
+        }
+        factors(&self.expr, self)
     }
 
     /// f at the rational `x` exactly where f is a rational function: +,
