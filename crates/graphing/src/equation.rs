@@ -367,19 +367,6 @@ pub struct CompiledEquation {
 }
 
 impl CompiledEquation {
-    /// [`crate::plot::IntervalFn::cost`] of an explicit curve or an
-    /// inequality's explicit bound (the program's cost without one).
-    pub(crate) fn interval_cost(&self) -> usize {
-        match &self.form {
-            CompiledForm::Explicit { f, iv, .. } => iv.as_ref().map_or(f.cost(), |iv| iv.cost()),
-            CompiledForm::Inequality { bound: Some(b), .. } => {
-                b.iv.as_ref().map_or(b.f.cost(), |iv| iv.cost())
-            }
-            CompiledForm::Implicit { f, .. } => f.cost(),
-            CompiledForm::Inequality { field, .. } => field.cost(),
-        }
-    }
-
     /// For a relation plotted over an area (an implicit curve, or a region
     /// without an isolated side): the relation, and whether it is strict.
     pub(crate) fn relation(&self) -> Option<(&RelationFn, bool)> {

@@ -573,7 +573,8 @@ fn graphings_keys_are_windows_calculators() {
         return;
     };
     let steps = [
-        "focuskeys:{menu};wait:300;menu;menuline:Analyze function;wait:300;press:wc-back;wait:300",
+        "landed;focuskeys:{menu};wait:300;menu;menuline:Analyze function;wait:300",
+        "press:wc-back;wait:300",
         "focuskeys:{menu};wait:300;menu;focuskeys:{esc};wait:300",
         "focus:wc-eq-entry;focuskeys:{shift+enter};state",
         "focuskeys:{shift+enter};state;focuskeys:{menu};wait:300;menu;focuskeys:{esc}",

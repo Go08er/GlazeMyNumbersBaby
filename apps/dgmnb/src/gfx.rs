@@ -6,9 +6,10 @@
 //! tiny-skia with red and blue swapped when `bgra` is set. Screenshots draw
 //! into an ordinary RGBA pixmap with `bgra` off.
 
+use appcore::graph::Stripes;
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Stroke, StrokeDash,
-    Transform,
+    FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder,
+    PixmapMut, Point, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
 /// Straight (non-premultiplied) RGBA, 0..1.
@@ -227,10 +228,38 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_path(&mut self, path: &Path, c: Color) {
-        let paint = self.paint(c);
+        self.fill_path_with(path, &self.paint(c));
+    }
+
+    /// Fill `path` with `stripes` in `c`; the canvas they are on starts at
+    /// `origin`.
+    pub fn fill_striped(&mut self, path: &Path, c: Color, stripes: &Stripes, origin: (f32, f32)) {
+        let point = |(x, y)| Point::from_xy(x, y);
+        let stops = stripes
+            .stops
+            .iter()
+            .map(|&(at, opacity)| GradientStop::new(at, self.sk(c.alpha(opacity))))
+            .collect();
+        let shader = LinearGradient::new(
+            point(stripes.from),
+            point(stripes.to),
+            stops,
+            SpreadMode::Repeat,
+            Transform::from_translate(origin.0, origin.1),
+        );
+        if let Some(shader) = shader {
+            let paint = Paint {
+                shader,
+                ..self.paint(c)
+            };
+            self.fill_path_with(path, &paint);
+        }
+    }
+
+    fn fill_path_with(&mut self, path: &Path, paint: &Paint) {
         let t = self.transform();
         let mask = self.clip.and(self.mask.as_ref());
-        self.pm.fill_path(path, &paint, FillRule::Winding, t, mask);
+        self.pm.fill_path(path, paint, FillRule::Winding, t, mask);
     }
 
     pub fn stroke_path(&mut self, path: &Path, c: Color, width: f32, dash: Option<&[f32]>) {

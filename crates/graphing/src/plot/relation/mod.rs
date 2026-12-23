@@ -20,7 +20,9 @@
 //! line at the end of a fill; and what is neither proven nor ruled out is
 //! reported as unknown, never drawn as if it were known. Nothing is ever
 //! neither filled, nor outside, nor unknown, and nothing is two of them: a
-//! relation has one set of areas, whatever alternatives it is made of.
+//! relation has one set of areas, whatever alternatives it is made of. (What
+//! samples show in the unknown ones is added by `plot/guess.rs`, apart from
+//! what is proven.)
 //!
 //! One exception: where lines cross, meet or turn too sharply for the
 //! smallest cells, lines are drawn through a group of unknown cells a few
@@ -51,6 +53,7 @@ use cuts::{Cut, Holds};
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
 pub(crate) use field::{Costs, Field, Parts};
+pub(super) use search::smallest_cell;
 
 /// A closed rectangle of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -305,6 +308,17 @@ impl Condition {
             want: Want::Zero,
             line: true,
         })
+    }
+
+    /// Whether it holds at a point as floating point sees it: a guess.
+    pub(crate) fn seems_to_hold(&self, x: f64, y: f64) -> bool {
+        let v = self.field.value(x, y);
+        match self.want {
+            Want::Zero => v == 0.0,
+            Want::Negative => v < 0.0,
+            Want::NotPositive => v <= 0.0,
+            Want::Defined => v.is_finite(),
+        }
     }
 
     /// Whether its field, monotone in the variable that isn't `along` on `r`,

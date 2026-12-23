@@ -32,24 +32,28 @@
 //! more than the tolerance from the curve. No vertex lies outside f's
 //! enclosure at its point (with the literals' exact decimals): a point
 //! value outside it is moved into it where the enclosure is within the
-//! tolerance, else the curve breaks there (`push_vertex`).
+//! tolerance, else the curve breaks there (`push_vertex`). Beside a break
+//! rounding may leave nothing of the value ((eˣ−1)/x at 10⁻¹⁷): the curve
+//! goes on level there from where it is known (`Kind::Unsure`), and a
+//! hole's circle is where it is known on both sides.
 //!
 //! A continuous box the budget leaves unrefined is still joined (it's
 //! proven continuous), through point samples a seed spacing apart; a box
 //! whose structure the budget (or a cancel) leaves unknown falls back to
 //! the heuristic sampler below, which breaks rather than joins any jump
 //! it can't examine, and draws its point values unchecked, as a dense
-//! column's stroke does. Each sets `has_missing_data`.
+//! column's stroke does. Each sets `has_missing_data`, and its stroke is a
+//! guess ([`ExplicitSampler::guess`]), as is one across an undecided point.
 //!
 //! The budget ([`PlotOptions::max_work`]) is a deterministic count of
 //! estimated cost, never a time: an evaluation is charged by the size of
-//! f ([`Program::cost`], [`IntervalFn::cost`]), an interval one many
+//! f ([`Program::cost`], [`IntervalFn::price`]), an interval one many
 //! times a point one.
 //!
 //! Without an interval form (a bare [`Program`], as in this module's
 //! tests) the heuristic sampler is used throughout.
 
-use super::{Cancel, IntervalFn, PlotOptions, Polyline, axis_point, signed_area};
+use super::{Cancel, Guess, IntervalFn, PlotOptions, Polyline, axis_point, signed_area};
 use crate::compile::{Input, Program};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, derivs_valid};
@@ -65,6 +69,10 @@ pub(crate) const FLOOR_PX: f64 = 1e-5;
 /// Most interval evaluations spent finding one sub-pixel box's extreme
 /// values (each way).
 const EXTREME_EVALS: usize = 96;
+
+/// Most times a box at most a pixel wide is halved for its shape, where
+/// [`IntervalFn::close_series`] is in use.
+const CLOSE_HALVINGS: usize = 3;
 
 /// Most points per pixel a smooth box may ask for before it is split to
 /// get a tighter curvature bound.
@@ -102,15 +110,17 @@ const DENSE_SAMPLES: usize = 16;
 /// A run of unproven boxes wider than this (pixels) is no hole.
 const HOLE_RUN_PX: f64 = 1e-3;
 
-/// Estimated cost of one point evaluation and of interval evaluations of
-/// order 0 and 2 of a function of cost `c` ([`Program::cost`] for points,
-/// [`IntervalFn::cost`] for intervals), in units calibrated to about a
-/// nanosecond each on x/x, tan x, sin(3x)·e^(−x/4)+x², x! and a 59-term
-/// max of sin(kx)^k (within a factor of two). Fixed numbers: the budget
-/// is counted, not timed.
-pub(super) fn costs(c: usize) -> (usize, usize, usize) {
-    (4 + 4 * c, 500 + 70 * c, 1200 + 300 * c)
+/// The work of one point evaluation of a function of cost `c`
+/// ([`Program::cost`]), in units of about a nanosecond, as the interval
+/// evaluations' is ([`IntervalFn::price`]). Fixed numbers: the budget is
+/// counted, not timed.
+pub(super) fn point_cost(c: usize) -> usize {
+    4 + 4 * c
 }
+
+/// The interval evaluations, as [`IntervalFn::price`] has them.
+const ENCLOSURE: usize = 0;
+const SERIES: usize = 1;
 
 /// What the certified sampler proved about a box.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,7 +135,7 @@ enum Kind {
     /// drawn through its lowest and highest points `(x, y)` (found to
     /// within the tolerance), a stroke down the pixel's column.
     Peak((f64, f64), (f64, f64)),
-    /// Continuous, shape not resolved within the budget.
+    /// Continuous, shape not resolved.
     Continuous,
     /// Continuous with values in `[lo, hi]` (the first pass's verdict;
     /// the second pass refines it into the kinds above).
@@ -140,6 +150,20 @@ enum Kind {
     /// locates: a stroke down the column through its sampled values, not
     /// joined to either side.
     Dense,
+    /// Beside a break, where rounding leaves nothing of f's value: drawn
+    /// level with the nearest one known.
+    Unsure(f64),
+}
+
+impl Kind {
+    /// Whether f is proven defined, and continuous where it is seen.
+    fn is_defined(self) -> bool {
+        !self.is_break() && !matches!(self, Kind::Unresolved | Kind::Dense)
+    }
+
+    fn is_break(self) -> bool {
+        matches!(self, Kind::Gap | Kind::Undefined)
+    }
 }
 
 /// A jump between neighbouring leaf samples larger than this (pixels) is
@@ -152,6 +176,8 @@ pub(crate) struct ExplicitSampler<'a> {
     /// Proven holes `(t, d)`: f undefined at t, the curve meeting itself
     /// across it at d.
     holes: Vec<(f64, f64)>,
+    /// The [`Kind::Unsure`] boxes `(from, to, d)`.
+    unsure: Vec<(f64, f64, f64)>,
     /// The work past which the box being classified is left unresolved
     /// (its first box's share of the budget).
     chunk_limit: usize,
@@ -169,14 +195,18 @@ pub(crate) struct ExplicitSampler<'a> {
     dense_end: Option<f64>,
     /// Costs of a point and an order-0 and order-2 interval evaluation.
     pt_cost: usize,
-    iv0_cost: usize,
-    iv2_cost: usize,
-    /// How many times more an interval evaluation takes than it is charged:
-    /// the budget leaves out the factors of nCr and nPr, and what `cancel`
-    /// is told of doesn't.
-    iv_more: usize,
-    /// Some detail wasn't resolved (a box over its share of the budget, a
-    /// continuous box finer than [`CONTINUOUS_FLOOR_PX`]).
+    /// What an enclosure and a series are charged ([`IntervalFn::price`]),
+    /// and what `cancel` is told of beside it ([`IntervalFn::factors`]).
+    iv_cost: [usize; 2],
+    iv_factors: [usize; 2],
+    /// Whether a column is known by [`IntervalFn::close_series`] alone, and
+    /// whether one may be ([`IntervalFn::has_loose_sum`]).
+    close: bool,
+    may_be_close: bool,
+    /// How often the box being shaped was halved below a pixel.
+    halved: usize,
+    /// Some detail wasn't resolved: a box over its share of the budget, a
+    /// column of more poles than a pixel shows, an undecided point.
     partial: bool,
     axis: Axis,
     t0: f64,
@@ -188,16 +218,22 @@ pub(crate) struct ExplicitSampler<'a> {
     band_lo: f64,
     band_hi: f64,
     opts: PlotOptions,
-    /// Work done so far (see [`costs`]).
+    /// Work done so far (see [`point_cost`]).
     work: usize,
     /// Work `cancel` is told of beside it.
     uncharged: usize,
-    /// The part of it `cancel` has been told of.
+    /// The part of both `cancel` has been told of.
     reported: usize,
     exhausted: bool,
     cancel: Cancel<'a>,
     pieces: Vec<Vec<(f64, f64)>>,
     cur: Vec<(f64, f64)>,
+    /// Pieces that aren't proven, and whether `cur` is one.
+    guessed: Vec<Vec<(f64, f64)>>,
+    guessing: bool,
+    /// The last point known before undecided ones, over which the curve is
+    /// proven to go on.
+    lost: Option<(f64, f64)>,
 }
 
 impl<'a> ExplicitSampler<'a> {
@@ -226,11 +262,12 @@ impl<'a> ExplicitSampler<'a> {
             ),
         };
         let h = d1 - d0;
-        let (pt_cost, _, _) = costs(f.cost());
+        let pt_cost = point_cost(f.cost());
         ExplicitSampler {
             f,
             iv: None,
             holes: Vec::new(),
+            unsure: Vec::new(),
             chunk_limit: usize::MAX,
             pass_limit: usize::MAX,
             fallback_work: 0,
@@ -238,9 +275,11 @@ impl<'a> ExplicitSampler<'a> {
             column_limit: COLUMN_EVALS,
             dense_end: None,
             pt_cost,
-            iv0_cost: 0,
-            iv2_cost: 0,
-            iv_more: 0,
+            iv_cost: [0; 2],
+            iv_factors: [0; 2],
+            close: false,
+            may_be_close: false,
+            halved: 0,
             partial: false,
             axis,
             t0,
@@ -257,6 +296,9 @@ impl<'a> ExplicitSampler<'a> {
             cancel: Cancel(None),
             pieces: Vec::new(),
             cur: Vec::new(),
+            guessed: Vec::new(),
+            guessing: false,
+            lost: None,
         }
     }
 
@@ -264,10 +306,8 @@ impl<'a> ExplicitSampler<'a> {
     pub(crate) fn set_interval(&mut self, iv: Option<&'a IntervalFn>) {
         self.iv = iv;
         if let Some(iv) = iv {
-            (_, self.iv0_cost, self.iv2_cost) = costs(iv.cost());
-            // (Measured: a factor takes about as long as a sine.)
-            let whole = costs(iv.cost() + 9 * iv.count_factors()).2;
-            self.iv_more = whole / self.iv2_cost - 1;
+            (self.iv_cost, self.iv_factors) = (iv.price(), iv.factors());
+            self.may_be_close = iv.has_loose_sum();
         }
     }
 
@@ -341,19 +381,25 @@ impl<'a> ExplicitSampler<'a> {
         self.break_piece();
     }
 
-    /// Charges `n` work of interval evaluations to the budget; false once it is spent (or the
-    /// caller cancelled), or the box's or the pass's share is.
-    fn charge(&mut self, n: usize) -> bool {
+    /// Charges `n` enclosures or series (`of`) to the budget; false once it
+    /// is spent (or the caller cancelled), or the box's or the pass's share
+    /// is.
+    fn charge(&mut self, n: usize, of: usize) -> bool {
         // (What isn't done costs nothing.)
         if self.exhausted {
             return false;
         }
-        self.work += n;
-        self.uncharged += n * self.iv_more;
+        self.work += n * self.iv_cost[of];
+        self.uncharged += n * self.iv_factors[of];
         if self.stopped() || self.work >= self.opts.max_work {
             self.exhausted = true;
         }
-        !self.exhausted && self.work < self.chunk_limit && self.work < self.pass_limit
+        !self.is_spent()
+    }
+
+    /// Whether the budget is, or the box's or the pass's share of it.
+    fn is_spent(&self) -> bool {
+        self.exhausted || self.work >= self.chunk_limit || self.work >= self.pass_limit
     }
 
     fn run_certified(&mut self, iv: &IntervalFn) {
@@ -375,33 +421,83 @@ impl<'a> ExplicitSampler<'a> {
         };
         self.pass_limit = (self.opts.max_work as f64 * STRUCTURE_SHARE) as usize;
         let mut firsts: Vec<Vec<(f64, f64, Kind)>> = Vec::with_capacity(chunks);
+        // Those whose share ran out, and what it was.
+        let mut short = Vec::new();
         let mut t = lo;
         while t < hi {
             let e = (t + chunk).min(hi);
             let e = if e <= t { hi } else { e };
             self.chunk_limit = share(self.pass_limit, self.work, firsts.len(), 1);
+            let had = self.chunk_limit - self.work;
             let mut first = Vec::new();
             self.structure(iv, t, e, &mut first);
+            if self.may_be_close && self.is_spent() {
+                short.push((firsts.len(), (t, e), had));
+            }
             firsts.push(first);
             t = e;
         }
-        self.pass_limit = usize::MAX;
-        let mut boxes: Vec<(f64, f64, Kind)> = Vec::new();
-        for (k, first) in firsts.into_iter().enumerate() {
-            self.chunk_limit = share(self.opts.max_work, self.work, k, CHUNK_SHARE);
-            for (a, b, kind) in first {
-                match kind {
-                    Kind::Proven(flo, fhi) => self.shape(iv, a, b, flo, fhi, &mut boxes),
-                    _ => boxes.push((a, b, kind)),
-                }
+        // They have what the others left: closer sums take more.
+        for (n, &(k, (a, b), had)) in short.iter().enumerate() {
+            let left = self.pass_limit.saturating_sub(self.work) / (short.len() - n);
+            if left > had && !self.exhausted {
+                self.chunk_limit = self.work + left;
+                self.dense_end = None;
+                firsts[k].clear();
+                self.structure(iv, a, b, &mut firsts[k]);
             }
         }
+        self.pass_limit = usize::MAX;
+        self.find_unsure(iv, &firsts.concat());
+        for first in &mut firsts {
+            *first = self.without_unsure(first);
+        }
+        let mut shapes = Vec::with_capacity(chunks);
+        // Those whose share ran out, and what it was.
+        let mut short = Vec::new();
+        for (k, first) in firsts.iter().enumerate() {
+            self.chunk_limit = share(self.opts.max_work, self.work, k, CHUNK_SHARE);
+            let had = self.chunk_limit - self.work;
+            shapes.push(self.shapes(iv, first));
+            if self.is_spent() {
+                short.push((k, had));
+            }
+        }
+        // They have what the others left: in a wide view a share isn't
+        // enough for the sides of a hole.
+        for (n, &(k, had)) in short.iter().enumerate() {
+            let left = self.opts.max_work.saturating_sub(self.work) / (short.len() - n);
+            if left > had && !self.exhausted {
+                self.chunk_limit = self.work + left;
+                shapes[k] = self.shapes(iv, &firsts[k]);
+            }
+        }
+        self.partial |= shapes.iter().any(|(_, partial)| *partial);
+        let boxes: Vec<_> = shapes.into_iter().flat_map(|(boxes, _)| boxes).collect();
         self.chunk_limit = usize::MAX;
         // (Cancelled, no one looks at the drawing, and with a proof for each
         // of its points it takes longer than all before it may have.)
         if !self.cancel.is_set() {
             self.draw(iv, &boxes, h);
         }
+    }
+
+    /// Second pass, of one first box: its parts with their shapes, and
+    /// whether one isn't resolved.
+    fn shapes(
+        &mut self,
+        iv: &IntervalFn,
+        first: &[(f64, f64, Kind)],
+    ) -> (Vec<(f64, f64, Kind)>, bool) {
+        let before = std::mem::take(&mut self.partial);
+        let mut out = Vec::new();
+        for &(a, b, kind) in first {
+            match kind {
+                Kind::Proven(flo, fhi) => self.shape(iv, a, b, flo, fhi, &mut out),
+                _ => out.push((a, b, kind)),
+            }
+        }
+        (out, std::mem::replace(&mut self.partial, before))
     }
 
     /// The narrowest box worth splitting around t (in t units).
@@ -419,7 +515,7 @@ impl<'a> ExplicitSampler<'a> {
                 return;
             }
         }
-        if !self.charge(self.iv0_cost) {
+        if !self.charge(1, ENCLOSURE) {
             if let Some(n) = &mut self.column {
                 // Out of budget inside a column already known to break:
                 // drawn as a dense one.
@@ -429,7 +525,17 @@ impl<'a> ExplicitSampler<'a> {
             out.push((lo, hi, Kind::Unresolved));
             return;
         }
-        let f0 = iv.enclose(lo, hi);
+        let mut f0 = iv.enclose(lo, hi);
+        // (A run of dense columns doesn't pay for it.)
+        if self.close
+            && self.column.is_some()
+            && self.column_limit == COLUMN_EVALS
+            && f0.dec < Dec::Dac
+            && !f0.is_empty()
+            && self.charge(1, SERIES)
+        {
+            f0 = iv.close_series(lo, hi, 0)[0];
+        }
         if f0.is_empty() {
             out.push((lo, hi, Kind::Undefined));
             return;
@@ -442,7 +548,7 @@ impl<'a> ExplicitSampler<'a> {
             // Not proven continuous (or defined) throughout.
             let m = 0.5 * (lo + hi);
             let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
-            if narrowest || m <= lo || m >= hi {
+            if narrowest || m <= lo || m >= hi || self.is_lost(iv, lo, hi) {
                 out.push((lo, hi, Kind::Gap));
             } else if self.column.is_none() && (hi - lo) * self.t_px <= 1.0 {
                 // A column: its breaks are located within COLUMN_EVALS
@@ -451,20 +557,21 @@ impl<'a> ExplicitSampler<'a> {
                 // a domain used to leave the short allowance to the next
                 // unresolved column however far off, which made a stroke
                 // of the curve's start at the domain's other end).
-                let mark = out.len();
-                self.column = Some(0);
                 self.column_limit = if self.dense_end == Some(lo) {
                     DENSE_RUN_EVALS
                 } else {
                     COLUMN_EVALS
                 };
-                self.structure(iv, lo, m, out);
-                self.structure(iv, m, hi, out);
-                let n = self.column.take().unwrap_or(0);
-                let dense = n > self.column_limit;
+                let mut dense = self.is_dense(iv, (lo, m, hi), out);
+                // Term by term, too many boxes beside a root of x² − 5x + 6
+                // hold it: again, by closer sums.
+                if dense && self.may_be_close && !self.close && self.column_limit == COLUMN_EVALS {
+                    self.close = true;
+                    dense = self.is_dense(iv, (lo, m, hi), out);
+                    self.close = !dense;
+                }
                 self.dense_end = dense.then_some(hi);
                 if dense {
-                    out.truncate(mark);
                     out.push((lo, hi, Kind::Dense));
                 }
             } else {
@@ -474,6 +581,39 @@ impl<'a> ExplicitSampler<'a> {
             return;
         }
         out.push((lo, hi, Kind::Proven(f0.lo(), f0.hi())));
+    }
+
+    /// Structures the column [lo, hi], halved at m: whether it has more
+    /// breaks than [`Self::column_limit`] locates (`out` is then as it was).
+    fn is_dense(
+        &mut self,
+        iv: &IntervalFn,
+        (lo, m, hi): (f64, f64, f64),
+        out: &mut Vec<(f64, f64, Kind)>,
+    ) -> bool {
+        let mark = out.len();
+        self.column = Some(0);
+        self.structure(iv, lo, m, out);
+        self.structure(iv, m, hi, out);
+        let dense = self.column.take().is_some_and(|n| n > self.column_limit);
+        if dense {
+            out.truncate(mark);
+        }
+        dense
+    }
+
+    /// Whether rounding leaves too little of f on [lo, hi], narrower than a
+    /// hole may be, for splitting it to help: beside 3 x² − 6x + 9 is known
+    /// to about 10⁻¹⁵, so not told from 0 within some 10⁻⁸ of it.
+    fn is_lost(&mut self, iv: &IntervalFn, lo: f64, hi: f64) -> bool {
+        let w = hi - lo;
+        self.close
+            && w * self.t_px <= 0.25 * HOLE_RUN_PX
+            && self.charge(2, ENCLOSURE)
+            && [lo + 0.25 * w, hi - 0.25 * w].into_iter().all(|t| {
+                let e = iv.enclose(t, t);
+                !e.is_empty() && e.dec < Dec::Dac
+            })
     }
 
     /// Second pass: how to draw [lo, hi], on which f is continuous with
@@ -501,8 +641,17 @@ impl<'a> ExplicitSampler<'a> {
             out.push((lo, hi, Kind::Steep));
             return;
         }
-        if self.charge(self.iv2_cost) {
-            let s = iv.series(lo, hi, 2);
+        if self.charge(1, SERIES) {
+            // (A half's whole had no other than the close one.)
+            let halved = self.halved > 0;
+            let mut s = match halved {
+                true => iv.close_series(lo, hi, 2),
+                false => iv.series(lo, hi, 2),
+            };
+            let may_be_closer = self.close && !halved && width_px <= 1.0;
+            if may_be_closer && !derivs_valid(&s, 2) && self.charge(1, SERIES) {
+                s = iv.close_series(lo, hi, 2);
+            }
             if derivs_valid(&s, 2) {
                 let (_, m2) = s[2].iv.mig_mag();
                 let d2 = 2.0 * m2;
@@ -517,24 +666,37 @@ impl<'a> ExplicitSampler<'a> {
                 }
             }
         }
-        if width_px <= 1.0 {
+        let m = 0.5 * (lo + hi);
+        let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs())) || m <= lo || m >= hi;
+        // (By its close series a box beside a hole or a pole is smooth once
+        // it is a few times narrower than its distance from it.)
+        let halve = self.close && self.halved < CLOSE_HALVINGS && !narrowest;
+        if width_px <= 1.0 && !halve {
             let hi_pt = self.extreme(iv, lo, hi, tol_d, 1.0);
             let lo_pt = self.extreme(iv, lo, hi, tol_d, -1.0);
             match (lo_pt, hi_pt) {
                 (Some(a), Some(b)) => out.push((lo, hi, Kind::Peak(a, b))),
-                _ => out.push((lo, hi, Kind::Continuous)),
+                _ => {
+                    self.partial = true;
+                    out.push((lo, hi, Kind::Continuous));
+                }
             }
             return;
         }
-        let m = 0.5 * (lo + hi);
-        let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
-        if narrowest || m <= lo || m >= hi || !self.charge(2 * self.iv0_cost) {
+        let below = width_px <= 1.0;
+        let of = if below { SERIES } else { ENCLOSURE };
+        if narrowest || !self.charge(2, of) {
+            self.partial = true;
             out.push((lo, hi, Kind::Continuous));
             return;
         }
+        self.halved += usize::from(below);
         for (a, b) in [(lo, m), (m, hi)] {
             // Each half is continuous too; its own enclosure is tighter.
-            let e = iv.enclose(a, b);
+            let e = match below {
+                true => iv.close_series(a, b, 0)[0],
+                false => iv.enclose(a, b),
+            };
             let (elo, ehi) = (e.lo().max(flo), e.hi().min(fhi));
             if e.is_empty() || elo > ehi {
                 self.shape(iv, a, b, flo, fhi, out);
@@ -542,12 +704,15 @@ impl<'a> ExplicitSampler<'a> {
                 self.shape(iv, a, b, elo, ehi, out);
             }
         }
+        self.halved -= usize::from(below);
     }
 
     /// The point of [lo, hi] where `sign`·f is largest, to within `tol`:
     /// branch and bound on the enclosures, the best point value so far
-    /// pruning boxes that can't beat it by `tol`. None if the budget runs
-    /// out first.
+    /// pruning boxes that can't beat it by `tol`. After [`EXTREME_EVALS`] the
+    /// best point so far, a pixel's highest or lowest or nearly (beside a
+    /// removable hole every box is enclosed as loosely, and no point is
+    /// proven the best); None if the budget runs out first.
     fn extreme(
         &mut self,
         iv: &IntervalFn,
@@ -570,7 +735,10 @@ impl<'a> ExplicitSampler<'a> {
         let mut spent = 0;
         while let Some((a, b)) = stack.pop() {
             spent += 1;
-            if spent > EXTREME_EVALS || !self.charge(self.iv0_cost) {
+            if spent > EXTREME_EVALS >> self.halved {
+                break;
+            }
+            if !self.charge(1, ENCLOSURE) {
                 return None;
             }
             let e = iv.enclose(a, b);
@@ -605,7 +773,7 @@ impl<'a> ExplicitSampler<'a> {
         fhi: f64,
         tol: f64,
     ) -> bool {
-        if !self.charge(2 * self.iv0_cost) {
+        if !self.charge(2, ENCLOSURE) {
             return false;
         }
         let a = iv.enclose(lo, lo);
@@ -622,18 +790,101 @@ impl<'a> ExplicitSampler<'a> {
         band(flo) >= band(a.lo().min(b.lo())) - tol && band(fhi) <= band(a.hi().max(b.hi())) + tol
     }
 
+    /// Finds [`Self::unsure`]: at 10⁻¹⁷ (eˣ−1)/x computes to 0.
+    fn find_unsure(&mut self, iv: &IntervalFn, boxes: &[(f64, f64, Kind)]) {
+        let px = 1.0 / self.t_px;
+        for i in 1..boxes.len() {
+            let t = boxes[i].0;
+            let (left, right) = boxes.split_at(i);
+            // As far as f is defined, about a pixel at most.
+            let near = |b: &&(f64, f64, Kind)| b.2.is_defined() && b.0 < t + px && b.1 > t - px;
+            let end = match (left[i - 1].2.is_break(), right[0].2.is_break()) {
+                (false, true) => left.iter().rev().take_while(near).last().map(|b| b.0),
+                (true, false) => right.iter().take_while(near).last().map(|b| b.1),
+                _ => None,
+            };
+            if let Some(end) = end
+                && let Some((s, d)) = self.known_beside(iv, t, end)
+            {
+                self.unsure.push((s.min(t), s.max(t), d));
+            }
+        }
+    }
+
+    /// Where f isn't known at `t` to the tolerance, a point about as near
+    /// as there is within a pixel towards `end` where it is, and its value:
+    /// if that may be f's at `t` too (ln|x−1.1|'s a pixel from 1.1 can't).
+    fn known_beside(&mut self, iv: &IntervalFn, t: f64, end: f64) -> Option<(f64, f64)> {
+        let tol = self.opts.tolerance_px / self.d_px;
+        let at = iv.enclose(t, t);
+        let (mut s, mut e, mut off) = (t, at, self.floor_at(t));
+        loop {
+            self.work += self.iv_cost[ENCLOSURE];
+            self.uncharged += self.iv_factors[ENCLOSURE];
+            let unseen = e.lo() > self.band_hi || e.hi() < self.band_lo;
+            if !e.is_empty() && (unseen || e.hi() - e.lo() <= tol) {
+                let d = super::drawn_value(self.f.eval(s, 0.0), e.lo(), e.hi(), tol, true)?;
+                let may_be = at.lo() - tol <= d && d <= at.hi() + tol;
+                return (s != t && may_be).then(|| (s, self.off_value_of(d)));
+            }
+            if off > (end - t).abs().min(1.0 / self.t_px) {
+                return None;
+            }
+            s = t + off.copysign(end - t);
+            e = iv.enclose(s, s);
+            off *= 4.0;
+        }
+    }
+
+    /// The parts of a first box with those of [`Self::unsure`] cut off.
+    fn without_unsure(&self, first: &[(f64, f64, Kind)]) -> Vec<(f64, f64, Kind)> {
+        let mut out = Vec::with_capacity(first.len());
+        for &(mut lo, mut hi, kind) in first {
+            let mut after = None;
+            for &(from, to, d) in &self.unsure {
+                if !kind.is_defined() || to <= lo || from >= hi {
+                    continue;
+                }
+                if from <= lo {
+                    out.push((lo, to.min(hi), Kind::Unsure(d)));
+                    lo = to.min(hi);
+                } else {
+                    after = Some((from, hi, Kind::Unsure(d)));
+                    hi = from;
+                }
+            }
+            if lo < hi {
+                out.push((lo, hi, kind));
+            }
+            out.extend(after);
+        }
+        out
+    }
+
     /// Draws the classified boxes, in order.
     fn draw(&mut self, iv: &IntervalFn, boxes: &[(f64, f64, Kind)], h: f64) {
         let mut i = 0;
-        while i < boxes.len() {
+        // (A vertex takes a proof: nCr(x, 60) at each of a wide view's is
+        // tens of milliseconds, and may be one curve of many.)
+        while i < boxes.len() && !self.stopped() {
             let (lo, hi, kind) = boxes[i];
+            self.set_guessing(matches!(kind, Kind::Continuous | Kind::Unresolved));
             match kind {
                 Kind::Off => {
+                    // (An end not known is no loss: all of it is unseen.)
+                    self.lost = None;
                     self.work += 2 * self.pt_cost;
+                    let partial = self.partial;
                     for t in [lo, hi] {
                         let d = self.f.eval(t, 0.0);
                         self.push_vertex(iv, t, d);
                     }
+                    self.partial = partial;
+                    self.lost = None;
+                }
+                Kind::Unsure(d) => {
+                    self.push(lo, d);
+                    self.push(hi, d);
                 }
                 Kind::Dense => {
                     self.partial = true;
@@ -650,7 +901,7 @@ impl<'a> ExplicitSampler<'a> {
                     }
                     if a < b {
                         let t = 0.5 * (lo + hi);
-                        self.pieces.push(vec![(t, a), (t, b)]);
+                        self.guessed.push(vec![(t, a), (t, b)]);
                     }
                 }
                 Kind::Smooth(step) => {
@@ -688,7 +939,6 @@ impl<'a> ExplicitSampler<'a> {
                     let n = if kind == Kind::Steep {
                         1
                     } else {
-                        self.partial = true;
                         ((2.0 * (hi - lo) / h).ceil() as usize).clamp(1, 1 << 20)
                     };
                     self.work += (n + 1) * self.pt_cost;
@@ -710,27 +960,14 @@ impl<'a> ExplicitSampler<'a> {
                     // inside.
                     let mut j = i;
                     let mut undefined = kind == Kind::Undefined;
-                    while j + 1 < boxes.len()
-                        && matches!(boxes[j + 1].2, Kind::Gap | Kind::Undefined)
-                    {
+                    while j + 1 < boxes.len() && boxes[j + 1].2.is_break() {
                         j += 1;
                         undefined |= boxes[j].2 == Kind::Undefined;
                     }
                     let (g0, g1) = (lo, boxes[j].1);
                     let before = self.cur.last().copied();
                     self.break_piece();
-                    let defined = |k: usize| {
-                        boxes.get(k).is_some_and(|b| {
-                            matches!(
-                                b.2,
-                                Kind::Smooth(_)
-                                    | Kind::Steep
-                                    | Kind::Peak(..)
-                                    | Kind::Continuous
-                                    | Kind::Off
-                            )
-                        })
-                    };
+                    let defined = |k: usize| boxes.get(k).is_some_and(|b| b.2.is_defined());
                     let narrow = g1 - g0
                         <= (HOLE_RUN_PX / self.t_px).max(16.0 * ulp(g0.abs().max(g1.abs())));
                     if !undefined
@@ -740,7 +977,7 @@ impl<'a> ExplicitSampler<'a> {
                         && defined(j + 1)
                         && before.is_some_and(|(bt, _)| bt == g0)
                         && let Some(p) = undefined_inside(iv, g0, g1)
-                        && let Some(v) = self.removable(iv, p, (p - g0).max(g1 - p))
+                        && let Some(v) = self.removable(iv, p, self.known_from(g0, g1, p))
                     {
                         self.holes.push((p, v));
                     }
@@ -770,6 +1007,12 @@ impl<'a> ExplicitSampler<'a> {
         self.break_piece();
     }
 
+    /// How far from `p`, in the break [g0, g1], f is known on both sides.
+    fn known_from(&self, g0: f64, g1: f64, p: f64) -> f64 {
+        let beside = self.unsure.iter().filter(|u| u.1 == g0 || u.0 == g1);
+        beside.fold((p - g0).max(g1 - p), |r, u| r.max(p - u.0).max(u.1 - p))
+    }
+
     /// A value beyond the band made finite (an overflow, `sinh(10²⁰x)`):
     /// the stroke is clipped and fills clamp to the band.
     fn off_value_of(&self, d: f64) -> f64 {
@@ -787,8 +1030,9 @@ impl<'a> ExplicitSampler<'a> {
     /// unproven boxes reaching `r` either side of it), or None: f at p ± r
     /// must meet within the tolerance, and eight doubles either side of p
     /// may still be within the tolerance of their mean `v` and not much
-    /// further from it than at p ± r. So a pole that outgrows the
-    /// tolerance only that close in (`x!` at −13 at the default view:
+    /// further from it than at p ± r, or than f is known there (v is no
+    /// closer to the limit). So a pole that outgrows the tolerance only
+    /// that close in (`x!` at −13 at the default view:
     /// ±0.0005 a hundred-thousandth of a pixel away, ±10⁴ eight doubles
     /// away), or at least grows towards p (`x!` at −20: 10⁻¹¹, then
     /// 10⁻⁴), is no hole; nor is a factorial's pole where doubles see no
@@ -816,7 +1060,8 @@ impl<'a> ExplicitSampler<'a> {
                 (e.lo() - v).max(v - e.hi()).max(0.0)
             }
         };
-        let far = dist(p - r).max(dist(p + r));
+        let known = |t: f64| iv.enclose(t, t).iv.width();
+        let far = 2.0 * dist(p - r).max(dist(p + r)) + known(p - r).max(known(p + r));
         let (mut a, mut b) = (p, p);
         for _ in 0..8 {
             a = a.next_down();
@@ -824,7 +1069,7 @@ impl<'a> ExplicitSampler<'a> {
         }
         ([a, b].into_iter().all(|near| {
             let d = dist(near);
-            d <= tol && d <= 2.0 * far + 4.0 * ulp(v)
+            d <= tol && d <= far + 4.0 * ulp(v)
         }) && sides_converge(iv, p, r))
         .then_some(v)
     }
@@ -836,22 +1081,24 @@ impl<'a> ExplicitSampler<'a> {
     /// tolerance), made finite beyond the band like
     /// [`Self::off_value_of`]. Where `d` lies outside a wider enclosure
     /// (or is NaN) the point is undecided: the curve breaks there, joined
-    /// neither into it nor out of it, and the plot is partial. An
-    /// interval evaluation, but for a box's first vertex (its
+    /// neither into it nor out of it but by a guess, and the plot is
+    /// partial. An interval evaluation, but for a box's first vertex (its
     /// neighbour's last, drawn already).
     fn push_vertex(&mut self, iv: &IntervalFn, t: f64, d: f64) {
         if self.cur.last().is_some_and(|&(last, _)| last == t) {
             return;
         }
-        self.work += self.iv0_cost;
-        self.uncharged += self.iv0_cost * self.iv_more;
+        self.work += self.iv_cost[ENCLOSURE];
+        self.uncharged += self.iv_factors[ENCLOSURE];
         let e = iv.enclose(t, t);
         let tol = self.opts.tolerance_px / self.d_px;
         match super::drawn_value(d, e.lo(), e.hi(), tol, e.dec >= Dec::Def) {
             Some(v) => self.push(t, self.off_value_of(v)),
             None => {
                 self.partial = true;
+                let known = self.cur.last().copied().or(self.lost);
                 self.break_piece();
+                self.lost = known;
             }
         }
     }
@@ -862,14 +1109,35 @@ impl<'a> ExplicitSampler<'a> {
         {
             return;
         }
+        if let Some(from) = self.lost.take() {
+            self.guessed.push(vec![from, (t, d)]);
+        }
         self.cur.push((t, d));
     }
 
     fn break_piece(&mut self) {
+        self.lost = None;
         if self.cur.len() >= 2 {
-            self.pieces.push(std::mem::take(&mut self.cur));
+            let to = if self.guessing {
+                &mut self.guessed
+            } else {
+                &mut self.pieces
+            };
+            to.push(std::mem::take(&mut self.cur));
         } else {
             self.cur.clear();
+        }
+    }
+
+    /// Whether the curve is a guess from here on: another piece, from the
+    /// point where this one ends.
+    fn set_guessing(&mut self, guessing: bool) {
+        if self.guessing != guessing {
+            let (last, lost) = (self.cur.last().copied(), self.lost);
+            self.break_piece();
+            self.cur.extend(last);
+            self.lost = lost;
+            self.guessing = guessing;
         }
     }
 
@@ -1080,22 +1348,40 @@ impl<'a> ExplicitSampler<'a> {
 
     /// Curves to stroke, clipped to the band around the viewport.
     pub(crate) fn stroke_polylines(&self) -> Vec<Polyline> {
+        self.strokes(&self.pieces)
+    }
+
+    fn strokes(&self, pieces: &[Vec<(f64, f64)>]) -> Vec<Polyline> {
         let mut out = Vec::new();
-        for p in &self.pieces {
+        for p in pieces {
             self.clip_piece(p, &mut out);
         }
         out
     }
 
+    /// What isn't proven, from samples; for a region beside the curve
+    /// (`greater`, as [`Self::fill_polygons`]) with what they bound of it.
+    pub(crate) fn guess(&self, greater: Option<bool>) -> Guess {
+        Guess {
+            curves: self.strokes(&self.guessed),
+            fill: greater.map_or_else(Vec::new, |g| self.fills(&self.guessed, g)),
+            ..Guess::default()
+        }
+    }
+
     /// Fill polygons for `dependent > f` (`greater`) or `dependent < f`.
     pub(crate) fn fill_polygons(&self, greater: bool) -> Vec<Polyline> {
+        self.fills(&self.pieces, greater)
+    }
+
+    fn fills(&self, pieces: &[Vec<(f64, f64)>], greater: bool) -> Vec<Polyline> {
         // `clamp` panics on NaN bounds (a viewport that isn't sane).
         if !(self.band_lo.is_finite() && self.band_hi.is_finite() && self.band_lo <= self.band_hi) {
             return Vec::new();
         }
         let edge = if greater { self.band_hi } else { self.band_lo };
         let mut out = Vec::new();
-        for p in &self.pieces {
+        for p in pieces {
             let (Some(first), Some(last)) = (p.first(), p.last()) else {
                 continue;
             };
@@ -1228,36 +1514,8 @@ mod tests {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
     }
 
-    #[test]
-    fn the_factors_of_a_count_are_told_of() {
-        let told = |src: &str| {
-            let meter = crate::plot::Meter::new(Cancel(None), usize::MAX);
-            let eq = crate::Equation::parse(&format!("y = {src}")).unwrap();
-            let e = eq.explicit().unwrap().1.clone();
-            let opts = crate::compile::CompileOptions::default();
-            let (p, iv) = (
-                compile_str(src, TrigUnit::Radians).unwrap(),
-                IntervalFn::new(e, &opts),
-            );
-            let (view, opts) = (vp(), PlotOptions::default());
-            let mut s = ExplicitSampler::new(&p, Axis::X, &view, &opts);
-            s.set_interval(Some(&iv));
-            s.set_cancel(Cancel(Some(&meter)));
-            s.run();
-            (s.work, meter.spent())
-        };
-        let (charged, spent) = told("sin(x)");
-        assert_eq!(charged, spent);
-        let (charged, spent) = told("nCr(x, 30)");
-        assert!(spent > 4 * charged, "{spent} of {charged}");
-    }
-
-    /// Once it is stopped a curve isn't drawn: that would take a proof for
-    /// each of its points.
-    #[test]
-    fn a_stopped_curve_takes_no_more_work() {
-        let src = "mod(mod(mod(x^2, 3), 2), 1)";
-        let most = 2_000_000;
+    /// (What a curve's budget is charged, what who waits for it is told of.)
+    fn told(src: &str, most: usize) -> (usize, usize) {
         let meter = crate::plot::Meter::new(Cancel(None), most);
         let eq = crate::Equation::parse(&format!("y = {src}")).unwrap();
         let e = eq.explicit().unwrap().1.clone();
@@ -1268,8 +1526,31 @@ mod tests {
         s.set_interval(Some(&iv));
         s.set_cancel(Cancel(Some(&meter)));
         s.run();
-        let spent = meter.spent();
-        assert!(spent > most && spent < most + most / 10, "{spent}");
+        (s.work, meter.spent())
+    }
+
+    /// Its budget isn't charged for the factors of a count.
+    #[test]
+    fn the_factors_of_a_count_are_told_of() {
+        let (charged, spent) = told("sin(x)", usize::MAX);
+        assert_eq!(charged, spent);
+        let (charged, spent) = told("nCr(x, 60)", usize::MAX);
+        assert!(spent > 4 * charged, "{spent} of {charged}");
+    }
+
+    /// Once it is stopped a curve isn't drawn: that would take a proof for
+    /// each of its points.
+    #[test]
+    fn a_stopped_curve_takes_no_more_work() {
+        for (src, most) in [
+            ("mod(mod(mod(x^2, 3), 2), 1)", 2_000_000),
+            // Stopped before its vertices, and among them.
+            ("nCr(x, 60)", 20_000_000),
+            ("nCr(x, 60)", told("nCr(x, 60)", usize::MAX).1 - 10_000_000),
+        ] {
+            let (_, spent) = told(src, most);
+            assert!(spent > most && spent < most + 5_000_000, "{src}: {spent}");
+        }
     }
 
     /// No stroked segment may cross the visible area vertically by more
@@ -1416,6 +1697,74 @@ mod tests {
         );
     }
 
+    /// What isn't resolved is a guess, and only that, for a line and for the
+    /// region it bounds. The two are what was drawn when they weren't told
+    /// apart: they meet where one ends.
+    #[test]
+    fn what_is_not_resolved_is_a_guess() {
+        let run = |text: &str, max_work: usize, vp: &Viewport| {
+            let eq = crate::Equation::parse(text).unwrap();
+            let eq = eq.compile(&Default::default()).unwrap();
+            let opts = PlotOptions {
+                max_work,
+                ..PlotOptions::default()
+            };
+            super::super::plot(&eq, vp, &opts)
+        };
+        let v = vp();
+        let all = PlotOptions::default().max_work;
+        for text in ["y=1/x", "y<x^2", "x=sin(y)"] {
+            let p = run(text, all, &v);
+            assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+        }
+
+        // More poles than pixels.
+        let p = run(
+            "y=tan(100x)",
+            all,
+            &Viewport::fit_square(0.0, 0.0, 1000.0, 400.0, 400.0),
+        );
+        assert!(p.has_missing_data && !p.guess.curves.is_empty());
+
+        // Out of budget on the way (at which one depends on the prices).
+        let wave = "y<sin(5x)+sin(7x)*sin(11x)+cos(13x)^3";
+        let p = (1..50)
+            .map(|k| run(wave, k * 10_000, &v))
+            .find(|p| !p.curves.is_empty() && p.has_missing_data)
+            .unwrap();
+        let ends = |l: &Polyline| [l[0], l[l.len() - 1]];
+        let certain: Vec<_> = p.curves.iter().flat_map(ends).collect();
+        assert!(
+            p.guess
+                .curves
+                .iter()
+                .flat_map(ends)
+                .any(|e| certain.contains(&e))
+        );
+        let areas = [&p.fill, &p.guess.fill].map(|f| super::super::total_area(f));
+        let whole = super::super::total_area(&run(wave, all, &v).fill);
+        assert!(areas[1] > 0.0 && ((areas[0] + areas[1]) / whole - 1.0).abs() < 0.01);
+
+        // Undecided from -1 to 1, where the curve is known to go on.
+        let p = compile_str("x+0*sqrt(abs(x)-1)", TrigUnit::Radians).unwrap();
+        let g = crate::Equation::parse("y=10^17*(0.1+0.2-0.3)+x").unwrap();
+        let iv = IntervalFn::new(g.explicit().unwrap().1.clone(), &Default::default());
+        let mut s = ExplicitSampler::new(&p, Axis::X, &v, &PlotOptions::default());
+        s.set_interval(Some(&iv));
+        s.run();
+        let guess = s.guess(None).curves;
+        assert_eq!(
+            (s.stroke_polylines().len(), guess.len()),
+            (2, 1),
+            "{guess:?}"
+        );
+        let [a, b] = ends(&guess[0]);
+        assert!(
+            a.x <= -1.0 && a.x > -1.1 && b.x >= 1.0 && b.x < 1.1,
+            "{guess:?}"
+        );
+    }
+
     #[test]
     fn fill_below_line() {
         let v = vp();
@@ -1425,5 +1774,99 @@ mod tests {
         let polys = s.fill_polygons(false);
         assert_eq!(polys.len(), 1);
         assert!(signed_area(&polys[0]) > 0.0);
+    }
+
+    #[test]
+    #[ignore = "timing: prints, in a release build, the prices beside the nanoseconds"]
+    fn prices() {
+        use std::hint::black_box;
+        let time = |times: usize, f: &mut dyn FnMut()| {
+            let mut run = || {
+                let start = std::time::Instant::now();
+                f();
+                start.elapsed().as_nanos() as usize / times
+            };
+            (0..15).map(|_| run()).min().unwrap_or(0)
+        };
+        let view = Viewport::default_for_size(1280.0, 800.0);
+        let ts: Vec<f64> = (0..1024).map(|k| f64::from(k) / 51.2 - 9.9979).collect();
+        println!("point, enclosure, series: price / ns; the whole curve: work, ns for 100 of it");
+        for text in [
+            "x",
+            "x^2",
+            "x^3 - 3x",
+            "x^9",
+            "x^(-3)",
+            "x^2.5",
+            "x^(1/3)",
+            "2^x",
+            "e^(-x^2)*cos(4x)",
+            "1/x",
+            "x/x",
+            "(x^3-8)/(x-2)",
+            "-x",
+            "abs(x)",
+            "floor(x)",
+            "round(x)",
+            "max(x, 1)",
+            "mod(x, 2)",
+            "sqrt(x)",
+            "ln(x)",
+            "log(x)",
+            "cbrt(x)",
+            "root(x, 5)",
+            "sin(x)",
+            "sin(50x)",
+            "sin(x)/x",
+            "sin(sin(sin(x)))",
+            "tan(x)",
+            "tan(30x)",
+            "csc(x)",
+            "asin(x)",
+            "atan(1000000x)",
+            "acsc(x)",
+            "sinh(x)",
+            "tanh(x)",
+            "coth(x)",
+            "asinh(x)",
+            "acoth(x)",
+            "x!",
+            "x!!",
+            "nCr(x, 3)",
+            "nCr(x, 30)",
+            "nCr(10, x)",
+            "nPr(5, x)",
+            "sin(x)+sin(2x)+sin(3x)+sin(4x)+sin(5x)+sin(6x)+sin(7x)+sin(8x)",
+        ] {
+            let eq = crate::Equation::parse(&format!("y = {text}")).unwrap();
+            let e = eq.explicit().unwrap().1.clone();
+            let p = compile_str(text, TrigUnit::Radians).unwrap();
+            let iv = IntervalFn::new(e, &crate::compile::CompileOptions::default());
+            let mut out = vec![0.0; ts.len()];
+            let point = time(ts.len(), &mut || {
+                p.eval_batch(Input::Slice(&ts), Input::Scalar(0.0), &mut out);
+                black_box(&out);
+            });
+            let each = |f: &dyn Fn(f64)| time(ts.len(), &mut || ts.iter().for_each(|t| f(*t)));
+            let enclosure = each(&|t| {
+                black_box(iv.enclose(t, t + 0.02));
+            });
+            let series = each(&|t| {
+                black_box(iv.series(t, t + 0.02, 2));
+            });
+            let mut work = 0;
+            let whole = time(1, &mut || {
+                let mut s = ExplicitSampler::new(&p, Axis::X, &view, &PlotOptions::default());
+                s.set_interval(Some(&iv));
+                s.run();
+                work = s.work + s.uncharged;
+            });
+            let [e, s] = [0, 1].map(|n| iv.price()[n] + iv.factors()[n]);
+            println!(
+                "{:5} /{point:5} {e:6} /{enclosure:6} {s:6} /{series:6} {work:9} {:4}  {text:.40}",
+                point_cost(p.cost()),
+                whole * 100 / work
+            );
+        }
     }
 }

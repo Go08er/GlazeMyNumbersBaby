@@ -749,6 +749,20 @@ pub mod graph {
     pub const AXIS_WIDTH: f32 = 1.3;
     /// `graph.canvas.fill_opacity`.
     pub const FILL_OPACITY: f32 = 0.18;
+    /// The same of a region that is a guess, times that: fainter, not darker.
+    pub const GUESS_FILL: f32 = 0.6;
+    /// The width of a line that is a guess, times that of one that is
+    /// certain, and its least. (Of 2 pixels a little more than 1: tiny-skia
+    /// draws a thinner one as a hairline, which takes it many times as long.)
+    pub const GUESS_WIDTH: f32 = 0.55;
+    pub const GUESS_WIDTH_LEAST: f32 = 0.8;
+    /// The stripes over an area where a relation isn't known
+    /// (`appcore::graph::Stripes`): from one to the next, how wide one is,
+    /// its opacity, and that of the wash between them.
+    pub const UNKNOWN_PERIOD: f32 = 8.0;
+    pub const UNKNOWN_STRIPE: f32 = 1.25;
+    pub const UNKNOWN_STRIPE_OPACITY: f32 = 0.7;
+    pub const UNKNOWN_WASH_OPACITY: f32 = 0.05;
     /// `graph.canvas.trace.hair_opacity` and the hair's width.
     pub const HAIR_OPACITY: f32 = 0.45;
     pub const HAIR_WIDTH: f32 = 1.0;
@@ -762,6 +776,19 @@ pub mod graph {
     pub const BUBBLE_H: f32 = 28.0;
     pub const BUBBLE_OFFSET: f32 = 14.0;
     pub const BUBBLE_EDGE: f32 = 6.0;
+    /// The key to what isn't certain of a graph (`appcore::graph::KeyLayout`),
+    /// a bubble in the canvas's bottom left corner: a row's height, the
+    /// bubble's padding above and below them, a sample's length and height,
+    /// and what is between it and the next (or the words).
+    pub const KEY_ROW: f32 = 20.0;
+    pub const KEY_PAD_Y: f32 = 5.0;
+    pub const KEY_SAMPLE: f32 = 24.0;
+    pub const KEY_SAMPLE_H: f32 = 12.0;
+    pub const KEY_GAP: f32 = 8.0;
+    /// The most equations it has samples of, and how much of the canvas it
+    /// may cover: it is left out of a smaller one.
+    pub const KEY_EQUATIONS: usize = 4;
+    pub const KEY_COVERS: f32 = 0.25;
     /// `graph.toolbar`: its distance from the canvas's right and top,
     /// width, padding left and top (the same below), the button's size
     /// and the step past it.

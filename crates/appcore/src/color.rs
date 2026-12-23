@@ -101,17 +101,54 @@ pub fn over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
     [ch(0), ch(1), ch(2), a]
 }
 
+/// Linear light of an sRGB channel, and back.
+fn to_linear(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn from_linear(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// `c` with three quarters of its colourfulness gone, as light as it was and
+/// of the same hue: what is only a guess of a graph in that colour. (In
+/// OKLab, B. Ottosson, 2020, where a colour's cones respond alike if it is
+/// grey: to its lightness.)
+pub fn greyed(c: Rgb) -> Rgb {
+    const KEPT: f32 = 0.25;
+    const CONES: [Rgb; 3] = [
+        [0.412_221_46, 0.536_332_55, 0.051_445_995],
+        [0.211_903_5, 0.680_699_5, 0.107_396_96],
+        [0.088_302_46, 0.281_718_85, 0.629_978_7],
+    ];
+    const LIGHTNESS: Rgb = [0.210_454_26, 0.793_617_8, -0.004_072_047];
+    const BACK: [Rgb; 3] = [
+        [4.076_741_7, -3.307_711_6, 0.230_969_94],
+        [-1.268_438, 2.609_757_4, -0.341_319_38],
+        [-0.004_196_086_3, -0.703_418_6, 1.707_614_7],
+    ];
+    let sum = |a: Rgb, b: Rgb| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let c = c.map(to_linear);
+    let cones = CONES.map(|row| sum(row, c).cbrt());
+    let lightness = sum(LIGHTNESS, cones);
+    let cones = cones.map(|v| (lightness + KEPT * (v - lightness)).powi(3));
+    BACK.map(|row| from_linear(sum(row, cones)))
+}
+
 /// WCAG relative luminance.
 pub fn luminance(c: Rgb) -> f32 {
-    let lin = |v: f32| {
-        let v = v.clamp(0.0, 1.0);
-        if v <= 0.040_45 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    let [r, g, b] = c.map(to_linear);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// WCAG contrast ratio (1…21).
@@ -226,6 +263,32 @@ mod tests {
     fn contrast_matches_wcag_reference_values() {
         assert!((contrast(WHITE, BLACK) - 21.0).abs() < 0.01);
         assert!((contrast(hex(0x767676), WHITE) - 4.54).abs() < 0.02);
+    }
+
+    /// Whatever accent the desktop has, a guess in any of the six colours
+    /// that follow from it is much greyer, not paler, and is seen on the
+    /// canvas.
+    #[test]
+    fn a_greyed_colour_is_as_light_and_is_seen() {
+        use crate::palette::Palette;
+        let spread =
+            |c: Rgb| c.iter().fold(0.0, |m, v| v.max(m)) - c.iter().fold(1.0, |m, v| v.min(m));
+        for dark in [false, true] {
+            for hue in (0..360).step_by(5) {
+                let palette = Palette::new(dark, Some(from_hsl(hue as f32, 0.7, 0.5)));
+                let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
+                for c in palette.series.map(rgb) {
+                    let grey = greyed(c);
+                    let at = format!("{} to {}", to_hex(c), to_hex(grey));
+                    assert!(spread(grey) < 0.4 * spread(c), "{at}");
+                    assert!(contrast(grey, c) < 1.4, "{at}");
+                    assert!(contrast(grey, rgb(palette.surface)) >= UI_CONTRAST, "{at}");
+                }
+            }
+        }
+        for v in [0.0, 0.2, 0.6, 1.0] {
+            assert!(greyed([v; 3]).iter().all(|g| (g - v).abs() < 0.002));
+        }
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub mod locale;
 pub mod metrics;
 pub mod modes;
 pub mod palette;
+pub mod plots;
 pub mod settings;
 pub mod tz;
 

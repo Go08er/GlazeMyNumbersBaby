@@ -297,14 +297,12 @@ pub fn show(win: &Rc<Window>) {
         themes.stop();
         themes.unwatch();
         themes.ctx.hub.set_front_tell(None);
-        // The page has the focus back (MainPage.xaml.cs:412-414), once the
-        // dialog has uncovered it.
-        let weak = weak.clone();
-        gtk::glib::idle_add_local_once(move || {
-            if let Some(win) = weak.upgrade() {
-                win.land();
-            }
-        });
+        // The page has the focus back (MainPage.xaml.cs:412-414). At once,
+        // for the dialog has uncovered it, and a key pressed while it is
+        // still fading may move the focus on.
+        if let Some(win) = weak.upgrade() {
+            win.land();
+        }
     });
     // A dialog's keys never reach the window's controllers.
     crate::window::own_keys(&dialog);

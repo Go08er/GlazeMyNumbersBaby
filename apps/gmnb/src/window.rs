@@ -1369,10 +1369,15 @@ impl Window {
             return;
         };
         // (An equation, its text not selected: the next key would replace it.)
-        crate::menu::focus_back(&page.landing());
+        let place = page.landing();
+        crate::menu::focus_back(&place);
+        let landed = gtk::prelude::GtkWindowExt::focus(&self.win);
         // A page that isn't laid out in the window as it is now (shown for
         // the first time, or hidden while the window changed) may yet
-        // change its layout, and its landing place: again after that.
+        // change its layout, and its landing place: again after that,
+        // unless the focus was given to another control meanwhile. (GTK
+        // itself moves it on from one that is hidden or taken out, as
+        // Graphing's are when its landing place changes.)
         let widget = page.widget();
         let laid_out = |w: &gtk::Widget| {
             let room = w.parent().map_or(0, |p| p.width());
@@ -1396,9 +1401,16 @@ impl Window {
                 return glib::ControlFlow::Continue;
             }
             // (The page lays itself out in an idle of its own, before.)
+            let (before, landed) = (place.clone(), landed.clone());
             glib::idle_add_local_once(move || {
-                if let Some(page) = w.shown_page() {
-                    crate::menu::focus_back(&page.landing());
+                let Some(page) = w.shown_page() else { return };
+                let place = page.landing();
+                let focus = gtk::prelude::GtkWindowExt::focus(&w.win);
+                let given = place == before
+                    && landed.as_ref().is_none_or(|l| l.is_mapped())
+                    && focus.is_some_and(|f| f.is_mapped() && landed != Some(f));
+                if !given {
+                    crate::menu::focus_back(&place);
                 }
             });
             glib::ControlFlow::Break

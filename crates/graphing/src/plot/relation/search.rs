@@ -83,6 +83,21 @@ const FLOOR_PX: f64 = 1.0;
 /// or has a pole. (`x!` is 10! within a 3,628,800th of a pole.)
 const THIN: i32 = 32;
 
+/// The width and height of the smallest cells of a view. Every cell's edges
+/// are multiples of them.
+pub(crate) fn smallest_cell(vp: &Viewport) -> (f64, f64) {
+    let (kx, ky) = size_in(vp, FLOOR_PX);
+    (exp2(kx), exp2(ky))
+}
+
+/// The largest size of a cell of `vp` that is no more than `px` pixels.
+fn size_in(vp: &Viewport, px: f64) -> Size {
+    (
+        log2_floor(px * vp.x_per_px()),
+        log2_floor(px * vp.y_per_px()),
+    )
+}
+
 /// The slopes of a field in x and in y ([`Field::gradient`]).
 type Gradient = [Interval; 2];
 
@@ -310,13 +325,12 @@ impl<'a> Search<'a> {
         cancel: &Cancel<'a>,
     ) -> Search<'a> {
         let (ax, ay) = (vp.x_per_px(), vp.y_per_px());
-        let size = |px: f64| (log2_floor(px * ax), log2_floor(px * ay));
         let bounds = Bounds::new(vp);
         let level = bounds.cover();
         Search {
             all,
-            arc: size(ARC_PX),
-            floor: size(FLOOR_PX),
+            arc: size_in(vp, ARC_PX),
+            floor: size_in(vp, FLOOR_PX),
             px: (ax, ay),
             tolerance: opts.tolerance_px,
             held: level.len(),

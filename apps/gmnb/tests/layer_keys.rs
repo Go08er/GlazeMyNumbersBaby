@@ -1150,7 +1150,7 @@ fn the_focus_lands_where_windows_calculators_does() {
     let err = lists_after(
         &display,
         "standard",
-        "focused;keys:{ctrl+h};wait:500;keys:{esc};wait:500;focused;\
+        "landed;focused;keys:{ctrl+h};wait:500;keys:{esc};wait:500;focused;\
          keys:5{ctrl+m};clicktip:Memory;wait:500;keys:{esc};wait:500;focused;\
          keys:1/0=;focused;\
          settings;wait:800;focused;close;wait:800;focused;\
@@ -1176,6 +1176,54 @@ fn the_focus_lands_where_windows_calculators_does() {
         "{err}"
     );
     assert_eq!(told(&err, &["ring"]), ["off", "on"], "{err}");
+}
+
+/// The focus stays on the control it is given right after a page is shown
+/// for the first time, before the page is laid out, or as Settings closes:
+/// the page's landing took it back. (No gap between the steps: the next one
+/// comes before the next frame.) Graphing's landing place changes as it is
+/// laid out, shown first in a wide window or again in one made narrow
+/// meanwhile, and GTK moves the focus on from what had it (to Minimize, to
+/// "Add equation"): it lands again, on the first equation or in the header.
+#[test]
+fn a_focus_given_as_a_page_is_shown_stays() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let seen = |size: &str, gap: &str, steps: &str| {
+        let err = run(
+            &display,
+            &[
+                ("GMNB_MODE", "standard"),
+                ("GMNB_SIZE", size),
+                ("GMNB_STEPS_AFTER_MS", "1000"),
+                ("GMNB_STEPS_GAP_MS", gap),
+                ("GMNB_STEPS", steps),
+            ],
+            25_000,
+        );
+        told(&err, &["focus", "no"]).join(" ")
+    };
+    assert_eq!(
+        seen(
+            "360x600",
+            "0",
+            "goto:length;focus:wc-key;wait:1000;focused;\
+             goto:standard;wait:500;focused;\
+             settings;wait:1500;close;tab;wait:1000;focused;quit"
+        ),
+        "GtkButton GmnbDisplay GtkButton"
+    );
+    assert_eq!(
+        seen(
+            "900x700",
+            "100",
+            "goto:graphing;wait:2000;focused;goto:standard;wait:500;size:360x600;\
+             goto:graphing;wait:2000;focused;quit"
+        ),
+        "GtkText header"
+    );
 }
 
 /// Enter is "=" on what ignores it in Windows Calculator: Programmer's radio

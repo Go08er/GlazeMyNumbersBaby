@@ -1,0 +1,483 @@
+//! The plots a graph shows and the requests that replace them, and what
+//! isn't drawn of them. Each app starts the worker's thread, and is told of
+//! its report, in its own way.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
+use graphing::{EquationId, Graph, Point, Polyline, Viewport};
+
+use crate::graph::{Known, striped};
+use crate::metrics::graph::KEY_EQUATIONS;
+
+/// The plots a graph shows, and the requests that replace them: plotted at
+/// once when that takes little work ([`INLINE_WORK`]), so a light graph
+/// keeps in step with panning, else on a worker, one job at a time. A
+/// request made while a job runs waits for it to report back. If only the
+/// view has moved since, the job's plots are shown (they are in the graph's
+/// coordinates, so they lie where they should), and a long pan shows some
+/// on the way. A graph that changed cancels the job, and a cancelled job's
+/// plots are never shown (R12-M-06: an old worker finishing after a quick
+/// plot put its old graph's curves back).
+#[derive(Default)]
+pub struct PlotJobs {
+    /// The plots shown.
+    pub plots: Vec<EquationPlot>,
+    /// The equations they were made from.
+    texts: Texts,
+    /// The latest job (jobs are numbered from 1).
+    latest: u64,
+    /// The worker job running, if any.
+    running: Option<Job>,
+    /// A request is waiting for the running job to report back.
+    again: bool,
+    /// The graph took too much work to plot at once when last plotted or
+    /// tried, and hasn't changed since: it goes straight to a worker.
+    too_long: bool,
+}
+
+type Texts = Vec<(EquationId, String)>;
+
+struct Job {
+    number: u64,
+    cancel: Arc<AtomicBool>,
+    texts: Texts,
+}
+
+/// How a plot request is answered.
+pub enum Plan {
+    /// Plotted: [`PlotJobs::plots`] are the new ones.
+    Shown,
+    /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
+    /// this job's number.
+    Worker(u64, Arc<AtomicBool>),
+    /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
+    /// request to be made again.
+    Wait,
+}
+
+impl PlotJobs {
+    /// The equations, a slider or a setting changed: what the graph took
+    /// to plot says nothing of what it takes now, and what is being plotted
+    /// is an older graph.
+    pub fn graph_changed(&mut self) {
+        self.too_long = false;
+        self.cancel();
+    }
+
+    /// Cancels the running job, whose plots then won't be shown. True if
+    /// there was one: make the request again when the graph is next seen.
+    pub fn cancel(&mut self) -> bool {
+        if let Some(job) = &self.running {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        self.running.is_some()
+    }
+
+    /// A new request: `graph` as `vp` shows it.
+    pub fn request(&mut self, graph: &Graph, vp: &Viewport) -> Plan {
+        if !self.too_long {
+            if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
+                self.again = false;
+                self.plots = plots;
+                self.texts = texts(graph);
+                return Plan::Shown;
+            }
+            self.too_long = true;
+        }
+        if self.running.is_some() {
+            self.again = true;
+            return Plan::Wait;
+        }
+        self.latest += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.running = Some(Job {
+            number: self.latest,
+            cancel: cancel.clone(),
+            texts: texts(graph),
+        });
+        Plan::Worker(self.latest, cancel)
+    }
+
+    /// The worker job `number` reported back with its plots (`None`:
+    /// cancelled or failed). They are shown unless it was cancelled, even
+    /// if it finished before it saw that. True if a request is waiting:
+    /// make it again.
+    pub fn finish(&mut self, number: u64, plots: Option<Vec<EquationPlot>>) -> bool {
+        let Some(job) = self.running.take_if(|j| j.number == number) else {
+            return false;
+        };
+        if !job.cancel.load(Ordering::Relaxed)
+            && let Some(plots) = plots
+        {
+            self.too_long = !is_quick(&plots);
+            self.plots = plots;
+            self.texts = job.texts;
+        }
+        std::mem::take(&mut self.again)
+    }
+
+    /// The plots of which `view` shows something that isn't proven.
+    pub fn left_out(&self, view: &Viewport) -> LeftOut {
+        let left = |EquationPlot { id, plot, .. }: &EquationPlot| {
+            let guess = &plot.guess;
+            let guessed = has_line(&guess.curves, view) || has_area(&guess.fill, view);
+            // (A speck says little.)
+            let too_fine = plot.leaves_out(view) && has_area(striped(plot), view);
+            if !guessed && !too_fine {
+                return None;
+            }
+            let (_, text) = self.texts.iter().find(|(of, _)| of == id)?;
+            Some(Left {
+                equation: (*id, text.clone()),
+                certain: has_line(&plot.curves, view) || has_area(&plot.fill, view),
+                guessed,
+                too_fine,
+            })
+        };
+        LeftOut(self.plots.iter().filter_map(left).collect())
+    }
+}
+
+/// Whether `view` shows some of `lines`.
+fn has_line(lines: &[Polyline], view: &Viewport) -> bool {
+    // (A point alone has no window of two.)
+    let mut parts = lines.iter().flat_map(|l| l.windows(l.len().clamp(1, 2)));
+    parts.any(|part| is_in(part, view))
+}
+
+/// Whether `view` shows some of `areas`, or of the boxes around them.
+fn has_area(areas: &[Polyline], view: &Viewport) -> bool {
+    areas.iter().any(|area| is_in(area, view))
+}
+
+fn is_in(points: &[Point], view: &Viewport) -> bool {
+    let across = |of: fn(&Point) -> f64, min: f64, max: f64| {
+        points.iter().any(|p| of(p) >= min) && points.iter().any(|p| of(p) <= max)
+    };
+    across(|p| p.x, view.x_min, view.x_max) && across(|p| p.y, view.y_min, view.y_max)
+}
+
+fn texts(graph: &Graph) -> Texts {
+    let text = |id| Some((id, graph.text(id)?.to_owned()));
+    graph.graphable_ids().into_iter().filter_map(text).collect()
+}
+
+/// The equations of which a graph shows something that isn't proven. It has
+/// a key then ([`LeftOut::key`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LeftOut(Vec<Left>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Left {
+    /// The text as it was typed when it was plotted.
+    equation: (EquationId, String),
+    certain: bool,
+    guessed: bool,
+    too_fine: bool,
+}
+
+impl Left {
+    fn has(&self, known: Known) -> bool {
+        match known {
+            Known::Certain => self.certain,
+            Known::Guess => self.guessed,
+            Known::TooFine => self.too_fine,
+        }
+    }
+}
+
+impl LeftOut {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The key's rows: what each stands for, and the equations it has a
+    /// sample for, each in its own column. Empty if there is none. (Of many
+    /// equations, the first few: what a row says is true of all in it.)
+    pub fn key(&self) -> Vec<(Known, Vec<Option<EquationId>>)> {
+        let mut rows = vec![Known::Certain, Known::Guess, Known::TooFine];
+        let first = |known: &Known| self.0.iter().position(|left| left.has(*known));
+        rows.retain(|known| first(known).is_some());
+        // Each row's first is one of them.
+        let mut columns: Vec<usize> = Vec::new();
+        for n in rows.iter().filter_map(first).chain(0..self.0.len()) {
+            if columns.len() < KEY_EQUATIONS && !columns.contains(&n) {
+                columns.push(n);
+            }
+        }
+        columns.sort_unstable();
+        let row = |known| {
+            let of = columns.iter().map(|&n| &self.0[n]);
+            of.map(|left| left.has(known).then_some(left.equation.0))
+                .collect()
+        };
+        rows.into_iter().map(|known| (known, row(known))).collect()
+    }
+
+    /// The key as a screen reader says it, which can't tell the equations by
+    /// their colours. Empty if there is none.
+    pub fn spoken(&self) -> String {
+        let of = |known| {
+            let has = self.0.iter().filter(|left| left.has(known));
+            let texts: Vec<&str> = has.map(|left| &*left.equation.1).collect();
+            texts.join("; ")
+        };
+        let (guess, too_fine) = (of(Known::Guess), of(Known::TooFine));
+        let guess = (!guess.is_empty()).then(|| format!("Partly a best guess: {guess}."));
+        let too_fine = (!too_fine.is_empty())
+            .then(|| format!("Too fine to draw, shown as stripes: {too_fine}."));
+        match (guess, too_fine) {
+            (Some(guess), Some(too_fine)) => {
+                format!("{guess} {too_fine} Zooming in helps with both.")
+            }
+            (Some(guess), None) => format!(
+                "{guess} Some of it is found by sampling, not proven; \
+                 zooming in usually makes it certain."
+            ),
+            (None, Some(too_fine)) => format!("{too_fine} Zooming in helps."),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// Whether it names an equation that `before` didn't, or that was
+    /// another then: news to a screen reader.
+    pub fn is_news(&self, before: &LeftOut) -> bool {
+        let is_new = |left: &Left| before.0.iter().all(|b| b.equation != left.equation);
+        self.0.iter().any(is_new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graphing::Plot;
+
+    fn view() -> Viewport {
+        Viewport::default_for_size(760.0, 700.0)
+    }
+
+    /// Too much work to plot at once.
+    fn heavy() -> String {
+        let terms: Vec<String> = (1..=70).map(|k| format!("sin({k}x)")).collect();
+        format!("y={}", terms.join("+"))
+    }
+
+    fn geometry(plots: &[EquationPlot]) -> Vec<(EquationId, &Plot)> {
+        plots.iter().map(|p| (p.id, &p.plot)).collect()
+    }
+
+    fn worker(plan: Plan) -> (u64, Arc<AtomicBool>) {
+        match plan {
+            Plan::Worker(job, cancel) => (job, cancel),
+            Plan::Shown => panic!("plotted at once"),
+            Plan::Wait => panic!("it waits"),
+        }
+    }
+
+    /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
+    /// is plotted at once and cancels it; the worker's report, arriving
+    /// after (it finished before it saw the flag), is dropped: it plotted
+    /// the old row.
+    #[test]
+    fn a_stale_worker_never_replaces_a_newer_plot() {
+        let vp = view();
+        let mut graph = Graph::new();
+        let id = graph.add_equation(&heavy());
+        let mut jobs = PlotJobs::default();
+        let (job, cancel) = worker(jobs.request(&graph, &vp));
+        let old = graph.clone();
+
+        graph.set_equation_text(id, "y=x");
+        jobs.graph_changed();
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        let new = graph.plot_parallel(&vp);
+        assert_eq!(geometry(&jobs.plots), geometry(&new));
+        assert!(cancel.load(Ordering::Relaxed), "the old job is cancelled");
+
+        let stale = old
+            .plot_parallel_cancellable(&vp, &AtomicBool::new(false))
+            .expect("not cancelled");
+        assert_ne!(geometry(&stale), geometry(&new));
+        assert!(!jobs.finish(job, Some(stale)), "nothing waits");
+        assert_eq!(geometry(&jobs.plots), geometry(&new));
+        // The graph is still a quick one.
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+    }
+
+    /// A view moved while a job runs waits for it: its plots are shown, and
+    /// the request is made again, which then runs. A graph that changed
+    /// cancels the job, and its report (stale) is dropped. A report from no
+    /// running job changes nothing.
+    #[test]
+    fn a_request_during_a_job_is_made_again_after_it() {
+        let mut vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation(&heavy());
+        let mut jobs = PlotJobs::default();
+        let (first, cancel) = worker(jobs.request(&graph, &vp));
+        let plots = graph.plot_parallel(&vp);
+        vp.pan_pixels(3.0, 1.0);
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
+        assert!(!cancel.load(Ordering::Relaxed), "only the view moved");
+        assert!(jobs.finish(first, Some(plots.clone())));
+        assert_eq!(geometry(&jobs.plots), geometry(&plots));
+
+        let (second, cancel) = worker(jobs.request(&graph, &vp));
+        assert!(second > first && !cancel.load(Ordering::Relaxed));
+        let old = graph.plot_parallel(&vp);
+        graph.add_equation("y=x");
+        jobs.graph_changed();
+        assert!(cancel.load(Ordering::Relaxed), "the graph changed");
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
+        assert!(jobs.finish(second, Some(old)));
+        assert_eq!(geometry(&jobs.plots), geometry(&plots), "stale");
+
+        let (third, _) = worker(jobs.request(&graph, &vp));
+        let new = graph.plot_parallel(&vp);
+        assert!(!jobs.finish(third, Some(new.clone())));
+        assert_eq!(geometry(&jobs.plots), geometry(&new));
+        assert!(!jobs.finish(third, Some(Vec::new())));
+        assert!(!jobs.finish(first, Some(Vec::new())));
+        assert_eq!(geometry(&jobs.plots), geometry(&new));
+    }
+
+    /// A graph that a worker plotted with little work (the view shows less
+    /// of it, say) is plotted at once from then on; one that took it much
+    /// goes to the next worker without being tried.
+    #[test]
+    fn a_graph_comes_back_from_the_worker_after_a_quick_job() {
+        let vp = view();
+        let mut graph = Graph::new();
+        let id = graph.add_equation(&heavy());
+        let mut jobs = PlotJobs::default();
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        jobs.finish(job, Some(graph.plot_parallel(&vp)));
+        // (A light graph the jobs weren't told of: it isn't tried.)
+        graph.set_equation_text(id, "y=x");
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        jobs.finish(job, Some(graph.plot_parallel(&vp)));
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+    }
+
+    /// The note is about the plots shown, by the names they were made from,
+    /// whatever has been typed since; another equation in it is news, one
+    /// that leaves it isn't.
+    #[test]
+    fn the_note_names_the_equations_as_they_were_plotted() {
+        let vp = view();
+        let mut graph = Graph::new();
+        let (a, b) = (graph.add_equation(&heavy()), graph.add_equation("y=x"));
+        let hidden = graph.add_equation("y=2x");
+        graph.set_line_enabled(hidden, false);
+        let mut jobs = PlotJobs::default();
+        // What a job reports, if some of each plot is a guess.
+        let missing = |graph: &Graph| {
+            let mut plots = graph.plot_parallel(&vp);
+            for p in &mut plots {
+                p.plot.guess.curves.push(p.plot.curves[0].clone());
+            }
+            Some(plots)
+        };
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        assert!(jobs.left_out(&vp).is_empty());
+        assert_eq!(jobs.left_out(&vp).spoken(), "");
+        jobs.finish(job, missing(&graph));
+        let first = jobs.left_out(&vp);
+        assert_eq!(first.key()[1], (Known::Guess, vec![Some(a), Some(b)]));
+        let guess = |of: &str| {
+            format!(
+                "Partly a best guess: {of}. Some of it is found by sampling, not proven; \
+                 zooming in usually makes it certain."
+            )
+        };
+        assert_eq!(first.spoken(), guess(&format!("{}; y=x", heavy())));
+        assert!(first.is_news(&LeftOut::default()) && !first.is_news(&first));
+
+        // Typed on while the next worker plots: the picture stays, and so
+        // does what is said of it.
+        graph.set_equation_text(a, &format!("{}+x", heavy()));
+        jobs.graph_changed();
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        assert_eq!(jobs.left_out(&vp), first);
+        jobs.finish(job, missing(&graph));
+        let second = jobs.left_out(&vp);
+        assert_eq!(second.spoken(), guess(&format!("{}+x; y=x", heavy())));
+        assert!(second.is_news(&first), "the same row, another equation");
+
+        jobs.plots[0].plot.guess.curves.clear();
+        let less = jobs.left_out(&vp);
+        assert_eq!(less.spoken(), guess("y=x"));
+        assert!(less != second && !less.is_news(&second));
+    }
+
+    /// The key has a row for each thing in the picture that it explains, and
+    /// in each a sample for the equations it is true of; and it says the same.
+    #[test]
+    fn the_key_explains_what_is_shown() {
+        let vp = view();
+        let mut graph = Graph::new();
+        let ids: Vec<_> = (1..=12)
+            .map(|k| graph.add_equation(&format!("y={k}x")))
+            .collect();
+        let mut jobs = PlotJobs::default();
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        assert_eq!(jobs.left_out(&vp).key(), []);
+        let square = |x: f64| {
+            let corners = [(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 1.0)];
+            corners.map(|(x, y)| Point::new(x, y)).to_vec()
+        };
+        let row = |known, of: [usize; 1]| (known, of.map(|n| Some(ids[n])).to_vec());
+
+        // Stripes alone; and samples find nothing where the first isn't
+        // known, so nothing in the picture is a guess.
+        let plot = &mut jobs.plots[1].plot;
+        plot.unknown = vec![square(1.0)];
+        plot.guess.unclear = plot.unknown.clone();
+        plot.guess.work = 1;
+        jobs.plots[0].plot.unknown = vec![square(3.0)];
+        jobs.plots[0].plot.guess.work = 1;
+        let left = jobs.left_out(&vp);
+        assert_eq!(
+            left.key(),
+            [row(Known::Certain, [1]), row(Known::TooFine, [1])]
+        );
+        let striped = "Too fine to draw, shown as stripes: y=2x.";
+        assert_eq!(left.spoken(), format!("{striped} Zooming in helps."));
+
+        // A guess that is out of view isn't in it, one in view is, and
+        // nothing certain is needed for it.
+        jobs.plots[0].plot.guess.curves = vec![square(300.0)];
+        assert_eq!(jobs.left_out(&vp), left);
+        jobs.plots[0].plot.guess.curves = std::mem::take(&mut jobs.plots[0].plot.curves);
+        let left = jobs.left_out(&vp);
+        let (first, second) = (Some(ids[0]), Some(ids[1]));
+        let rows = [
+            (Known::Certain, vec![None, second]),
+            (Known::Guess, vec![first, None]),
+            (Known::TooFine, vec![None, second]),
+        ];
+        assert_eq!(left.key(), rows);
+        assert_eq!(
+            left.spoken(),
+            format!("Partly a best guess: y=1x. {striped} Zooming in helps with both.")
+        );
+
+        // Of many equations it has a few, but each row has a sample.
+        jobs.plots[1].plot.guess.unclear.clear();
+        for p in &mut jobs.plots[1..] {
+            p.plot.guess.curves = p.plot.curves.clone();
+        }
+        let last = &mut jobs.plots[11].plot;
+        last.unknown = vec![square(1.0)];
+        last.guess.unclear = last.unknown.clone();
+        last.guess.work = 1;
+        let key = jobs.left_out(&vp).key();
+        assert_eq!(key.len(), 3);
+        for (known, of) in key {
+            assert_eq!(of.len(), KEY_EQUATIONS);
+            assert!(of.iter().any(Option::is_some), "{known:?}");
+        }
+    }
+}

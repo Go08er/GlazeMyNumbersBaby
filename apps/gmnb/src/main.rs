@@ -380,10 +380,15 @@ fn activate(app: &adw::Application) {
 /// focus, ring shown, to the first widget with that class, as Tab to it
 /// would (DGMNB: `DGMNB_KEYS` with `{tab}`s).
 fn focus_by_class(win: adw::ApplicationWindow, class: String) {
+    FOCUS_AWAITED.store(true, std::sync::atomic::Ordering::Relaxed);
     glib::timeout_add_local_once(Duration::from_millis(600), move || {
         focus_now(win, class, 50, None)
     });
 }
+
+/// Whether [`focus_by_class`] is still to say where the focus is, and the
+/// window to be drawn with it: a screenshot waits for that.
+static FOCUS_AWAITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// [`focus_by_class`] at once; while the widget isn't laid out yet (on a
 /// loaded machine Settings can still be unallocated at 600 ms, and where it
@@ -424,6 +429,9 @@ fn focus_now(win: adw::ApplicationWindow, class: String, tries: u32, last: Optio
                 // Where it is in the window, for the tests that look at
                 // its ring.
                 eprintln!("{said}");
+                after_frames(&win, 2, || {
+                    FOCUS_AWAITED.store(false, std::sync::atomic::Ordering::Relaxed)
+                });
                 return;
             }
             let mut child = w.last_child();
@@ -433,6 +441,7 @@ fn focus_now(win: adw::ApplicationWindow, class: String, tries: u32, last: Optio
             }
         }
         eprintln!("GMNB_FOCUS: nothing focusable with class {class}");
+        FOCUS_AWAITED.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -560,20 +569,48 @@ fn schedule_screenshot(win: adw::ApplicationWindow, path: PathBuf) {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1600);
-    glib::timeout_add_local_once(Duration::from_millis(delay), move || {
-        take_screenshot(win, path, SCREENSHOT_RETRIES);
+    // From when the window has its layout (`Window::land` has the frames):
+    // on a loaded machine that can be most of the delay after the start.
+    after_frames(&win.clone(), 5, move || {
+        glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+            take_screenshot(win, path, SCREENSHOT_RETRIES);
+        });
+    });
+}
+
+/// Runs `f` at `window`'s `n`th frame from now.
+fn after_frames(window: &adw::ApplicationWindow, n: u32, f: impl FnOnce() + 'static) {
+    let (left, f) = (std::cell::Cell::new(n), std::cell::Cell::new(Some(f)));
+    window.add_tick_callback(move |_, _| {
+        left.set(left.get().saturating_sub(1));
+        if left.get() > 0 {
+            return glib::ControlFlow::Continue;
+        }
+        if let Some(f) = f.take() {
+            f();
+        }
+        glib::ControlFlow::Break
     });
 }
 
 /// How many times more a screenshot is tried, a quarter second apart,
-/// while the window has nothing to render yet.
+/// while the window has nothing to render yet or its focus is awaited.
 const SCREENSHOT_RETRIES: u32 = 20;
 
 /// Renders the window to `path` and quits; while it has nothing to render
 /// yet (on a loaded machine it can be unmapped still after the delay: the
 /// least-window tests failed now and then, "nothing rendered"), tries again
-/// a quarter second later, `tries` more times.
+/// a quarter second later, `tries` more times; so too while
+/// [`FOCUS_AWAITED`].
 fn take_screenshot(win: adw::ApplicationWindow, path: PathBuf, tries: u32) {
+    let again = |win, path| {
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            take_screenshot(win, path, tries - 1);
+        });
+    };
+    if tries > 0 && FOCUS_AWAITED.load(std::sync::atomic::Ordering::Relaxed) {
+        return again(win, path);
+    }
     let (w, h) = (win.width(), win.height());
     let paintable = gtk::WidgetPaintable::new(Some(&win));
     let snapshot = gtk::Snapshot::new();
@@ -589,10 +626,7 @@ fn take_screenshot(win: adw::ApplicationWindow, path: PathBuf, tries: u32) {
         });
     let result = match rendered {
         None if tries > 0 => {
-            glib::timeout_add_local_once(Duration::from_millis(250), move || {
-                take_screenshot(win, path, tries - 1);
-            });
-            return;
+            return again(win, path);
         }
         None => Err("nothing rendered"),
         Some(tex) => tex.save_to_png(&path).map_err(|_| "save failed"),

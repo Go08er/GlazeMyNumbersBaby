@@ -13,26 +13,29 @@
 //! Tracing lasts while the graph has the focus, the arrows moving its
 //! cursor (`appcore::graph::TraceKeys`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
-use graphing::{EquationId, Graph, Viewport};
+use graphing::{EquationId, Graph, Polyline, Viewport};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
-use appcore::graph::{TRACE_TICK, TraceKeys, trace_cursor, trace_ticks};
-use appcore::metrics::graph as mg;
+use appcore::color::{greyed, over};
+use appcore::graph::{
+    KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, striped, trace_cursor,
+    trace_ticks,
+};
+use appcore::metrics::{graph as mg, shape};
+use appcore::plots::{LeftOut, Plan, PlotJobs};
 use gmnb_theme::Style;
 use gmnb_theme::types::{
     Border, Fill, Font, GradientKind, Paint, Rgba, Shadow, TRANSPARENT, Text, Value, alpha,
@@ -40,9 +43,6 @@ use gmnb_theme::types::{
 
 use super::animations_enabled;
 use super::fit::{draw_line, pango_font};
-/// Graphs that sample faster than this re-plot inline (perfectly in step
-/// with panning); slower ones move to a worker thread.
-const INLINE_PLOT_MS: f64 = 12.0;
 
 type ViewportFn = Box<dyn Fn(&Viewport)>;
 
@@ -56,6 +56,12 @@ mod imp {
         /// The geometry shown, and the plot requests and worker job that
         /// replace it.
         pub jobs: RefCell<PlotJobs>,
+        /// What `jobs` shows, as paths on the canvas.
+        pub paths: KeptPaths,
+        /// The equations of which not all is certain.
+        pub left_out: RefCell<LeftOut>,
+        /// The key as last drawn, and what its rows stand for.
+        pub key: RefCell<Option<(KeyLayout, Vec<Known>)>>,
         pub dirty: Cell<bool>,
         pub colors: RefCell<HashMap<EquationId, [f32; 3]>>,
         pub style: RefCell<Option<Rc<Style>>>,
@@ -92,6 +98,9 @@ mod imp {
                 vp: Cell::new(None),
                 anim: Cell::new(None),
                 jobs: RefCell::default(),
+                paths: KeptPaths::default(),
+                left_out: RefCell::default(),
+                key: RefCell::default(),
                 dirty: Cell::new(true),
                 colors: RefCell::default(),
                 style: RefCell::default(),
@@ -133,6 +142,7 @@ mod imp {
             self.parent_constructed();
             self.obj().setup_input();
             self.obj().set_focusable(true);
+            self.obj().set_has_tooltip(true);
             // Screenshot/dev hook: trace at a fixed position "x,y".
             if let Some((x, y)) = std::env::var("GMNB_GRAPH_POINTER").ok().and_then(|v| {
                 let (a, b) = v.split_once(',')?;
@@ -176,8 +186,31 @@ mod imp {
             self.dirty.set(true);
         }
 
+        /// Off screen, it plots nothing and keeps no paths: both are made
+        /// again when it is next drawn.
+        fn unmap(&self) {
+            self.parent_unmap();
+            self.paths.forget();
+            if self.jobs.borrow_mut().cancel() {
+                self.dirty.set(true);
+            }
+        }
+
         fn snapshot(&self, s: &gtk::Snapshot) {
             self.obj().draw(s);
+        }
+
+        /// What a row of the key says beside its words. (Shown beside the
+        /// key, not over it.)
+        fn query_tooltip(&self, x: i32, y: i32, _keyboard: bool, tooltip: &gtk::Tooltip) -> bool {
+            let key = self.key.borrow();
+            let tip = key.as_ref().and_then(|(at, rows)| {
+                let [x0, y0, w, h] = at.bubble.map(|v| v as i32);
+                tooltip.set_tip_area(&gdk::Rectangle::new(x0, y0, w, h));
+                rows.get(at.row_at(x as f32, y as f32)?)?.tip()
+            });
+            tooltip.set_text(tip);
+            tip.is_some()
         }
     }
 }
@@ -243,6 +276,7 @@ impl GraphView {
 
     /// Re-sample everything (equations, variables or units changed).
     pub fn invalidate(&self) {
+        self.imp().jobs.borrow_mut().graph_changed();
         self.imp().dirty.set(true);
         self.queue_draw();
     }
@@ -642,15 +676,9 @@ impl GraphView {
         let (Some(vp), Some(graph)) = (imp.vp.get(), imp.graph.borrow().clone()) else {
             return;
         };
-        let weight = graph.borrow().plot_weight();
-        let plan = imp.jobs.borrow_mut().request(weight);
+        let plan = imp.jobs.borrow_mut().request(&graph.borrow(), &vp);
         match plan {
-            Plan::Inline => {
-                let started = Instant::now();
-                let plots = graph.borrow().plot_parallel(&vp);
-                let ms = started.elapsed().as_secs_f64() * 1e3;
-                imp.jobs.borrow_mut().install(plots, ms, weight);
-            }
+            Plan::Shown => self.plots_changed(),
             Plan::Wait => {}
             Plan::Worker(job, cancel) => {
                 // Heavy graph: plot on a worker and keep drawing the last
@@ -659,20 +687,51 @@ impl GraphView {
                 let graph = graph.borrow().clone();
                 let weak = self.downgrade();
                 glib::spawn_future_local(async move {
-                    let started = Instant::now();
                     let plots =
                         gio::spawn_blocking(move || graph.plot_parallel_cancellable(&vp, &cancel))
                             .await;
                     let Some(this) = weak.upgrade() else { return };
-                    let ms = started.elapsed().as_secs_f64() * 1e3;
                     let imp = this.imp();
-                    if imp.jobs.borrow_mut().finish(job, plots.ok().flatten(), ms) {
+                    if imp.jobs.borrow_mut().finish(job, plots.ok().flatten()) {
                         imp.dirty.set(true);
                     }
+                    this.plots_changed();
                     this.update_trace();
                     this.queue_draw();
                 });
             }
+        }
+    }
+
+    /// Other plots are shown: their paths are to be made, and assistive
+    /// technology is told of which equations not all is certain.
+    fn plots_changed(&self) {
+        let imp = self.imp();
+        imp.paths.forget();
+        let Some(vp) = imp.vp.get() else { return };
+        let left_out = imp.jobs.borrow().left_out(&vp);
+        let before = imp.left_out.replace(left_out.clone());
+        if before == left_out {
+            return;
+        }
+        let note = left_out.spoken();
+        self.update_property(&[gtk::accessible::Property::Description(&note)]);
+        if left_out.is_news(&before) {
+            self.announce(&note, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+    }
+
+    /// The points a group of a curve's lines has at most ([`groups`]), for
+    /// the renderer the window has now. GTK's cairo renderer takes far
+    /// longer over one path of them all (`y = sin(50x)`, `sin(x² + y²) =
+    /// cos(xy)`). The others keep a picture of each path they draw, and
+    /// many groups are many pictures: they get one path.
+    fn group_points(&self) -> usize {
+        let renderer = self.native().and_then(|n| n.renderer());
+        if renderer.is_some_and(|r| r.is::<gsk::CairoRenderer>()) {
+            1000
+        } else {
+            usize::MAX
         }
     }
 
@@ -743,49 +802,37 @@ impl GraphView {
         s.push_rounded_clip(&rr);
         paint_rect(s, &look.background, &bounds);
 
-        // Grid. Lines have round ends, as DGMNB strokes them.
+        // Grid, each line as a rectangle: GTK draws one itself, and strokes a
+        // path on the processor.
         let grid = Grid::for_viewport(&vp);
         let to_sx = |x: f64| vp.to_screen(x, 0.0).0 as f32;
         let to_sy = |y: f64| vp.to_screen(0.0, y).1 as f32;
-        let line = |s: &gtk::Snapshot,
-                    x0: f32,
-                    y0: f32,
-                    x1: f32,
-                    y1: f32,
-                    color: gtk::gdk::RGBA,
-                    width: f32| {
-            let b = gsk::PathBuilder::new();
-            b.move_to(x0, y0);
-            b.line_to(x1, y1);
-            let st = gsk::Stroke::new(width);
-            st.set_line_cap(gsk::LineCap::Round);
-            s.append_stroke(&b.to_path(), &st, &color);
+        let down = |x: f32, color: &gdk::RGBA, width: f32| {
+            s.append_color(color, &graphene::Rect::new(x - width / 2.0, 0.0, width, h));
+        };
+        let across = |y: f32, color: &gdk::RGBA, width: f32| {
+            s.append_color(color, &graphene::Rect::new(0.0, y - width / 2.0, w, width));
         };
         let (minor, major) = (rgba(look.grid_minor), rgba(look.grid_major));
-        let gw = mg::GRID_WIDTH;
         for x in &grid.x.minor {
-            let sx = to_sx(*x);
-            line(s, sx, 0.0, sx, h, minor, gw);
+            down(to_sx(*x), &minor, mg::GRID_WIDTH);
         }
         for y in &grid.y.minor {
-            let sy = to_sy(*y);
-            line(s, 0.0, sy, w, sy, minor, gw);
+            across(to_sy(*y), &minor, mg::GRID_WIDTH);
         }
         for t in &grid.x.major {
-            let sx = to_sx(t.value);
-            line(s, sx, 0.0, sx, h, major, gw);
+            down(to_sx(t.value), &major, mg::GRID_WIDTH);
         }
         for t in &grid.y.major {
-            let sy = to_sy(t.value);
-            line(s, 0.0, sy, w, sy, major, gw);
+            across(to_sy(t.value), &major, mg::GRID_WIDTH);
         }
         let axis = rgba(look.axis.0);
         let (ax, ay) = (to_sx(0.0), to_sy(0.0));
         if (0.0..=w).contains(&ax) {
-            line(s, ax, 0.0, ax, h, axis, look.axis.1);
+            down(ax, &axis, look.axis.1);
         }
         if (0.0..=h).contains(&ay) {
-            line(s, 0.0, ay, w, ay, axis, look.axis.1);
+            across(ay, &axis, look.axis.1);
         }
         // Labels hug the axes, or the edges when an axis is off-screen
         // (DGMNB's offsets).
@@ -824,138 +871,15 @@ impl GraphView {
             draw_line(s, &layout, x, (y + cap / 2.0).round(), &label_color);
         }
 
-        // Curves.
-        let graph = imp.graph.borrow().clone();
-        let lw = imp.line_width.get() as f32;
-        let series = &style.tokens.colors.series;
-        let draw_secs = imp.draw_secs.get();
-        for (i, ep) in imp.jobs.borrow().plots.iter().enumerate() {
-            let color = imp
-                .colors
-                .borrow()
-                .get(&ep.id)
-                .copied()
-                .unwrap_or_else(|| rgb3(series[i % series.len()]));
-            let line_style = graph
-                .as_ref()
-                .map(|g| g.borrow().line_style(ep.id))
-                .unwrap_or_default();
-            let draw_p = imp
-                .draw_in
-                .borrow()
-                .get(&ep.id)
-                .filter(|_| draw_secs > 0.0)
-                .map(|t| {
-                    let p = (t.elapsed().as_secs_f32() / draw_secs).min(1.0);
-                    1.0 - (1.0 - p).powi(3)
-                })
-                .unwrap_or(1.0);
-
-            if !ep.plot.fill.is_empty() {
-                let b = gsk::PathBuilder::new();
-                for poly in &ep.plot.fill {
-                    for (k, p) in poly.iter().enumerate() {
-                        let (sx, sy) = vp.to_screen(p.x, p.y);
-                        if k == 0 {
-                            b.move_to(sx as f32, sy as f32);
-                        } else {
-                            b.line_to(sx as f32, sy as f32);
-                        }
-                    }
-                    b.close();
-                }
-                s.append_fill(
-                    &b.to_path(),
-                    gsk::FillRule::Winding,
-                    &rgba3(color, look.fill_opacity * draw_p),
-                );
-            }
-
-            let b = gsk::PathBuilder::new();
-            let mut any = false;
-            for poly in &ep.plot.curves {
-                for (k, p) in poly.iter().enumerate() {
-                    let (sx, sy) = vp.to_screen(p.x, p.y);
-                    if k == 0 {
-                        b.move_to(sx as f32, sy as f32);
-                    } else {
-                        b.line_to(sx as f32, sy as f32);
-                    }
-                    any = true;
-                }
-            }
-            if !any {
-                continue;
-            }
-            let path = b.to_path();
-            let len = if draw_p < 1.0 {
-                gsk::PathMeasure::new(&path).length()
-            } else {
-                0.0
-            };
-            let make = |width: f32| {
-                let st = gsk::Stroke::new(width);
-                st.set_line_cap(gsk::LineCap::Round);
-                st.set_line_join(gsk::LineJoin::Round);
-                let pattern: &[f32] = match (ep.plot.boundary_dashed, line_style) {
-                    (true, _) | (_, LineStyle::Dash) => &[8.0, 6.0],
-                    (_, LineStyle::Dot) => &[0.1, 5.0],
-                    (_, LineStyle::DashDot) => &[8.0, 5.0, 0.1, 5.0],
-                    (_, LineStyle::DashDotDot) => &[8.0, 5.0, 0.1, 5.0, 0.1, 5.0],
-                    _ => &[],
-                };
-                if draw_p < 1.0 {
-                    st.set_dash(&[len * draw_p, len + 1.0]);
-                } else if !pattern.is_empty() {
-                    st.set_dash(pattern);
-                }
-                st
-            };
-            // Proven holes ((x²−1)/(x−1) at 1): the curve is cut away
-            // inside an open circle.
-            let hole_r = graphing::graph::trace_point_radius(imp.line_width.get()) as f32 + 1.0;
-            let holes = || {
-                let b = gsk::PathBuilder::new();
-                for p in &ep.plot.holes {
-                    let (sx, sy) = vp.to_screen(p.x, p.y);
-                    b.add_circle(&graphene::Point::new(sx as f32, sy as f32), hole_r);
-                }
-                b.to_path()
-            };
-            let has_holes = !ep.plot.holes.is_empty();
-            if has_holes {
-                s.push_mask(gsk::MaskMode::InvertedAlpha);
-                s.append_fill(
-                    &holes(),
-                    gsk::FillRule::Winding,
-                    &rgba3([1.0, 1.0, 1.0], 1.0),
-                );
-                s.pop();
-            }
-            // A theme's glow: a blurred, wider copy under the line.
-            if let Some((blur, width, opacity)) = look.glow {
-                s.push_blur(f64::from(blur));
-                s.append_stroke(&path, &make(lw * width), &rgba3(color, opacity));
-                s.pop();
-            }
-            s.append_stroke(&path, &make(lw), &rgba3(color, 1.0));
-            if has_holes {
-                s.pop();
-                s.append_stroke(
-                    &holes(),
-                    &gsk::Stroke::new((lw * 0.75).max(1.25)),
-                    &rgba3(color, draw_p),
-                );
-            }
-        }
+        let (width, most) = (imp.line_width.get(), self.group_points());
+        let paths = imp.paths.get(&imp.jobs.borrow().plots, &vp, width, most);
+        self.draw_plots(s, &style, &look, &vp, &paths);
+        self.draw_key(s, &style, &look, &paths);
 
         // Trace.
         if let Some((id, tp)) = imp.trace.borrow().as_ref() {
-            let color = imp
-                .colors
-                .borrow()
-                .get(id)
-                .copied()
+            let color = self
+                .color(*id)
                 .unwrap_or_else(|| rgb3(style.tokens.colors.accent));
             let (sx, sy) = (tp.screen_x as f32, tp.screen_y as f32);
             let hair = rgba3(color, look.hair_opacity);
@@ -1010,15 +934,7 @@ impl GraphView {
             if by < mg::BUBBLE_EDGE {
                 by = sy + mg::BUBBLE_OFFSET;
             }
-            let rect = graphene::Rect::new(bx, by, bw, bh);
-            surface(
-                s,
-                &rect,
-                bubble.radius,
-                &Fill::color(bubble.background),
-                bubble.border,
-                &bubble.shadow,
-            );
+            bubble.draw(s, &graphene::Rect::new(bx, by, bw, bh));
             let cap = self.cap(&bubble.font);
             let tx = bx + (bw - tw) / 2.0;
             draw_line(
@@ -1036,6 +952,443 @@ impl GraphView {
             s.append_border(&rr, &[b.width; 4], &[rgba(b.color); 4]);
         }
     }
+
+    fn color(&self, id: EquationId) -> Option<[f32; 3]> {
+        self.imp().colors.borrow().get(&id).copied()
+    }
+
+    /// How much of `id`'s curve has drawn itself in, 1 once it all has.
+    fn drawn_in(&self, id: EquationId) -> f32 {
+        let imp = self.imp();
+        let secs = imp.draw_secs.get();
+        match imp.draw_in.borrow().get(&id) {
+            Some(start) if secs > 0.0 => {
+                let p = (start.elapsed().as_secs_f32() / secs).min(1.0);
+                1.0 - (1.0 - p).powi(3)
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// The colour of the `i`th plot.
+    fn plot_color(&self, style: &Style, i: usize, p: &PlotPaths) -> [f32; 3] {
+        let series = &style.tokens.colors.series;
+        self.color(p.id)
+            .unwrap_or_else(|| rgb3(series[i % series.len()]))
+    }
+
+    fn line_style(&self, id: EquationId) -> LineStyle {
+        match self.imp().graph.borrow().as_ref() {
+            Some(g) => g.borrow().line_style(id),
+            None => LineStyle::default(),
+        }
+    }
+
+    /// The plots: each one's filled region, what isn't known of it, and its
+    /// curve on top.
+    fn draw_plots(
+        &self,
+        s: &gtk::Snapshot,
+        style: &Style,
+        look: &Look,
+        vp: &Viewport,
+        paths: &Paths,
+    ) {
+        for (i, p) in paths.of.iter().enumerate() {
+            let color = self.plot_color(style, i, p);
+            let drawn = self.drawn_in(p.id);
+            for (part, color, opacity) in [
+                (&p.certain, color, look.fill_opacity),
+                (&p.guess, greyed(color), look.fill_opacity * mg::GUESS_FILL),
+            ] {
+                if let Some(fill) = &part.fill {
+                    let color = rgba3(color, opacity * drawn);
+                    s.append_fill(fill, gsk::FillRule::Winding, &color);
+                }
+            }
+            if let Some(area) = &p.striped {
+                append_striped(s, area, &Stripes::of(i, vp), color, drawn);
+            }
+            self.draw_curve(s, look, p, color, drawn);
+        }
+    }
+
+    /// A plot's curve and its points alone, open circles where it has holes.
+    fn draw_curve(
+        &self,
+        s: &gtk::Snapshot,
+        look: &Look,
+        p: &PlotPaths,
+        color: [f32; 3],
+        drawn: f32,
+    ) {
+        let width = self.imp().line_width.get() as f32;
+        // The curve is cut away inside its holes ((x²−1)/(x−1) at 1).
+        if let Some(holes) = &p.holes {
+            s.push_mask(gsk::MaskMode::InvertedAlpha);
+            s.append_fill(holes, gsk::FillRule::Winding, &gdk::RGBA::WHITE);
+            s.pop();
+        }
+        let growing;
+        let dash: &[f32] = if drawn < 1.0 {
+            let length = p.length();
+            growing = [length * drawn, length + 1.0];
+            &growing
+        } else {
+            dashes(p.dashed, self.line_style(p.id))
+        };
+        for (part, color, width) in [
+            (&p.guess, greyed(color), guess_width(width)),
+            (&p.certain, color, width),
+        ] {
+            if part.curve.is_empty() {
+                continue;
+            }
+            // A theme's glow: a blurred, wider copy under the line.
+            if let Some((blur, times, opacity)) = look.glow {
+                s.push_blur(f64::from(blur));
+                part.stroke(s, width * times, dash, color, opacity);
+                s.pop();
+            }
+            part.stroke(s, width, dash, color, 1.0);
+        }
+        if let Some(points) = &p.points {
+            s.append_fill(points, gsk::FillRule::Winding, &rgba3(color, drawn));
+        }
+        if let Some(holes) = &p.holes {
+            s.pop();
+            let ring = gsk::Stroke::new((width * 0.75).max(1.25));
+            s.append_stroke(holes, &ring, &rgba3(color, drawn));
+        }
+    }
+
+    /// The key in the corner of the canvas, while not all it shows is
+    /// certain.
+    fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
+        self.imp().key.replace(None);
+        let bubble = &look.key;
+        let rows = self.imp().left_out.borrow().key().into_iter();
+        let rows: Vec<_> = rows
+            .map(|(known, of)| (known, of, self.label_layout(known.words(), &bubble.font)))
+            .collect();
+        let Some(equations) = rows.first().map(|row| row.1.len()) else {
+            return;
+        };
+        let words = rows.iter().map(|r| layout_width(&r.2)).fold(0.0, f32::max);
+        let canvas = (self.width() as f32, self.height() as f32);
+        let Some(key) = KeyLayout::new(rows.len(), equations, words, canvas) else {
+            return;
+        };
+        let [x, y, w, h] = key.bubble;
+        bubble.draw(s, &graphene::Rect::new(x, y, w, h));
+        let cap = self.cap(&bubble.font);
+        for (n, (known, of, words)) in rows.iter().enumerate() {
+            let middle = key.middle(n);
+            for (k, id) in of.iter().enumerate() {
+                if let Some((i, p)) = paths.of.iter().enumerate().find(|(_, p)| Some(p.id) == *id) {
+                    let color = self.plot_color(style, i, p);
+                    self.draw_sample(s, look, *known, (i, p), color, key.sample(k), middle);
+                }
+            }
+            let base = (middle + cap / 2.0).round();
+            draw_line(s, words, key.words, base, &rgba(bubble.color));
+        }
+        let known = rows.iter().map(|row| row.0).collect();
+        self.imp().key.replace(Some((key, known)));
+    }
+
+    /// A piece of the `i`th plot as the canvas has it where it is so
+    /// `known`: on a row of the key, from `x0` to `x1`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sample(
+        &self,
+        s: &gtk::Snapshot,
+        look: &Look,
+        known: Known,
+        (i, p): (usize, &PlotPaths),
+        color: [f32; 3],
+        (x0, x1): (f32, f32),
+        middle: f32,
+    ) {
+        let top = middle - mg::KEY_SAMPLE_H / 2.0;
+        let area = graphene::Rect::new(x0, top, x1 - x0, mg::KEY_SAMPLE_H);
+        let width = self.imp().line_width.get() as f32;
+        let dash = dashes(p.dashed, self.line_style(p.id));
+        let (color, opacity, width) = match known {
+            Known::Certain => (color, look.fill_opacity, width),
+            Known::Guess => (
+                greyed(color),
+                look.fill_opacity * mg::GUESS_FILL,
+                guess_width(width),
+            ),
+            Known::TooFine => {
+                let b = gsk::PathBuilder::new();
+                b.add_rect(&area);
+                let stripes = Stripes::at(i, (f64::from(x0), f64::from(top)));
+                append_striped(s, &b.to_path(), &stripes, color, 1.0);
+                return;
+            }
+        };
+        if p.is_region() {
+            s.append_color(&rgba3(color, opacity), &area);
+        }
+        let middle = crisp(middle, width);
+        let b = gsk::PathBuilder::new();
+        // (Its ends are round.)
+        b.move_to(x0 + width / 2.0, middle);
+        b.line_to((x1 - width / 2.0).max(x0 + width / 2.0 + 0.1), middle);
+        s.append_stroke(&b.to_path(), &stroke(width, dash), &rgba3(color, 1.0));
+    }
+}
+
+/// The plots shown as paths on the canvas: the same ones from frame to frame
+/// until the plots or something else they are made from changes. GTK knows a
+/// path by its identity, and draws one again only where something else
+/// changed (a trace moves over it), where it would draw all of a new one, on
+/// the processor.
+#[derive(Default)]
+pub struct KeptPaths(RefCell<Option<Rc<Paths>>>);
+
+impl KeptPaths {
+    /// Other plots are shown, or none.
+    fn forget(&self) {
+        self.0.replace(None);
+    }
+
+    /// `plots` on the canvas of `vp`, for lines `line_width` wide, in groups
+    /// of `most` points.
+    fn get(
+        &self,
+        plots: &[EquationPlot],
+        vp: &Viewport,
+        line_width: f64,
+        most: usize,
+    ) -> Rc<Paths> {
+        let made_from = (*vp, line_width, most);
+        let mut kept = self.0.borrow_mut();
+        if kept.as_ref().is_none_or(|p| p.made_from != made_from) {
+            *kept = Some(Rc::new(Paths::new(plots, made_from)));
+        }
+        kept.clone().unwrap()
+    }
+}
+
+/// Plots as paths on a canvas.
+struct Paths {
+    /// Of what view, for lines how wide, and in groups of how many points.
+    made_from: (Viewport, f64, usize),
+    of: Vec<PlotPaths>,
+}
+
+/// An equation's plot, each part `None` where it has none.
+struct PlotPaths {
+    id: EquationId,
+    certain: Part,
+    guess: Part,
+    striped: Option<gsk::Path>,
+    /// The curve's length, once asked for.
+    length: OnceCell<f32>,
+    /// The relation's points alone, filled, and the curve's holes.
+    points: Option<gsk::Path>,
+    holes: Option<gsk::Path>,
+    /// The boundary isn't part of the region.
+    dashed: bool,
+}
+
+/// What is certain of a plot, or a guess.
+struct Part {
+    fill: Option<gsk::Path>,
+    /// The curve's lines in [`groups`], and how far along its line each
+    /// starts: 0 but for the later parts of a line that was divided.
+    curve: Vec<(gsk::Path, f32)>,
+}
+
+impl Paths {
+    fn new(plots: &[EquationPlot], made_from: (Viewport, f64, usize)) -> Paths {
+        let (vp, line_width, most) = &made_from;
+        let dot = graphing::graph::trace_point_radius(*line_width) as f32;
+        let part = |fill: &[Polyline], lines: &[Polyline]| Part {
+            fill: path(vp, fill, true),
+            curve: curve(vp, lines, *most),
+        };
+        let of = plots.iter().map(|EquationPlot { id, plot, .. }| PlotPaths {
+            id: *id,
+            certain: part(&plot.fill, &plot.curves),
+            guess: part(&plot.guess.fill, &plot.guess.curves),
+            striped: path(vp, striped(plot), true),
+            length: OnceCell::new(),
+            // A line of one point is a point alone (x² + y² = 0).
+            points: circles(
+                vp,
+                plot.curves.iter().filter(|l| l.len() == 1).map(|l| l[0]),
+                dot,
+            ),
+            holes: circles(vp, plot.holes.iter().copied(), dot + 1.0),
+            dashed: plot.boundary_dashed,
+        });
+        let of = of.collect();
+        Paths { made_from, of }
+    }
+}
+
+impl PlotPaths {
+    fn length(&self) -> f32 {
+        let lines = || self.certain.curve.iter().chain(&self.guess.curve);
+        *self
+            .length
+            .get_or_init(|| lines().map(|(path, _)| length(path)).sum())
+    }
+
+    fn is_region(&self) -> bool {
+        self.certain.fill.is_some() || self.guess.fill.is_some()
+    }
+}
+
+impl Part {
+    /// Strokes the curve, as see-through where its groups meet as elsewhere.
+    fn stroke(&self, s: &gtk::Snapshot, width: f32, dash: &[f32], color: [f32; 3], opacity: f32) {
+        let as_one = opacity < 1.0 && self.curve.len() > 1;
+        if as_one {
+            s.push_opacity(f64::from(opacity));
+        }
+        let color = rgba3(color, if as_one { 1.0 } else { opacity });
+        for (path, start) in &self.curve {
+            let stroke = stroke(width, dash);
+            stroke.set_dash_offset(*start);
+            s.append_stroke(path, &stroke, &color);
+        }
+        if as_one {
+            s.pop();
+        }
+    }
+}
+
+fn length(path: &gsk::Path) -> f32 {
+    gsk::PathMeasure::new(path).length()
+}
+
+/// A curve's `lines` on the canvas of `vp`, as [`Part::curve`] has them,
+/// in groups of `most` points.
+fn curve(vp: &Viewport, lines: &[Polyline], most: usize) -> Vec<(gsk::Path, f32)> {
+    let mut curve: Vec<(gsk::Path, f32)> = Vec::new();
+    for Group { lines, goes_on } in groups(lines, most) {
+        let start = match curve.last() {
+            Some((before, start)) if goes_on => start + length(before),
+            _ => 0.0,
+        };
+        curve.extend(path(vp, &lines, false).map(|path| (path, start)));
+    }
+    curve
+}
+
+/// Lines of a curve that are stroked as one path.
+#[derive(Debug, PartialEq)]
+struct Group<'a> {
+    lines: Vec<&'a [graphing::Point]>,
+    /// It is a line's next part, from the point where the group before ends.
+    goes_on: bool,
+}
+
+/// A curve's lines in groups of at most `most` points. A line that is too
+/// long for one is divided, and its parts are groups of their own: dashes
+/// begin anew at each line, and go on only from part to part.
+fn groups(lines: &[Polyline], most: usize) -> Vec<Group<'_>> {
+    let mut groups: Vec<Group> = Vec::new();
+    // What the last group has room for.
+    let mut room = 0;
+    // (One of a single point is drawn as a dot.)
+    for line in lines.iter().filter(|l| l.len() > 1) {
+        if line.len() <= room {
+            room -= line.len();
+            groups.last_mut().unwrap().lines.push(line);
+            continue;
+        }
+        let (mut rest, mut goes_on) = (&line[..], false);
+        while rest.len() > most {
+            let lines = vec![&rest[..most]];
+            groups.push(Group { lines, goes_on });
+            (rest, goes_on) = (&rest[most - 1..], true);
+        }
+        room = if goes_on { 0 } else { most - rest.len() };
+        let lines = vec![rest];
+        groups.push(Group { lines, goes_on });
+    }
+    groups
+}
+
+/// `lines` on the canvas of `vp`, as one path.
+fn path(vp: &Viewport, lines: &[impl AsRef<[graphing::Point]>], closed: bool) -> Option<gsk::Path> {
+    let b = gsk::PathBuilder::new();
+    for line in lines.iter().map(AsRef::as_ref).filter(|l| l.len() > 1) {
+        for (k, p) in line.iter().enumerate() {
+            let (x, y) = vp.to_screen(p.x, p.y);
+            if k == 0 {
+                b.move_to(x as f32, y as f32);
+            } else {
+                b.line_to(x as f32, y as f32);
+            }
+        }
+        if closed {
+            b.close();
+        }
+    }
+    Some(b.to_path()).filter(|p| !p.is_empty())
+}
+
+/// A circle of radius `r` round each of `points`, as one path.
+fn circles(
+    vp: &Viewport,
+    points: impl Iterator<Item = graphing::Point>,
+    r: f32,
+) -> Option<gsk::Path> {
+    let b = gsk::PathBuilder::new();
+    for p in points {
+        let (x, y) = vp.to_screen(p.x, p.y);
+        b.add_circle(&graphene::Point::new(x as f32, y as f32), r);
+    }
+    Some(b.to_path()).filter(|p| !p.is_empty())
+}
+
+/// A curve's line: round ends and joins, `dash` as GSK takes it (empty: a
+/// whole line).
+fn stroke(width: f32, dash: &[f32]) -> gsk::Stroke {
+    let st = gsk::Stroke::new(width);
+    st.set_line_cap(gsk::LineCap::Round);
+    st.set_line_join(gsk::LineJoin::Round);
+    if !dash.is_empty() {
+        st.set_dash(dash);
+    }
+    st
+}
+
+/// The dashes of an equation's line; the boundary of a strict inequality
+/// is dashed whatever its style.
+fn dashes(boundary: bool, style: LineStyle) -> &'static [f32] {
+    match (boundary, style) {
+        (true, _) | (_, LineStyle::Dash) => &[8.0, 6.0],
+        (_, LineStyle::Dot) => &[0.1, 5.0],
+        (_, LineStyle::DashDot) => &[8.0, 5.0, 0.1, 5.0],
+        (_, LineStyle::DashDotDot) => &[8.0, 5.0, 0.1, 5.0, 0.1, 5.0],
+        _ => &[],
+    }
+}
+
+/// `area` filled with `stripes` in `color`, at `opacity`.
+fn append_striped(
+    s: &gtk::Snapshot,
+    area: &gsk::Path,
+    stripes: &Stripes,
+    color: [f32; 3],
+    opacity: f32,
+) {
+    let Some(bounds) = area.bounds() else { return };
+    let point = |(x, y)| graphene::Point::new(x, y);
+    let stops = stripes
+        .stops
+        .map(|(at, stripe)| gsk::ColorStop::new(at, rgba3(color, stripe * opacity)));
+    s.push_fill(area, gsk::FillRule::Winding);
+    s.append_repeating_linear_gradient(&bounds, &point(stripes.from), &point(stripes.to), &stops);
+    s.pop();
 }
 
 /// What the canvas is drawn with, from the style (`graph.canvas`).
@@ -1057,8 +1410,12 @@ struct Look {
     halo: Option<(f32, Option<Rgba>, f32)>,
     ring: Option<Border>,
     bubble: Bubble,
+    /// The key's: the canvas's colour, which the plots' colours stand out
+    /// from, and a thin border.
+    key: Bubble,
 }
 
+#[derive(Clone)]
 struct Bubble {
     background: Rgba,
     color: Rgba,
@@ -1066,6 +1423,19 @@ struct Bubble {
     font: Font,
     border: Option<Border>,
     shadow: Vec<Shadow>,
+}
+
+impl Bubble {
+    fn draw(&self, s: &gtk::Snapshot, rect: &graphene::Rect) {
+        surface(
+            s,
+            rect,
+            self.radius,
+            &Fill::color(self.background),
+            self.border,
+            &self.shadow,
+        );
+    }
 }
 
 /// The parts of the record at `path`.
@@ -1135,11 +1505,21 @@ impl Look {
                 _ => Vec::new(),
             },
         };
+        let background = match style.get("graph.canvas.background") {
+            Some(Value::Paint(p)) => p.clone(),
+            _ => Paint::Color(c.surface),
+        };
+        let key = Bubble {
+            background: (background.samples().last()).map_or(c.surface, |g| over(*g, c.bg)),
+            color: c.fg,
+            border: Some(Border {
+                width: shape::BORDER,
+                color: c.border,
+            }),
+            ..bubble.clone()
+        };
         Look {
-            background: match style.get("graph.canvas.background") {
-                Some(Value::Paint(p)) => p.clone(),
-                _ => Paint::Color(c.surface),
-            },
+            background,
             radius: style.number("graph.canvas.radius"),
             border: border(style.get("graph.canvas.border")),
             grid_minor: style.color("graph.canvas.grid_minor"),
@@ -1164,6 +1544,7 @@ impl Look {
             halo,
             ring: border(style.get("graph.canvas.trace.ring")),
             bubble,
+            key,
         }
     }
 }
@@ -1248,98 +1629,6 @@ fn surface(
     }
 }
 
-/// The geometry a [`GraphView`] shows, and the plot requests that replace
-/// it: inline when the prediction from the last plot
-/// ([`graphing::graph::predicted_plot_ms`]) is quick, else on a worker,
-/// one job at a time. Every request supersedes all older work, even one
-/// plotted inline: it cancels the running job, and a job's plots are
-/// installed only if no request came after its own (R12-M-06: an old
-/// worker finishing after a quick inline plot put its old graph's curves
-/// back). A request made while a job runs waits for it to report back.
-#[derive(Default)]
-pub struct PlotJobs {
-    /// The geometry shown.
-    pub plots: Vec<EquationPlot>,
-    /// The latest request (requests are numbered from 1).
-    latest: u64,
-    /// The worker job running, if any.
-    running: Option<Job>,
-    /// A request is waiting for the running job to report back.
-    again: bool,
-    /// How long the plot shown took, and its `Graph::plot_weight`.
-    ms: f64,
-    weight: f64,
-}
-
-struct Job {
-    /// The request it answers.
-    request: u64,
-    cancel: Arc<AtomicBool>,
-    weight: f64,
-}
-
-/// How to answer a plot request.
-pub enum Plan {
-    /// Plot now, on this thread, then [`PlotJobs::install`].
-    Inline,
-    /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
-    /// this request's number.
-    Worker(u64, Arc<AtomicBool>),
-    /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
-    /// request to be made again.
-    Wait,
-}
-
-impl PlotJobs {
-    /// A new request, for a graph of `Graph::plot_weight` `weight`.
-    pub fn request(&mut self, weight: f64) -> Plan {
-        self.latest += 1;
-        // Whatever runs now answers an older request.
-        if let Some(job) = &self.running {
-            job.cancel.store(true, Ordering::Relaxed);
-        }
-        // Inline only if this plot, scaled from the last by the graph's
-        // weight, is quick: an edit to a heavy row goes to the worker.
-        if graphing::graph::predicted_plot_ms(self.ms, self.weight, weight) < INLINE_PLOT_MS {
-            self.again = false;
-            return Plan::Inline;
-        }
-        if self.running.is_some() {
-            self.again = true;
-            return Plan::Wait;
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.running = Some(Job {
-            request: self.latest,
-            cancel: cancel.clone(),
-            weight,
-        });
-        Plan::Worker(self.latest, cancel)
-    }
-
-    /// Shows the inline plot of the latest request, which took `ms`.
-    pub fn install(&mut self, plots: Vec<EquationPlot>, ms: f64, weight: f64) {
-        self.plots = plots;
-        self.ms = ms;
-        self.weight = weight;
-    }
-
-    /// The worker job for request `request` reported back with its plots
-    /// (`None`: cancelled or failed) after `ms`. They are shown only if no
-    /// request came after it. True if a request is waiting: make it again.
-    pub fn finish(&mut self, request: u64, plots: Option<Vec<EquationPlot>>, ms: f64) -> bool {
-        let Some(job) = self.running.take_if(|j| j.request == request) else {
-            return false;
-        };
-        if request == self.latest
-            && let Some(plots) = plots
-        {
-            self.install(plots, ms, job.weight);
-        }
-        std::mem::take(&mut self.again)
-    }
-}
-
 /// Wheel units per scroll "line" (GTK reports discrete steps as ±1).
 trait WheelLine {
     const WHEEL_DELTA_LINE: f64;
@@ -1351,76 +1640,113 @@ impl WheelLine for Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use graphing::plot::Plot;
 
-    /// A row too long to plot inline with no plot before it to go by.
-    fn heavy() -> String {
-        let terms: Vec<String> = (1..=30).map(|k| format!("sin({k}x)")).collect();
-        format!("y={}", terms.join("+"))
-    }
-
-    fn geometry(plots: &[EquationPlot]) -> Vec<(EquationId, &Plot)> {
-        plots.iter().map(|p| (p.id, &p.plot)).collect()
-    }
-
-    /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
-    /// is plotted inline and cancels it; the worker's report, arriving
-    /// after (it finished before it saw the flag), is dropped: it plotted
-    /// the old row.
+    /// Every line is in the groups, in order and with no point missing; one
+    /// too long for a group goes on from the point where a part of it ends.
     #[test]
-    fn a_stale_worker_never_replaces_a_newer_inline_plot() {
-        let vp = Viewport::default_for_size(760.0, 700.0);
-        let mut graph = Graph::new();
-        let id = graph.add_equation(&heavy());
-        let mut jobs = PlotJobs::default();
-        let Plan::Worker(job, cancel) = jobs.request(graph.plot_weight()) else {
-            panic!("a heavy first plot is a worker's");
+    fn a_curve_in_groups_is_all_its_lines() {
+        let most = 1000;
+        let of = |lengths: &[usize]| -> Vec<(Vec<usize>, bool)> {
+            let point = |k| graphing::Point {
+                x: k as f64,
+                y: 0.0,
+            };
+            let lines: Vec<Polyline> = lengths
+                .iter()
+                .map(|n| (0..*n).map(point).collect())
+                .collect();
+            let groups = groups(&lines, most);
+            let mut again: Vec<Polyline> = Vec::new();
+            for g in &groups {
+                let mut parts = g.lines.iter();
+                if g.goes_on {
+                    let (line, part) = (again.last_mut().unwrap(), parts.next().unwrap());
+                    assert_eq!(line.last(), part.first());
+                    line.extend(&part[1..]);
+                }
+                again.extend(parts.map(|l| l.to_vec()));
+            }
+            assert_eq!(again, lines);
+            let lengths = |g: &Group| g.lines.iter().map(|l| l.len()).collect();
+            groups.iter().map(|g| (lengths(g), g.goes_on)).collect()
         };
-        let old = graph.clone();
-
-        graph.set_equation_text(id, "y=x");
-        assert!(matches!(jobs.request(graph.plot_weight()), Plan::Inline));
-        let new = graph.plot_parallel(&vp);
-        jobs.install(new.clone(), 1.0, graph.plot_weight());
-        assert!(cancel.load(Ordering::Relaxed), "the old job is cancelled");
-
-        let stale = old
-            .plot_parallel_cancellable(&vp, &AtomicBool::new(false))
-            .expect("not cancelled");
-        assert_ne!(geometry(&stale), geometry(&new));
-        assert!(!jobs.finish(job, Some(stale), 900.0), "nothing waits");
-        assert_eq!(geometry(&jobs.plots), geometry(&new));
-        // The prediction is still the inline plot's.
-        assert!(matches!(jobs.request(graph.plot_weight()), Plan::Inline));
+        assert!(of(&[]).is_empty());
+        assert_eq!(of(&[5, 2, most - 7]), [(vec![5, 2, most - 7], false)]);
+        assert!(groups(&[vec![], vec![graphing::Point { x: 0.0, y: 0.0 }]], most).is_empty());
+        assert_eq!(
+            of(&[5, most - 4, 3, 2 * most, 7, 8]),
+            [
+                (vec![5], false),
+                (vec![most - 4, 3], false),
+                (vec![most], false),
+                (vec![most], true),
+                (vec![2], true),
+                (vec![7, 8], false),
+            ]
+        );
     }
 
-    /// A request made while a job runs cancels it and waits; the job's
-    /// report (stale) is dropped and asks for the request again, which
-    /// then runs; a report from no running job changes nothing.
-    #[test]
-    fn a_request_during_a_job_is_made_again_after_it() {
-        let vp = Viewport::default_for_size(760.0, 700.0);
-        let mut graph = Graph::new();
-        graph.add_equation(&heavy());
-        let weight = graph.plot_weight();
-        let mut jobs = PlotJobs::default();
-        let Plan::Worker(first, cancel) = jobs.request(weight) else {
-            panic!("a heavy first plot is a worker's");
+    /// A line of `n` points a unit apart, 10 pixels each on [`canvas`].
+    fn line(y: f64, n: usize) -> Polyline {
+        let point = |k| graphing::Point {
+            x: k as f64 - 100.0,
+            y,
         };
-        assert!(matches!(jobs.request(weight), Plan::Wait));
-        assert!(cancel.load(Ordering::Relaxed));
-        let plots = graph.plot_parallel(&vp);
-        assert!(jobs.finish(first, Some(plots.clone()), 900.0));
-        assert!(jobs.plots.is_empty(), "a newer request came after it");
+        (0..n).map(point).collect()
+    }
 
-        let Plan::Worker(second, cancel) = jobs.request(weight) else {
-            panic!("the waiting request runs");
+    fn canvas() -> Viewport {
+        Viewport::new(-10.0, 10.0, -10.0, 10.0, 200.0, 200.0)
+    }
+
+    /// A line's dashes go on from group to group, as they would along all
+    /// of it, and begin anew at the next line; in one path they do so by
+    /// themselves.
+    #[test]
+    fn dashes_go_on_from_part_to_part_of_a_line() {
+        let lines = [line(0.0, 5), line(1.0, 25), line(2.0, 3)];
+        let starts = |most| -> Vec<f32> {
+            let curve = curve(&canvas(), &lines, most);
+            curve.iter().map(|(_, start)| start.round()).collect()
         };
-        assert!(second > first && !cancel.load(Ordering::Relaxed));
-        assert!(!jobs.finish(second, Some(plots.clone()), 900.0));
-        assert_eq!(geometry(&jobs.plots), geometry(&plots));
-        assert!(!jobs.finish(second, Some(Vec::new()), 1.0));
-        assert!(!jobs.finish(first, Some(Vec::new()), 1.0));
-        assert_eq!(geometry(&jobs.plots), geometry(&plots));
+        // (Parts of 10 points are 9 units long.)
+        assert_eq!(starts(10), [0.0, 0.0, 90.0, 180.0, 0.0]);
+        assert_eq!(starts(usize::MAX), [0.0]);
+        let long = |most| -> f32 {
+            let curve = curve(&canvas(), &lines, most);
+            curve.iter().map(|(path, _)| length(path)).sum()
+        };
+        assert!((long(10) - 300.0).abs() < 0.1 && (long(usize::MAX) - 300.0).abs() < 0.1);
+    }
+
+    /// The paths are kept from frame to frame, and made again for another
+    /// view, another size of the canvas, lines of another width, groups of
+    /// another size (another renderer) and other plots. Of a colour they
+    /// know nothing.
+    #[test]
+    fn the_paths_are_kept_until_what_they_show_changes() {
+        let mut graph = Graph::new();
+        graph.add_equation("y=x");
+        let (view, kept) = (canvas(), KeptPaths::default());
+        let plots = graph.plot(&view);
+        let get = |vp: &Viewport, width, most| kept.get(&plots, vp, width, most);
+        let first = get(&view, 2.0, 1000);
+        assert!(Rc::ptr_eq(&first, &get(&view, 2.0, 1000)));
+        let mut moved = view;
+        moved.pan_pixels(1.0, 0.0);
+        for (vp, width, most) in [
+            (moved, 2.0, 1000),
+            (view.with_size(201.0, 200.0), 2.0, 1000),
+            (view, 3.0, 1000),
+            (view, 2.0, usize::MAX),
+        ] {
+            let before = get(&view, 2.0, 1000);
+            let other = get(&vp, width, most);
+            assert!(!Rc::ptr_eq(&before, &other));
+            assert!(Rc::ptr_eq(&other, &get(&vp, width, most)));
+        }
+        let before = get(&view, 2.0, 1000);
+        kept.forget();
+        assert!(!Rc::ptr_eq(&before, &get(&view, 2.0, 1000)));
     }
 }

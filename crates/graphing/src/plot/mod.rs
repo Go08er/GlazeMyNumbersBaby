@@ -6,6 +6,8 @@
 //!   `floor x`, `x/x`), steep-but-continuous parts (`atan(10⁶x)`) stay
 //!   connected, and every chord is within the tolerance of the curve
 //!   (see `explicit.rs`). Proven holes are reported as points.
+//! * A proven plot of a relation (`relation`) says what it doesn't know, and
+//!   has a guess at it from samples beside what is proven (`guess`).
 //! * Implicit relations are contoured with marching squares on a
 //!   two-level lattice (coarse blocks, refined where the sign changes).
 //! * Inequalities produce fill polygons plus the boundary curve; strict
@@ -17,15 +19,19 @@
 //! its fields directly) gets an empty plot with `has_missing_data`.
 
 mod explicit;
+mod guess;
 mod ifn;
 mod implicit;
 mod relation;
 
 use crate::equation::{Axis, CompiledEquation, CompiledForm, EquationKind};
 use crate::viewport::Viewport;
+use implicit::{Look, Sampled};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) use explicit::ExplicitSampler;
+pub use guess::Guess;
+pub(crate) use guess::with_guess;
 pub use ifn::IntervalFn;
 pub(crate) use relation::Plotting;
 pub use relation::RelationFn;
@@ -63,7 +69,7 @@ pub struct PlotOptions {
     /// Work budget per explicit curve, a count of estimated evaluation
     /// cost: each evaluation is charged by the size of the curve's
     /// expression ([`crate::compile::Program::cost`],
-    /// [`IntervalFn::cost`]), an interval one many times a point one. It
+    /// [`IntervalFn::price`]), an interval one many times a point one. It
     /// is counted, never timed, so the same view gives the same geometry
     /// on any machine, serial or parallel (the units are calibrated so the
     /// default is roughly 0.1 s of work on a 2020s desktop core). When it
@@ -79,18 +85,21 @@ pub struct PlotOptions {
     /// changes). A relation that changes sign nearly everywhere would need
     /// the whole lattice; past this the cells grow coarser instead.
     /// [`crate::Graph`] lowers it to share [`crate::graph::MAX_IMPLICIT_WORK`]
-    /// between the relations plotted together.
+    /// between the relations plotted together. The cells of a guess
+    /// ([`Plot::guess`]) are made to fit it too: all those in unknown areas,
+    /// whatever their sign, are about so many.
     pub implicit_max_refined: f64,
     /// How implicit relations and inequality regions without an isolated
     /// side are plotted.
     pub relations: Relations,
-    /// Work budget of a proven plot of one relation, its drawing included,
-    /// counted as [`PlotOptions::max_work`] is. Each part of the view (about
-    /// 64 pixels wide) has an equal share, and what some don't need goes to
-    /// the others. When it runs out, those that need more are finished in
-    /// part, the rest of each is unknown, and `has_missing_data` is set.
-    /// Relations plotted together by [`crate::Graph`] share
-    /// [`crate::graph::MAX_RELATION_WORK`], and none gets more than this.
+    /// Work budget of a proven plot of one relation, its drawing included
+    /// (but not its guess), counted as [`PlotOptions::max_work`] is. Each
+    /// part of the view (about 64 pixels wide) has an equal share, and what
+    /// some don't need goes to the others. When it runs out, those that need
+    /// more are finished in part, the rest of each is unknown, and
+    /// `has_missing_data` is set. Relations plotted together by
+    /// [`crate::Graph`] share [`crate::graph::MAX_RELATION_WORK`], and none
+    /// gets more than this.
     pub relation_max_work: usize,
 }
 
@@ -144,12 +153,37 @@ pub struct Plot {
     /// relation is neither proven nor ruled out. Empty for an explicit
     /// curve.
     pub unknown: Vec<Polyline>,
+    /// What samples show in `unknown`, if some of that is large enough to be
+    /// seen, or the budget ran out ([`Plot::leaves_out`]); and of an explicit
+    /// curve where it isn't resolved. Nothing in it is proven, so it is never
+    /// part of `curves` or `fill`, and must not look as if it were.
+    pub guess: Guess,
 }
 
+/// How far across an unknown area can be, in pixels, without a word: a
+/// speck where a curve crosses itself says little.
+const UNNOTICED_PX: f64 = 4.0;
+
 impl Plot {
-    /// Total number of curve points (diagnostics).
+    /// Whether the plot, as `vp` shows it, leaves enough of its equation out
+    /// to say so: its work budget ran out, or an area of it large enough to
+    /// be seen is unknown.
+    pub fn leaves_out(&self, vp: &Viewport) -> bool {
+        let across = |area: &Polyline| {
+            let (mut from, mut to) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+            for p in area {
+                from = (from.0.min(p.x), from.1.min(p.y));
+                to = (to.0.max(p.x), to.1.max(p.y));
+            }
+            ((to.0 - from.0) / vp.x_per_px()).max((to.1 - from.1) / vp.y_per_px())
+        };
+        self.has_missing_data || self.unknown.iter().any(|a| across(a) > UNNOTICED_PX)
+    }
+
+    /// Total number of curve points, guessed ones too (diagnostics).
     pub fn point_count(&self) -> usize {
-        self.curves.iter().map(|c| c.len()).sum()
+        let curves = self.curves.iter().chain(&self.guess.curves);
+        curves.map(|c| c.len()).sum()
     }
 }
 
@@ -202,6 +236,29 @@ impl Cancel<'_> {
             s.spend(work);
         }
     }
+}
+
+/// Whether to stop, asked at every 64th of many small steps: that is within
+/// a millisecond, and the steps cost more than the questions.
+fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
+    step.is_multiple_of(64) && cancel.is_set()
+}
+
+/// Sorts `v`, asking on the way whether to stop, which leaves it half
+/// sorted. (A long sort takes many milliseconds. Split in two like this, and
+/// each half again, no part of it does.)
+fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> std::cmp::Ordering, cancel: &Cancel<'_>) {
+    const AT_ONCE: usize = 1024;
+    if cancel.is_set() {
+        return;
+    }
+    if v.len() <= AT_ONCE {
+        v.sort_unstable_by(order);
+        return;
+    }
+    let (low, _, high) = v.select_nth_unstable_by(v.len() / 2, order);
+    sort_by(low, order, cancel);
+    sort_by(high, order, cancel);
 }
 
 /// Counts the work of the plots that report to it, and stops them once it
@@ -274,7 +331,8 @@ pub(crate) fn plot_with(
         };
     }
     if let Some((r, strict)) = proven(eq, vp, opts) {
-        return relation::plot(r, strict, vp, opts, cancel);
+        let found = relation::plot(r, strict, vp, opts, cancel);
+        return with_guess(found, eq, vp, opts, cancel);
     }
     match &eq.form {
         CompiledForm::Explicit { axis, f, iv } => {
@@ -288,18 +346,18 @@ pub(crate) fn plot_with(
                 boundary_dashed: false,
                 has_missing_data: s.exhausted(),
                 holes: s.hole_points(),
-                unknown: Vec::new(),
+                guess: s.guess(None),
+                ..Plot::default()
             }
         }
         CompiledForm::Implicit { f, .. } => {
-            let r = implicit::contour(f, vp, opts, false, false, cancel);
+            let r = implicit::contour(Sampled::typed(f), Look::Line, vp, opts, cancel);
             Plot {
                 curves: r.curves,
                 fill: Vec::new(),
                 boundary_dashed: false,
                 has_missing_data: r.missing,
-                holes: Vec::new(),
-                unknown: Vec::new(),
+                ..Plot::default()
             }
         }
         CompiledForm::Inequality {
@@ -319,17 +377,18 @@ pub(crate) fn plot_with(
                     boundary_dashed: *strict,
                     has_missing_data: s.exhausted(),
                     holes: s.hole_points(),
-                    unknown: Vec::new(),
+                    guess: s.guess(Some(b.greater)),
+                    ..Plot::default()
                 }
             } else {
-                let r = implicit::contour(field, vp, opts, true, *strict, cancel);
+                let look = Look::Region { strict: *strict };
+                let r = implicit::contour(Sampled::typed(field), look, vp, opts, cancel);
                 Plot {
                     curves: r.curves,
                     fill: r.fill,
                     boundary_dashed: *strict,
                     has_missing_data: r.missing,
-                    holes: Vec::new(),
-                    unknown: Vec::new(),
+                    ..Plot::default()
                 }
             }
         }

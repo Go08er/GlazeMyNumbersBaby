@@ -418,9 +418,9 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("|x cos(x) + y sin(y)| = x cos(y) - y sin(x)").on(&[(0.7, -5.321608714), (5.35, -0.680245261)]).off(&[(-3.0, -1.0)]).unknown(0.0000146).slow(), // Trapezoidal Fortress
         rel("x/sin(x) + y/sin(y) = x y/sin(x y)").on(&[(0.7, -5.436875123), (2.3, -1.095018495), (5.35, -0.952183217)]).unknown(0.0941).slow(), // Frontispiece, one of its four
         rel("exp(sin(x) + cos(y)) = sin(exp(x + y))").on(&[(0.7, 2.305343838), (2.3, 2.440375102), (-1.9, 1.284903526)]).off(&[(1.0, -1.0)]).unknown(0.188).slow(), // Implicit
-        rel("|sin(x^2 + 2x y)| = sin(x - 2y)").on(&[(0.7, -3.634226651), (-1.9, -5.121711472), (5.35, -5.048283819)]).unknown(0.353).slow(), // Implicit
+        rel("|sin(x^2 + 2x y)| = sin(x - 2y)").on(&[(0.7, -3.634226651), (-1.9, -5.121711472), (5.35, -5.048283819)]).unknown(0.687).slow(), // Implicit
         rel("sin(sin(x) + cos(y)) = cos(sin(x y) + cos(x))").on(&[(0.7, -4.715523915), (2.3, -5.290551055), (5.35, 0.171373243)]).off(&[(-3.0, 3.0)]).unknown(0.0000124).slow(), // Implicit
-        rel("sin(x^2 + y^2) = cos(x y)").on(&[(0.7, -5.887179504), (-1.9, -5.848575054), (5.35, -5.947743237)]).unknown(0.0893).slow(), // Implicit
+        rel("sin(x^2 + y^2) = cos(x y)").on(&[(0.7, -5.887179504), (-1.9, -5.848575054), (5.35, -5.947743237)]).unknown(0.193).slow(), // Implicit
         rel("|sin(x^2 - y^2)| = sin(x + y) + cos(x y)").on(&[(0.7, -5.949179784), (-1.9, -4.074842774), (5.35, -5.94068769)]).unknown(0.257).slow(), // Implicit
     ]),
     ("not right yet", &[

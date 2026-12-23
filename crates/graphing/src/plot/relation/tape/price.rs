@@ -148,14 +148,15 @@ mod tests {
                 y: side(n / 64),
             })
             .collect();
-        let time = |f: &dyn Fn(&Rect)| {
-            let run = || {
+        let best = |f: &mut dyn FnMut()| {
+            let run = |_| {
                 let start = std::time::Instant::now();
-                rects.iter().for_each(f);
-                start.elapsed().as_nanos() as usize / rects.len()
+                f();
+                start.elapsed().as_nanos() as usize
             };
-            (0..15).map(|_| run()).min().unwrap_or(0)
+            (0..15).map(run).min().unwrap_or(0)
         };
+        let time = |f: &dyn Fn(&Rect)| best(&mut || rects.iter().for_each(f)) / rects.len();
         let long: Vec<_> = (1..12).map(|k| format!("sin({k}x*y)")).collect();
         let long = format!("{} = 1", long.join("+"));
         println!("value, enclosure, gradient, sides of a cut: price / ns");
@@ -206,11 +207,16 @@ mod tests {
             };
             let work: Vec<_> = whole.iter().map(|(r, v)| sides(r, v)).collect();
             let cut = work.iter().filter(|w| **w > 0).count().max(1);
-            let start = std::time::Instant::now();
-            for (r, v) in &whole {
-                black_box(sides(r, v));
-            }
-            let s = start.elapsed().as_nanos() as usize / cut;
+            // (A few at a time: all of them take longer than a thread runs
+            // before another has its turn.)
+            let few = whole.chunks(32).map(|few| {
+                best(&mut || {
+                    for (r, v) in few {
+                        black_box(sides(r, v));
+                    }
+                })
+            });
+            let s = few.sum::<usize>() / cut;
             println!(
                 "{:5} /{v:5} {:6} /{e:6} {:6} /{g:6} {:6} /{s:6}  {text:.40}",
                 c.value,

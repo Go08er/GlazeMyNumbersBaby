@@ -4,11 +4,13 @@
 //! proves continuity and chord errors with it; tracing proves a value's
 //! digits (or that the point is undefined).
 
+mod price;
+
 use std::collections::BTreeMap;
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
-use crate::functions::{SMALL_COUNT, TrigUnit};
+use crate::functions::TrigUnit;
 use crate::interval::{Ctx, DecInterval, Interval, Series, apply, enclose, taylor};
 use crate::simplify::Q;
 
@@ -73,6 +75,29 @@ impl IntervalFn {
     /// An enclosure of f over [lo, hi], decorated.
     pub fn enclose(&self, lo: f64, hi: f64) -> DecInterval {
         self.with_ctx(|ctx| enclose(&self.expr, Interval::new(lo, hi), ctx))
+    }
+
+    /// [`IntervalFn::series`], closer where a sum holds x more than once
+    /// ([`Ctx::close_sums`]).
+    pub(crate) fn close_series(&self, lo: f64, hi: f64, n: usize) -> Series {
+        self.with_ctx(|ctx| {
+            let mut ctx = *ctx;
+            ctx.close_sums = true;
+            taylor(&self.expr, Interval::new(lo, hi), n, &ctx)
+        })
+    }
+
+    /// Whether a sum in f holds x more than once.
+    pub(crate) fn has_loose_sum(&self) -> bool {
+        let mut any = false;
+        self.expr.visit(&mut |e| {
+            if let Expr::Bin(BinOp::Add | BinOp::Sub, ..) = e {
+                let mut n = 0;
+                e.visit(&mut |x| n += usize::from(matches!(x, Expr::X)));
+                any |= n > 1;
+            }
+        });
+        any
     }
 
     /// f as one operation on operands already enclosed, x and y standing
@@ -151,34 +176,6 @@ impl IntervalFn {
             }
         }
         c(&self.expr)
-    }
-
-    /// The factors of f's nCr and nPr with a constant r: the interval form
-    /// multiplies them one by one, which [`IntervalFn::cost`] leaves out.
-    /// (By Γ, for a greater r or one that varies, it takes about as long as
-    /// for five.)
-    pub(crate) fn count_factors(&self) -> usize {
-        fn factors(e: &Expr, f: &IntervalFn) -> usize {
-            match e {
-                Expr::Neg(a) | Expr::Degrees(a) => factors(a, f),
-                Expr::Bin(_, a, b) => factors(a, f) + factors(b, f),
-                Expr::Call(g, args) => {
-                    let r = match args.last() {
-                        Some(Expr::Num(r, _)) => Some(*r),
-                        Some(Expr::Var(n)) => f.vars.0.get(n).map(|(r, _)| *r),
-                        _ => None,
-                    };
-                    let whole = |r: &f64| (0.0..=SMALL_COUNT).contains(r) && r.fract() == 0.0;
-                    let own = match g {
-                        Func::NCr | Func::NPr => r.filter(whole).map_or(5, |r| r as usize),
-                        _ => 0,
-                    };
-                    own + args.iter().map(|a| factors(a, f)).sum::<usize>()
-                }
-                _ => 0,
-            }
-        }
-        factors(&self.expr, self)
     }
 
     /// f at the rational `x` exactly where f is a rational function: +,

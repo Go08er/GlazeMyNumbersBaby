@@ -60,13 +60,12 @@ use super::{
 };
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
-use crate::plot::{Point, Polyline};
+use crate::plot::{Point, Polyline, sort_by, stop_at};
 use arcs::{Arcs, Trace, Tracer};
 pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
 use outline::{Outline, Ring};
 use std::cell;
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 /// A view's pixels in graph units, and how near a curve is to be drawn.
@@ -122,29 +121,6 @@ fn length(x: f64, y: f64) -> f64 {
     }
     let (x, y) = (x / most, y / most);
     most * (x * x + y * y).sqrt()
-}
-
-/// Whether to stop, asked at every 64th of many small steps: that is within
-/// a millisecond, and the steps cost more than the questions.
-fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
-    step.is_multiple_of(64) && cancel.is_set()
-}
-
-/// Sorts `v`, asking on the way whether to stop, which leaves it half
-/// sorted. (A long sort takes many milliseconds. Split in two like this, and
-/// each half again, no part of it does.)
-fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> Ordering, cancel: &Cancel<'_>) {
-    const AT_ONCE: usize = 1024;
-    if cancel.is_set() {
-        return;
-    }
-    if v.len() <= AT_ONCE {
-        v.sort_unstable_by(order);
-        return;
-    }
-    let (low, _, high) = v.select_nth_unstable_by(v.len() / 2, order);
-    sort_by(low, order, cancel);
-    sort_by(high, order, cancel);
 }
 
 /// The work a shape may do, and what it has done.

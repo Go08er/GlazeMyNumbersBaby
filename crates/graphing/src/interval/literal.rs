@@ -95,4 +95,64 @@ mod tests {
         assert_eq!((a.lo(), a.hi()), (1.0, 1.0f64.next_up()));
         assert!(b.is_point());
     }
+
+    /// Which side of its double a decimal lies on is worked out where it is
+    /// read, and is what working it out again gives, for the number negated
+    /// and beside another double too.
+    #[test]
+    fn a_side_kept_is_the_one_worked_out() {
+        let afresh = |d: &str, v: f64| Lit::Decimal(d.into()).side(v);
+        for d in [
+            "1.1",
+            "0.1",
+            "0.3",
+            "1.21",
+            "0.000001",
+            "12345678901234567890.5",
+        ] {
+            let (v, lit) = nums(&format!("y={d}x")).remove(0);
+            assert_eq!(lit.neg().side(-v), afresh(&format!("-{d}"), -v), "-{d}");
+            for v in [v, v.next_up(), v.next_down()] {
+                assert_eq!(lit.side(v), afresh(d, v), "{d} beside {v}");
+            }
+            assert_eq!(lit.side(v.next_up()), Some(Ordering::Less), "{d}");
+        }
+    }
+
+    /// Neither a plot nor an analysis compares a decimal's digits with a
+    /// double's: an equation's were compared as it was read. (It was done at
+    /// every evaluation, and `sin(x-1.1)/(x-1.1)` took eight times as long as
+    /// with 1.5.)
+    #[test]
+    fn a_decimal_is_compared_once() {
+        let expansions = || crate::ast::EXPANSIONS.get();
+        let mut graph = crate::Graph::new();
+        graph.set_plot_options(crate::plot::PlotOptions {
+            relations: crate::plot::Relations::Proven,
+            ..crate::plot::PlotOptions::default()
+        });
+        let before = expansions();
+        let equations = [
+            "y=sin(x-1.1)/(x-1.1)",
+            "y=(x^2-1.21)/(x-1.1)",
+            "y=0.3tan(1.1x)+0.2",
+            "y=0.1x^2+0.3x",
+            "x^2+1.1y^2=2.3",
+            "sin(1.1x)<0.3y",
+            "y=x+1.7e0.1^x",
+        ];
+        let ids = equations.map(|eq| graph.add_equation(eq));
+        let read = expansions();
+        assert!(read > before);
+        let view = crate::Viewport::default_for_size(400.0, 300.0);
+        for id in ids {
+            graph.plot_equation(id, &view).unwrap();
+        }
+        assert_eq!(expansions() - read, 0, "to plot them");
+        // (An analysis reads and writes some numbers of its own.)
+        graph.analyze(ids[1]);
+        graph.analyze(ids[3]);
+        let analysed = expansions() - read;
+        assert!(analysed < 50, "to analyse two: {analysed}");
+    }
 }
