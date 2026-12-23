@@ -21,13 +21,15 @@ use super::{Cancel, PlotOptions, Point, Polyline, stop_at};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
 use std::cell::Cell;
+use std::cmp::Ordering;
 
 #[derive(Default)]
 pub(crate) struct ContourResult {
     pub curves: Vec<Polyline>,
     pub fill: Vec<Polyline>,
     /// Within an area: where the field changes sign more often than once from
-    /// one node to the next, so that what the nodes show isn't there.
+    /// one node to the next, so that what the nodes show isn't there; and of
+    /// a line, where the field is 0 all over.
     pub unclear: Vec<Polyline>,
     pub missing: bool,
 }
@@ -51,14 +53,16 @@ impl Look {
         }
     }
 
-    /// Whether what is drawn tells two values apart. (Undefined, one says
-    /// nothing.)
+    /// Whether what is drawn tells two values apart. An undefined one says
+    /// nothing, but that a line's field isn't 0 all over.
     fn differ(self, a: f64, b: f64) -> bool {
-        let inside = |v: f64| match self {
-            Look::Line => v < 0.0,
-            Look::Region { .. } => self.holds(v),
-        };
-        !a.is_nan() && !b.is_nan() && inside(a) != inside(b)
+        match (self, a.partial_cmp(&0.0), b.partial_cmp(&0.0)) {
+            (Look::Line, None, b) => b == Some(Ordering::Equal),
+            (Look::Line, a, None) => a == Some(Ordering::Equal),
+            (_, None, _) | (_, _, None) => false,
+            (Look::Line, a, b) => a != b,
+            (Look::Region { .. }, ..) => self.holds(a) != self.holds(b),
+        }
     }
 }
 
@@ -649,10 +653,13 @@ impl<'a> Drawing<'a> {
         }
     }
 
-    /// Whether all of a cell is part of a region.
+    /// Whether all of a cell is part of the relation. (For the sampled plot of
+    /// a line none is: it has never said anything where a field is 0 all over.)
     fn is_full(&self, cell: &Square) -> bool {
         let look = self.lat.look;
-        look != Look::Line && cell.parts.is_none() && cell.v.iter().all(|&v| look.holds(v))
+        (look != Look::Line || self.within.is_some())
+            && cell.parts.is_none()
+            && cell.v.iter().all(|&v| look.holds(v))
     }
 
     /// Cells of row `j` that are full, side by side.
@@ -662,7 +669,10 @@ impl<'a> Drawing<'a> {
             x: (lat.x(from), lat.x(to)),
             y: (lat.y(j), lat.y(j + 1)),
         };
-        self.fill.push(cells.outline());
+        match lat.look {
+            Look::Region { .. } => self.fill.push(cells.outline()),
+            Look::Line => self.unclear.push(cells.outline()),
+        }
     }
 
     /// The cell in a column and a row of the block from node (i, j) on, if any
@@ -774,7 +784,11 @@ impl<'a> Drawing<'a> {
         let look = self.lat.look;
         let holds = cell.v.map(|v| look.holds(v));
         let parts = cell.parts.as_deref();
-        if look != Look::Line && holds != [false; 4] {
+        if look == Look::Line {
+            if let Some(parts) = parts.filter(|_| holds == [true; 4]) {
+                self.unclear.extend(parts.iter().map(Part::outline));
+            }
+        } else if holds != [false; 4] {
             let polygons = self.polygons(cell, holds);
             match parts {
                 None => self.fill.extend(polygons),

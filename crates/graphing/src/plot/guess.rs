@@ -57,7 +57,7 @@ pub(crate) fn with_guess(
     let cancel = &Cancel(Some(&meter));
     let mut guess = match &eq.form {
         CompiledForm::Implicit { f, rel, .. } => {
-            let looked_for = lines(rel, &found.unknown_of, &plot.unknown);
+            let looked_for = alternatives(rel, &found.unknown_of, &plot.unknown);
             of_lines(f.cost(), &looked_for, vp, opts, cancel)
         }
         CompiledForm::Inequality { field, strict, .. } => {
@@ -74,11 +74,14 @@ pub(crate) fn with_guess(
     plot
 }
 
-/// The alternatives of a curve that are lines, each with what is unknown of
-/// it. Samples see a curve where its field changes sign, so of `(x−y)² = 0`
-/// they see nothing, and where the lines of `sin(x²+y²) = cos(xy)` cross they
-/// see bends. Each alternative by itself has its line, and it runs through.
-fn lines<'a>(
+/// The alternatives of a curve, each with what is unknown of it. Samples see a
+/// curve where its field changes sign, so of `(x−y)² = 0` they see nothing,
+/// and where the lines of `sin(x²+y²) = cos(xy)` cross they see bends. Each
+/// alternative by itself has its line, and it runs through.
+///
+/// One that is an area has the field 0 (`|x| = x` is 0 = 0 where x ≥ 0): no
+/// line, but unclear where its conditions hold ([`Look::Line`]).
+fn alternatives<'a>(
     rel: &'a RelationFn,
     unknown_of: &[usize],
     unknown: &'a [Polyline],
@@ -89,7 +92,6 @@ fn lines<'a>(
         let (own, after) = rest.split_at(n);
         rest = after;
         if let Some((zero, only)) = all.split_first()
-            && zero.line
             && !own.is_empty()
         {
             let f = zero.field.program();
@@ -602,6 +604,32 @@ mod tests {
             let guess = guess_in(text, &[whole()], &opts());
             let is = crate::plot::total_length(&guess.curves);
             assert!((is - 2048.0).abs() < 1.0, "{text}: {is}");
+        }
+    }
+
+    /// Where a field is 0 all over, `<=` holds and `<` doesn't; and a curve
+    /// is neither guessed at nor left out without a word.
+    #[test]
+    fn a_field_that_is_0_all_over_is_told_from_one_that_is_not() {
+        let area = |polygons: &[Polyline]| crate::plot::total_area(polygons);
+        // (0 where x is from an even number to the next, 1 elsewhere.)
+        for (text, filled) in [
+            ("floor(mod(x,2))*(1+0*y)<=0", 128.0),
+            ("floor(mod(x,2))*(1+0*y)<0", 0.0),
+        ] {
+            let guess = guess_in(text, &[whole()], &opts());
+            assert!((area(&guess.fill) - filled).abs() < 8.0, "{text}");
+            assert!(guess.unclear.is_empty(), "{text}");
+        }
+        let guess = guess_in("floor(mod(x,2))*(1+0*y)=0", &[whole()], &opts());
+        assert!(guess.curves.is_empty() && guess.fill.is_empty());
+        let unclear = area(&guess.unclear);
+        // (Each of the 8 bands lacks a cell at its edge, 1/16 wide at most.)
+        assert!((119.9..=128.0).contains(&unclear), "{unclear}");
+        // Much finer than samples, all of it is unclear.
+        for text in ["floor(mod(997*x,2))=0*y", "floor(mod(997*x,2))<=0*y"] {
+            let guess = guess_in(text, &[whole()], &opts());
+            assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");
         }
     }
 
