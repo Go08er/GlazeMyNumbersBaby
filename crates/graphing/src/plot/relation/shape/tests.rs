@@ -1443,6 +1443,100 @@ fn two_boundaries_side_by_side_stay_two_lines() {
     assert_eq!((p.curves.len(), closed), (2, 2));
 }
 
+/// The wedge `ax + b < y < cx + e` has one corner, where its two lines cross,
+/// and is on one side of it. Nothing may be drawn more than a pixel past it.
+#[test]
+fn a_narrow_wedge_ends_at_its_corner() {
+    let wedges = [
+        (0.9, -2.1, 0.97, -1.94),
+        (-1.33, -2.8, -1.26, -2.81),
+        (0.37, -2.3, 0.39, -2.36),
+        (-0.41, -1.0, -0.39, -0.9),
+        (1.11, -0.3, 1.18, -0.41),
+        (-0.47, -0.3, -0.44, -0.33),
+        (1.37, -2.2, 1.47, -2.31),
+        (0.66, -0.5, 0.73, -0.4),
+        (-0.37, 2.9, -0.33, 2.9),
+        (-0.61, -1.0, -0.56, -0.95),
+    ];
+    let mut wrong = Vec::new();
+    for (width, height) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        let vp = Viewport::default_for_size(width, height);
+        for (a, b, c, e) in wedges {
+            let text = format!("{a}x+({b}) < y < {c}x+({e})");
+            let x = (b - e) / (c - a);
+            let corner = Point::new(x, a * x + b);
+            let p = proven(&text, &vp);
+            // (c > a: the wedge is to the right of its corner.)
+            let past = p.curves.iter().chain(&p.fill).flatten();
+            let past = past.filter(|p| p.x < corner.x).map(|p| {
+                let (dx, dy) = (p.x - corner.x, p.y - corner.y);
+                (dx / vp.x_per_px()).hypot(dy / vp.y_per_px())
+            });
+            let far = past.fold(0.0, f64::max);
+            if far > 1.0 {
+                wrong.push(format!(
+                    "{width}x{height}: {text}: {far:.2} px past its corner"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Two parts of a curve that end 2.3 pixels apart aren't joined: round each
+/// point drawn the curve is within a pixel.
+#[test]
+fn two_tips_more_than_two_pixels_apart_are_not_joined() {
+    let f = |x: f64, y: f64| {
+        let (x, y) = (7.67355 * (x - 2.453), 7.67355 * (y + 3.065));
+        let bent = -0.96 * y - 0.29 * x - (-0.29 * x - 0.96 * y - 0.49).powi(2);
+        let round = (x + 0.1).powi(2) + (y + 0.72).powi(2) - 1.29;
+        bent * (0.2 * x - 0.98 * y + 0.44) * round - 0.0003
+    };
+    let text = "(-0.96*7.67355(y+3.065)-0.29*7.67355(x-2.453)\
+                -(-0.29*7.67355(x-2.453)-0.96*7.67355(y+3.065)-0.49)^2)\
+                *(0.2*7.67355(x-2.453)-0.98*7.67355(y+3.065)+0.44)\
+                *((7.67355(x-2.453)+0.1)^2+(7.67355(y+3.065)+0.72)^2-1.29)=0.0003";
+    let vp = Viewport::default_for_size(1280.0, 800.0);
+    let p = proven(text, &vp);
+    let near = |p: &Point| {
+        let signs = (0..720).map(|k| {
+            let (t, r) = (f64::from(k).to_radians() / 2.0, 1.1 * vp.x_per_px());
+            f(p.x + r * t.cos(), p.y + r * t.sin()) > 0.0
+        });
+        let inside = signs.filter(|s| *s).count();
+        (1..720).contains(&inside)
+    };
+    let between =
+        |a: &Point, b: &Point, t: f64| Point::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+    // (Round the place alone: elsewhere it is fine.)
+    let here = |p: &Point| (p.x - 2.397).abs() < 0.1 && (p.y + 3.3).abs() < 0.1;
+    let steps = p.curves.iter().flat_map(|l| l.windows(2));
+    let all = steps.flat_map(|w| (0..=20).map(move |k| between(&w[0], &w[1], f64::from(k) / 20.0)));
+    let wrong: Vec<Point> = all.filter(|p| here(p) && !near(p)).collect();
+    assert!(
+        wrong.is_empty(),
+        "drawn where no curve is within 1.1 px: {wrong:?}"
+    );
+}
+
+/// Two alternatives may both have a point: it is drawn once, and not at all
+/// on the end of a line.
+#[test]
+fn no_dot_is_on_another_curve() {
+    let vp = Viewport::default_for_size(1280.0, 800.0);
+    for (text, dots) in [
+        ("max(x, y) = x - y^2", 0),
+        ("max(x, y) = x - x^2 - y^2", 1),
+        ("sin(x)^2 + sin(y)^2 = 0", 11 * 7),
+    ] {
+        let p = proven(text, &vp);
+        let there = p.curves.iter().filter(|l| l.len() == 1).count();
+        assert_eq!(there, dots, "{text}");
+    }
+}
+
 // ------------------------------------------------------- cancelling
 
 /// Counts the questions of a plot, and those since work was last done.

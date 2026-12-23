@@ -1139,6 +1139,10 @@ fn groups(cells: &[Cell], cancel: &Cancel<'_>) -> Vec<Vec<Cell>> {
         let mut n = 0;
         while let Some(&c) = group.get(n) {
             n += 1;
+            // (All cells may be in one.)
+            if n.is_multiple_of(64) && cancel.is_set() {
+                break;
+            }
             for (di, dj) in (-1..=1).flat_map(|i| (-1..=1).map(move |j| (i, j))) {
                 let near = Cell {
                     i: c.i + di,
@@ -1931,5 +1935,28 @@ mod tests {
                 meter.spent(),
             );
         }
+    }
+
+    /// One group may have all the cells there are: putting it together has
+    /// to ask whether to stop, too.
+    #[test]
+    fn a_large_group_can_be_stopped() {
+        struct FromTheSecondQuestion(std::sync::atomic::AtomicUsize);
+        impl crate::plot::Stop for FromTheSecondQuestion {
+            fn is_set(&self) -> bool {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0
+            }
+        }
+        let cells: Vec<Cell> = (0..200 * 200)
+            .map(|k| Cell {
+                i: k % 200,
+                j: k / 200,
+                kx: -6,
+                ky: -6,
+            })
+            .collect();
+        let stop = FromTheSecondQuestion(std::sync::atomic::AtomicUsize::new(0));
+        let first = groups(&cells, &Cancel(Some(&stop))).swap_remove(0).len();
+        assert!(first < cells.len() / 4, "{first} cells without a question");
     }
 }
