@@ -54,10 +54,37 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+    /// Nothing at all: what the hull of rectangles starts from.
+    pub(crate) const NONE: Rect = Rect {
+        x: Interval::EMPTY,
+        y: Interval::EMPTY,
+    };
+
+    /// Whether they have a point in common, edges included.
+    pub(crate) fn meets(&self, other: &Rect) -> bool {
+        !self.x.intersect(other.x).is_empty() && !self.y.intersect(other.y).is_empty()
+    }
+
+    pub(crate) fn hull(self, other: Rect) -> Rect {
+        Rect {
+            x: self.x.hull(other.x),
+            y: self.y.hull(other.y),
+        }
+    }
+
     pub(crate) fn point(x: f64, y: f64) -> Rect {
         Rect {
             x: Interval::point(x),
             y: Interval::point(y),
+        }
+    }
+
+    /// Its two sides that run along an axis.
+    pub(crate) fn sides(&self, along: Axis) -> [Rect; 2] {
+        let ends = |v: Interval| [v.lo(), v.hi()].map(Interval::point);
+        match along {
+            Axis::X => ends(self.y).map(|y| Rect { y, ..*self }),
+            Axis::Y => ends(self.x).map(|x| Rect { x, ..*self }),
         }
     }
 
@@ -220,6 +247,18 @@ impl Condition {
     /// edges included.
     pub(crate) fn holds_on(&self, r: &Rect) -> bool {
         self.of(&self.field.enclose(r)) == Truth::True
+    }
+
+    /// Whether its field, monotone in the variable that isn't `along` on `r`,
+    /// may turn back just beside it, as |x| does at x = 0: it may be 0 at an
+    /// edge then and nowhere change its sign.
+    pub(crate) fn may_turn_beside(&self, r: &Rect, along: Axis) -> bool {
+        self.field
+            .gradient(&r.and_beside())
+            .is_none_or(|[dx, dy]| match along {
+                Axis::X => dy.contains_zero(),
+                Axis::Y => dx.contains_zero(),
+            })
     }
 
     /// Whether it holds where the field's values are `v`.
