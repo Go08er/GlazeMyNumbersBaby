@@ -101,10 +101,17 @@ fn alternatives<'a>(
     out
 }
 
-/// A guess at each of those lines in its area. Together they may ask at as
-/// many points as the curve as typed, or take as much work, `cost` for each
-/// point: whichever is more. (Multiplied out, one alternative may cost twice
-/// what was typed.)
+/// What part of the points that a curve as typed may ask at each of its
+/// alternatives may, by what a point costs. Together they may ask at as many
+/// as the curve, or take as much work: whichever is more. (Multiplied out,
+/// one alternative may cost twice what was typed.)
+fn part_of_each(typed: usize, alternatives: &[usize]) -> f64 {
+    let all = alternatives.iter().sum::<usize>().max(1);
+    let (by_work, by_points) = (typed as f64 / all as f64, 1.0 / alternatives.len() as f64);
+    by_work.max(by_points).min(1.0)
+}
+
+/// A guess at each of those lines in its area. `cost`: of the curve as typed.
 fn of_lines(
     cost: usize,
     looked_for: &[(Sampled<'_>, &[Polyline])],
@@ -112,11 +119,9 @@ fn of_lines(
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Guess {
-    let costs: usize = looked_for.iter().map(|(f, _)| f.cost()).sum();
-    let by_work = cost as f64 / costs.max(1) as f64;
-    let part = by_work.max(1.0 / looked_for.len() as f64).min(1.0);
+    let costs: Vec<usize> = looked_for.iter().map(|(f, _)| f.cost()).collect();
     let opts = PlotOptions {
-        implicit_max_refined: opts.implicit_max_refined * part,
+        implicit_max_refined: opts.implicit_max_refined * part_of_each(cost, &costs),
         ..*opts
     };
     let mut out = Guess::default();
@@ -659,7 +664,11 @@ mod tests {
         // (Each of the 8 bands lacks a cell at its edge, 1/16 wide at most.)
         assert!((119.9..=128.0).contains(&unclear), "{unclear}");
         // Much finer than samples, all of it is unclear.
-        for text in ["floor(mod(997*x,2))=0*y", "floor(mod(997*x,2))<=0*y"] {
+        for text in [
+            "floor(mod(997*x,2))=0*y",
+            "floor(mod(997*x,2))<=0*y",
+            "abs(sin(997x+1013y))=sin(997x+1013y)",
+        ] {
             let guess = guess_in(text, &[whole()], &opts());
             assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");
         }
@@ -778,6 +787,37 @@ mod tests {
         let work = |text: &str| guess_in(text, &[whole()], &opts()).work as f64;
         let (line, region) = (work("sin(9*x*y)=0.1"), work("sin(9*x*y)<0.1"));
         assert!((region / line - 1.0).abs() < 0.05, "{line} {region}");
+    }
+
+    #[test]
+    fn alternatives_have_the_points_or_the_work_of_the_curve() {
+        for (alternatives, part) in [
+            (&[10][..], 1.0),
+            (&[25], 1.0),
+            (&[3, 3, 3], 1.0),
+            (&[10, 10], 0.5),
+            (&[5, 15], 0.5),
+            (&[4, 4, 4, 4], 0.625),
+        ] {
+            assert_eq!(part_of_each(10, alternatives), part, "{alternatives:?}");
+        }
+    }
+
+    /// The work of an area is told of too: a side in one row is something.
+    #[test]
+    fn the_sides_of_an_area_are_work() {
+        let areas = specks(&view());
+        let meter = Meter::new(Cancel(None), usize::MAX);
+        let cancel = Cancel(Some(&meter));
+        let area = Area::new(&areas, smallest_cell(&view()).1, &cancel);
+        let sorted = meter.spent();
+        assert!(sorted >= 2 * areas.len(), "{sorted}");
+        let whole = Part {
+            x: (-8.0, 8.0),
+            y: (-8.0, 8.0),
+        };
+        area.touched(&whole, (1, 1), &cancel);
+        assert!(meter.spent() >= sorted + areas.len());
     }
 
     /// Several alternatives share what one relation may take: together they

@@ -1024,7 +1024,7 @@ mod tests {
     use super::*;
     use crate::compile::compile_str;
     use crate::functions::TrigUnit;
-    use crate::plot::{total_area, total_length};
+    use crate::plot::{Meter, total_area, total_length};
 
     fn vp() -> Viewport {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
@@ -1068,6 +1068,25 @@ mod tests {
         for p in &r.fill {
             assert!(super::super::signed_area(p) > 0.0, "counter-clockwise");
         }
+    }
+
+    /// What a lattice is asked for, and what is joined, is told of as work.
+    #[test]
+    fn zeros_and_joins_are_work() {
+        let f = compile_str("x+y-1/3", TrigUnit::Radians).unwrap();
+        let f = Sampled::typed(&f);
+        let lat = Lattice::new(f, Look::Line, (1.0, 1.0), 8, 8, &vp()).unwrap();
+        let (p, q) = ((0.0, 0.0), (1.0, 0.0));
+        assert!(lat.crossing(p, -1.0 / 3.0, q, 2.0 / 3.0).is_some());
+        assert_eq!(lat.asked.get(), 6);
+
+        let meter = Meter::new(Cancel(None), usize::MAX);
+        let at = |i: u32| Point::new(f64::from(i), 0.0);
+        let piece = |i: u32| ((i, 0, 1), (i + 1, 0, 1), at(i), at(i + 1));
+        let row: Vec<Segment> = (0..100).map(piece).collect();
+        let lines = join_segments(vec![row], 1, &Cancel(Some(&meter)));
+        assert_eq!((lines.len(), lines[0].len()), (1, 101));
+        assert!(meter.spent() >= 100);
     }
 
     /// The cells within an area are no smaller than the budget needs, and no
