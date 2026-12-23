@@ -54,7 +54,8 @@ pub(crate) fn with_guess(
     }
     let meter = Meter::new(*cancel, usize::MAX);
     let cancel = &Cancel(Some(&meter));
-    let within = Area::new(&plot.unknown, smallest_cell(vp).1, cancel);
+    let size = smallest_cell(vp);
+    let within = Area::new(&plot.unknown, size.1, cancel);
     let mut guess = match &eq.form {
         CompiledForm::Implicit { f, rel, .. } => {
             of_lines(f.cost(), &alternatives(rel), &within, vp, opts, cancel)
@@ -65,6 +66,8 @@ pub(crate) fn with_guess(
         }
         CompiledForm::Explicit { .. } => Guess::default(),
     };
+    let proven = within.along(&plot.curves, size.0, cancel);
+    guess.curves = without(&proven, &guess.curves, size, cancel);
     if !cancel.is_set() {
         guess.work = meter.spent();
         plot.guess = guess;
@@ -116,6 +119,48 @@ fn of_lines(
         let found = contour_within(*f, Look::Line, within, vp, &opts, cancel);
         out.curves.extend(found.curves);
         out.unclear.extend(found.unclear);
+    }
+    out
+}
+
+/// The guessed `lines` but for what runs along `proven` ones: one alternative
+/// may be proven where another is unknown, and they may have a line in common
+/// (`cos(2x) = sin(x)` at −π/2). One that only crosses, near a proven line for
+/// a few times the `size` of the smallest cells, stays whole.
+fn without(
+    proven: &Area,
+    lines: &[Polyline],
+    size: (f64, f64),
+    cancel: &Cancel<'_>,
+) -> Vec<Polyline> {
+    let is_proven = |w: &&[Point]| {
+        let middle = Point::new(0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y));
+        [w[0], middle, w[1]].iter().all(|p| proven.holds(p))
+    };
+    let is_far = |a: Point, b: Point| {
+        ((a.x - b.x) / size.0).abs() > 4.0 || ((a.y - b.y) / size.1).abs() > 4.0
+    };
+    let mut out = Vec::new();
+    let mut keep = |piece: &[Point]| {
+        if piece.len() > 1 {
+            out.push(piece.to_vec());
+        }
+    };
+    for line in lines {
+        cancel.spend(line.len() * SIDE);
+        if cancel.is_set() {
+            break;
+        }
+        let (mut from, mut at) = (0, 0);
+        while at + 1 < line.len() {
+            let next = at + line[at..].windows(2).take_while(is_proven).count();
+            if is_far(line[at], line[next]) {
+                keep(&line[from..=at]);
+                from = next;
+            }
+            at = next.max(at + 1);
+        }
+        keep(&line[from..]);
     }
     out
 }
@@ -214,8 +259,10 @@ fn on_side((upright, at, _): (bool, f64, bool), a: Point, b: Point) -> Point {
     }
 }
 
-/// Polygons of upright and level sides, their corners on a grid whose rows
-/// are `height` high, to ask which rectangles are in them.
+/// Polygons, to ask which rectangles and points are in them: in rows, each
+/// `height` high. Of a row that a side runs across, what is inside from top to
+/// bottom. (Most sides are those of the proof's cells, and have the rows'
+/// edges as theirs; some are arcs of a proven line.)
 pub(super) struct Area {
     height: f64,
     /// The number of the first of `rows`: it starts at that many heights.
@@ -231,25 +278,32 @@ const SIDE: usize = 50;
 impl Area {
     /// (Stopped by `cancel`, it lacks something.)
     pub(super) fn new(polygons: &[Polyline], height: f64, cancel: &Cancel<'_>) -> Area {
-        let row = |y: f64| (y / height).round() as i64;
-        let ys = || polygons.iter().flatten().map(|p| row(p.y));
-        let (first, last) = (ys().min().unwrap_or(0), ys().max().unwrap_or(0));
-        // Where a row meets an upright side, and whether what is inside
-        // begins there (the polygons are counter-clockwise).
-        let mut sides: Vec<Vec<(f64, i32)>> = vec![Vec::new(); (last - first) as usize];
+        let (below, above) = (
+            |y: f64| (y / height).floor() as i64,
+            |y: f64| (y / height).ceil() as i64,
+        );
+        let ys = || polygons.iter().flatten().map(|p| p.y);
+        let first = ys().map(below).min().unwrap_or(0);
+        let last = ys().map(above).max().unwrap_or(0);
+        let mut sides = vec![Vec::new(); (last - first) as usize];
         let edges = polygons
             .iter()
             .flat_map(|p| p.iter().zip(p.iter().cycle().skip(1)));
-        for (step, (a, b)) in edges.filter(|(a, b)| a.x == b.x).enumerate() {
+        for (step, (&a, &b)) in edges.enumerate() {
             if stop_at(step, cancel) {
                 break;
             }
-            let (from, to) = (row(a.y) - first, row(b.y) - first);
-            let turn = if to < from { 1 } else { -1 };
-            for side in &mut sides[from.min(to) as usize..from.max(to) as usize] {
-                side.push((a.x, turn));
+            for k in below(a.y.min(b.y))..above(a.y.max(b.y)) {
+                let bottom = k as f64 * height;
+                let side = side_in(a, b, (bottom, bottom + height));
+                sides[(k - first) as usize].extend(side);
             }
         }
+        Area::between(sides, height, first, cancel)
+    }
+
+    /// What is between the sides in each row.
+    fn between(sides: Vec<Vec<Side>>, height: f64, first: i64, cancel: &Cancel<'_>) -> Area {
         let rows = sides.into_iter().map(|sides| {
             cancel.spend(sides.len() * SIDE);
             if cancel.is_set() {
@@ -263,6 +317,49 @@ impl Area {
             first,
             rows: rows.collect(),
         }
+    }
+
+    /// A strip around the `lines` that run through this area or along its edge:
+    /// `width` to either side of them, and a row above and below.
+    fn along(&self, lines: &[Polyline], width: f64, cancel: &Cancel<'_>) -> Area {
+        let first = self.first - 1;
+        let mut sides = vec![Vec::new(); self.rows.len() + 2];
+        let row = |y: f64| (y / self.height).floor() as i64 - first;
+        let last = sides.len() as i64 - 1;
+        let pieces = lines.iter().flat_map(|l| l.windows(2));
+        for (step, piece) in pieces.enumerate() {
+            if stop_at(step, cancel) {
+                break;
+            }
+            let (from, to) = (row(piece[0].y), row(piece[1].y));
+            for k in (from.min(to) - 1).max(0)..=(from.max(to) + 1).min(last) {
+                let bottom = (first + k) as f64 * self.height;
+                let y = (bottom - self.height, bottom + 2.0 * self.height);
+                let x = (f64::NEG_INFINITY, f64::INFINITY);
+                let Some((a, b)) = (Part { x, y }).cut_line(piece[0], piece[1]) else {
+                    continue;
+                };
+                let run = (a.x.min(b.x) - width, a.x.max(b.x) + width);
+                let is_near = |runs: &[(f64, f64)]| {
+                    let next = runs.partition_point(|r| r.1 < run.0);
+                    runs.get(next).is_some_and(|r| r.0 <= run.1)
+                };
+                if self.rows(y).any(is_near) {
+                    sides[k as usize].extend([(run.0, 1), (run.1, -1)]);
+                }
+            }
+        }
+        Area::between(sides, self.height, first, cancel)
+    }
+
+    /// Whether a point is inside.
+    fn holds(&self, p: &Point) -> bool {
+        let row = (p.y / self.height).floor() as i64 - self.first;
+        let runs = usize::try_from(row).ok().and_then(|k| self.rows.get(k));
+        runs.is_some_and(|runs| {
+            let after = runs.partition_point(|run| run.0 <= p.x);
+            after > 0 && runs[after - 1].1 >= p.x
+        })
     }
 
     /// The rows that `y` goes through; those outside all polygons are empty.
@@ -335,20 +432,42 @@ impl Area {
     }
 }
 
-/// What of a row lies between its upright sides, from left to right.
-fn inside(mut sides: Vec<(f64, i32)>) -> Vec<(f64, f64)> {
+/// Where something begins (more than 0) or ends in a row, as seen from the
+/// left.
+type Side = (f64, i32);
+
+/// More than all that is inside at one place: what a side runs across is not.
+const ACROSS: i32 = 1 << 20;
+
+/// What the side of a polygon from `a` to `b` is in a row. (The polygons are
+/// counter-clockwise: what is inside begins where one goes down.)
+fn side_in(a: Point, b: Point, y: (f64, f64)) -> impl Iterator<Item = Side> {
+    let x = (f64::NEG_INFINITY, f64::INFINITY);
+    let across = Part { x, y }.cut_line(a, b);
+    let across = across.map(|(p, q)| (p.x.min(q.x), p.x.max(q.x)));
+    let across = across.filter(|(from, to)| from < to);
+    let middle = 0.5 * (y.0 + y.1);
+    let turn = if b.y < a.y { 1 } else { -1 };
+    let ends = (a.y < middle) != (b.y < middle);
+    let side = ends.then(|| (on_side((false, middle, true), a, b).x, turn));
+    let across = across.map(|(from, to)| [(from, -ACROSS), (to, ACROSS)]);
+    side.into_iter().chain(across.into_iter().flatten())
+}
+
+/// What of a row is inside, from left to right.
+fn inside(mut sides: Vec<Side>) -> Vec<(f64, f64)> {
     // (Of two at one place the one that begins comes first, so that areas
     // side by side are one.)
     sides.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
     let mut runs = Vec::new();
     let (mut depth, mut start) = (0, 0.0);
     for (x, turn) in sides {
-        if depth == 0 {
-            start = x;
-        }
+        let was_inside = depth > 0;
         depth += turn;
-        if depth == 0 && start < x {
-            runs.push((start, x));
+        match (was_inside, depth > 0) {
+            (false, true) => start = x,
+            (true, false) if start < x => runs.push((start, x)),
+            _ => {}
         }
     }
     runs
@@ -432,6 +551,37 @@ mod tests {
             assert_eq!(!area.parts(r).is_empty(), touched, "{r:?}");
             assert_eq!(area.touched(&r, (1, 1), &Cancel(None)), [touched], "{r:?}");
         }
+    }
+
+    /// Where a proven line ends an area, that has a slanted side: what is on
+    /// the other side of it isn't inside, nor what it runs across.
+    #[test]
+    fn an_area_may_end_at_a_line() {
+        // The square less its upper left half, and one less its lower right.
+        let lower = vec![at(0.0, 0.0), at(8.0, 0.0), at(8.0, 4.0), at(0.0, 0.0)];
+        let upper = vec![at(8.0, 4.5), at(8.0, 8.0), at(0.0, 8.0), at(0.0, 0.5)];
+        let area = Area::new(&[lower, upper], 1.0, &Cancel(None));
+        for (p, inside) in [
+            (at(7.9, 3.1), false),
+            (at(7.9, 2.9), true),
+            (at(4.1, 1.1), true),
+            (at(3.9, 1.1), false),
+            (at(0.5, 0.9), false),
+            (at(0.5, 1.9), true),
+            (at(2.9, 2.5), true),
+            (at(3.1, 2.5), false),
+            (at(-0.1, 6.0), false),
+            (at(8.1, 6.0), false),
+        ] {
+            assert_eq!(area.holds(&p), inside, "{p:?}");
+        }
+        let whole = Part {
+            x: (-1.0, 9.0),
+            y: (0.0, 8.0),
+        };
+        let parts: Vec<_> = area.parts(whole).iter().map(Part::outline).collect();
+        let filled = crate::plot::total_area(&parts);
+        assert_eq!(filled, 12.0 + 40.0);
     }
 
     /// What is cut out of a cell that is inside in part: a line goes on from
@@ -597,6 +747,36 @@ mod tests {
             let guess = guess_in(text, &[whole()], &opts());
             let is = crate::plot::total_length(&guess.curves);
             assert!((is - 2048.0).abs() < 1.0, "{text}: {is}");
+        }
+    }
+
+    /// A line that is proven isn't guessed at again, whichever alternative it is
+    /// of, and another that crosses it stays one. One 3 pixels away is another.
+    #[test]
+    fn a_line_is_guessed_at_only_where_it_is_not_proven() {
+        let (long, slanted) = (16.0, 16.0 * 2f64.sqrt());
+        let px = view().x_per_px();
+        for (text, proven, left, pieces) in [
+            ("(x-1)*(y-1)=0", (at(1.0, -9.0), at(1.0, 9.0)), long, 1),
+            ("(x-1)*(y-1)=0", (at(-9.0, 1.0), at(9.0, 1.0)), long, 1),
+            ("(x-y)*(x+y)=0", (at(-9.0, -9.0), at(9.0, 9.0)), slanted, 1),
+            // (On the area's edge.)
+            ("(y-8)*(x-1)=0", (at(-9.0, 8.0), at(9.0, 8.0)), long, 1),
+            ("(y-8)*(x-1)=0", (at(9.0, 0.0), at(9.0, 9.0)), 2.0 * long, 2),
+            ("(x-1)*(y-1)=0", (at(1.0, 0.0), at(1.0, 9.0)), 1.5 * long, 2),
+            (
+                "(x-1)*(y-1)=0",
+                (at(1.0 + 3.0 * px, -9.0), at(1.0 + 3.0 * px, 9.0)),
+                2.0 * long,
+                2,
+            ),
+        ] {
+            let mut plot = nothing_known(&[whole()]);
+            plot.curves = vec![vec![proven.0, proven.1]];
+            let guess = with_guess(plot, &compiled(text), &view(), &opts(), &Cancel(None)).guess;
+            let is = crate::plot::total_length(&guess.curves);
+            assert!((is - left).abs() < 0.2, "{text}, {proven:?}: {is}");
+            assert_eq!(guess.curves.len(), pieces, "{text}, {proven:?}");
         }
     }
 
