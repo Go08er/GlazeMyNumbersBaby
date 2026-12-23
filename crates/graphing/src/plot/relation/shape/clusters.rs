@@ -459,12 +459,12 @@ impl Group<'_> {
 
     /// Whether the lines, carried straight on, come so near to `place` that
     /// they may well meet there: there may be more in the group than one
-    /// point where they do.
+    /// point where they do, or a small region that they go round.
     fn all_lead_to(&self, place: Point, ways: &[Way]) -> bool {
-        let tolerance = self.scale.tolerance_px;
+        let most = MISS * self.scale.tolerance_px;
         let misses = |w: &Way| {
             let ((dx, dy), (x, y)) = (self.scale.between(w.at, place), w.to);
-            (x * dy - y * dx).abs() > MISS * tolerance
+            (x * dy - y * dx).abs() > most || x * dx + y * dy < -most
         };
         !ways.iter().any(misses)
     }
