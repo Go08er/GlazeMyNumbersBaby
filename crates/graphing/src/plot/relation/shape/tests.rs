@@ -1614,6 +1614,31 @@ fn a_relation_has_one_set_of_areas() {
     }
 }
 
+/// The cell of an arc that isn't drawn is unknown too, and may lie over
+/// another alternative's.
+#[test]
+fn what_is_left_open_for_want_of_work_is_one_set_too() {
+    let vp = Viewport::new(-10.0, 10.0, -6.25, 6.25, 640.0, 400.0);
+    for text in ["sin(x) + cos(y) = 0", "sin(x^2+y^2) = cos(x*y)"] {
+        let mut left = 0;
+        for work in (1..=30).map(|k| k * 40_000) {
+            let opts = PlotOptions {
+                relation_max_work: work,
+                ..PlotOptions::default()
+            };
+            let p = crate::plot::relation::plot(&parsed(text), false, &vp, &opts, &Cancel(None));
+            left += p.unknown.len();
+            for k in 0..100 * 60 {
+                let (i, j) = (f64::from(k % 100), f64::from(k / 100));
+                let q = Point::new(-9.97 + 0.1997 * i, -6.23 + 0.2071 * j);
+                let times = winding(&p.unknown, q);
+                assert!((0..=1).contains(&times), "{text}, {work}: {times} at {q:?}");
+            }
+        }
+        assert!(left > 0, "{text}");
+    }
+}
+
 /// F is 0 there and on one side of 0 all round, so nothing changes sign.
 #[test]
 fn a_line_that_a_field_only_touches_is_drawn() {
@@ -1659,7 +1684,7 @@ fn cells_of_two_alternatives_are_cut_alike() {
     let cell = |i, j, k| Cell { i, j, kx: k, ky: k };
     let one = vec![(cell(0, 0, 0), unknown)];
     let other = vec![(cell(0, 0, -2), State::Inside), (cell(2, 3, -2), unknown)];
-    let cut = overlaps::cut(vec![one, other.clone()], &[false, true], &Cancel(None));
+    let cut = overlaps::cut(vec![one, other.clone()], &Cancel(None));
     assert_eq!(cut[1], other);
     let area = |found: &[(Cell, State)]| {
         let of = |(c, _): &(Cell, State)| c.rect().x.width() * c.rect().y.width();

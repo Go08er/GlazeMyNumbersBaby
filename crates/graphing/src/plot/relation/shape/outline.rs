@@ -138,9 +138,8 @@ impl Outline {
         sort_by(&mut self.on_edges, &Ord::cmp, cancel);
         let pairs: Vec<[u32; 2]> = self
             .on_edges
-            .windows(2)
-            .filter(|w| (w[0].0, w[0].1) == (w[1].0, w[1].1))
-            .map(|w| [w[0].2, w[1].2])
+            .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
+            .filter_map(|at| Some([at.first()?.2, at.get(1)?.2]))
             .collect();
         let mut twin = vec![NONE; self.sides.len()];
         let mut groups = Groups::new(self.polygons as usize);

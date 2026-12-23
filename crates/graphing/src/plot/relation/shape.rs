@@ -55,7 +55,7 @@ mod tests;
 use super::search::JOIN;
 use super::tape::FieldSlopes;
 use super::{
-    Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport, Want,
+    Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport,
 };
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
@@ -288,9 +288,7 @@ impl<'a> Drawing<'a> {
     ) -> Drawing<'a> {
         let mut cells: Vec<_> = found.into_iter().map(|c| c.cells).collect();
         if any.len() > 1 {
-            let each = any.iter().zip(&cells);
-            let fills: Vec<bool> = each.map(|(all, cells)| fills(all, cells)).collect();
-            cells = overlaps::cut(cells, &fills, cancel);
+            cells = overlaps::cut(cells, cancel);
         }
         let mut d = Drawing {
             any,
@@ -484,16 +482,6 @@ impl Picture {
         }
         out
     }
-}
-
-/// Whether some of what is drawn of `cells` is an area. (`|x| = x` is one,
-/// though its first condition is `= 0`.)
-fn fills(all: &[Condition], cells: &[(Cell, State)]) -> bool {
-    cells.iter().any(|(_, state)| match state {
-        State::Inside => true,
-        State::Arc { condition, .. } => all[*condition].want != Want::Zero,
-        State::Unknown { .. } => false,
-    })
 }
 
 /// The cells of arcs of condition `n`, with the axis along each and the

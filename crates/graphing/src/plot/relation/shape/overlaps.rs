@@ -3,9 +3,9 @@
 //!
 //! What one alternative proves inside is inside, whatever the others leave
 //! open, so their cells go where it has one. Elsewhere, wherever two
-//! alternatives have a cell and one of them may fill part of it, they have
-//! the same cell afterwards: what is unknown there can then be told from
-//! what is filled, cell by cell.
+//! alternatives have a cell, they have the same cell afterwards: what is
+//! unknown there can then be told from what is filled, cell by cell. (An
+//! arc's cell is unknown too, if the work to draw it isn't left.)
 
 use super::stop_at;
 use crate::plot::relation::{Cancel, Cell, State};
@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, HashSet};
 
 type Found = Vec<(Cell, State)>;
 
-/// The cells of each alternative, cut. `fills`: whether it is an area.
-pub(super) fn cut(cells: Vec<Found>, fills: &[bool], cancel: &Cancel<'_>) -> Vec<Found> {
+/// The cells of each alternative, cut.
+pub(super) fn cut(cells: Vec<Found>, cancel: &Cancel<'_>) -> Vec<Found> {
     let mut out = vec![Vec::new(); cells.len()];
     let all = || cells.iter().flatten().map(|(c, _)| c);
     let (Some(kx), Some(ky)) = (all().map(|c| c.kx).max(), all().map(|c| c.ky).max()) else {
@@ -33,27 +33,21 @@ pub(super) fn cut(cells: Vec<Found>, fills: &[bool], cancel: &Cancel<'_>) -> Vec
         }
     }
     for ((i, j), found) in areas {
-        cut_in(Cell { i, j, kx, ky }, found, fills, cancel, &mut out);
+        cut_in(Cell { i, j, kx, ky }, found, cancel, &mut out);
     }
     out
 }
 
 /// Cuts the cells `found` in `area`, each no larger than it.
-fn cut_in(
-    area: Cell,
-    mut found: Vec<Found>,
-    fills: &[bool],
-    cancel: &Cancel<'_>,
-    out: &mut [Found],
-) {
+fn cut_in(area: Cell, mut found: Vec<Found>, cancel: &Cancel<'_>, out: &mut [Found]) {
+    let some = found.iter().filter(|f| !f.is_empty()).count();
     let whole = |f: &Found| matches!(f[..], [(c, _)] if c == area);
     let inside = |f: &Found| whole(f) && f[0].1 == State::Inside;
     if let Some(n) = found.iter().position(inside) {
         out[n].push((area, State::Inside));
         return;
     }
-    if cancel.is_set() || !overlap(&found, fills) || found.iter().all(|f| f.is_empty() || whole(f))
-    {
+    if cancel.is_set() || some < 2 || found.iter().all(|f| f.is_empty() || whole(f)) {
         out.iter_mut()
             .zip(&mut found)
             .for_each(|(o, f)| o.append(f));
@@ -96,20 +90,8 @@ fn cut_in(
         }
     }
     for (half, part) in areas.into_iter().zip(parts) {
-        cut_in(half, part, fills, cancel, out);
+        cut_in(half, part, cancel, out);
     }
-}
-
-/// Whether cells of two alternatives are here that may not lie over each
-/// other: anything over a part of an area, or two that are unknown.
-fn overlap(found: &[Found], fills: &[bool]) -> bool {
-    let unknown = |f: &Found| f.iter().any(|(_, s)| matches!(s, State::Unknown { .. }));
-    let some = found.iter().filter(|f| !f.is_empty()).count();
-    let filled = found
-        .iter()
-        .zip(fills)
-        .any(|(f, fills)| *fills && !f.is_empty());
-    some > 1 && (filled || found.iter().filter(|f| unknown(f)).count() > 1)
 }
 
 /// The cells that more than one alternative has.
