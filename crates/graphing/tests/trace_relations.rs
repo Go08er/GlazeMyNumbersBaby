@@ -6,7 +6,7 @@
 
 use graphing::compile::CompileOptions;
 use graphing::equation::{CompiledEquation, Equation};
-use graphing::plot::{Plot, PlotOptions, Relations, plot};
+use graphing::plot::{Plot, PlotOptions, Point, Relations, plot};
 use graphing::trace::{
     ACTIVE_TRACE_FINE_STEP_PX, ACTIVE_TRACE_STEP_PX, DEFAULT_TRACE_RADIUS_PX, TracePoint,
     TraceValue, nearest_point,
@@ -109,6 +109,52 @@ fn points_without_a_proof_are_not_lost() {
             }
         }
     }
+}
+
+/// An exact zero that isn't on the curve drawn isn't its point: in a view
+/// this flat y = 0 is 8 pixels from a point drawn at y = 0.0004, and that
+/// rounds to it.
+#[test]
+fn a_point_far_from_the_curve_drawn_is_not_traced() {
+    let vp = Viewport::new(-10.0, 10.0, -0.02, 0.02, 800.0, 800.0);
+    let mut d = Drawn::new("y^2*(x^2 + 1) = 0", vp, Relations::Sampled);
+    d.plot.curves = vec![vec![Point::new(-1.0, 0.0004), Point::new(1.0, 0.0004)]];
+    let t = d.trace_point(0.5, 0.0004).expect("the point drawn");
+    assert_eq!(t.value, TraceValue::Approximate, "{}", t.text());
+    assert!(t.distance_px <= 3.0, "{t:?}");
+}
+
+/// Two edges 0.4 pixels apart: the one nearer to the pointer is traced,
+/// whichever is typed first.
+#[test]
+fn the_nearest_of_the_points_proven_is_traced() {
+    let up = |x: f64| vec![Point::new(x, 0.0), Point::new(x, 4.0)];
+    for text in ["1 < x^2 < 1.0201", "1.0201 > x^2 > 1"] {
+        let mut d = Drawn::new(text, view(10.0), Relations::Sampled);
+        d.plot.curves = vec![up(1.0), up(1.01)];
+        for (x, shown) in [(0.98, "(1.00, 2.00)"), (1.03, "(≈1.01, 2.00)")] {
+            let t = d.trace_point(x, 2.0).expect("an edge");
+            assert_eq!(t.text(), shown, "{text}");
+        }
+    }
+}
+
+/// Where a zero is proven but not its digits, the point reads as it did
+/// before there were proofs. (sin² + cos² − 1 is 0, but proven only to
+/// 10⁻¹⁶: times 10¹⁴, the zero is known to about 0.01.)
+#[test]
+fn a_point_never_says_less_than_an_unproven_one() {
+    let text = "x^3 + y^3 + 10^14*(sin(4)^2 + cos(4)^2 - 1) = 0.6";
+    let d = Drawn::new(text, view(10.0), Relations::Sampled);
+    let drawn: Vec<_> = d.plot.curves.iter().flatten().collect();
+    assert!(!drawn.is_empty());
+    let mut unproven = 0;
+    for q in drawn.iter().step_by(10) {
+        let t = d.trace_point(q.x, q.y).expect("a point");
+        assert!(!t.text().contains("unknown"), "{}", t.text());
+        unproven += usize::from(t.value == TraceValue::Approximate);
+    }
+    assert!(unproven > 0);
 }
 
 /// The arrow that leads on clockwise from (x, y) about the origin, as a
@@ -339,6 +385,10 @@ mod against_mpfr {
             for relations in PLOTTERS {
                 let d = Drawn::new(case.text, view(case.half), relations);
                 let drawn: Vec<_> = d.plot.curves.iter().flatten().collect();
+                // (What can't be proven anywhere is no curve but unknown.)
+                if case.proven == 0 && !d.plot.unknown.is_empty() {
+                    continue;
+                }
                 assert!(!drawn.is_empty(), "{} {relations:?}: not drawn", case.text);
                 let (mut all, mut proven) = (0, 0);
                 // About 500 points of the curve, the pointer 2 px off them.
