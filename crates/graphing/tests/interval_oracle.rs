@@ -2042,6 +2042,9 @@ fn taylor_cases() -> Vec<(&'static str, TrigUnit)> {
     use TrigUnit::*;
     vec![
         ("x^2-2x+1/(x-1)", Radians),
+        // Sums closer by Taylor's theorem (`Ctx::close_sums`), beside their roots.
+        ("(x^2-4)/(x^2-5x+6)", Radians),
+        ("sqrt(x^2-5x+6)*ln(x^2-2x-3)", Radians),
         ("sin(x)*cos(3x)+sin(5x)/x", Radians),
         ("tan(x)+sec(x)-csc(x)+cot(x)", Radians),
         ("sin(x)+cos(x)+tan(x)", Degrees),
@@ -2219,35 +2222,35 @@ fn run_taylor(n_boxes: usize, seed: u64) -> Tally {
         }
         for b in bxs {
             let s = taylor(ast, b, 3, &ctx);
+            let closer = Ctx {
+                close_sums: true,
+                ..ctx
+            };
+            let c0s = [s[0], taylor(ast, b, 0, &closer)[0]];
             t.cases += 1;
             let ok_d = derivs_valid(&s, 3);
             for xi in samples(b, &mut rng, &[]) {
                 t.samples += 1;
                 let value = mp_eval(ast, &xi, unit, P);
-                match &value {
-                    Some(v) => {
-                        if !inside(v, s[0].iv) {
-                            t.fail(format!(
-                                "taylor {src} [{:e},{:e}]: c0 [{:e},{:e}] misses f({}) = {}",
-                                b.lo(),
-                                b.hi(),
-                                s[0].lo(),
-                                s[0].hi(),
-                                xi.to_string_radix(10, Some(20)),
-                                v.to_string_radix(10, Some(20))
-                            ));
-                        }
-                    }
-                    None => {
-                        if s[0].dec >= Dec::Def {
-                            t.fail(format!(
-                                "taylor {src} [{:e},{:e}] claims {:?} but undefined at {}",
-                                b.lo(),
-                                b.hi(),
-                                s[0].dec,
-                                xi.to_string_radix(10, Some(20))
-                            ));
-                        }
+                for c0 in c0s {
+                    match &value {
+                        Some(v) if !inside(v, c0.iv) => t.fail(format!(
+                            "taylor {src} [{:e},{:e}]: c0 [{:e},{:e}] misses f({}) = {}",
+                            b.lo(),
+                            b.hi(),
+                            c0.lo(),
+                            c0.hi(),
+                            xi.to_string_radix(10, Some(20)),
+                            v.to_string_radix(10, Some(20))
+                        )),
+                        None if c0.dec >= Dec::Def => t.fail(format!(
+                            "taylor {src} [{:e},{:e}] claims {:?} but undefined at {}",
+                            b.lo(),
+                            b.hi(),
+                            c0.dec,
+                            xi.to_string_radix(10, Some(20))
+                        )),
+                        _ => {}
                     }
                 }
                 if !ok_d {
