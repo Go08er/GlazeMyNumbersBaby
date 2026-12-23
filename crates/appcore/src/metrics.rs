@@ -752,8 +752,9 @@ pub mod graph {
     /// The same of a region that is a guess, times that: fainter, not darker.
     pub const GUESS_FILL: f32 = 0.6;
     /// The width of a line that is a guess, times that of one that is
-    /// certain, and its least.
-    pub const GUESS_WIDTH: f32 = 0.5;
+    /// certain, and its least. (Of 2 pixels a little more than 1: tiny-skia
+    /// draws a thinner one as a hairline, which takes it many times as long.)
+    pub const GUESS_WIDTH: f32 = 0.55;
     pub const GUESS_WIDTH_LEAST: f32 = 0.8;
     /// The stripes over an area where a relation isn't known
     /// (`appcore::graph::Stripes`): from one to the next, how wide one is,

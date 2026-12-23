@@ -524,8 +524,16 @@ pub(crate) fn contour_within(
         if let Some(rounding) = rounding {
             drawing.block(k, rounding);
         } else {
-            let parts = area.parts(lat.square(i, j, lat.b));
-            drawing.unclear.extend(parts.iter().map(Part::outline));
+            // (Side by side they are one: an area has thousands of blocks.)
+            for part in area.parts(lat.square(i, j, lat.b)) {
+                let part = part.outline();
+                match drawing.unclear.last_mut() {
+                    Some(last) if last[1..3] == [part[0], part[3]] => {
+                        last[1..3].copy_from_slice(&part[1..3]);
+                    }
+                    _ => drawing.unclear.push(part),
+                }
+            }
         }
         lat.tell(cancel);
         cancel.spend(std::mem::take(&mut drawing.work));
