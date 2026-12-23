@@ -4,7 +4,7 @@
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; what
 //! a module's trap ends; the globals a theme's Luau has; and the upgrade
-//! from 0.3 of a built-in theme's folder, one with a file that can't be read
+//! from 0.4 of a built-in theme's folder, one with a file that can't be read
 //! for the moment, one made read-only, and one in a themes folder made
 //! read-only, for which GMNB's own copy is served meanwhile; a theme GMNB
 //! doesn't come with any more; and Aurora's options. The modules are made
@@ -282,39 +282,34 @@ fn the_globals_left() {
     }
 }
 
-// ---- The upgrade from 0.3 ------------------------------------------------------
+// ---- The upgrade from 0.4 ------------------------------------------------------
 
-/// A built-in Swirls as 0.3 carried one, in shape: a `theme.luau` that
-/// calls `gmnb.ramp` at its top, as 0.3's did, and its credit, 0.3's bytes.
-/// (Not 0.3's `theme.luau`: the byte-for-byte copies of 0.3's Aurora and
-/// Swirls are in the checks kept outside the repository.)
-const SWIRLS_0_3: BuiltIn = BuiltIn {
+/// A built-in Swirls as 0.4.0 carried one, in shape: a `theme.luau` that
+/// isn't this GMNB's (0.4.1 changed it), short, and its credit.
+const SWIRLS_0_4_0: BuiltIn = BuiltIn {
     id: "swirls",
     retired: false,
-    source: Some(
-        "local paint = gmnb.ramp({ colors = { '#ff0000', '#0000ff' } })\n\
-         return { api = 1, name = 'Swirls' }\n",
-    ),
+    source: Some("return { api = 1, name = 'Swirls' }\n"),
     files: &[(
         "credits/ColorMix.txt",
-        include_bytes!("data/swirls-0.3-ColorMix.txt"),
+        include_bytes!("../../../apps/gmnb/themes/swirls/credits/ColorMix.txt"),
     )],
 };
 
-/// A folder 0.3 wrote and recorded, still as it was written, is replaced
-/// by this GMNB's theme, which loads; a copy of it the user changed is
-/// theirs, kept as it is, and fails to load saying which call 0.4 removed.
+/// A folder 0.4.0 wrote and recorded, still as it was written, is replaced
+/// by this GMNB's theme; a copy of it the user changed is theirs, and kept
+/// as it is. Both load.
 #[test]
-fn a_built_in_theme_from_0_3_is_updated_and_a_changed_copy_says_why_it_broke() {
+fn a_built_in_theme_from_0_4_is_updated_and_a_changed_copy_is_kept() {
     let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
     for changed in [false, true] {
         let dir = Dir::new("upgrade");
         let themes = dir.0.join("themes");
-        let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+        let then = install::install(&themes, &[SWIRLS_0_4_0], &Record::new());
         assert_eq!(then.written, ["swirls"]);
         let file = themes.join("swirls/theme.luau");
         if changed {
-            let mine = format!("{}-- mine\n", SWIRLS_0_3.source.unwrap());
+            let mine = format!("{}-- mine\n", SWIRLS_0_4_0.source.unwrap());
             std::fs::write(&file, mine).unwrap();
         }
         let pass = install::install(&themes, &BUILT_IN, &then.record);
@@ -324,6 +319,8 @@ fn a_built_in_theme_from_0_3_is_updated_and_a_changed_copy_says_why_it_broke() {
         );
         assert_eq!(pass.written, ["aurora", "dapple", "glaze"], "{pass:?}");
         let loaded = Theme::load_ready(Source::folder("swirls", &themes.join("swirls")));
+        let theme = loaded.unwrap_or_else(|e| panic!("{e}"));
+        assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
         if changed {
             assert!(pass.updated.is_empty(), "{pass:?}");
             assert!(
@@ -332,13 +329,9 @@ fn a_built_in_theme_from_0_3_is_updated_and_a_changed_copy_says_why_it_broke() {
                     .ends_with("-- mine\n")
             );
             assert!(!themes.join("swirls/paint.wasm").exists());
-            let why = loaded.err().expect("the changed copy loaded").to_string();
-            assert!(why.contains(gmnb_theme::removed::RAMP), "{why}");
         } else {
             assert_eq!(pass.updated, ["swirls"], "{pass:?}");
             assert!(install::is_as_carried(&themes.join("swirls"), swirls));
-            let theme = loaded.unwrap_or_else(|e| panic!("{e}"));
-            assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
         }
     }
 }
@@ -387,18 +380,18 @@ fn listing(dir: &std::path::Path) -> Vec<(String, u32, Option<Vec<u8>>)> {
     out
 }
 
-/// A folder 0.3 wrote and recorded, still as it was written, with a file
+/// A folder 0.4.0 wrote and recorded, still as it was written, with a file
 /// that can't be read for the moment, is left as it is, its record too,
 /// and the pass says so: it isn't taken as the user's. Once the file can
 /// be read, the next start replaces it with this GMNB's theme. (Astra's
 /// nineteenth review: it was recorded as the user's, and never updated.)
 #[test]
-fn a_built_in_folder_from_0_3_that_cant_be_read_is_updated_once_it_can() {
+fn a_built_in_folder_from_0_4_that_cant_be_read_is_updated_once_it_can() {
     let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
     let dir = Dir::new("unreadable");
     let themes = dir.0.join("themes");
     let folder = themes.join("swirls");
-    let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+    let then = install::install(&themes, &[SWIRLS_0_4_0], &Record::new());
     assert_eq!(then.written, ["swirls"]);
     let unreadable = Unreadable::new(folder.join("credits/ColorMix.txt"));
     // (Root reads it all the same: there is nothing to test then.)
@@ -480,19 +473,19 @@ impl Drop for ReadOnly {
     }
 }
 
-/// A folder 0.3 wrote and recorded, still as it was written, but made
+/// A folder 0.4.0 wrote and recorded, still as it was written, but made
 /// read-only (`0555`) in a themes folder GMNB may write, is replaced with
 /// this GMNB's theme and recorded. The old folder, which GMNB can't mark
 /// or remove, may stay behind under its hidden name, which no list shows.
-/// (Astra's twentieth review: marking the old folder failed, and 0.3's
+/// (Astra's twentieth review: marking the old folder failed, and the old
 /// Swirls was put back at every start.)
 #[test]
-fn a_built_in_folder_from_0_3_made_read_only_is_updated() {
+fn a_built_in_folder_from_0_4_made_read_only_is_updated() {
     let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
     let dir = Dir::new("read-only");
     let themes = dir.0.join("themes");
     let folder = themes.join("swirls");
-    let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+    let then = install::install(&themes, &[SWIRLS_0_4_0], &Record::new());
     assert_eq!(then.written, ["swirls"]);
     let read_only = ReadOnly::new(folder.clone());
     // (Root writes in it all the same: there is nothing to test then.)
@@ -532,21 +525,20 @@ fn a_built_in_folder_from_0_3_made_read_only_is_updated() {
     }
 }
 
-/// A folder 0.3 wrote and recorded, still as it was written, in a themes
+/// A folder 0.4.0 wrote and recorded, still as it was written, in a themes
 /// folder made read-only (`0555`; a full disk ends the same way): it
 /// can't be replaced, so it is left as it is, its record too, the pass
 /// says so, and GMNB's own copy of the theme is served for the run in its
 /// place, listed once. Once the themes folder can be written, the next
 /// start replaces it, and the folder is served. (Astra's twenty-first
-/// review: 0.3's Swirls was served, and failed to load on `gmnb.ramp`, at
-/// every start.)
+/// review: the old Swirls was served, which may not load in this GMNB.)
 #[test]
-fn a_built_in_folder_from_0_3_that_cant_be_replaced_stands_in_gmnbs_own_copy() {
+fn a_built_in_folder_from_0_4_that_cant_be_replaced_stands_in_gmnbs_own_copy() {
     let swirls = BUILT_IN.iter().find(|b| b.id == "swirls").unwrap();
     let dir = Dir::new("read-only-themes");
     let themes = dir.0.join("themes");
     let folder = themes.join("swirls");
-    let then = install::install(&themes, &[SWIRLS_0_3], &Record::new());
+    let then = install::install(&themes, &[SWIRLS_0_4_0], &Record::new());
     assert_eq!(then.written, ["swirls"]);
     let before = listing(&folder);
     let read_only = ReadOnly::new(themes.clone());
@@ -654,8 +646,8 @@ fn a_theme_gmnb_no_longer_comes_with_stays_and_is_never_written() {
     assert!(theme.notes.is_empty(), "{:#?}", theme.notes);
 }
 
-/// Aurora takes every option a GMNB before saved for it, 0.2's palettes
-/// (settings.rs moves them over) among them, and has no other.
+/// Aurora takes every option a GMNB before saved for it, and has no other;
+/// in a new profile, which has none saved, it has its own defaults.
 #[test]
 fn aurora_takes_the_options_saved_for_the_one_before() {
     let theme = Theme::load_ready(Source::built_in("aurora").unwrap()).unwrap();
@@ -672,8 +664,13 @@ fn aurora_takes_the_options_saved_for_the_one_before() {
         assert_eq!(theme::complete_options(&theme.def.options, &saved), saved);
     }
     let default = theme::complete_options(&theme.def.options, &BTreeMap::new());
-    assert_eq!(default["living"], OptionValue::Bool(true));
-    assert_eq!(default["palette"], text("aurora"));
+    let own = [
+        ("living", OptionValue::Bool(true)),
+        ("palette", text("aurora")),
+        ("primary", text("#7c4dff")),
+        ("secondary", text("#ff6fb5")),
+    ];
+    assert_eq!(default, own.map(|(id, v)| (id.to_string(), v)).into());
 }
 
 // ---- The modules, byte by byte -------------------------------------------------

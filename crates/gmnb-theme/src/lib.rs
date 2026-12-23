@@ -62,7 +62,6 @@ pub mod library;
 pub mod module;
 pub mod path;
 pub mod picture;
-pub mod removed;
 pub mod sched;
 pub mod schema;
 pub mod sound;

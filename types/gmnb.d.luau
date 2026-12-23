@@ -839,9 +839,6 @@ export type Draw = {
 	image: (self: Draw, image: Picture, x: number, y: number, w: number, h: number, options: ImageOptions?) -> (),
 	-- Of `options` only `filter` is read.
 	tile: (self: Draw, image: Picture, x: number, y: number, w: number, h: number, options: ImageOptions?) -> (),
-	-- (`draw:field`, with `gmnb.ramp`, and `gmnb.noise` were removed in 0.4:
-	-- a theme's own WebAssembly module makes its fields and grain;
-	-- docs/theming-media.md, "Fields through a module".)
 	-- Groups: everything drawn until the matching pop() is affected.
 	push_clip: (self: Draw, x: number, y: number, w: number, h: number, radius: Radius?) -> (),
 	push_opacity: (self: Draw, opacity: number) -> (),

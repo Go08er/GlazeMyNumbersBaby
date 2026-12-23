@@ -7,9 +7,6 @@
 //! | `gmnb.pixels(w, h)` | A picture the theme fills from a Luau `buffer` (`:set`) |
 //! | `module:picture()` | A picture a theme's module fills (`picture:take`) |
 //!
-//! (`gmnb.noise`, a square of speckles by a fixed recipe, was removed in
-//! 0.4: [`crate::removed`].)
-//!
 //! To a script a picture is a small read-only table: its size, and the
 //! number the app knows it by. Asking for the same picture again gives
 //! the same one.

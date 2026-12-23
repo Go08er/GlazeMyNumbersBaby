@@ -2,7 +2,8 @@
 //! §12.15): the crash marker's round trip, and two themes that each freeze
 //! GMNB once; Settings and About opened while a theme compiles run no
 //! theme's file, the marker naming the theme compiling all along; and GMNB
-//! 0.4's settings file, with a built-in theme 0.4 wrote, upgraded at start.
+//! 0.4's settings file, with a built-in theme 0.4 wrote, upgraded at start;
+//! and a theme that calls what GMNB hasn't got.
 //! And a theme loads under a language that writes decimals with a comma.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
@@ -498,6 +499,42 @@ fn a_chosen_theme_gmnb_no_longer_comes_with_shows_without_its_folder() {
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["active_theme"], "swirls");
+    }
+}
+
+/// A chosen theme that calls what GMNB took out of the theme API (in 0.4)
+/// fails there, with an error that names the call: at the top of its file it
+/// doesn't load, and GMNB starts in the base look; in a hook, that hook alone
+/// fails. Its folder and the choice stay as they are.
+#[test]
+fn a_theme_calling_what_gmnb_took_out_says_so_and_stays_as_it_is() {
+    let display = display_or_skip!();
+    for (code, shown, why) in [
+        ("gmnb.ramp({})", "base", "gmnb.ramp"),
+        ("gmnb.noise({})", "base", "gmnb.noise"),
+        (
+            "t.layers = { background = { draw = function(draw) draw:field({}) end } }",
+            "old",
+            "'field'",
+        ),
+    ] {
+        let profile = Profile::new("took-out");
+        let source = format!("local t = {{ api = 1, name = 'Old' }}\n{code}\nreturn t\n");
+        profile.theme_file("old", "theme.luau", &source);
+        let path = profile.path("config/gmnb/settings.json");
+        std::fs::write(&path, r#"{"active_theme":"old"}"#).unwrap();
+        let steps = [("GMNB_STEPS", "wait:500;styled;quit")];
+        let err = Running::start(&display, &profile, &steps).finish();
+        let styled = format!("GMNB_STEPS: styled shown {shown} ");
+        assert!(err.contains(&styled), "{err}");
+        let said =
+            |l: &str| (l.starts_with("error: ") || l.starts_with("note: ")) && l.contains(why);
+        assert!(err.lines().any(said), "{code}: {err}");
+        let file = profile.themes().join("old/theme.luau");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), source);
+        let saved = std::fs::read(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved["active_theme"], "old");
     }
 }
 
