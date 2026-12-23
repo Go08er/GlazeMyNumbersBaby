@@ -43,7 +43,7 @@ pub const MAX_RELATION_WORK: usize = 600_000_000;
 /// everywhere is drawn on a coarser lattice instead of costing the whole
 /// fine one; 14 of them together then cost about what a few did alone.
 /// The guesses at what proven plots leave unknown ([`Plot::guess`]) share it
-/// in the same way: [`MAX_RELATION_WORK`] doesn't count them.
+/// too: [`MAX_RELATION_WORK`] doesn't count them.
 pub const MAX_IMPLICIT_WORK: f64 = 1.2e7;
 
 /// The predicted time (ms) of plotting a graph of [`Graph::plot_weight`]
@@ -633,7 +633,8 @@ impl Graph {
     /// on and a newer request superseded this one). The work itself is
     /// bounded: explicit curves by [`PlotOptions::max_work`], implicit
     /// relations by [`MAX_IMPLICIT_WORK`] or, proven, by
-    /// [`MAX_RELATION_WORK`], and what they leave unknown by the first.
+    /// [`MAX_RELATION_WORK`], with the guesses at what they leave unknown
+    /// by [`MAX_IMPLICIT_WORK`].
     ///
     /// ```
     /// use std::sync::{Arc, atomic::AtomicBool};

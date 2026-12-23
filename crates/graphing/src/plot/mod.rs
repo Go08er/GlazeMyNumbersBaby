@@ -26,7 +26,7 @@ mod relation;
 
 use crate::equation::{Axis, CompiledEquation, CompiledForm, EquationKind};
 use crate::viewport::Viewport;
-use implicit::Sampled;
+use implicit::{Look, Sampled};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) use explicit::ExplicitSampler;
@@ -85,8 +85,9 @@ pub struct PlotOptions {
     /// changes). A relation that changes sign nearly everywhere would need
     /// the whole lattice; past this the cells grow coarser instead.
     /// [`crate::Graph`] lowers it to share [`crate::graph::MAX_IMPLICIT_WORK`]
-    /// between the relations plotted together. It bounds the guess of a
-    /// proven plot ([`Plot::guess`]) in the same way.
+    /// between the relations plotted together. The cells of a guess
+    /// ([`Plot::guess`]) are made to fit it too: all those in unknown areas,
+    /// whatever their sign, are about so many.
     pub implicit_max_refined: f64,
     /// How implicit relations and inequality regions without an isolated
     /// side are plotted.
@@ -152,9 +153,10 @@ pub struct Plot {
     /// relation is neither proven nor ruled out. Empty for an explicit
     /// curve.
     pub unknown: Vec<Polyline>,
-    /// What samples show in `unknown`, if enough of that is there to be
-    /// seen ([`Plot::leaves_out`]). Nothing in it is proven, so it is never
-    /// part of `curves` or `fill`, and must not look as if it were.
+    /// What samples show in `unknown`, if some of that is large enough to be
+    /// seen, or the budget ran out ([`Plot::leaves_out`]). Nothing in it is
+    /// proven, so it is never part of `curves` or `fill`, and must not look
+    /// as if it were.
     pub guess: Guess,
 }
 
@@ -347,7 +349,7 @@ pub(crate) fn plot_with(
             }
         }
         CompiledForm::Implicit { f, .. } => {
-            let r = implicit::contour(Sampled::typed(f), vp, opts, false, false, None, cancel);
+            let r = implicit::contour(Sampled::typed(f), Look::Line, vp, opts, cancel);
             Plot {
                 curves: r.curves,
                 fill: Vec::new(),
@@ -376,8 +378,8 @@ pub(crate) fn plot_with(
                     ..Plot::default()
                 }
             } else {
-                let r =
-                    implicit::contour(Sampled::typed(field), vp, opts, true, *strict, None, cancel);
+                let look = Look::Region { strict: *strict };
+                let r = implicit::contour(Sampled::typed(field), look, vp, opts, cancel);
                 Plot {
                     curves: r.curves,
                     fill: r.fill,

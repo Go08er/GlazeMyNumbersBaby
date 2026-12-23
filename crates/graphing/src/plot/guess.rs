@@ -5,9 +5,9 @@
 //! areas end. So its lines go on where the proven ones stop, and it stays the
 //! same as the view is moved.
 
-use super::implicit::{self, ContourResult, Sampled};
+use super::implicit::{ContourResult, Look, Sampled, contour_within};
 use super::relation::{Found, RelationFn, smallest_cell};
-use super::{Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline};
+use super::{Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, stop_at};
 use crate::equation::CompiledEquation;
 use crate::viewport::Viewport;
 
@@ -35,8 +35,9 @@ impl Guess {
     }
 }
 
-/// The plot that was `found` of `eq`, with a guess if enough of it is unknown
-/// to be seen. If it is cancelled on the way, there is none.
+/// The plot that was `found` of `eq`, with a guess if something large enough
+/// to be seen is unknown, or the proof's budget ran out and something is
+/// ([`Plot::leaves_out`]). If it is cancelled on the way, there is none.
 ///
 /// Its work is told to `cancel` and to [`Guess::work`], but isn't part of
 /// [`PlotOptions::relation_max_work`]: what bounds it is
@@ -61,8 +62,8 @@ pub(crate) fn with_guess(
         }
         CompiledForm::Inequality { field, strict, .. } => {
             let within = Area::new(&plot.unknown, smallest_cell(vp).1, cancel);
-            let f = Sampled::typed(field);
-            implicit::contour(f, vp, opts, true, *strict, Some(&within), cancel).into()
+            let look = Look::Region { strict: *strict };
+            contour_within(Sampled::typed(field), look, &within, vp, opts, cancel).into()
         }
         CompiledForm::Explicit { .. } => Guess::default(),
     };
@@ -116,7 +117,7 @@ fn of_lines(
     let mut out = Guess::default();
     for (f, unknown) in looked_for {
         let within = Area::new(unknown, smallest_cell(vp).1, cancel);
-        let found = implicit::contour(*f, vp, &opts, false, false, Some(&within), cancel);
+        let found = contour_within(*f, Look::Line, &within, vp, &opts, cancel);
         out.curves.extend(found.curves);
         out.unclear.extend(found.unclear);
     }
@@ -142,6 +143,12 @@ pub(super) struct Part {
 }
 
 impl Part {
+    pub(super) fn outline(&self) -> Polyline {
+        let ((x0, x1), (y0, y1)) = (self.x, self.y);
+        let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        corners.map(|(x, y)| Point::new(x, y)).to_vec()
+    }
+
     /// Its sides: whether each is upright, where, and whether what is inside
     /// is above it (or to the right).
     fn sides(&self) -> [(bool, f64, bool); 4] {
@@ -218,43 +225,39 @@ pub(super) struct Area {
     rows: Vec<Vec<(f64, f64)>>,
 }
 
+/// What a side costs in one row, in the units of `explicit::costs`: to find,
+/// and to sort among the others.
+const SIDE: usize = 50;
+
 impl Area {
-    fn new(polygons: &[Polyline], height: f64, cancel: &Cancel<'_>) -> Area {
+    /// (Stopped by `cancel`, it lacks something.)
+    pub(super) fn new(polygons: &[Polyline], height: f64, cancel: &Cancel<'_>) -> Area {
         let row = |y: f64| (y / height).round() as i64;
         let ys = || polygons.iter().flatten().map(|p| row(p.y));
         let (first, last) = (ys().min().unwrap_or(0), ys().max().unwrap_or(0));
         // Where a row meets an upright side, and whether what is inside
         // begins there (the polygons are counter-clockwise).
         let mut sides: Vec<Vec<(f64, i32)>> = vec![Vec::new(); (last - first) as usize];
-        for polygon in polygons {
-            if cancel.is_set() {
+        let edges = polygons
+            .iter()
+            .flat_map(|p| p.iter().zip(p.iter().cycle().skip(1)));
+        for (step, (a, b)) in edges.filter(|(a, b)| a.x == b.x).enumerate() {
+            if stop_at(step, cancel) {
                 break;
             }
-            let next = polygon.iter().cycle().skip(1);
-            for (a, b) in polygon.iter().zip(next).filter(|(a, b)| a.x == b.x) {
-                let (from, to) = (row(a.y) - first, row(b.y) - first);
-                let turn = if to < from { 1 } else { -1 };
-                for side in &mut sides[from.min(to) as usize..from.max(to) as usize] {
-                    side.push((a.x, turn));
-                }
+            let (from, to) = (row(a.y) - first, row(b.y) - first);
+            let turn = if to < from { 1 } else { -1 };
+            for side in &mut sides[from.min(to) as usize..from.max(to) as usize] {
+                side.push((a.x, turn));
             }
         }
-        let rows = sides.into_iter().map(|mut sides| {
-            // (Of two at one place the one that begins comes first, so that
-            // areas side by side are one.)
-            sides.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
-            let mut runs = Vec::new();
-            let (mut depth, mut start) = (0, 0.0);
-            for (x, turn) in sides {
-                if depth == 0 {
-                    start = x;
-                }
-                depth += turn;
-                if depth == 0 && start < x {
-                    runs.push((start, x));
-                }
+        let rows = sides.into_iter().map(|sides| {
+            cancel.spend(sides.len() * SIDE);
+            if cancel.is_set() {
+                Vec::new()
+            } else {
+                inside(sides)
             }
-            runs
         });
         Area {
             height,
@@ -273,24 +276,25 @@ impl Area {
         })
     }
 
-    /// Whether all of the rectangle is inside.
-    pub(super) fn covers(&self, x: (f64, f64), y: (f64, f64)) -> bool {
-        self.rows(y).all(|runs| {
-            let after = runs.partition_point(|r| r.0 <= x.0);
-            after > 0 && runs[after - 1].1 >= x.1
+    /// Whether all of a rectangle is inside.
+    pub(super) fn covers(&self, r: &Part) -> bool {
+        self.rows(r.y).all(|runs| {
+            let after = runs.partition_point(|run| run.0 <= r.x.0);
+            after > 0 && runs[after - 1].1 >= r.x.1
         })
     }
 
-    /// The parts of the rectangle that are inside, side by side or one above
+    /// The parts of a rectangle that are inside, side by side or one above
     /// the other.
-    pub(super) fn parts(&self, x: (f64, f64), y: (f64, f64)) -> Vec<Part> {
+    pub(super) fn parts(&self, r: Part) -> Vec<Part> {
         let mut parts: Vec<Part> = Vec::new();
-        let first = (y.0 / self.height).floor();
-        for (k, runs) in self.rows(y).enumerate() {
+        let first = (r.y.0 / self.height).floor();
+        for (k, runs) in self.rows(r.y).enumerate() {
             let from = (first + k as f64) * self.height;
-            let y = (from.max(y.0), (from + self.height).min(y.1));
-            for run in runs.iter().filter(|r| r.0 < x.1 && r.1 > x.0) {
-                let x = (run.0.max(x.0), run.1.min(x.1));
+            let y = (from.max(r.y.0), (from + self.height).min(r.y.1));
+            let after = runs.partition_point(|run| run.1 <= r.x.0);
+            for run in runs[after..].iter().take_while(|run| run.0 < r.x.1) {
+                let x = (run.0.max(r.x.0), run.1.min(r.x.1));
                 match parts.iter_mut().find(|p| p.x == x && p.y.1 == y.0) {
                     Some(below) => below.y.1 = y.1,
                     None => parts.push(Part { x, y }),
@@ -300,13 +304,55 @@ impl Area {
         parts
     }
 
-    /// Whether any of it is, more than an edge.
-    pub(super) fn touches(&self, x: (f64, f64), y: (f64, f64)) -> bool {
-        self.rows(y).any(|runs| {
-            let after = runs.partition_point(|r| r.0 < x.1);
-            after > 0 && runs[after - 1].1 > x.0
-        })
+    /// Of `w` rectangles side by side, in `h` rows, the first like `first`:
+    /// which have a part that is inside. (Row by row.)
+    pub(super) fn touched(
+        &self,
+        first: &Part,
+        (w, h): (usize, usize),
+        cancel: &Cancel<'_>,
+    ) -> Vec<bool> {
+        let mut touched = vec![false; w * h];
+        // Those that a stretch goes through.
+        let through = |(from, to): (f64, f64), at: (f64, f64), n: usize| {
+            let size = at.1 - at.0;
+            let from = ((from - at.0) / size).floor().clamp(0.0, n as f64);
+            let to = ((to - at.0) / size).ceil().clamp(0.0, n as f64);
+            from as usize..to as usize
+        };
+        for (k, runs) in (self.first..).zip(&self.rows) {
+            if cancel.is_set() {
+                break;
+            }
+            let y = (k as f64 * self.height, (k + 1) as f64 * self.height);
+            for row in through(y, first.y, h) {
+                for &run in runs {
+                    touched[row * w..][through(run, first.x, w)].fill(true);
+                }
+                cancel.spend(runs.len() * SIDE);
+            }
+        }
+        touched
     }
+}
+
+/// What of a row lies between its upright sides, from left to right.
+fn inside(mut sides: Vec<(f64, i32)>) -> Vec<(f64, f64)> {
+    // (Of two at one place the one that begins comes first, so that areas
+    // side by side are one.)
+    sides.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut runs = Vec::new();
+    let (mut depth, mut start) = (0, 0.0);
+    for (x, turn) in sides {
+        if depth == 0 {
+            start = x;
+        }
+        depth += turn;
+        if depth == 0 && start < x {
+            runs.push((start, x));
+        }
+    }
+    runs
 }
 
 #[cfg(test)]
@@ -347,6 +393,13 @@ mod tests {
         Found { plot, unknown_of }
     }
 
+    /// The guess at a relation of which nothing is known in those areas.
+    fn guess_in(text: &str, areas: &[Polyline], opts: &PlotOptions) -> Guess {
+        let eq = compiled(text);
+        let found = nothing_known(&eq, areas);
+        with_guess(found, &eq, &view(), opts, &Cancel(None)).guess
+    }
+
     fn at(x: f64, y: f64) -> Point {
         Point::new(x, y)
     }
@@ -379,8 +432,10 @@ mod tests {
             ((-2.0, 0.0), (0.0, 1.0), false, false),
             ((0.0, 1.0), (8.0, 9.0), false, false),
         ] {
-            assert_eq!(area.covers(x, y), covered, "{x:?} {y:?}");
-            assert_eq!(area.touches(x, y), touched, "{x:?} {y:?}");
+            let r = Part { x, y };
+            assert_eq!(area.covers(&r), covered, "{r:?}");
+            assert_eq!(!area.parts(r).is_empty(), touched, "{r:?}");
+            assert_eq!(area.touched(&r, (1, 1), &Cancel(None)), [touched], "{r:?}");
         }
     }
 
@@ -398,7 +453,10 @@ mod tests {
             at(0.0, 4.0),
         ];
         let area = Area::new(&[l], 1.0, &Cancel(None));
-        let parts = area.parts((0.0, 4.0), (0.0, 4.0));
+        let parts = area.parts(Part {
+            x: (0.0, 4.0),
+            y: (0.0, 4.0),
+        });
         assert_eq!(parts.len(), 2, "{parts:?}");
         let square = [at(0.0, 0.0), at(4.0, 0.0), at(4.0, 4.0), at(0.0, 4.0)];
         let cut: Vec<_> = parts.iter().map(|p| p.cut(&square)).collect();
@@ -418,9 +476,7 @@ mod tests {
     #[test]
     fn samples_tell_where_they_show_nothing() {
         let share = |text: &str| {
-            let eq = compiled(text);
-            let found = nothing_known(&eq, &[whole()]);
-            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            let guess = guess_in(text, &[whole()], &opts());
             crate::plot::total_area(&guess.unclear) / crate::plot::total_area(&[whole()])
         };
         // (All of it: a scrap here and there would be seen as all there is.)
@@ -517,9 +573,7 @@ mod tests {
             ("(x-y)^2=0", 16.0 * 2f64.sqrt()),
             ("(x-y)*sqrt(x)=0", 8.0 * 2f64.sqrt() + 16.0),
         ] {
-            let eq = compiled(text);
-            let found = nothing_known(&eq, &[whole()]);
-            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            let guess = guess_in(text, &[whole()], &opts());
             let is = crate::plot::total_length(&guess.curves);
             assert!((is - long).abs() < 0.2, "{text}: {is}, {long}");
         }
@@ -545,12 +599,77 @@ mod tests {
     #[test]
     fn a_pattern_in_step_with_the_blocks_is_seen() {
         for text in ["sin(8*pi*x+1)=0", "sin(8*pi*x+1)<0"] {
-            let eq = compiled(text);
-            let found = nothing_known(&eq, &[whole()]);
-            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            let guess = guess_in(text, &[whole()], &opts());
             let is = crate::plot::total_length(&guess.curves);
             assert!((is - 2048.0).abs() < 1.0, "{text}: {is}");
         }
+    }
+
+    /// The most work told of from one question to the next, and all of it.
+    #[derive(Default)]
+    struct Watch {
+        since: AtomicUsize,
+        most: AtomicUsize,
+        asked: AtomicUsize,
+    }
+
+    impl Stop for Watch {
+        fn is_set(&self) -> bool {
+            let since = self.since.swap(0, Ordering::Relaxed);
+            self.most.fetch_max(since, Ordering::Relaxed);
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+
+        fn spend(&self, work: usize) {
+            self.since.fetch_add(work, Ordering::Relaxed);
+        }
+    }
+
+    /// Squares of the smallest cells, all over the view but not side by side.
+    fn specks(vp: &Viewport) -> Vec<Polyline> {
+        let (w, h) = smallest_cell(vp);
+        let (columns, rows) = (vp.x_max / w, vp.y_max / h);
+        let speck = |i: i32, j: i32| {
+            let (x, y) = (i as f64 * 2.0 * w, j as f64 * h);
+            vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)]
+        };
+        let columns = -(columns / 2.0) as i32..(columns / 2.0) as i32;
+        let row = move |j: i32| columns.clone().map(move |i| speck(i, j));
+        (-rows as i32..rows as i32).flat_map(row).collect()
+    }
+
+    /// However many sides its areas have, and pieces its lines, a guess asks
+    /// often enough whether to stop: a unit is about a nanosecond.
+    #[test]
+    fn a_guess_asks_often_whether_to_stop() {
+        let vp = Viewport::default_for_size(960.0, 540.0);
+        for text in ["sin(20*x)*sin(20*y)=0.1", "sin(20*x)*sin(20*y)<0.1"] {
+            let eq = compiled(text);
+            let mut areas = specks(&vp);
+            assert!(areas.len() > 250_000, "{}", areas.len());
+            // (Those alone are too small to be seen.)
+            areas.push(whole());
+            let watch = Watch::default();
+            let found = nothing_known(&eq, &areas);
+            let cancel = Cancel(Some(&watch));
+            let guess = with_guess(found, &eq, &vp, &opts(), &cancel).guess;
+            assert!(!guess.curves.is_empty(), "{text}");
+            watch.is_set();
+            let most = watch.most.into_inner();
+            assert!(most < 5_000_000, "{text}: {most}");
+            // Sides, pieces and samples are all told of.
+            assert!(guess.work > 100_000_000, "{text}: {}", guess.work);
+        }
+    }
+
+    /// The fill of a region costs hardly more than its edge: the zeros on the
+    /// edges of the cells are the same.
+    #[test]
+    fn a_zero_is_looked_for_once() {
+        let work = |text: &str| guess_in(text, &[whole()], &opts()).work as f64;
+        let (line, region) = (work("sin(9*x*y)=0.1"), work("sin(9*x*y)<0.1"));
+        assert!((region / line - 1.0).abs() < 0.05, "{line} {region}");
     }
 
     /// Stops at the `at`th question.
