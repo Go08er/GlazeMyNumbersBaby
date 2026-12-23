@@ -1190,9 +1190,11 @@ mod tests {
             assert!(!together[n].0.has_missing_data);
             assert!(together[n] == alone[0], "{}", texts[n]);
         }
-        // (What those two left went to the others.)
-        assert!(together[1].1 > MAX_RELATION_WORK / 4);
-        let all: usize = together.iter().map(|p| p.1).sum();
+        // (What those two left went to the others. The guesses at what is
+        // unknown have a budget of their own.)
+        let proofs: Vec<usize> = together.iter().map(|(p, all)| all - p.guess.work).collect();
+        assert!(proofs[1] > MAX_RELATION_WORK / 4);
+        let all: usize = proofs.iter().sum();
         assert!(all <= MAX_RELATION_WORK / 4 * 5, "{all}");
     }
 
