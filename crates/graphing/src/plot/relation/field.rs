@@ -86,26 +86,37 @@ impl Field {
     /// its edges. Those after them are proven to have points on its lower
     /// edges alone: a condition false of the first and not of the last is
     /// false of the cell but for a lower edge.
+    #[cfg(test)]
     pub(crate) fn parts(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
-        let whole = self.enclose(r);
-        match &self.cuts {
-            // (Continuous on `r`: no jump, pole or domain end in it.)
-            Some(cuts) if whole.dec < Dec::Dac => cuts.parts(r, &whole, out),
-            _ => {
-                out.push(whole);
-                1
-            }
-        }
+        self.parts_of(r, &self.enclose(r), true, out).0
     }
 
-    /// The same for a condition that draws no line: a zero on an edge may
-    /// be left out or put last too, for a field that has its zeros on one
-    /// line x = c or y = c. ([`Field::parts`] keeps it: where a boundary
-    /// lies on an edge, only the undecided cell beside it draws it.)
-    pub(crate) fn parts_without_line(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
-        match &self.zero {
-            Some(zero) => zero.parts(r, &self.enclose(r), out),
-            None => self.parts(r, out),
+    /// The same for a caller that has the enclosure `whole` of F on `r`
+    /// already; and the work of telling the sides apart.
+    ///
+    /// For a condition that draws no `line`, a zero on an edge may be left
+    /// out or put last too, for a field that has its zeros on one line x = c
+    /// or y = c. (Else it is kept: where a boundary lies on an edge, only
+    /// the undecided cell beside it draws it.)
+    pub(crate) fn parts_of(
+        &self,
+        r: &Rect,
+        whole: &DecInterval,
+        line: bool,
+        out: &mut Vec<DecInterval>,
+    ) -> (usize, usize) {
+        let cuts = match (&self.zero, &self.cuts) {
+            (Some(zero), _) if !line => Some(zero),
+            // (Continuous on `r`: no jump, pole or domain end in it.)
+            (_, Some(cuts)) if whole.dec < Dec::Dac => Some(cuts),
+            _ => None,
+        };
+        match cuts {
+            Some(cuts) => cuts.parts_and_work(r, whole, out),
+            None => {
+                out.push(*whole);
+                (1, 0)
+            }
         }
     }
 

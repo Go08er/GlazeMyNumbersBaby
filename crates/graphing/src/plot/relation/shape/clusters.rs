@@ -30,7 +30,7 @@ use std::cmp::Ordering;
 use std::ops::Range;
 
 /// Largest size of a group a line runs through (pixels).
-pub(super) const ACROSS_PX: f64 = 4.0;
+pub(crate) const ACROSS_PX: f64 = 4.0;
 
 /// Steps of Newton's method to where two edges meet. (Over so few pixels
 /// two are enough, and one where they are straight.)

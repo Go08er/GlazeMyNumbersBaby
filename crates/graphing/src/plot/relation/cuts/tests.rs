@@ -75,7 +75,12 @@ fn cells(text: &str) -> Cells {
 }
 
 fn cells_of(c: Condition) -> Cells {
-    let c = search(&[vec![c]], &view(), &PlotOptions::default(), &Cancel(None)).remove(0);
+    // (Lines of cells that no arc spares are dear.)
+    let opts = PlotOptions {
+        relation_max_work: 1_000_000_000,
+        ..PlotOptions::default()
+    };
+    let c = search(&[vec![c]], &view(), &opts, &Cancel(None)).remove(0);
     assert!(!c.exhausted, "out of budget");
     c
 }

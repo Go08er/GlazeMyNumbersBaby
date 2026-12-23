@@ -41,10 +41,12 @@ mod outline;
 #[cfg(test)]
 mod tests;
 
+use super::tape::FieldSlopes;
 use super::{Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Viewport};
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
 use arcs::{Arcs, Tracer};
+pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
 use outline::Outline;
 
@@ -94,8 +96,12 @@ impl<'a> Probe<'a> {
     }
 
     fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
+        self.slopes(r).map(|s| s.gradient)
+    }
+
+    fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
         self.cancel.spend(self.costs.gradient);
-        self.condition.field.gradient(r)
+        self.condition.field.slopes(r)
     }
 }
 

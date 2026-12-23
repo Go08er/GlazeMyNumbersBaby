@@ -136,6 +136,7 @@ pub(crate) enum Want {
     NotPositive,
     /// Defined, whatever its value (a factor's domain, kept when the
     /// relation is rewritten without it).
+    #[cfg_attr(not(test), allow(dead_code))]
     Defined,
 }
 
@@ -170,22 +171,31 @@ impl Condition {
     /// else: what [`Truth`] leaves out is right only where cells fill the
     /// plane. For any other rectangle, ask [`Field::enclose`]. `parts` is
     /// scratch space.
+    #[cfg(test)]
     pub(crate) fn on(&self, r: &Rect, parts: &mut Vec<DecInterval>) -> Truth {
+        self.decide(r, &self.field.enclose(r), parts).0
+    }
+
+    /// The same for a caller that has the field's enclosure `whole` on `r`
+    /// already, and the work it took more.
+    pub(crate) fn decide(
+        &self,
+        r: &Rect,
+        whole: &DecInterval,
+        parts: &mut Vec<DecInterval>,
+    ) -> (Truth, usize) {
         parts.clear();
-        let inner = if self.line {
-            self.field.parts(r, parts)
-        } else {
-            self.field.parts_without_line(r, parts)
-        };
+        let (inner, work) = self.field.parts_of(r, whole, self.line, parts);
         let all = |parts: &[DecInterval], t| parts.iter().all(|p| self.of(p) == t);
         // (A cover of `r`, but for the edges `Truth` leaves out.)
-        if all(&parts[..], Truth::False) {
+        let truth = if all(&parts[..], Truth::False) {
             Truth::False
         } else if all(&parts[..inner], Truth::True) {
             Truth::True
         } else {
             Truth::Unknown
-        }
+        };
+        (truth, work)
     }
 
     /// Whether it holds where the field's values are `v`.
@@ -261,12 +271,6 @@ impl RelationFn {
         let any = rewrite::region(conditions, opts).unwrap_or_else(|| vec![typed]);
         Ok(RelationFn { any })
     }
-
-    /// The work of enclosing every condition once, in the units of
-    /// [`PlotOptions::relation_max_work`].
-    pub(crate) fn cost(&self) -> usize {
-        self.any.iter().map(|all| search::cost(all)).sum()
-    }
 }
 
 /// What is proven of a cell that isn't outside the relation.
@@ -288,7 +292,8 @@ pub(crate) enum State {
         gradient: [Interval; 2],
     },
     /// Not decided at the smallest size, or before the budget was spent.
-    /// `exists`: a point of the relation is proven to be in it.
+    /// `exists`: a point of the relation is proven to be in it. (Asked only
+    /// where that could be drawn as a point.)
     Unknown { exists: bool },
 }
 
@@ -300,10 +305,10 @@ pub(crate) struct Cells {
     /// two cells is the upper one's own: the lower one may be missing here
     /// though the point is in the relation, and then the upper one isn't.)
     pub cells: Vec<(Cell, State)>,
-    /// Work done, in the units of [`Field::cost`].
+    /// Work done, in the units of [`Costs`].
     pub spent: usize,
-    /// The budget ran out, or the search was cancelled: cells larger than
-    /// the smallest size are unknown.
+    /// The budget ran out, or the search was cancelled: some cells are
+    /// unknown that a larger one might have decided.
     pub exhausted: bool,
 }
 
@@ -315,7 +320,7 @@ pub(crate) struct Shape {
     pub unknown: Vec<super::Polyline>,
 }
 
-/// The proven plot of a relation.
+/// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
     strict: bool,
@@ -323,29 +328,81 @@ pub(super) fn plot(
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Plot {
-    let mut out = Plot {
-        boundary_dashed: strict,
-        ..Plot::default()
-    };
-    let found = search::search(&r.any, vp, opts, cancel);
-    for (all, cells) in r.any.iter().zip(&found) {
-        if cancel.is_set() {
-            break;
+    let mut p = Plotting::new(r, strict, vp, opts, cancel);
+    p.go_on(opts.relation_max_work);
+    p.finish()
+}
+
+/// The proven plot of a relation that shares a budget with others: it may
+/// be given more once it is known what they need.
+pub(crate) struct Plotting<'a> {
+    any: &'a [Vec<Condition>],
+    strict: bool,
+    vp: &'a Viewport,
+    opts: &'a PlotOptions,
+    cancel: Cancel<'a>,
+    search: search::Searches<'a>,
+}
+
+impl<'a> Plotting<'a> {
+    pub(crate) fn new(
+        r: &'a RelationFn,
+        strict: bool,
+        vp: &'a Viewport,
+        opts: &'a PlotOptions,
+        cancel: &Cancel<'a>,
+    ) -> Plotting<'a> {
+        Plotting {
+            any: &r.any,
+            strict,
+            vp,
+            opts,
+            cancel: *cancel,
+            search: search::Searches::new(&r.any, vp, opts, cancel),
         }
-        let s = shape::shape(all, cells, vp, opts, cancel);
-        out.curves.extend(s.curves);
-        out.fill.extend(s.fill);
-        out.unknown.extend(s.unknown);
-        out.has_missing_data |= cells.exhausted;
     }
-    if cancel.is_set() {
-        return Plot {
-            boundary_dashed: strict,
-            has_missing_data: true,
+
+    /// Goes on until it has used `budget`, what it used before included.
+    pub(crate) fn go_on(&mut self, budget: usize) {
+        self.search.go_on(budget);
+    }
+
+    /// What it takes as it is now, the drawing included.
+    pub(crate) fn used(&self) -> usize {
+        self.search.used()
+    }
+
+    /// Whether more work would bring nothing.
+    pub(crate) fn is_done(&self) -> bool {
+        self.search.is_done()
+    }
+
+    /// Draws what is found.
+    pub(crate) fn finish(self) -> Plot {
+        let mut out = Plot {
+            boundary_dashed: self.strict,
             ..Plot::default()
         };
+        let cancel = &self.cancel;
+        for (all, cells) in self.any.iter().zip(&self.search.cells()) {
+            if cancel.is_set() {
+                break;
+            }
+            let s = shape::shape(all, cells, self.vp, self.opts, cancel);
+            out.curves.extend(s.curves);
+            out.fill.extend(s.fill);
+            out.unknown.extend(s.unknown);
+            out.has_missing_data |= cells.exhausted;
+        }
+        if cancel.is_set() {
+            return Plot {
+                boundary_dashed: self.strict,
+                has_missing_data: true,
+                ..Plot::default()
+            };
+        }
+        out
     }
-    out
 }
 
 /// A relation as typed, for tests.

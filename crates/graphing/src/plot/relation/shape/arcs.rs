@@ -713,7 +713,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// The curve's slopes between two points of it, given that they are in
-    /// `slope`: F's gradient on the part of the cell the curve can be in.
+    /// `slope`: those on the part of the cell the curve can be in.
     fn slope_between(&self, arc: &Arc, a: Point, b: Point, slope: Interval) -> Interval {
         let across = other(arc.along);
         let (da, db) = (coordinate(a, across), coordinate(b, across));
@@ -722,8 +722,8 @@ impl<'a> Tracer<'a> {
         let d = d.intersect(extent(&arc.cell, across));
         let part = rect(arc.along, self.stretch(arc, a, b), d);
         self.probe
-            .gradient(&part)
-            .and_then(|g| slopes(turned(g, arc.along)))
+            .slopes(&part)
+            .and_then(|s| s.of_curve(arc.along))
             .map_or(slope, |s| s.intersect(slope))
     }
 
