@@ -13,6 +13,20 @@ use crate::wide::Wide;
 /// truncated. (10^±4900 fit; the doubles end near 2^±1075.)
 pub(crate) const MAX_BITS: u64 = 1 << 14;
 
+#[cfg(test)]
+thread_local! {
+    /// The limbs worked through so far, for tests of what work costs: a
+    /// count is the same on every machine, however busy.
+    pub(crate) static LIMBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts them, in tests.
+#[inline]
+fn worked(_limbs: usize) {
+    #[cfg(test)]
+    LIMBS.set(LIMBS.get() + _limbs);
+}
+
 /// A natural number: little-endian 32-bit limbs, no high zero limb.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Nat(Vec<u32>);
@@ -87,6 +101,7 @@ impl Nat {
             return Nat::zero();
         }
         let (limbs, bits) = ((k / 32) as usize, (k % 32) as u32);
+        worked(limbs + self.0.len());
         let mut out = vec![0u32; limbs];
         if bits == 0 {
             out.extend_from_slice(&self.0);
@@ -109,6 +124,7 @@ impl Nat {
         } else {
             (o, self)
         };
+        worked(a.0.len());
         let mut out = Vec::with_capacity(a.0.len() + 1);
         let mut carry = 0u64;
         for (i, &l) in a.0.iter().enumerate() {
@@ -125,6 +141,7 @@ impl Nat {
     /// self − o, for self ≥ o.
     pub(crate) fn sub(&self, o: &Nat) -> Nat {
         debug_assert!(*self >= *o);
+        worked(self.0.len());
         let mut out = Vec::with_capacity(self.0.len());
         let mut borrow = 0i64;
         for (i, &l) in self.0.iter().enumerate() {
@@ -145,6 +162,7 @@ impl Nat {
         if self.is_zero() || o.is_zero() {
             return Nat::zero();
         }
+        worked(self.0.len() * o.0.len());
         let mut out = vec![0u32; self.0.len() + o.0.len()];
         for (i, &a) in self.0.iter().enumerate() {
             let mut carry = 0u64;
@@ -224,6 +242,7 @@ impl Nat {
             return Nat::zero();
         }
         let src = &self.0[limbs..];
+        worked(src.len());
         let mut out = Vec::with_capacity(src.len());
         for (i, &l) in src.iter().enumerate() {
             let hi = if bits == 0 {

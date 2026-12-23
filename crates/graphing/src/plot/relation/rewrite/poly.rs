@@ -19,6 +19,12 @@ const MOST_TERMS: usize = 200;
 /// The most steps of a division.
 const MOST_STEPS: usize = 1000;
 
+#[cfg(test)]
+thread_local! {
+    /// The work counted so far, for tests.
+    pub(super) static SPENT: Cell<usize> = const { Cell::new(0) };
+}
+
 /// The work left for one relation: about 0.1 to 0.3 µs a unit.
 pub(super) struct Work {
     left: Cell<usize>,
@@ -43,6 +49,8 @@ impl Work {
         match self.left.get().checked_sub(work) {
             Some(left) if !self.is_out() => {
                 self.left.set(left);
+                #[cfg(test)]
+                SPENT.set(SPENT.get() + work);
                 Some(())
             }
             _ => {

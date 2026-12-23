@@ -3,6 +3,7 @@
 //! its areas apart and its edge drawn only where F as typed is 0.
 
 use super::*;
+use crate::big::{LIMBS, MAX_BITS};
 use crate::functions::TrigUnit;
 use crate::parser::parse_expression;
 use crate::plot::{Cancel, PlotOptions, Point, Polyline, total_area, total_length};
@@ -17,6 +18,19 @@ fn opts(unit: TrigUnit) -> CompileOptions<'static> {
         variables: &SLIDERS,
     }
 }
+
+/// The most work for a relation people type.
+const MOST_EVERYDAY: usize = 5_000;
+
+/// The most limbs of long numbers for a unit of work, and the most at once
+/// before a count notices: a product of the longest two.
+const LIMBS_A_UNIT: usize = 400;
+const LIMBS_AT_ONCE: usize = (MAX_BITS as usize / 32).pow(2);
+
+/// The most µs for a unit of work, twice what [`Work`] says, and for
+/// reading a relation and a product of the longest numbers.
+const US_A_UNIT: f64 = 0.6;
+const US_AT_ONCE: f64 = 500.0;
 
 /// `text` as the claims it makes: one `=`, or a chain of `<` and `<=`.
 fn typed(text: &str) -> All {
@@ -557,33 +571,6 @@ fn a_decimal_slider_is_rewritten_as_its_number_is() {
     assert!(wrong.is_empty(), "as typed: {}", wrong.join(", "));
 }
 
-/// The root of a number is work too, and the more the higher it is: its
-/// bits are found one by one, by a power of the whole number at each.
-/// (By the clock, so on a machine with nothing else to do.)
-#[test]
-#[ignore = "timing"]
-fn a_high_root_takes_no_time() {
-    let mut slow = Vec::new();
-    for text in [
-        "x^64=d*y^64",
-        "x^16=d^5*y^16",
-        "x^64=d^2*y^64",
-        "(x/d)^8=(y/3)^8",
-        "tan(x)^63<=d",
-    ] {
-        let once = |_| {
-            let start = std::time::Instant::now();
-            let _ = rewritten(text, TrigUnit::Radians);
-            start.elapsed().as_secs_f64() * 1000.0
-        };
-        let ms = (0..5).map(once).fold(f64::INFINITY, f64::min);
-        if ms > 5.0 {
-            slow.push(format!("{ms:.1} ms: {text}"));
-        }
-    }
-    assert!(slow.is_empty(), "{}", slow.join("\n"));
-}
-
 /// Without its denominators a relation is enclosed about as well as with
 /// them: far from the curve an ordinary cell is proven outside. (Multiplied
 /// out, `x⁴y² − 10x³y² + 35x²y² − …`, it isn't, and at ±10 the whole curve
@@ -616,17 +603,14 @@ fn a_relation_without_its_denominators_is_still_enclosed_tightly() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Rewriting runs at every edit and every step of a slider: about 1 ms for
-/// a relation people type, 5 ms for the worst under the limits.
-/// (By the clock, so on a machine with nothing else to do.)
-#[test]
-#[ignore = "timing"]
-fn rewriting_takes_no_time() {
+/// Relations made to cost as much as they can: long, deep, of high powers,
+/// and of a decimal slider's long number.
+fn costly() -> Vec<String> {
     let sum =
         |n: usize, term: &dyn Fn(usize) -> String| (0..n).map(term).collect::<Vec<_>>().join("+");
     let nested =
         |n: usize, wrap: &dyn Fn(String) -> String| (0..n).fold("y".to_string(), |e, _| wrap(e));
-    let long = [
+    let mut all = vec![
         format!("{}=0", sum(60, &|n| format!("{n}x^{n}*y"))),
         format!("{}=0", sum(40, &|n| format!("1/(x+{n}y)"))),
         format!("{}=1", sum(40, &|n| format!("sin({n}x+y)^2"))),
@@ -672,24 +656,82 @@ fn rewriting_takes_no_time() {
         format!("{}<1", ["x/y"; 12].join("<")),
         "0<(x*(x-1)*(x-2)*(y-3)*y*(y-1)*(y-2))^2".into(),
     ];
+    // (The root of a number is work too, and the more the higher it is: its
+    // bits are found one by one, by a power of the whole number at each.)
+    let roots = [
+        "x^64=d*y^64",
+        "x^16=d^5*y^16",
+        "x^64=d^2*y^64",
+        "(x/d)^8=(y/3)^8",
+        "tan(x)^63<=d",
+        "x^63=d^12*y^63",
+        "((d+c)*x)^63=d^12*y^63",
+        "(x/d)^64=(-3)*(y/c)^64",
+        "e^(d^5*x)^32=c*tan(d^5*x)^32",
+    ];
+    all.extend(roots.map(String::from));
+    all
+}
+
+/// The relations people type, and the costly ones: each with whether it is
+/// one of these.
+fn all_costs() -> impl Iterator<Item = (String, bool)> {
     let everyday = REWRITTEN.iter().map(|(text, _)| text).chain(TYPED);
-    let everyday = everyday.map(|text| (text.to_string(), 1.5));
+    let everyday = everyday.map(|text| (text.to_string(), false));
+    everyday.chain(costly().into_iter().map(|text| (text, true)))
+}
+
+/// The work counted for `text`, and the limbs of long numbers gone through.
+fn counted(text: &str) -> (usize, usize) {
+    poly::SPENT.set(0);
+    LIMBS.set(0);
+    let _ = rewritten(text, TrigUnit::Radians);
+    (poly::SPENT.get(), LIMBS.get())
+}
+
+/// Rewriting runs at every edit and every step of a slider: a relation
+/// people type stays far below the most work, the worst within it. And what
+/// long numbers cost is in the count: work that isn't has many limbs and
+/// few units. (All counted, so the same on every machine. The time of a unit
+/// is the next test's.)
+#[test]
+fn rewriting_counts_its_work() {
+    let mut wrong = Vec::new();
+    for (text, costly) in all_costs() {
+        let (work, limbs) = counted(&text);
+        let most = if costly { MOST_WORK } else { MOST_EVERYDAY };
+        let short: String = text.chars().take(50).collect();
+        println!("{work:6} units, {limbs:8} limbs  {short}");
+        if work > most {
+            wrong.push(format!("{work} units, not {most}: {short}"));
+        }
+        if limbs > LIMBS_AT_ONCE + work * LIMBS_A_UNIT {
+            wrong.push(format!("{limbs} limbs in {work} units: {short}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A unit of counted work takes no longer than [`Work`] says, so the limit
+/// on the units is one on the time.
+/// (By the clock, so on a machine with nothing else to do.)
+#[test]
+#[ignore = "timing"]
+fn a_unit_of_work_takes_no_longer_than_it_says() {
     let mut slow = Vec::new();
-    for (text, most) in everyday.chain(long.map(|text| (text, 5.0))) {
+    for (text, _) in all_costs() {
+        let (work, _) = counted(&text);
         // The least of a few: what else runs only adds to it.
         let once = |_| {
             let start = std::time::Instant::now();
-            // (Compiled too, as they are at every step.)
-            for all in rewritten(&text, TrigUnit::Radians).unwrap_or_default() {
-                lower(&all, &opts(TrigUnit::Radians));
-            }
-            start.elapsed().as_secs_f64() * 1000.0
+            let _ = rewritten(&text, TrigUnit::Radians);
+            start.elapsed().as_secs_f64() * 1e6
         };
-        let ms = (0..5).map(once).fold(f64::INFINITY, f64::min);
+        let us = (0..20).map(once).fold(f64::INFINITY, f64::min);
         let short: String = text.chars().take(50).collect();
-        println!("{ms:9.3} ms  {short}");
-        if ms > most {
-            slow.push(format!("{ms:.1} ms: {short}"));
+        println!("{us:9.1} us, {work:6} units  {short}");
+        if us > US_AT_ONCE + work as f64 * US_A_UNIT {
+            slow.push(format!("{us:.0} us for {work} units: {short}"));
         }
     }
     assert!(slow.is_empty(), "{}", slow.join("\n"));
