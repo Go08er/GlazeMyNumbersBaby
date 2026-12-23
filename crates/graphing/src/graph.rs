@@ -35,7 +35,7 @@ pub const LINE_WIDTHS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 /// Work budget shared by the relations plotted together from proofs
 /// ([`crate::plot::Relations::Proven`]), in the units of
 /// [`PlotOptions::relation_max_work`], which is the most one of them gets.
-pub const MAX_RELATION_WORK: usize = 300_000_000;
+pub const MAX_RELATION_WORK: usize = 600_000_000;
 
 /// Refinement budget shared by the implicit relations and inequality
 /// regions plotted together, in fine cells × field evaluation cost
@@ -1189,6 +1189,72 @@ mod tests {
         assert!(together[1].1 > MAX_RELATION_WORK / 4);
         let all: usize = together.iter().map(|p| p.1).sum();
         assert!(all <= MAX_RELATION_WORK / 4 * 5, "{all}");
+    }
+
+    /// With more of a budget a graph never shows less, and nothing is given
+    /// up while much of it is left.
+    #[test]
+    fn more_work_never_leaves_more_unknown() {
+        let circles: Vec<_> = (0..30)
+            .map(|k| format!("sin(x) + cos(y) = {}/20", k - 15))
+            .collect();
+        let circles: Vec<_> = circles.iter().map(String::as_str).collect();
+        let several = ["sin(x*y) = 0.5", "x! + y! = 3", "x^2 + y^2 = 25"];
+        // (Ever more swings in cells that are graphs over x: a few arcs take
+        // hundreds of times what most do.)
+        let hungry: Vec<_> = (0..6).map(|k| format!("x*y = sin(1/x) + {k}/9")).collect();
+        let hungry: Vec<_> = hungry.iter().map(String::as_str).collect();
+        let mostly_disc = ["sin(x^2+y^2) = cos(x*y)", "x^2 + y^2 < 9"];
+        // (Its arcs take seven times what was kept for them, the rest of the
+        // graph next to nothing.)
+        let one_hungry = ["x*y = sin(exp(x))", "x^2 + y^2 = 25", "x^2 + y^2 < 9"];
+        let graphs: [(&[&str], [usize; 6]); 10] = [
+            (&["sin(x^2+y^2) = cos(x*y)"], [20, 40, 60, 80, 120, 300]),
+            (&["x! + y! = 3"], [20, 40, 60, 80, 120, 300]),
+            (&["x*y = sin(1/x)"], [20, 50, 80, 120, 200, 400]),
+            (&["tan(x*y) = 1"], [10, 20, 40, 60, 80, 200]),
+            (&["x*y = sin(5/x)"], [10, 20, 40, 60, 100, 600]),
+            (&hungry, [60, 100, 150, 250, 400, 600]),
+            (&circles, [20, 40, 60, 90, 150, 300]),
+            (&one_hungry, [30, 60, 90, 150, 250, 400]),
+            (&several, [20, 40, 60, 90, 150, 300]),
+            // (Two tiles of it were unknown in this view, however much.)
+            (&mostly_disc, [60, 100, 150, 200, 300, 600]),
+        ];
+        let whole = Viewport::new(-10.0, 10.0, -6.25, 6.25, 640.0, 400.0);
+        let near = Viewport::new(-0.3117, 11.558, -2.526, 6.097, 914.0, 664.0);
+        for (texts, budgets) in graphs {
+            let vp = if texts == mostly_disc { near } else { whole };
+            let mut g = Graph::new();
+            g.set_plot_options(PlotOptions {
+                relations: Relations::Proven,
+                ..PlotOptions::default()
+            });
+            for text in texts {
+                g.add_equation(text);
+            }
+            let mut before = f64::INFINITY;
+            for budget in budgets.map(|b| b * 1_000_000) {
+                let plots = g.plot_each(&vp, budget, &Cancel(None), true);
+                let area = |p: &EquationPlot| crate::plot::total_area(&p.plot.unknown);
+                let unknown: f64 = plots.iter().map(area).sum();
+                let work: usize = plots.iter().map(|p| p.work).sum();
+                let at = format!("{} at {budget}: {unknown} unknown, {work}", texts[0]);
+                assert!(unknown <= before, "{at}: {before} with less");
+                before = unknown;
+                assert!(work <= budget / 10 * 11, "{at}");
+                if plots.iter().any(|p| p.plot.has_missing_data) {
+                    assert!(work >= budget / 10 * 6, "{at}");
+                }
+            }
+            // (A pixel wide along each pole of the factorials.)
+            let view = (vp.x_max - vp.x_min) * (vp.y_max - vp.y_min);
+            let each = before / view / texts.len() as f64;
+            assert!(each < 0.025, "{}: {before} is left", texts[0]);
+            if texts == mostly_disc {
+                assert_eq!(before, 0.0);
+            }
+        }
     }
 
     #[test]
