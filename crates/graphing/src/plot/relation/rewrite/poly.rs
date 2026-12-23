@@ -59,6 +59,15 @@ impl Work {
         self.spend(bits / 2 + bits * bits / 1600)
     }
 
+    /// The same for the k-th root of a number with `bits`: once in lowest
+    /// terms, for each bit of the root its k-th power.
+    pub(super) fn spend_root(&self, bits: u64, k: u32) -> Option<()> {
+        self.spend_steps(bits)?;
+        let (bits, k) = (bits as usize, k as usize);
+        let (whole, root) = (bits / 32 + 1, bits / k / 32 + 1);
+        self.spend((bits + k) * (1 + whole * root / 400) / 2)
+    }
+
     pub(super) fn give_up(&self) {
         self.out.set(true);
     }

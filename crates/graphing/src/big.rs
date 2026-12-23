@@ -168,6 +168,13 @@ impl Nat {
 
     /// The k-th root (k ≥ 1), if it is whole: its bits found from the top.
     pub(crate) fn root(&self, k: u32) -> Option<Nat> {
+        if self.is_zero() || self.bits() == 1 {
+            return Some(self.clone());
+        }
+        // (2ᵏ is the least there is, and a power of 2 in it is a k-th one.)
+        if self.bits() <= u64::from(k) || !self.trailing_zeros().is_multiple_of(u64::from(k)) {
+            return None;
+        }
         let power = |r: &Nat| (1..k).fold(r.clone(), |p, _| p.mul(r));
         let mut r = Nat::zero();
         for b in (0..=self.bits() / u64::from(k)).rev() {
@@ -840,19 +847,13 @@ impl Rat {
         if self.is_negative() || k == 0 {
             return None;
         }
-        // n/d = n·dᵏ⁻¹/dᵏ, whose root is rational just when the whole
-        // number n·dᵏ⁻¹ has a whole one.
-        let mut n = self.n.clone();
-        for _ in 1..k {
-            n = n.mul(&self.d);
-            if n.bits() > MAX_BITS {
-                return None;
-            }
-        }
+        // In lowest terms n and d have no factor in common, so n/d is a
+        // k-th power just when both are.
+        let r = self.reduced();
         Some(Rat {
             neg: false,
-            n: n.root(k)?,
-            d: self.d.clone(),
+            n: r.n.root(k)?,
+            d: r.d.root(k)?,
         })
     }
 

@@ -182,8 +182,7 @@ impl Rewriter<'_> {
 
     /// r^(1/k), exactly if it is rational.
     pub(super) fn root_of(&mut self, r: &Rat, k: i32) -> Option<Poly> {
-        // (Bit by bit, a power at each.)
-        self.work.spend_steps(r.bits())?;
+        self.work.spend_root(r.bits(), k.unsigned_abs())?;
         if let Some(root) = r.root(k.unsigned_abs()) {
             return Some(Poly::constant(root));
         }
