@@ -125,7 +125,7 @@ enum Kind {
     /// drawn through its lowest and highest points `(x, y)` (found to
     /// within the tolerance), a stroke down the pixel's column.
     Peak((f64, f64), (f64, f64)),
-    /// Continuous, shape not resolved within the budget.
+    /// Continuous, shape not resolved.
     Continuous,
     /// Continuous with values in `[lo, hi]` (the first pass's verdict;
     /// the second pass refines it into the kinds above).
@@ -176,9 +176,11 @@ pub(crate) struct ExplicitSampler<'a> {
     /// is told of doesn't.
     iv_more: usize,
     /// Some detail wasn't resolved: a box over its share of the budget, a
-    /// column of more poles than a pixel shows, an undecided point. Not a
-    /// continuous piece under a pixel wide, as beside a removable hole:
-    /// it is drawn whole, and an app would say the plot isn't.
+    /// column of more poles than a pixel shows, an undecided point. Not the
+    /// pixel beside a removable hole, however the pixels fall: its lowest
+    /// and highest points aren't found within [`EXTREME_EVALS`] (sin(x)/x
+    /// is enclosed as loosely in every box [a, 2a] towards 0), but the
+    /// budget reached it, and it is drawn whole.
     partial: bool,
     axis: Axis,
     t0: f64,
@@ -355,7 +357,12 @@ impl<'a> ExplicitSampler<'a> {
         if self.stopped() || self.work >= self.opts.max_work {
             self.exhausted = true;
         }
-        !self.exhausted && self.work < self.chunk_limit && self.work < self.pass_limit
+        !self.is_spent()
+    }
+
+    /// Whether the budget is, or the box's or the pass's share of it.
+    fn is_spent(&self) -> bool {
+        self.exhausted || self.work >= self.chunk_limit || self.work >= self.pass_limit
     }
 
     fn run_certified(&mut self, iv: &IntervalFn) {
@@ -524,13 +531,17 @@ impl<'a> ExplicitSampler<'a> {
             let lo_pt = self.extreme(iv, lo, hi, tol_d, -1.0);
             match (lo_pt, hi_pt) {
                 (Some(a), Some(b)) => out.push((lo, hi, Kind::Peak(a, b))),
-                _ => out.push((lo, hi, Kind::Continuous)),
+                _ => {
+                    self.partial |= self.is_spent();
+                    out.push((lo, hi, Kind::Continuous));
+                }
             }
             return;
         }
         let m = 0.5 * (lo + hi);
         let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
         if narrowest || m <= lo || m >= hi || !self.charge(2 * self.iv0_cost) {
+            self.partial = true;
             out.push((lo, hi, Kind::Continuous));
             return;
         }
@@ -690,7 +701,6 @@ impl<'a> ExplicitSampler<'a> {
                     let n = if kind == Kind::Steep {
                         1
                     } else {
-                        self.partial |= (hi - lo) * self.t_px >= 1.0;
                         ((2.0 * (hi - lo) / h).ceil() as usize).clamp(1, 1 << 20)
                     };
                     self.work += (n + 1) * self.pt_cost;
