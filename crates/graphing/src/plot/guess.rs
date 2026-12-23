@@ -185,13 +185,16 @@ impl Part {
         out
     }
 
-    /// The part of the line from `a` to `b` that is in it.
-    pub(super) fn cut_line(&self, mut a: Point, mut b: Point) -> Option<(Point, Point)> {
+    /// The part of the line between two points that is in it. (Each side cuts
+    /// the whole line, whatever others left of it: where the next part goes on
+    /// from this one, both have the same point.)
+    pub(super) fn cut_line(&self, from: Point, to: Point) -> Option<(Point, Point)> {
+        let (mut a, mut b) = (from, to);
         for side in self.sides() {
             match (is_inside(side, a), is_inside(side, b)) {
                 (true, true) => {}
-                (true, false) => b = on_side(side, a, b),
-                (false, true) => a = on_side(side, a, b),
+                (true, false) => b = on_side(side, from, to),
+                (false, true) => a = on_side(side, from, to),
                 (false, false) => return None,
             }
         }
@@ -670,11 +673,13 @@ mod tests {
             implicit_cell_px: 8.0,
             ..opts()
         };
-        // Steps an eighth of a cell high along the line.
+        // Steps along the line, an eighth of a cell high and less than a cell
+        // wide: it goes from one to the next in each cell. (Smaller ones can't
+        // be seen, and have no guess.)
         let step = smallest_cell(&view()).1;
         let row = |k: i32| {
             let (y, x) = (k as f64 * step, (3 * k) as f64 * step);
-            let (from, to) = (x - 8.0 * step, x + 11.0 * step);
+            let (from, to) = (x - 2.0 * step, x + 5.0 * step);
             vec![at(from, y), at(to, y), at(to, y + step), at(from, y + step)]
         };
         let rows: Vec<Polyline> = (-60..60).map(row).collect();
