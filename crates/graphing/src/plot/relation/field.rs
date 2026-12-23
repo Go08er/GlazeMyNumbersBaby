@@ -19,6 +19,9 @@ pub(crate) struct Costs {
     pub(crate) enclosure: usize,
     /// (With the enclosure it is made of.)
     pub(crate) gradient: usize,
+    /// (With the gradient.)
+    #[allow(dead_code, reason = "for the search and the arcs, which don't ask yet")]
+    pub(crate) slopes: usize,
 }
 
 /// F, compiled: for points in floating point, for rectangles in intervals.
@@ -41,13 +44,14 @@ impl Field {
         let folded = fold_literals(f, opts);
         let tape = Tape::new(&folded, opts);
         let f = Program::compile_typed(f, opts)?;
-        let [enclosure, gradient] = tape.price();
+        let [enclosure, gradient, slopes] = tape.price();
         let value = 20 + 8 * f.cost();
         Ok(Field {
             costs: Costs {
                 value,
                 enclosure,
                 gradient,
+                slopes,
             },
             cuts: Cuts::new(&folded, opts),
             zero: Cuts::at_zero(&folded, opts),
@@ -114,11 +118,12 @@ impl Field {
     /// the other part says: beside x = 0, near y = 1, `√x + √y = 1` and
     /// `|x| + |y| = 1` are one arc each, though F has no ∂F/∂x at x = 0.
     pub(crate) fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.slopes(r).map(|s| s.gradient)
+        self.tape.gradient(r)
     }
 
-    /// [`Field::gradient`], and with it, at no more work, the slopes of the
-    /// curve F = 0 itself ([`FieldSlopes::of_curve`]).
+    /// [`Field::gradient`], and with it the slopes of the curve F = 0 itself
+    /// ([`FieldSlopes::of_curve`]): some more work ([`Costs::slopes`]).
+    #[allow(dead_code, reason = "for the search and the arcs, which don't ask yet")]
     pub(crate) fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
         self.enclose_with_slopes(r, |_| true).1
     }
