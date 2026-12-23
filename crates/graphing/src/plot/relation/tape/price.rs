@@ -202,7 +202,7 @@ mod tests {
             let mut parts = Vec::new();
             let mut sides = |r: &Rect, whole| {
                 parts.clear();
-                f.parts_of(r, whole, true, &mut parts).1
+                f.parts_of(r, whole, true, &mut parts).work
             };
             let work: Vec<_> = whole.iter().map(|(r, v)| sides(r, v)).collect();
             let cut = work.iter().filter(|w| **w > 0).count().max(1);

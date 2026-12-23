@@ -106,8 +106,8 @@ fn a_field_without_steps_poles_and_ends_has_no_cuts() {
     for text in [
         "x^2+y^2=25",
         "sin(x*y)+e^x=y",
-        "abs(x)+ln(y)=3",
-        "sqrt(x^2+y^2)=3",
+        "abs(x)+atan(y)=3",
+        "abs(x^2+y^2)=3",
         "cbrt(x)+x^(1/3)=y",
         "x/2+y/3=1",
         "x*y=floor(2.5)",
@@ -467,11 +467,92 @@ fn the_end_of_a_domain_is_an_edges() {
             "{text}: {parts:?}"
         );
     }
-    // An argument not known to end on an edge stays as it is.
-    assert!(Cuts::new(&tree("sqrt(1-x^2)=y"), &CompileOptions::default()).is_none());
+    // An end that isn't known to lie on an edge is a cut like a jump.
+    let (inner, edges) = parts("sqrt(x-y)=2", (0.0, 1.0), y);
+    assert!(inner.iter().any(DecInterval::is_empty) && edges.is_empty());
+    assert!(inner.iter().any(|v| v.lt0()), "{inner:?}");
     // An end at 1 for arsech, no value at 0.
     let (inner, edges) = parts("arcsech(x)=0*y", (1.0, 1.5), y);
     assert!(inner.iter().all(DecInterval::is_empty) && edges[0].iv.contains_zero());
+}
+
+/// Where the cut that decides on a cell says that a condition holds, it does,
+/// and where not, not: by F's values off the cut's line.
+#[test]
+fn the_cut_that_decides_tells_where_a_condition_holds() {
+    let sizes =
+        (-2..=0).flat_map(|k| (-12..12).flat_map(move |i| (-12..12).map(move |j| (i, j, k))));
+    let cells: Vec<Cell> = sizes.map(|(i, j, k)| Cell { i, j, kx: k, ky: k }).collect();
+    // With whether some cut has it above, below, and on both sides.
+    for (text, all) in [
+        ("floor(x+y) = 1", [true, true, false]),
+        ("ceil(x-2y) = 3", [true, true, false]),
+        ("mod(x+y,2) < 1", [true, false, false]),
+        ("tan(x+y) < 1", [true, false, false]),
+        ("tan(x-y) > 1", [false, true, false]),
+        ("ln(x*y) < 1", [true, false, false]),
+        ("sqrt(4-x^2-y^2) < 3", [true, false, false]),
+        ("1/(3x-1)^2 > 0", [false, false, true]),
+        ("x*floor(x+y) > 0", [true, true, false]),
+    ] {
+        let c = condition(text, true);
+        let mut met = [false; 3];
+        for cell in &cells {
+            let r = cell.rect();
+            let Some(cut) = c.deciding(&r, &c.field.enclose(&r)).0 else {
+                continue;
+            };
+            met[cut.holds as usize] = true;
+            let side = c.side_of(cut).expect("its argument compiles");
+            let at = |n: i32| (f64::from(n) + 0.37) / 9.0;
+            for (a, b) in (0..9).flat_map(|a| (0..9).map(move |b| (at(a), at(b)))) {
+                let (x, y) = (r.x.lo() + a * r.x.width(), r.y.lo() + b * r.y.width());
+                let off = side.field.value(x, y);
+                if off.abs() < 1e-9 {
+                    continue;
+                }
+                let v = c.field.value(x, y);
+                let holds = !v.is_nan() && c.of(&DecInterval::point(v)) == Truth::True;
+                let said = off < 0.0 || cut.holds == Holds::OnBothSides;
+                assert_eq!(holds, said, "{text} at {x}, {y}: {cut:?}");
+            }
+        }
+        assert_eq!(met, all, "{text}");
+    }
+}
+
+#[test]
+fn an_edge_on_a_jump_or_a_pole_is_found() {
+    for (text, x, across_x, across_y) in [
+        ("x!=y^2", (-1.0, -0.5), true, false),
+        ("x!=y^2", (-1.5, -1.0), true, false),
+        ("x!=y^2", (-0.9, -0.6), false, false),
+        ("floor(3x-1)=y", (1.0, 1.25), true, false),
+        ("tan(pi*x)=y^2", (0.5, 0.75), true, false),
+        ("tan(x)=y^2", (1.5, 1.625), false, false),
+        ("(x+y)!=2", (-1.0, -0.5), false, false),
+        ("y!=x", (-1.25, -1.1), false, true),
+    ] {
+        let field = condition(text, true).field;
+        let r = rect(x, (-1.0, 0.0));
+        let found = [Axis::X, Axis::Y].map(|a| field.seems_to_jump_beside(&r, a));
+        assert_eq!(found, [across_x, across_y], "{text} at {x:?}");
+    }
+}
+
+/// Where two lines meet, or F's sign isn't known on one side, none does.
+#[test]
+fn no_cut_decides_where_another_or_a_zero_is() {
+    for (text, x, y) in [
+        ("floor(x) = floor(y)", (0.5, 1.5), (0.5, 1.5)),
+        ("floor(x+y)*(x-y) < 0", (0.25, 0.75), (0.25, 0.75)),
+        ("floor(x+y) = 1", (0.0, 2.0), (0.0, 1.0)),
+        ("x^2+y^2 < 1", (0.5, 1.0), (0.5, 1.0)),
+    ] {
+        let c = condition(text, true);
+        let r = rect(x, y);
+        assert_eq!(c.deciding(&r, &c.field.enclose(&r)).0, None, "{text}");
+    }
 }
 
 #[test]
@@ -561,7 +642,7 @@ fn beside_a_pole_there_is_no_bound() {
 fn merged_parts_keep_their_sides() {
     let part = |lo: f64, hi: f64| Part {
         v: DecInterval::new(Interval::new(lo, hi)),
-        edge: false,
+        place: Place::Any,
     };
     let at = |p| Span { lo: p, hi: p };
     let mut c = Cover::new(2);
@@ -639,7 +720,7 @@ fn the_sides_of_a_pole_cost_their_evaluations() {
         let r = rect((1.5, 1.6), (0.0, 0.1));
         let whole = f.enclose(&r);
         (
-            f.parts_of(&r, &whole, true, &mut Vec::new()).1,
+            f.parts_of(&r, &whole, true, &mut Vec::new()).work,
             f.costs().enclosure,
         )
     };
@@ -691,6 +772,7 @@ fn positions_of_steps() {
 #[test]
 fn a_cut_taken_two_ways_is_seen() {
     let site = |arg| Site {
+        field: None,
         arg,
         lattice: Lattice::Halves,
         jumps: Jumps::of(Func::Floor),
@@ -803,6 +885,26 @@ fn a_boundary_on_an_edge_has_its_line() {
     assert_eq!(on("x<=0", (0.0, 1.0)), Truth::Unknown);
 }
 
+/// Which of a cell's edges the parts are on that aren't inside it.
+#[test]
+fn parts_on_one_edge_say_which() {
+    for (text, edge) in [
+        ("ceil(x)=2", Some(Axis::X)),
+        // (The same on the edge as inside.)
+        ("floor(x)=2", None),
+        ("floor(-y)=2", Some(Axis::Y)),
+        ("ceil(y)=2", Some(Axis::Y)),
+        ("ceil(x)+ceil(y)=2", None),
+        ("ceil(x)+ceil(y+0.5)=2", Some(Axis::X)),
+        ("floor(x+y)=2", None),
+    ] {
+        let c = condition(text, true);
+        let r = rect((0.0, 0.25), (1.0, 1.25));
+        let (_, known) = c.decide(&r, &c.field.enclose(&r), &mut Vec::new());
+        assert_eq!(known.edge, edge, "{text}");
+    }
+}
+
 #[test]
 fn nothing_is_unknown_along_poles() {
     for text in ["tan(x)=y", "1/(x*y)>1", "1/x=y"] {
@@ -833,7 +935,9 @@ fn only_the_cells_on_a_jump_are_unknown() {
     ];
     for (text, jumps) in on_a_jump {
         for c in unknown(&cells(text)) {
-            assert!(jumps(&c.rect()), "{text}: {:?}", c.rect());
+            // (A small group that a jump runs through is divided until it has
+            // too many cells, so one of them may be only near the jump.)
+            assert!(jumps(&c.rect().grown(1.0)), "{text}: {:?}", c.rect());
         }
     }
 }

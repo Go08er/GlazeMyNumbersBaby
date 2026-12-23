@@ -6,7 +6,7 @@
 //! hold whatever `search` gives, for cells of arcs of any size. The view is
 //! [−8, 8]² at 50 pixels a unit, and the cells end exactly at its edges.
 
-use super::{Drawing, shape};
+use super::{Drawing, overlaps, shape};
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
 use crate::plot::relation::search::JOIN;
@@ -86,7 +86,14 @@ fn as_typed(text: &str) -> Vec<Condition> {
 
 fn shaped(all: &[Condition], cells: &Cells, vp: &Viewport) -> Shape {
     let opts = PlotOptions::default();
-    shape(all, cells, vp, &opts, usize::MAX, &Cancel(None))
+    shape(
+        &[all.to_vec()],
+        vec![cells.clone()],
+        vp,
+        &opts,
+        usize::MAX,
+        &Cancel(None),
+    )
 }
 
 /// Smallest cells: 1/64 of a unit, 0.8 pixels.
@@ -583,7 +590,7 @@ fn a_region_between_two_curves_has_one_boundary() {
     assert!(close_to(area, 4.5, 5e-3), "{area}");
     // Its corners are sharp.
     for (x, y) in [(-1.0, 1.0), (2.0, 4.0)] {
-        let near = |p: &Point| (p.x - x).hypot(p.y - y) < 1e-6;
+        let near = |p: &Point| (p.x - x).hypot(p.y - y) * PX < 0.02;
         assert!(s.curves[0].iter().any(near), "({x}, {y})");
     }
 }
@@ -630,6 +637,20 @@ fn a_curve_ends_where_its_domain_does() {
             }
             let length = total_length(&s.curves);
             assert!(close_to(length, 8.0, 1e-9), "{zero}, 2^{arc}: {length}");
+        }
+    }
+}
+
+#[test]
+fn a_curve_ends_where_another_condition_does_within_a_cell() {
+    for arc in ARC_SIZES {
+        for (stop, end) in [("3x >= 1", 1.0 / 3.0), ("x + x^3 >= 1", 0.682_327_8)] {
+            let all = vec![condition("y + y^3 = 0", true), condition(stop, false)];
+            let s = picture_of(all, arc, -8..8).shape;
+            assert_eq!(lines(&s), (1, 0), "{stop}, 2^{arc}");
+            assert!(s.unknown.is_empty(), "{stop}, 2^{arc}: {:?}", s.unknown);
+            let first = s.curves[0].iter().map(|p| p.x).fold(8.0, f64::min);
+            assert!(close_to(first, end, 1e-3), "{stop}, 2^{arc}: {first}");
         }
     }
 }
@@ -766,7 +787,7 @@ fn a_small_step_is_not_joined() {
 #[test]
 fn edges_that_meet_off_the_grid_meet_in_a_point() {
     let (x, y) = (0.3, 0.2);
-    let near = |p: &Point| (p.x - x).hypot(p.y - y) * PX < 0.01;
+    let far = |p: &Point| (p.x - x).hypot(p.y - y) * PX;
     // A curve, and a region's line, up to the edge of a domain.
     for zero in ["(x-0.3) + (x-0.3)^3 = 0", "(x-0.3) + (x-0.3)^3 < 0"] {
         for arc in ARC_SIZES {
@@ -775,7 +796,11 @@ fn edges_that_meet_off_the_grid_meet_in_a_point() {
             assert_eq!(lines(&s), (1, 0), "{zero}, 2^{arc}");
             assert!(s.unknown.is_empty(), "{zero}, 2^{arc}: {:?}", s.unknown);
             let line = &s.curves[0];
-            assert!(line.iter().any(near), "{zero}, 2^{arc}: {line:?}");
+            // (Somewhere in the group: here it isn't divided further.)
+            assert!(
+                line.iter().any(|p| far(p) < 1.0),
+                "{zero}, 2^{arc}: {line:?}"
+            );
             let on_it = |p: &Point| (p.x - x).abs() * PX < 0.1;
             assert!(line.iter().all(on_it), "{zero}, 2^{arc}: {line:?}");
         }
@@ -785,7 +810,8 @@ fn edges_that_meet_off_the_grid_meet_in_a_point() {
         let all = vec![condition("x > 0.3", true), condition("y > 0.2", true)];
         let s = picture_of(all, arc, -8..8).shape;
         assert_eq!((lines(&s), s.fill.len()), ((1, 0), 1), "2^{arc}");
-        assert!(s.curves[0].iter().any(near), "2^{arc}: {:?}", s.curves);
+        let line = &s.curves[0];
+        assert!(line.iter().any(|p| far(p) < 0.01), "2^{arc}: {line:?}");
     }
 }
 
@@ -1250,7 +1276,14 @@ fn what_a_budget_cannot_pay_for_is_unknown() {
         let mut draw = |most: usize| {
             let meter = Meter::new(Cancel(None), usize::MAX);
             let cancel = Cancel(Some(&meter));
-            p.shape = shape(&p.all, &p.cells, &viewport(&p.x), &opts, most, &cancel);
+            p.shape = shape(
+                std::slice::from_ref(&p.all),
+                vec![p.cells.clone()],
+                &viewport(&p.x),
+                &opts,
+                most,
+                &cancel,
+            );
             // (Whatever it is, what is drawn is right.)
             assert_eq!(faults(&p), [""; 0], "{text}, {most}");
             (
@@ -1293,7 +1326,14 @@ fn a_budget_that_pays_for_it_draws_all_of_it() {
         let draw = |most: usize| {
             let meter = Meter::new(Cancel(None), usize::MAX);
             let cancel = Cancel(Some(&meter));
-            let s = shape(&p.all, &p.cells, &viewport(&p.x), &opts, most, &cancel);
+            let s = shape(
+                std::slice::from_ref(&p.all),
+                vec![p.cells.clone()],
+                &viewport(&p.x),
+                &opts,
+                most,
+                &cancel,
+            );
             (meter.spent(), s)
         };
         let (all, wanted) = draw(usize::MAX);
@@ -1321,7 +1361,14 @@ fn more_work_draws_the_same_arcs_and_more_the_largest_first() {
     let draw = |most: usize| {
         let meter = Meter::new(Cancel(None), usize::MAX);
         let cancel = Cancel(Some(&meter));
-        let s = shape(&p.all, &p.cells, &viewport(&p.x), &opts, most, &cancel);
+        let s = shape(
+            std::slice::from_ref(&p.all),
+            vec![p.cells.clone()],
+            &viewport(&p.x),
+            &opts,
+            most,
+            &cancel,
+        );
         let is_drawn = |c: &Cell| {
             let r = c.rect();
             winding(&s.unknown, Point::new(r.x.mid(), r.y.mid())) == 0
@@ -1358,7 +1405,8 @@ fn a_shape_drawn_bit_by_bit_is_the_same() {
     ] {
         let p = picture(text);
         let (vp, opts) = (viewport(&p.x), PlotOptions::default());
-        let begin = || Drawing::new(&p.all, &p.cells, &vp, &opts, &Cancel(None));
+        let any = [p.all.clone()];
+        let begin = || Drawing::new(&any, vec![p.cells.clone()], &vp, &opts, &Cancel(None));
         let mut at_once = begin();
         at_once.go_on(usize::MAX);
         let mut drawing = begin();
@@ -1395,6 +1443,100 @@ fn two_boundaries_side_by_side_stay_two_lines() {
     assert_eq!((p.curves.len(), closed), (2, 2));
 }
 
+/// The wedge `ax + b < y < cx + e` has one corner, where its two lines cross,
+/// and is on one side of it. Nothing may be drawn more than a pixel past it.
+#[test]
+fn a_narrow_wedge_ends_at_its_corner() {
+    let wedges = [
+        (0.9, -2.1, 0.97, -1.94),
+        (-1.33, -2.8, -1.26, -2.81),
+        (0.37, -2.3, 0.39, -2.36),
+        (-0.41, -1.0, -0.39, -0.9),
+        (1.11, -0.3, 1.18, -0.41),
+        (-0.47, -0.3, -0.44, -0.33),
+        (1.37, -2.2, 1.47, -2.31),
+        (0.66, -0.5, 0.73, -0.4),
+        (-0.37, 2.9, -0.33, 2.9),
+        (-0.61, -1.0, -0.56, -0.95),
+    ];
+    let mut wrong = Vec::new();
+    for (width, height) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        let vp = Viewport::default_for_size(width, height);
+        for (a, b, c, e) in wedges {
+            let text = format!("{a}x+({b}) < y < {c}x+({e})");
+            let x = (b - e) / (c - a);
+            let corner = Point::new(x, a * x + b);
+            let p = proven(&text, &vp);
+            // (c > a: the wedge is to the right of its corner.)
+            let past = p.curves.iter().chain(&p.fill).flatten();
+            let past = past.filter(|p| p.x < corner.x).map(|p| {
+                let (dx, dy) = (p.x - corner.x, p.y - corner.y);
+                (dx / vp.x_per_px()).hypot(dy / vp.y_per_px())
+            });
+            let far = past.fold(0.0, f64::max);
+            if far > 1.0 {
+                wrong.push(format!(
+                    "{width}x{height}: {text}: {far:.2} px past its corner"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Two parts of a curve that end 2.3 pixels apart aren't joined: round each
+/// point drawn the curve is within a pixel.
+#[test]
+fn two_tips_more_than_two_pixels_apart_are_not_joined() {
+    let f = |x: f64, y: f64| {
+        let (x, y) = (7.67355 * (x - 2.453), 7.67355 * (y + 3.065));
+        let bent = -0.96 * y - 0.29 * x - (-0.29 * x - 0.96 * y - 0.49).powi(2);
+        let round = (x + 0.1).powi(2) + (y + 0.72).powi(2) - 1.29;
+        bent * (0.2 * x - 0.98 * y + 0.44) * round - 0.0003
+    };
+    let text = "(-0.96*7.67355(y+3.065)-0.29*7.67355(x-2.453)\
+                -(-0.29*7.67355(x-2.453)-0.96*7.67355(y+3.065)-0.49)^2)\
+                *(0.2*7.67355(x-2.453)-0.98*7.67355(y+3.065)+0.44)\
+                *((7.67355(x-2.453)+0.1)^2+(7.67355(y+3.065)+0.72)^2-1.29)=0.0003";
+    let vp = Viewport::default_for_size(1280.0, 800.0);
+    let p = proven(text, &vp);
+    let near = |p: &Point| {
+        let signs = (0..720).map(|k| {
+            let (t, r) = (f64::from(k).to_radians() / 2.0, 1.1 * vp.x_per_px());
+            f(p.x + r * t.cos(), p.y + r * t.sin()) > 0.0
+        });
+        let inside = signs.filter(|s| *s).count();
+        (1..720).contains(&inside)
+    };
+    let between =
+        |a: &Point, b: &Point, t: f64| Point::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+    // (Round the place alone: elsewhere it is fine.)
+    let here = |p: &Point| (p.x - 2.397).abs() < 0.1 && (p.y + 3.3).abs() < 0.1;
+    let steps = p.curves.iter().flat_map(|l| l.windows(2));
+    let all = steps.flat_map(|w| (0..=20).map(move |k| between(&w[0], &w[1], f64::from(k) / 20.0)));
+    let wrong: Vec<Point> = all.filter(|p| here(p) && !near(p)).collect();
+    assert!(
+        wrong.is_empty(),
+        "drawn where no curve is within 1.1 px: {wrong:?}"
+    );
+}
+
+/// Two alternatives may both have a point: it is drawn once, and not at all
+/// on the end of a line.
+#[test]
+fn no_dot_is_on_another_curve() {
+    let vp = Viewport::default_for_size(1280.0, 800.0);
+    for (text, dots) in [
+        ("max(x, y) = x - y^2", 0),
+        ("max(x, y) = x - x^2 - y^2", 1),
+        ("sin(x)^2 + sin(y)^2 = 0", 11 * 7),
+    ] {
+        let p = proven(text, &vp);
+        let there = p.curves.iter().filter(|l| l.len() == 1).count();
+        assert_eq!(there, dots, "{text}");
+    }
+}
+
 // ------------------------------------------------------- cancelling
 
 /// Counts the questions of a plot, and those since work was last done.
@@ -1429,8 +1571,8 @@ fn a_cancelled_shape_stops_at_every_stage() {
         let opts = PlotOptions::default();
         let cancel = Cancel(Some(&asked));
         let s = shape(
-            &p.all,
-            &p.cells,
+            std::slice::from_ref(&p.all),
+            vec![p.cells.clone()],
             &viewport(&p.x),
             &opts,
             usize::MAX,
@@ -1451,4 +1593,384 @@ fn a_cancelled_shape_stops_at_every_stage() {
         // (One question more for each stage left, at most.)
         assert!(asked <= at + 16, "{asked} questions, set at {at} of {all}");
     }
+}
+
+// --------------------------------------------- where lines meet, or touch
+
+/// `text` in the usual view, as a relation is plotted.
+fn whole(text: &str) -> crate::plot::Plot {
+    proven(text, &viewport(&(-8..8)))
+}
+
+/// Points round `(x, y)`, up to two pixels away.
+fn round((x, y): (f64, f64)) -> impl Iterator<Item = Point> {
+    (1..40).flat_map(move |k| {
+        let far = 0.05 * f64::from(k) / PX;
+        let at = move |n: i32| (far, 0.03 + f64::from(n) * PI / 24.0);
+        (0..48)
+            .map(at)
+            .map(move |(r, a)| Point::new(x + r * a.cos(), y + r * a.sin()))
+    })
+}
+
+#[test]
+fn a_fill_has_no_hole_where_its_edges_meet() {
+    let far = f64::sqrt(2.0) - 1.0;
+    for (text, at) in [
+        ("x^2 > y^3", (0.0, 0.0)),
+        ("(x-0.3)^2 > (y-0.2)^3", (0.3, 0.2)),
+        ("(x^2+y^2-1)^3 < x^2*y^3", (0.0, 1.0)),
+        ("(x^2+y^2-1)^3 < x^2*y^3", (0.0, -1.0)),
+        ("x^2 < y^2", (0.0, 0.0)),
+        ("max(x, y) < 1", (1.0, 1.0)),
+        ("max(x, y) < 0.7", (0.7, 0.7)),
+        ("x^2 < y < 4", (2.0, 4.0)),
+        ("x*y*(x+y) > 0", (0.0, 0.0)),
+        ("|x+y| + 2|x-y| > 3", (1.5, 1.5)),
+        ("|x+y| + 2|x-y| > 3", (0.75, -0.75)),
+        ("(x-0.3)^2 < 2*(y-0.2)^2", (0.3, 0.2)),
+        ("x^2 + y^2 < 1 - 2*y", (0.0, far)),
+    ] {
+        let p = whole(text);
+        let any = parsed(text).any;
+        for q in round(at) {
+            let holds = |c: &Condition| c.field.value(q.x, q.y) < 0.0;
+            let inside = any.iter().any(|all| all.iter().all(holds));
+            let (filled, unknown) = (winding(&p.fill, q), winding(&p.unknown, q));
+            assert!((0..=1).contains(&(filled + unknown)), "{text}: {q:?}");
+            // (A line may be that far off.)
+            if filled + unknown != i32::from(inside) {
+                let off = distance(&p.curves, q);
+                assert!(unknown == 1 || off < 0.1, "{text}: {off} at {q:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lines_go_all_the_way_to_a_tip_and_through_a_crossing() {
+    let e = std::f64::consts::E;
+    for (text, tip) in [
+        ("(3x+3y+1)^2 = 2*(3x+y)^3", (1.0 / 6.0, -0.5)),
+        ("(x-0.3)^2 = 0.1*(y-0.2)^5", (0.3, 0.2)),
+        ("|y-0.2| = (x-0.3)^2", (0.3, 0.2)),
+        // (What is unknown before it is divided is far wider than a line
+        // may run through.)
+        ("x^y = y^x", (e, e)),
+    ] {
+        let p = whole(text);
+        let tip = Point::new(tip.0, tip.1);
+        let off = distance(&p.curves, tip);
+        assert!(off < 0.1, "{text}: {off}");
+        assert_eq!(winding(&p.unknown, tip), 0, "{text}");
+    }
+    // Where F is all but 0 far past the tip too, a speck stays unknown.
+    let p = whole("(x^2+y^2-2x)^2 = 4*(x^2+y^2)");
+    for q in p.unknown.iter().flatten() {
+        assert!(q.x.abs() * PX < 2.0 && q.y.abs() * PX < 0.25, "{q:?}");
+    }
+}
+
+#[test]
+fn an_isolated_point_off_the_grid_is_a_dot() {
+    let p = whole("sin(x)^2 + sin(y)^2 = 0");
+    assert_eq!((p.curves.len(), p.unknown.len()), (25, 0));
+    for line in &p.curves {
+        let [q] = line[..] else { panic!("{line:?}") };
+        let off = |v: f64| (v - PI * (v / PI).round()).abs() * PX;
+        assert!(off(q.x) < 0.1 && off(q.y) < 0.1, "{q:?}");
+    }
+}
+
+#[test]
+fn a_relation_has_one_set_of_areas() {
+    for text in [
+        "x^2/(x+y) < 1",
+        "1/(x+y) > y",
+        "|x| + x = |y| + y",
+        "|x| = x",
+        "x*max(x-y, 0) = 0",
+    ] {
+        let p = whole(text);
+        let at = |k: i32| -7.99 + 0.0937 * f64::from(k);
+        let near = (0..60).map(|k| Point::new(0.003 * f64::from(k % 8), 0.002 * f64::from(k - 30)));
+        let grid = (0..170 * 170).map(|k| Point::new(at(k % 170), at(k / 170)));
+        for q in grid.chain(near) {
+            let times = winding(&p.fill, q) + winding(&p.unknown, q);
+            assert!((0..=1).contains(&times), "{text}: {times} times at {q:?}");
+        }
+        // No line runs through an area. (Its edge is as near as it gets.)
+        for w in p.curves.iter().flat_map(|l| l.windows(2)) {
+            let m = Point::new(0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y));
+            let mut round = round((m.x, m.y));
+            assert!(!round.all(|q| winding(&p.fill, q) == 1), "{text}: {m:?}");
+        }
+    }
+}
+
+/// The cell of an arc that isn't drawn is unknown too, and may lie over
+/// another alternative's.
+#[test]
+fn what_is_left_open_for_want_of_work_is_one_set_too() {
+    let vp = Viewport::new(-10.0, 10.0, -6.25, 6.25, 640.0, 400.0);
+    for text in ["sin(x) + cos(y) = 0", "sin(x^2+y^2) = cos(x*y)"] {
+        let mut left = 0;
+        for work in (1..=30).map(|k| k * 40_000) {
+            let opts = PlotOptions {
+                relation_max_work: work,
+                ..PlotOptions::default()
+            };
+            let p = crate::plot::relation::plot(&parsed(text), false, &vp, &opts, &Cancel(None));
+            left += p.unknown.len();
+            for k in 0..100 * 60 {
+                let (i, j) = (f64::from(k % 100), f64::from(k / 100));
+                let q = Point::new(-9.97 + 0.1997 * i, -6.23 + 0.2071 * j);
+                let times = winding(&p.unknown, q);
+                assert!((0..=1).contains(&times), "{text}, {work}: {times} at {q:?}");
+            }
+        }
+        assert!(left > 0, "{text}");
+    }
+}
+
+/// F is 0 there and on one side of 0 all round, so nothing changes sign.
+#[test]
+fn a_line_that_a_field_only_touches_is_drawn() {
+    let far = |v: f64, to: f64| (v - to).abs() * PX;
+    for text in ["max(x,0)*abs(y-1) <= 0", "max(x,0)^2*abs(y-1) <= 0"] {
+        let p = whole(text);
+        let on_it = |q: &Point| far(q.y, 1.0) < 1e-9 && q.x >= 0.0;
+        assert!(p.curves.iter().flatten().all(on_it), "{text}");
+        for k in 1..80 {
+            let q = Point::new(0.1 * f64::from(k), 1.0);
+            let drawn = distance(&p.curves, q) < 0.01 || winding(&p.unknown, q) == 1;
+            assert!(drawn, "{text}: {q:?}");
+        }
+    }
+    for (text, end) in [
+        ("max(x,0)*abs(y-1) <= 0", Point::new(8.0, 1.0)),
+        ("max(y,0)*abs(x-1) <= 0", Point::new(1.0, 8.0)),
+    ] {
+        let p = whole(text);
+        assert_eq!(p.curves.len(), 1, "{text}");
+        assert_eq!(distance(&p.curves, end), 0.0, "{text}");
+    }
+    // Slanted, or off the grid, it isn't proven: unknown, and not missing.
+    for (text, slope, up) in [
+        ("max(x,0)*abs(y-x) <= 0", 1.0, 0.0),
+        ("max(x,0)*abs(y-1.3) <= 0", 0.0, 1.3),
+    ] {
+        let p = whole(text);
+        for k in 1..79 {
+            let x = 0.1 * f64::from(k) + 0.003;
+            let q = Point::new(x, up + slope * x);
+            assert_eq!(winding(&p.unknown, q), 1, "{text}: {q:?}");
+        }
+    }
+    for text in ["max(x,0)*abs(y-1) >= 0", "max(x,0)*abs(y-1) < 0"] {
+        assert!(whole(text).curves.is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn cells_of_two_alternatives_are_cut_alike() {
+    let unknown = State::Unknown { exists: false };
+    let cell = |i, j, k| Cell { i, j, kx: k, ky: k };
+    let one = vec![(cell(0, 0, 0), unknown)];
+    let other = vec![(cell(0, 0, -2), State::Inside), (cell(2, 3, -2), unknown)];
+    let cut = overlaps::cut(vec![one, other.clone()], &Cancel(None));
+    assert_eq!(cut[1], other);
+    let area = |found: &[(Cell, State)]| {
+        let of = |(c, _): &(Cell, State)| c.rect().x.width() * c.rect().y.width();
+        found.iter().map(of).sum::<f64>()
+    };
+    assert_eq!(area(&cut[0]), 1.0 - 1.0 / 16.0);
+    let both = overlaps::shared(&cut, &Cancel(None));
+    assert_eq!(both.into_iter().collect::<Vec<_>>(), [cell(2, 3, -2)]);
+}
+
+// ------------------------------------------------- along jumps and poles
+
+/// Whether a point is in a relation.
+type Holds = fn(f64, f64) -> bool;
+
+/// The fill goes up to the line where a function jumps, has a pole or ends,
+/// and nothing is unknown there, but for specks where such lines meet.
+#[test]
+fn a_fill_goes_up_to_a_jump_a_pole_and_the_end_of_a_domain() {
+    let relations: [(&str, Holds); 14] = [
+        ("ln(x) < 1", |x, _| x > 0.0 && x < 1f64.exp()),
+        ("ln(x*y) < 1", |x, y| x * y > 0.0 && x * y < 1f64.exp()),
+        ("sqrt(x-y) < 2", |x, y| x >= y && x - y < 4.0),
+        ("floor(x+y) = 1", |x, y| (x + y).floor() == 1.0),
+        ("mod(x+y,2) < 1", |x, y| (x + y).rem_euclid(2.0) < 1.0),
+        ("tan(x+y) < 1", |x, y| (x + y).tan() < 1.0),
+        ("ceil(x) = -2", |x, _| x.ceil() == -2.0),
+        ("ceil(x) = floor(y)", |x, y| x.ceil() == y.floor()),
+        ("round(x) = -2", |x, _| x.round() == -2.0),
+        ("round(x+y) = 3", |x, y| (x + y).round() == 3.0),
+        ("floor(0.1*x) = floor(y)", |x, y| {
+            (0.1 * x).floor() == y.floor()
+        }),
+        ("1/(3x-1)^2 > 0", |_, _| true),
+        ("x*floor(x+y) > 0", |x, y| x * (x + y).floor() > 0.0),
+        ("floor(x+y)*(x-y) < 0", |x, y| {
+            (x + y).floor() * (x - y) < 0.0
+        }),
+    ];
+    for (text, holds) in relations {
+        let p = whole(text);
+        let unknown = total_area(&p.unknown) * PX * PX;
+        assert!(unknown < 1.0 && !p.has_missing_data, "{text}: {unknown}");
+        // (Not a grid that a line may lie on.)
+        for (i, j) in (0..150).flat_map(|i| (0..150).map(move |j| (i, j))) {
+            let q = Point::new(
+                -7.93 + 0.10607 * f64::from(i),
+                -7.91 + 0.10603 * f64::from(j),
+            );
+            let near = [(-0.02, 0.0), (0.02, 0.0), (0.0, -0.02), (0.0, 0.02)];
+            let is_in = holds(q.x, q.y);
+            // (Within a pixel of its boundary it may be on either side.)
+            if near
+                .iter()
+                .all(|(dx, dy)| holds(q.x + dx, q.y + dy) == is_in)
+            {
+                assert_eq!(winding(&p.fill, q), i32::from(is_in), "{text} at {q:?}");
+            }
+        }
+    }
+}
+
+/// A curve is drawn up along the poles of `x!` to the edge of the view.
+#[test]
+fn a_curve_goes_up_along_a_pole() {
+    let factorial = condition("x! < y", false).field;
+    let p = whole("y^2 = x!");
+    let unknown = total_area(&p.unknown) * PX * PX;
+    assert!(unknown < 0.1 && !p.has_missing_data, "{unknown}");
+    // On the right of −1, −3 and −5, x! falls from ∞ to less than 4.
+    for pole in [-1.0, -3.0, -5.0] {
+        for y in (8..32).map(|k| 0.25 * f64::from(k)) {
+            let (mut lo, mut hi) = (pole, pole + 0.4);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if factorial.value(mid, y * y) > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            for y in [y, -y] {
+                let far = distance(&p.curves, Point::new(hi, y));
+                assert!(far < 0.25, "{far} px at {hi}, {y}");
+            }
+        }
+    }
+}
+
+/// Where a relation holds only on the line of a jump, or of the end of a
+/// domain, and on neither side of it, no fill ends there: the line is drawn or
+/// unknown, never just missing.
+#[test]
+fn a_relation_that_is_the_line_of_a_jump_is_not_missing() {
+    // With points of it, off the lines' crossings.
+    let relations: [(&str, &[(f64, f64)]); 16] = [
+        ("floor(x) = ceil(x)", &[(1.0, 0.3), (-3.0, 5.3)]),
+        ("ceil(x) - floor(x) < 1", &[(1.0, 0.3), (-3.0, 5.3)]),
+        ("floor(y) + floor(-y) = 0", &[(0.3, 1.0), (5.3, -3.0)]),
+        ("abs(sign(x)) < 1", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("sign(x) = sign(-x)", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("sqrt(1-x) + sqrt(x-1) < 1", &[(1.0, 1.3), (1.0, -5.3)]),
+        // (x = 0 is all of it below y = 0.)
+        ("sqrt(x*y) < sqrt(x) + 3", &[(0.0, -1.3), (0.0, -5.3)]),
+        ("sqrt(x) + sqrt(x*y) < 3", &[(0.0, -1.3), (0.0, -5.3)]),
+        ("x^2 + y^2*sign(x) = 0", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("1/(1/x+y) = x + sign(y)", &[(1.3, 0.0), (-5.3, 0.0)]),
+        // (0 at x = 0, and more or less than 0 beside it for all a wide
+        // enclosure says.)
+        ("ceil(sqrt(x)-x) < 1", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("ceil(mod(y,1)-sqrt(y)) = -1", &[(1.3, 1.0), (-5.3, 1.0)]),
+        (
+            "sqrt(2x*sign(y)) <= sqrt(sign(y))",
+            &[(5.3, 0.0), (-5.3, 0.0)],
+        ),
+        (
+            "sqrt(ceil(x)-abs(y)) < sqrt(2-y)",
+            &[(-0.3, 0.0), (-0.7, 0.0)],
+        ),
+        // (The field of the line goes on below it, and another condition
+        // ends there.)
+        ("sqrt(y)/(1+sign(y)) = y", &[(1.3, 0.0), (-5.3, 0.0)]),
+        ("abs(y-x-floor(y)) = x", &[(1.3, 1.0), (5.3, -3.0)]),
+    ];
+    let mut missing = Vec::new();
+    for (text, points) in relations {
+        let p = whole(text);
+        for &(x, y) in points {
+            let q = Point::new(x, y);
+            let is_drawn = distance(&p.curves, q) < 1.0;
+            // (On either side of it: it may be the edge of an unknown area.)
+            let beside = [(-0.002, 0.0), (0.002, 0.0), (0.0, -0.002), (0.0, 0.002)];
+            let mut beside = beside.iter().map(|(dx, dy)| Point::new(x + dx, y + dy));
+            if !is_drawn && !beside.any(|q| winding(&p.unknown, q) == 1) {
+                missing.push(format!("{text} at {x}, {y}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+/// The longer and the shorter side of an area, in pixels.
+fn sides_of(area: &Polyline) -> (f64, f64) {
+    let extent = |of: fn(&Point) -> f64| {
+        let all = area.iter().map(of);
+        PX * (all.clone().fold(f64::MIN, f64::max) - all.fold(f64::MAX, f64::min))
+    };
+    let (x, y) = (extent(|p| p.x), extent(|p| p.y));
+    (x.max(y), x.min(y))
+}
+
+/// An unknown area is one that can be seen, or a speck: a strip many pixels
+/// long and without any width would have the apps say that something is
+/// missing, and nobody see what; and what is in it would be missing.
+#[test]
+fn what_is_unknown_beside_a_jump_can_be_seen_or_is_a_speck() {
+    let mut strips = Vec::new();
+    for text in [
+        "floor(x)*y = 1",
+        "sign(x)*y = 1",
+        "y^2 = mod(x,1)",
+        "x^2 + floor(y)^2 < 25",
+        "x^y = y^x",
+        // (All of it is on x = 0, between y = −0.7 and 0.7.)
+        "abs(sign(x)) + y^2 <= 0.5",
+    ] {
+        let p = whole(text);
+        let all = p.unknown.iter().map(sides_of);
+        if let Some((long, wide)) = all.clone().find(|(long, wide)| *long > 4.0 && *wide < 0.01) {
+            strips.push(format!("{text}: {long} by {wide:e} px"));
+        }
+    }
+    assert!(strips.is_empty(), "{strips:#?}");
+}
+
+/// Its argument less the point it jumps at is 0 all along the line y = 0, but
+/// an enclosure of it there is wide: x is in it twice.
+#[test]
+fn a_jump_along_a_grid_line_leaves_no_strip_unknown() {
+    let mut left = Vec::new();
+    for text in [
+        "floor((x+y)/x) = 1",
+        "floor(x/(x-y)) = 1",
+        "sqrt(1 - x/(x+y)) < 2",
+        "sqrt((x+y)/x - 1) < 1",
+        "mod(x+y,x) < 1",
+    ] {
+        let p = whole(text);
+        let part = total_area(&p.unknown) / (16.0 * 16.0);
+        if part > 0.02 {
+            left.push(format!("{text}: {:.1} % is unknown", 100.0 * part));
+        }
+    }
+    assert!(left.is_empty(), "{left:#?}");
 }

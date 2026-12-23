@@ -20,16 +20,20 @@
 //! keeps the promise. Merging two parts keeps it too, whatever two are
 //! merged: the result allows all that either did.
 //!
-//! The end of a domain is a cut like a jump where it can lie on a cell's
-//! edge: √x on [−1, 0] is undefined inside, and 0 on an upper edge, which is
-//! the next cell's.
+//! The end of a domain is a cut like a jump: √x on [−1, 0] is undefined
+//! inside, and 0 on an upper edge, which is the next cell's.
+//!
+//! Where one cut alone parts the points at which a condition holds from the
+//! others ([`Cuts::deciding`]), it is a boundary, and one that can be drawn
+//! like any other: on `⌊x + y⌋ = 1` no field of the relation is 0, but
+//! x + y − 1 is, all along the line where the relation starts.
 //!
 //! Two arguments are the same one, and their cuts the same cuts, when
 //! their trees are ([`Builder::node`]): sums and products in either order,
 //! a − b as a + (−b), and each number by its exact value. Never by their
 //! enclosures: 0.1 and 0.1000000000000000001 have the same one.
 
-use super::Rect;
+use super::{Field, Parts, Rect, Truth};
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
@@ -173,15 +177,21 @@ impl Jumps {
         }
     }
 
-    /// The ends of a domain, each a lattice point in it.
+    /// The ends of a domain, each a lattice point in it or beside it.
     fn ends_of(domain: &[Span]) -> Vec<Jumps> {
         let mut ends = Vec::new();
         for s in domain {
-            if s.lo != i64::MIN {
-                ends.push(Jumps::before(s.lo / 2, s.lo / 2));
+            // (An end in a gap: the point beside it isn't in the domain.)
+            let point = |p: i64| p.div_euclid(2);
+            match s.lo {
+                i64::MIN => {}
+                p if p % 2 == 0 => ends.push(Jumps::before(point(p), point(p))),
+                p => ends.push(Jumps::after(point(p), point(p))),
             }
-            if s.hi != i64::MAX {
-                ends.push(Jumps::after(s.hi / 2, s.hi / 2));
+            match s.hi {
+                i64::MAX => {}
+                p if p % 2 == 0 => ends.push(Jumps::after(point(p), point(p))),
+                p => ends.push(Jumps::before(point(p + 1), point(p + 1))),
             }
         }
         ends
@@ -221,6 +231,45 @@ struct Site {
     arg: usize,
     lattice: Lattice,
     jumps: Vec<Jumps>,
+    /// The argument as a field.
+    field: Option<Box<Field>>,
+}
+
+/// A line in a cell that alone decides whether a condition holds there: the
+/// argument of a site is at a point of its lattice on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Cut {
+    site: usize,
+    point: i64,
+    pub(crate) holds: Holds,
+}
+
+/// Where the condition of a [`Cut`] holds. (On the line itself it may or may
+/// not.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Holds {
+    /// Where the argument is greater.
+    Above,
+    Below,
+    /// Everywhere else.
+    OnBothSides,
+}
+
+impl Holds {
+    /// Told by the positions of the parts where the condition holds and of
+    /// those where it doesn't; and at which point.
+    fn between(yes: Span, no: Span) -> Option<(Holds, i64)> {
+        let point = |p: i64| p.div_euclid(2);
+        if no.hi < yes.lo {
+            Some((Holds::Above, point(yes.lo)))
+        } else if yes.hi < no.lo {
+            Some((Holds::Below, point(no.lo)))
+        } else if no.lo == no.hi && no.lo % 2 == 0 {
+            Some((Holds::OnBothSides, point(no.lo)))
+        } else {
+            None
+        }
+    }
 }
 
 impl Site {
@@ -313,10 +362,11 @@ impl Site {
                     // Continuous on the piece, but not on the rectangle.
                     v = v.cap(Dec::Def);
                 }
-                let edge = p.edge || lower;
+                let edge = slope.filter(|_| lower).map(|s| Place::Edge(s.variable));
+                let place = p.place.and(edge.unwrap_or(Place::Any));
                 let sides = spans.iter().enumerate();
                 let sides = sides.map(|(k, s)| if k == n { span } else { *s });
-                out.push(Part { v, edge }, sides);
+                out.push(Part { v, place }, sides);
             }
         }
         out
@@ -330,8 +380,37 @@ impl Site {
 struct Part {
     /// Empty: undefined at each of them. Decorated for these points alone.
     v: DecInterval,
-    /// All of them are on the rectangle's lower edges.
-    edge: bool,
+    place: Place,
+}
+
+/// Where in the rectangle the points of a part are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Any,
+    /// On the lower edge across this variable.
+    Edge(Axis),
+    /// Each on one of the lower edges.
+    Edges,
+}
+
+impl Place {
+    /// Of points that are in both.
+    fn and(self, o: Place) -> Place {
+        if self == Place::Any || (self == Place::Edges && o != Place::Any) {
+            o
+        } else {
+            self
+        }
+    }
+
+    /// Of points that are in either.
+    fn or(self, o: Place) -> Place {
+        match (self, o) {
+            (Place::Any, _) | (_, Place::Any) => Place::Any,
+            _ if self == o => self,
+            _ => Place::Edges,
+        }
+    }
 }
 
 /// An operation's values over the rectangle, in parts (see the module's
@@ -358,7 +437,10 @@ impl Cover {
     fn of(sites: usize, v: DecInterval) -> Cover {
         Cover {
             sites,
-            parts: vec![Part { v, edge: false }],
+            parts: vec![Part {
+                v,
+                place: Place::Any,
+            }],
             spans: vec![Span::ALL; sites],
         }
     }
@@ -393,7 +475,7 @@ impl Cover {
     /// be: this is a guess at the best, in floating point.)
     fn closest(&self) -> (usize, usize) {
         let loss = |a: &Part, b: &Part| {
-            let kind = |p: &Part| (p.edge, p.v.dec >= Dec::Def, p.v.gt0(), p.v.lt0());
+            let kind = |p: &Part| (p.place, p.v.dec >= Dec::Def, p.v.gt0(), p.v.lt0());
             let gap = a.v.lo().max(b.v.lo()) - a.v.hi().min(b.v.hi());
             (kind(a) != kind(b), gap)
         };
@@ -415,7 +497,7 @@ impl Cover {
         let gone = self.parts.swap_remove(j);
         let kept = &mut self.parts[i];
         kept.v = kept.v.hull(&gone.v);
-        kept.edge &= gone.edge;
+        kept.place = kept.place.or(gone.place);
         let n = self.sites;
         for k in 0..n {
             self.spans[i * n + k] = self.spans[i * n + k].hull(self.spans[j * n + k]);
@@ -455,8 +537,8 @@ impl Cover {
                     continue;
                 }
                 if let Some(v) = f(&a.v, &b.v) {
-                    let edge = a.edge || b.edge;
-                    out.push(Part { v, edge }, both().flatten());
+                    let place = a.place.and(b.place);
+                    out.push(Part { v, place }, both().flatten());
                 }
             }
         }
@@ -729,39 +811,133 @@ impl Cuts {
         })
     }
 
+    /// With the argument of every site as a field.
+    pub(super) fn with_arguments(mut self, opts: &CompileOptions<'_>) -> Cuts {
+        for k in 0..self.sites.len() {
+            let argument = self.tree(self.sites[k].arg);
+            self.sites[k].field = Field::continuous(&argument, opts).ok().map(Box::new);
+        }
+        self
+    }
+
+    /// The node `n` written out.
+    fn tree(&self, n: usize) -> Expr {
+        let bin = |op, a: usize, b: usize| Expr::bin(op, self.tree(a), self.tree(b));
+        match &self.nodes[n].op {
+            Op::X => Expr::X,
+            Op::Y => Expr::Y,
+            Op::Const(e, _) => e.clone(),
+            Op::Neg(a) => Expr::Neg(Box::new(self.tree(*a))),
+            Op::Sign(a) => Expr::call1(Func::Sign, self.tree(*a)),
+            Op::Cut(f, a, _) => Expr::call1(*f, self.tree(*a)),
+            // (A remainder is a − b·⌊a/b⌋ already.)
+            Op::Kept(a, ..) | Op::Remainder(a, _) => self.tree(*a),
+            Op::Add(a, b) => bin(BinOp::Add, *a, *b),
+            Op::Mul(a, b) => bin(BinOp::Mul, *a, *b),
+            Op::Div(a, b) => bin(BinOp::Div, *a, *b),
+            Op::Other(f, a, b) => f.expr().map(&|e| match e {
+                Expr::X => Some(self.tree(*a)),
+                Expr::Y => b.map(|b| self.tree(b)),
+                _ => None,
+            }),
+        }
+    }
+
+    /// Whether an edge of `r` across this variable seems to lie on one, by its
+    /// argument in floating point: a guess, worth a proof.
+    pub(super) fn seem_on_edge(&self, r: &Rect, across: Axis) -> bool {
+        let corners = [(r.x.lo(), r.y.lo()), (r.x.hi(), r.y.hi())];
+        self.sites.iter().any(|site| {
+            let slope = self.nodes[site.arg].slope;
+            let is_across = slope.is_some_and(|s| s.variable == across);
+            let is_on_point = |&(x, y): &(f64, f64)| {
+                let at = site.field.as_ref().map(|f| f.value(x, y));
+                let index = at.map_or(f64::NAN, |v| site.lattice.index(v));
+                (index - index.round()).abs() < 1e-6
+            };
+            is_across && corners.iter().any(is_on_point)
+        })
+    }
+
+    /// The cut that alone decides on `r` whether a condition holds, if one
+    /// does: `truth` says it for F's values on a part. `whole` as for
+    /// [`Cuts::parts_and_work`]. Adds its work to `work`.
+    pub(super) fn deciding(
+        &self,
+        r: &Rect,
+        whole: &DecInterval,
+        truth: impl Fn(&DecInterval) -> Truth,
+        work: &mut usize,
+    ) -> Option<Cut> {
+        let n = self.sites.len();
+        let mut all: [Vec<Option<Span>>; 2] = [vec![None; n], vec![None; n]];
+        for (p, spans) in self.cover(r, work).iter() {
+            // (No point has a value outside of `whole`.)
+            let Some(v) = within(&p.v, whole.iv) else {
+                continue;
+            };
+            let of = match truth(&v) {
+                Truth::True => &mut all[0],
+                Truth::False => &mut all[1],
+                Truth::Unknown => return None,
+            };
+            for (known, s) in of.iter_mut().zip(spans) {
+                *known = Some(known.map_or(*s, |k| k.hull(*s)));
+            }
+        }
+        let [yes, no] = all;
+        yes.into_iter().zip(no).enumerate().find_map(|(site, at)| {
+            let (holds, point) = Holds::between(at.0?, at.1?)?;
+            Some(Cut { site, point, holds })
+        })
+    }
+
+    /// A field that is 0 on the line of `cut` and below 0 where its condition
+    /// holds (above the line, if it does on both sides).
+    pub(super) fn level(&self, cut: Cut) -> Option<Field> {
+        let Site { field, lattice, .. } = &self.sites[cut.site];
+        let above = cut.holds != Holds::Below;
+        Some(field.as_ref()?.less(lattice.at(cut.point), above))
+    }
+
     /// [`super::Field::parts`], for a field whose enclosure over all of `r`
     /// is `whole`.
     #[cfg(test)]
     fn parts(&self, r: &Rect, whole: &DecInterval, out: &mut Vec<DecInterval>) -> usize {
-        self.parts_and_work(r, whole, out).0
+        self.told_apart(r, whole, out).inner
     }
 
-    /// The same, and the work it took ([`super::Costs`]).
-    pub(super) fn parts_and_work(
+    /// The same, and more about them.
+    pub(super) fn told_apart(
         &self,
         r: &Rect,
         whole: &DecInterval,
         out: &mut Vec<DecInterval>,
-    ) -> (usize, usize) {
+    ) -> Parts {
         let first = out.len();
         let mut work = 0;
         if whole.dec > Dec::Ill && !whole.is_empty() {
             let cover = self.cover(r, &mut work);
             // (Both enclose F there, and so does what they share.)
-            let values = |edge: bool| {
-                let parts = cover.parts.iter().filter(move |p| p.edge == edge);
-                parts.filter_map(|p| within(&p.v, whole.iv))
+            let values = |is_inner: bool| {
+                let parts = cover.parts.iter();
+                let parts = parts.filter(move |p| (p.place == Place::Any) == is_inner);
+                parts.filter_map(|p| Some((within(&p.v, whole.iv)?, p.place)))
             };
-            out.extend(values(false));
+            out.extend(values(true).map(|p| p.0));
             let inner = out.len() - first;
             // (There always is one: that of the points off the edges.)
             if inner > 0 {
-                out.extend(values(true));
-                return (inner, work);
+                out.extend(values(false).map(|p| p.0));
+                let edge = match values(false).map(|p| p.1).reduce(Place::or) {
+                    Some(Place::Edge(across)) => Some(across),
+                    _ => None,
+                };
+                return Parts { inner, edge, work };
             }
         }
         out.push(*whole);
-        (1, work)
+        Parts::one(work)
     }
 
     /// (Adds its work to `work`.)
@@ -993,10 +1169,9 @@ impl Builder<'_> {
         self.node(Op::Other(f, a, operands.get(1).copied()))
     }
 
-    /// The node `a` cut at the ends of `domain`, if it has a slope: else no
-    /// end is known to lie on an edge, and a cut there is no use.
+    /// The node `a` cut at the ends of `domain`.
     fn kept(&mut self, a: usize, domain: Vec<Span>) -> usize {
-        if domain.is_empty() || self.nodes[a].slope.is_none() {
+        if domain.is_empty() {
             return a;
         }
         let site = self.site(a, Lattice::Halves, &Jumps::ends_of(&domain));
@@ -1068,6 +1243,7 @@ impl Builder<'_> {
                 arg,
                 lattice,
                 jumps: Vec::new(),
+                field: None,
             });
             self.sites.len() - 1
         });
@@ -1085,14 +1261,15 @@ fn is_constant(e: &Expr) -> bool {
 }
 
 /// The positions outside of which `f` has no value, whatever its second
-/// operand, as a function of its first. Empty: none is known, or `f` has no
-/// value at the end either (ln, artanh), where the enclosure shows it.
+/// operand, as a function of its first. Empty: none is known.
 fn domain(f: &IntervalFn) -> Vec<Span> {
     let from = |lo| Span { lo, ..Span::ALL };
     let to = |hi| Span { hi, ..Span::ALL };
     // (The numbers 1 and −1 are at the positions 4 and −4.)
     match f.expr() {
         Expr::Call(Func::Sqrt, _) => vec![from(0)],
+        // (It has none at 0 itself.)
+        Expr::Call(Func::Ln, _) => vec![from(1)],
         Expr::Call(Func::Asin | Func::Acos, _) => vec![Span { lo: -4, hi: 4 }],
         Expr::Call(Func::Acosh, _) => vec![from(4)],
         // (It has none at 0 either.)

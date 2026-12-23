@@ -1,10 +1,11 @@
 //! A relation's field F(x, y) as interval arithmetic sees it.
 
-use super::Rect;
-use super::cuts::Cuts;
+use super::cuts::{Cut, Cuts};
 use super::tape::{FieldSlopes, Tape};
+use super::{Rect, Truth};
 use crate::ast::Expr;
 use crate::compile::{CompileOptions, Program, fold_literals};
+use crate::equation::Axis;
 use crate::error::EquationError;
 use crate::interval::{Dec, DecInterval, Interval, elem};
 use crate::plot::IntervalFn;
@@ -34,11 +35,60 @@ pub(crate) struct Field {
     /// Its zero, for a field that is x or y with constants added,
     /// multiplied or divided.
     zero: Option<Cuts>,
+    /// F is how far all of the above is from this.
+    level: Option<Level>,
     costs: Costs,
+}
+
+/// What is known of the parts of a cell ([`Field::parts`]) besides F's values.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Parts {
+    /// How many cover the cell without its edges. They come first.
+    pub inner: usize,
+    /// The variable that the edge is across which all the others are on, if
+    /// it is one edge.
+    pub edge: Option<Axis>,
+    /// The work of telling them apart.
+    pub work: usize,
+}
+
+impl Parts {
+    /// The whole cell is one part.
+    pub(super) fn one(work: usize) -> Parts {
+        Parts {
+            inner: 1,
+            edge: None,
+            work,
+        }
+    }
+}
+
+/// A number, enclosed.
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    at: Interval,
+    /// F is what is missing to it, not what is over.
+    missing: bool,
+}
+
+impl Level {
+    fn less(&self, v: &DecInterval) -> DecInterval {
+        let over = elem::sub(v, &DecInterval::new(self.at));
+        if self.missing { elem::neg(&over) } else { over }
+    }
 }
 
 impl Field {
     pub(crate) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Result<Field, EquationError> {
+        let mut field = Field::continuous(f, opts)?;
+        let folded = field.tree.expr();
+        field.zero = Cuts::at_zero(folded, opts);
+        field.cuts = Cuts::new(folded, opts).map(|c| c.with_arguments(opts));
+        Ok(field)
+    }
+
+    /// A field whose jumps, poles and domain ends aren't told apart.
+    pub(super) fn continuous(f: &Expr, opts: &CompileOptions<'_>) -> Result<Field, EquationError> {
         let folded = fold_literals(f, opts);
         let tape = Tape::new(&folded, opts);
         let f = Program::compile_typed(f, opts)?;
@@ -51,8 +101,9 @@ impl Field {
                 gradient,
                 slopes,
             },
-            cuts: Cuts::new(&folded, opts),
-            zero: Cuts::at_zero(&folded, opts),
+            cuts: None,
+            zero: None,
+            level: None,
             tree: IntervalFn::new(folded, opts),
             tape,
             f,
@@ -61,14 +112,31 @@ impl Field {
 
     /// F at a point, in floating point: a guess, never a proof.
     pub(crate) fn value(&self, x: f64, y: f64) -> f64 {
-        self.f.eval(x, y)
+        let v = self.f.eval(x, y);
+        match self.level {
+            Some(Level { at, missing: true }) => at.mid() - v,
+            Some(Level { at, .. }) => v - at.mid(),
+            None => v,
+        }
+    }
+
+    /// The field that is `at` less than this one, or, if `missing`, what this
+    /// one is less than it. (Nothing of it is told apart.)
+    pub(super) fn less(&self, at: Interval, missing: bool) -> Field {
+        Field {
+            level: Some(Level { at, missing }),
+            cuts: None,
+            zero: None,
+            ..self.clone()
+        }
     }
 
     /// F's values where it is defined on `r`, and whether it is defined and
     /// continuous on it: at every point of any rectangle, its edges
     /// included.
     pub(crate) fn enclose(&self, r: &Rect) -> DecInterval {
-        self.tape.enclose(r)
+        let v = self.tape.enclose(r);
+        self.level.map_or(v, |l| l.less(&v))
     }
 
     /// F's values on a cover of `r`, appended to `out`, for the rectangle of
@@ -86,11 +154,11 @@ impl Field {
     /// false of the cell but for a lower edge.
     #[cfg(test)]
     pub(crate) fn parts(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
-        self.parts_of(r, &self.enclose(r), true, out).0
+        self.parts_of(r, &self.enclose(r), true, out).inner
     }
 
     /// The same for a caller that has the enclosure `whole` of F on `r`
-    /// already; and the work of telling the sides apart.
+    /// already.
     ///
     /// For a condition that draws no `line`, a zero on an edge may be left
     /// out or put last too, for a field that has its zeros on one line x = c
@@ -102,7 +170,7 @@ impl Field {
         whole: &DecInterval,
         line: bool,
         out: &mut Vec<DecInterval>,
-    ) -> (usize, usize) {
+    ) -> Parts {
         let cuts = match (&self.zero, &self.cuts) {
             (Some(zero), _) if !line => Some(zero),
             // (Continuous on `r`: no jump, pole or domain end in it.)
@@ -110,12 +178,40 @@ impl Field {
             _ => None,
         };
         match cuts {
-            Some(cuts) => cuts.parts_and_work(r, whole, out),
+            Some(cuts) => cuts.told_apart(r, whole, out),
             None => {
                 out.push(*whole);
-                (1, 0)
+                Parts::one(0)
             }
         }
+    }
+
+    /// The cut that alone decides on `r`, a cell's rectangle, whether a
+    /// condition holds, if one does, and the work of finding it. `truth` says
+    /// it for values of F, and `whole` is F's enclosure on `r`.
+    pub(crate) fn deciding(
+        &self,
+        r: &Rect,
+        whole: &DecInterval,
+        truth: impl Fn(&DecInterval) -> Truth,
+    ) -> (Option<Cut>, usize) {
+        let mut work = 0;
+        let cuts = self.cuts.as_ref();
+        let cut = cuts.and_then(|c| c.deciding(r, whole, truth, &mut work));
+        (cut, work)
+    }
+
+    /// Whether it seems to jump, to have a pole or to end all along an edge of
+    /// `r` across this variable, as `x!` does at x = −1.
+    pub(crate) fn seems_to_jump_beside(&self, r: &Rect, across: Axis) -> bool {
+        let cuts = self.cuts.as_ref();
+        cuts.is_some_and(|c| c.seem_on_edge(r, across))
+    }
+
+    /// A field that is 0 on the line of `cut`, one of this one's, and below 0
+    /// where its condition holds.
+    pub(crate) fn level(&self, cut: Cut) -> Option<Field> {
+        self.cuts.as_ref()?.level(cut)
     }
 
     /// ∂F/∂x and ∂F/∂y of F as it is on `r`; `None` unless F is proven
@@ -127,7 +223,11 @@ impl Field {
     /// the other part says: beside x = 0, near y = 1, `√x + √y = 1` and
     /// `|x| + |y| = 1` are one arc each, though F has no ∂F/∂x at x = 0.
     pub(crate) fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.tape.gradient(r)
+        let gradient = self.tape.gradient(r)?;
+        Some(match self.level {
+            Some(Level { missing: true, .. }) => gradient.map(|d| -d),
+            _ => gradient,
+        })
     }
 
     /// [`Field::gradient`], and with it the slopes of the curve F = 0 itself
@@ -145,7 +245,12 @@ impl Field {
         r: &Rect,
         wanted: impl FnOnce(&DecInterval) -> bool,
     ) -> (DecInterval, Option<FieldSlopes>) {
-        self.tape.with_slopes(r, wanted)
+        let Some(level) = self.level else {
+            return self.tape.with_slopes(r, wanted);
+        };
+        let (v, slopes) = self.tape.with_slopes(r, |v| wanted(&level.less(v)));
+        let slopes = slopes.map(|s| if level.missing { s.turned() } else { s });
+        (level.less(&v), slopes)
     }
 
     /// `v`, F's enclosure on `r`, cut with what its gradient there says of

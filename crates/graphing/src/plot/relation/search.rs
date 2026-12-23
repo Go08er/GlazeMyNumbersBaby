@@ -9,15 +9,31 @@
 //! where its share ends early, a narrow strip along a pole is left of it and
 //! not the half that wasn't looked at. What is still open at the end is
 //! unknown. The alternatives of a relation share its budget in the same way.
+//!
+//! What is left of the budget then goes to the small groups of unknown cells
+//! that a crossing, a cusp or a corner leaves, however small the cells are:
+//! they are divided further, each a tile of its own, so that what is left of
+//! them is too small to be seen.
+//!
+//! Beside a jump, a pole or the end of a domain no field is continuous, and
+//! no arc of one is found. If the jump itself is the boundary, the cell has
+//! an arc of its line ([`Cells::sides`]). If it lies along a grid line, as
+//! the poles of `x!` do, cells there are halved across it alone, however
+//! narrow they become: a curve that goes up along the pole is an arc in
+//! each but the last, which is too narrow to be seen. That one is divided
+//! along the edge where it helps: a strip as long as the pole would be
+//! reported and nobody see it. Where nothing but the edge itself may be in
+//! the relation, the edge is asked by itself: `⌊x⌋ = ⌈x⌉` is lines alone.
+//!
 //! An arc is taken only with the work of drawing it, so the budget is the
 //! whole plot's.
 
 use super::tape::FieldSlopes;
 use super::{Cancel, Cell, Cells, Condition, Costs, Field, PlotOptions};
-use super::{Rect, State, Truth, Viewport, Want, exp2, log2_floor};
+use super::{Cut, Holds, Rect, State, Truth, Viewport, Want, exp2, in_shares, log2_floor, other};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How far past the view the relation is plotted (pixels), so that a
 /// stroke cut at the edge isn't seen.
@@ -45,8 +61,27 @@ pub(super) const JOIN: usize = 3_000;
 /// (pixels).
 const POINT_PX: f64 = super::shape::ACROSS_PX;
 
+/// Largest size of a group of unknown cells that is divided further
+/// (pixels). Where two curves cross, F and its slopes are 0 at once, and what
+/// is unknown is so many cells wide, not so many pixels.
+const DIVIDED_PX: f64 = 32.0;
+
+/// How many times as many the open cells of such a group may become as they
+/// are divided, where every field is continuous, and where one isn't: along a
+/// pole or a step they become ever more, and the group stays as long.
+const MORE: [usize; 2] = [16, 4];
+
+/// How often the smallest cells of a small group are halved again, in x and
+/// in y: to 1/16 to 1/8 of a pixel. (What is left of the group is then about
+/// as small as what a line may be off by.)
+const DEEPER: i32 = 3;
+
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
+
+/// How many times more a cell is halved beside an edge where a field jumps
+/// or has a pole. (`x!` is 10! within a 3,628,800th of a pole.)
+const THIN: i32 = 32;
 
 /// The slopes of a field in x and in y ([`Field::gradient`]).
 type Gradient = [Interval; 2];
@@ -61,6 +96,9 @@ enum Found {
     Arc(Arc),
     /// Undecided; the variable to divide it in, if one is better.
     Open(Option<Axis>),
+    /// Undecided for what is at an edge of it, across this variable: the
+    /// half beside that edge is to be as thin as it takes.
+    AtEdge(Axis),
 }
 
 #[derive(Clone, Copy)]
@@ -116,11 +154,13 @@ struct Tile {
     halves: Vec<Cell>,
     /// An arc found but not paid for.
     waiting: Option<Arc>,
+    /// The most cells a level may have: with more the tile is given up.
+    most: usize,
     /// The cells still open at the smallest size.
     smallest: Vec<Cell>,
-    /// Those of them to be asked whether a point of the relation is proven
-    /// to be in them; `None` until the rest of the tile is done.
-    to_prove: Option<Vec<Cell>>,
+    /// The groups of them to be asked whether a point of the relation is
+    /// proven to be in them; `None` until the rest of the tile is done.
+    to_prove: Option<Vec<Vec<Cell>>>,
 }
 
 impl Tile {
@@ -134,6 +174,7 @@ impl Tile {
             level: vec![c],
             halves: Vec::new(),
             waiting: None,
+            most: usize::MAX,
             smallest: Vec::new(),
             to_prove: None,
         }
@@ -170,6 +211,19 @@ struct Search<'a> {
     level: Vec<Cell>,
     /// Those not done with.
     tiles: Vec<Tile>,
+    /// The unknown cells of the smallest size, and whether a point is proven
+    /// to be in each or in the cells it touches. (The small groups of them
+    /// are still to be divided further.)
+    smallest: Vec<(Cell, bool)>,
+    /// Those that have one, once they are divided further.
+    having: HashSet<Cell>,
+    /// The tiles are those small groups now, or were.
+    deeper: bool,
+    /// The places in [`Cells::sides`] of those found so far.
+    sides: HashMap<(usize, Cut), usize>,
+    /// And of those lines, across x or y and where, that are all there is of
+    /// the relation.
+    lines: HashMap<(bool, u64), usize>,
     out: Cells,
 }
 
@@ -229,24 +283,17 @@ impl<'a> Searches<'a> {
         self.0.iter().all(Search::is_done)
     }
 
-    /// Goes on until it has used `budget`, what it used before included.
-    ///
-    /// Each alternative gets an equal part, and those it wasn't enough for
-    /// share what the others left: their order changes nothing.
+    /// Goes on until it has used `budget`, what it used before included,
+    /// shared by the alternatives ([`in_shares`]).
     pub(crate) fn go_on(&mut self, budget: usize) {
-        let mut before = usize::MAX;
-        loop {
-            let left = budget.saturating_sub(self.used());
-            let unfinished = self.0.iter().filter(|s| !s.is_done()).count();
-            // (A round that finished none has used what there was.)
-            if unfinished == 0 || unfinished == before {
-                break;
-            }
-            before = unfinished;
-            for s in self.0.iter_mut().filter(|s| !s.is_done()) {
-                s.go_on(left / unfinished);
-            }
-        }
+        let n = self.0.len();
+        in_shares(
+            self,
+            n,
+            |s| budget.saturating_sub(s.used()),
+            |s, k| s.0[k].is_done(),
+            |s, k, part| s.0[k].go_on(part),
+        );
     }
 
     /// Ends the search. What is still open is unknown.
@@ -278,6 +325,11 @@ impl<'a> Search<'a> {
             parts: Vec::new(),
             level,
             tiles: Vec::new(),
+            smallest: Vec::new(),
+            having: HashSet::new(),
+            deeper: false,
+            sides: HashMap::new(),
+            lines: HashMap::new(),
             out: Cells::default(),
             bounds,
         }
@@ -331,10 +383,14 @@ impl<'a> Search<'a> {
             }
             let mut next = Vec::new();
             for c in std::mem::take(&mut self.level) {
+                if self.cancel.is_set() {
+                    next.push(c);
+                    continue;
+                }
                 match self.look(c) {
                     Found::Outside => self.held -= 1,
                     Found::Is(s) => self.settle(c, s),
-                    Found::Arc(_) => unreachable!("larger than an arc"),
+                    Found::Arc(_) | Found::AtEdge(_) => unreachable!("larger than an arc"),
                     Found::Open(axis) => {
                         let halves = self.halves(c, axis).expect("larger than the smallest");
                         self.hold(&halves, &mut next);
@@ -354,7 +410,7 @@ impl<'a> Search<'a> {
     }
 
     fn is_done(&self) -> bool {
-        self.level.is_empty() && self.tiles.is_empty()
+        self.level.is_empty() && self.tiles.is_empty() && self.deeper
     }
 
     /// Goes on with `work` more.
@@ -362,8 +418,17 @@ impl<'a> Search<'a> {
         let most = self.used().saturating_add(work);
         self.divide_to_tiles(work / TILES_PART);
         let level = std::mem::take(&mut self.level);
+        self.tiles.extend(level.into_iter().map(Tile::new));
+        self.go_on_in_all(most);
+        if self.tiles.is_empty() && !self.deeper {
+            self.divide_groups();
+            self.go_on_in_all(most);
+        }
+    }
+
+    /// Goes on in the tiles until `most` of the budget is gone.
+    fn go_on_in_all(&mut self, most: usize) {
         let mut tiles = std::mem::take(&mut self.tiles);
-        tiles.extend(level.into_iter().map(Tile::new));
         // One of `every` tiles gets a share: all of them, until no share is
         // enough for the next step of any. Then half of them give theirs up,
         // with what was kept for joining their cells.
@@ -385,6 +450,9 @@ impl<'a> Search<'a> {
             if !moved {
                 every *= 2;
                 for t in tiles.iter_mut().filter(|t| t.order > u64::MAX / every) {
+                    if self.cancel.is_set() {
+                        break;
+                    }
                     self.fold(t);
                 }
             }
@@ -392,8 +460,42 @@ impl<'a> Search<'a> {
         self.tiles = tiles;
     }
 
+    /// Makes a tile of each group of the smallest cells that isn't large, for
+    /// cells that are smaller still. The others stay unknown.
+    fn divide_groups(&mut self) {
+        self.deeper = true;
+        let cells = std::mem::take(&mut self.smallest);
+        self.having = cells.iter().filter(|c| c.1).map(|c| c.0).collect();
+        let cells: Vec<Cell> = cells.into_iter().map(|c| c.0).collect();
+        for group in groups(&cells, &self.cancel) {
+            if self.is_within(&group, DIVIDED_PX) {
+                let r = hull(&group);
+                self.spend(cost(self.all));
+                let jumps = |c: &Condition| c.field.enclose(&r).dec < Dec::Dac;
+                let more = MORE[usize::from(self.all.iter().any(jumps))];
+                let mut tile = Tile::new(group[0]);
+                tile.most = more * group.len().max(4);
+                tile.level = group;
+                self.tiles.push(tile);
+            } else {
+                for c in group {
+                    self.settle(
+                        c,
+                        State::Unknown {
+                            exists: self.having.contains(&c),
+                        },
+                    );
+                }
+            }
+        }
+        self.floor = (self.floor.0 - DEEPER, self.floor.1 - DEEPER);
+    }
+
     /// Ends the search. What is still open is unknown.
     fn cells(mut self) -> Cells {
+        for (c, exists) in std::mem::take(&mut self.smallest) {
+            self.settle(c, State::Unknown { exists });
+        }
         let level = std::mem::take(&mut self.level).into_iter().map(Tile::new);
         for tile in std::mem::take(&mut self.tiles).into_iter().chain(level) {
             self.give_up(tile);
@@ -422,12 +524,12 @@ impl<'a> Search<'a> {
                     break;
                 }
                 self.divide(tile);
-            } else if let Some(cells) = &mut tile.to_prove {
-                if self.proof_cost() > left {
+            } else if let Some(groups) = &mut tile.to_prove {
+                let Some(group) = groups.last() else { break };
+                if (group.len() + 1) * self.proof_cost() > left {
                     break;
                 }
-                let Some(c) = cells.pop() else { break };
-                self.prove_point(c);
+                self.prove_point(groups.pop().unwrap_or_default());
             } else {
                 let smallest = std::mem::take(&mut tile.smallest);
                 tile.to_prove = Some(self.worth_a_proof(smallest));
@@ -437,35 +539,38 @@ impl<'a> Search<'a> {
         moved
     }
 
-    /// Those of a tile's `smallest` cells for which it matters whether a
-    /// point is proven to be in them; the rest is settled. It does in a
-    /// group of them small enough to be drawn as a point, and where a proof
-    /// may show that there is none.
-    fn worth_a_proof(&mut self, smallest: Vec<Cell>) -> Vec<Cell> {
-        if self.all.iter().filter(|c| c.want == Want::Zero).count() > 1 {
-            return smallest;
-        }
-        let across = |cells: &[Cell], at: fn(&Cell) -> i64, k: i32, px: f64| {
-            let (least, most) = (cells.iter().map(at).min(), cells.iter().map(at).max());
-            let n = least.zip(most).map_or(0, |(a, b)| b - a + 1);
-            n as f64 * exp2(k) / px
-        };
+    /// The groups of a tile's `smallest` cells for which it matters whether a
+    /// point is proven to be in them; the rest is left unknown. It does where
+    /// a group is small enough to be drawn as a point, and where a proof may
+    /// show that there is none.
+    fn worth_a_proof(&mut self, smallest: Vec<Cell>) -> Vec<Vec<Cell>> {
+        let none_may_be = self.all.iter().filter(|c| c.want == Want::Zero).count() > 1;
         let mut out = Vec::new();
-        for group in groups(&smallest) {
-            let c = group[0];
-            let (x, y) = (
-                across(&group, |c| c.i, c.kx, self.px.0),
-                across(&group, |c| c.j, c.ky, self.px.1),
-            );
-            if x <= POINT_PX && y <= POINT_PX {
-                out.extend(group);
+        for group in groups(&smallest, &self.cancel) {
+            if self.is_within(&group, POINT_PX) {
+                out.push(group);
+            } else if none_may_be {
+                out.extend(group.into_iter().map(|c| vec![c]));
             } else {
-                for c in group {
-                    self.settle(c, State::Unknown { exists: false });
-                }
+                group.into_iter().for_each(|c| self.leave(c, false));
             }
         }
         out
+    }
+
+    /// Whether a group of cells is no larger than so many pixels.
+    fn is_within(&self, group: &[Cell], px: f64) -> bool {
+        let r = hull(group);
+        r.x.width() <= px * self.px.0 && r.y.width() <= px * self.px.1
+    }
+
+    /// Leaves one of the smallest cells unknown, for now or for good.
+    fn leave(&mut self, c: Cell, exists: bool) {
+        if self.deeper {
+            self.settle(c, State::Unknown { exists });
+        } else {
+            self.smallest.push((c, exists));
+        }
     }
 
     /// Looks at a tile's next cell.
@@ -473,16 +578,27 @@ impl<'a> Search<'a> {
         if tile.level.is_empty() {
             tile.level = std::mem::take(&mut tile.halves);
             tile.level.reverse();
+            if tile.level.len() > tile.most {
+                for c in std::mem::take(&mut tile.level) {
+                    self.settle(c, State::Unknown { exists: false });
+                }
+            }
         }
         let Some(c) = tile.level.pop() else { return };
         match self.look(c) {
             Found::Outside => self.held -= 1,
             Found::Is(s) => self.settle(c, s),
             Found::Arc(arc) => tile.waiting = Some(arc),
-            Found::Open(axis) => match self.halves(c, axis) {
-                Some(halves) => self.hold(&halves, &mut tile.halves),
-                None => tile.smallest.push(c),
-            },
+            Found::Open(axis) => self.halve(c, self.halves(c, axis), tile),
+            Found::AtEdge(axis) => self.halve(c, self.thin_halves(c, axis), tile),
+        }
+    }
+
+    /// Goes on with the halves of a cell held until now, if it has any more.
+    fn halve(&mut self, c: Cell, halves: Option<[Cell; 2]>, tile: &mut Tile) {
+        match halves {
+            Some(halves) => self.hold(&halves, &mut tile.halves),
+            None => tile.smallest.push(c),
         }
     }
 
@@ -492,6 +608,11 @@ impl<'a> Search<'a> {
         let mut open = std::mem::take(&mut tile.level);
         open.append(&mut tile.halves);
         open.extend(tile.waiting.take().map(|a| a.cell));
+        // (A group's cells are few, and some may be known to have a point.)
+        if self.deeper {
+            tile.halves = open;
+            return;
+        }
         let mut whole: HashSet<Cell> = open.iter().copied().collect();
         while let Some(c) = open.pop() {
             // (It may be in a larger one by now.)
@@ -517,33 +638,43 @@ impl<'a> Search<'a> {
     fn give_up(&mut self, mut tile: Tile) {
         self.fold(&mut tile);
         let smallest = tile.smallest.into_iter();
-        let smallest = smallest.chain(tile.to_prove.into_iter().flatten());
+        let smallest = smallest.chain(tile.to_prove.into_iter().flatten().flatten());
         for c in tile.halves.into_iter().chain(smallest) {
             self.out.exhausted = true;
-            self.settle(c, State::Unknown { exists: false });
+            let exists = self.having.contains(&c);
+            self.settle(c, State::Unknown { exists });
         }
     }
 
     fn look(&mut self, c: Cell) -> Found {
         let (r, small) = (c.rect(), within(c, self.arc));
+        let all = self.all;
         // (The slopes go on from the values, so they are asked for at once.
         // There are none beside a jump or a pole.)
-        let mut open = None;
+        let (mut open, mut alone, mut told_apart) = (None, true, false);
         let mut cuts = 0;
-        for (n, cond) in self.all.iter().enumerate() {
+        for (n, cond) in all.iter().enumerate() {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
             let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
             let costs = cond.field.costs();
-            let (truth, work) = cond.decide(&r, &v, &mut self.parts);
-            cuts += work;
+            let (truth, known) = cond.decide(&r, &v, &mut self.parts);
+            cuts += known.work;
             self.dearest_cuts = self.dearest_cuts.max(cuts);
-            self.spend(work + slopes.map_or(costs.enclosure, |_| costs.slopes));
+            self.spend(known.work + slopes.map_or(costs.enclosure, |_| costs.slopes));
             match truth {
                 Truth::False => return Found::Outside,
                 Truth::True => {}
                 Truth::Unknown => {
+                    let is_outside = |p| cond.of(p) == Truth::False;
+                    if let Some(across) = known.edge
+                        && self.parts[..known.inner].iter().all(is_outside)
+                    {
+                        return self.look_at_edge(c, across);
+                    }
                     // (A second one has no slopes: it isn't asked for them.)
-                    open = Some((n, slopes));
+                    alone = open.is_none();
+                    told_apart = self.parts.iter().all(|p| cond.of(p) != Truth::Unknown);
+                    open = Some((n, v, slopes));
                 }
             }
         }
@@ -551,22 +682,225 @@ impl<'a> Search<'a> {
             None => Found::Is(State::Inside),
             // (Never a [`Want::Defined`]: it is open only where its field
             // isn't defined throughout, and has no slopes there.)
-            Some((n, Some(slopes))) => self.look_for_arc(c, n, &slopes),
+            Some((n, v, Some(slopes))) => {
+                let one = &all[n];
+                // (A line would be drawn on the edge.)
+                if !one.line {
+                    self.spend(one.field.costs().enclosure);
+                    if let Some(across) = only_edge(c, &one.field, &slopes.gradient) {
+                        return self.look_at_edge(c, across);
+                    }
+                }
+                self.look_for_arc(c, (n, one), v.iv, &slopes)
+            }
+            Some((n, v, None)) if small && alone && told_apart => self.look_for_cut(c, n, &v),
+            Some((n, _, None)) if small && alone => self.at_edge(c, n),
             Some(_) => Found::Open(None),
         }
     }
 
-    /// Looks at a cell in which only `condition` is open.
-    fn look_for_arc(&mut self, c: Cell, condition: usize, slopes: &FieldSlopes) -> Found {
+    /// Looks at a cell in which only `condition` is open, whose field isn't
+    /// continuous there: `whole` is its enclosure.
+    fn look_for_cut(&mut self, c: Cell, condition: usize, whole: &DecInterval) -> Found {
+        let (cut, work) = self.all[condition].deciding(&c.rect(), whole);
+        self.spend(work);
+        // (The sides were told apart before, and may be in the next cell.)
+        self.dearest_cuts = self.dearest_cuts.max(3 * work);
+        let side = cut.and_then(|cut| Some((cut, self.side(condition, cut)?)));
+        let Some((cut, side)) = side else {
+            return self.at_edge(c, condition);
+        };
+        let field = &self.out.sides[side].field;
+        let (v, slopes) = field.enclose_with_slopes(&c.rect(), |_| true);
+        let costs = field.costs();
+        self.spend(slopes.map_or(costs.enclosure, |_| costs.slopes));
+        let Some(slopes) = slopes else {
+            return Found::Open(None);
+        };
+        // (Strictly monotone, so 0 on a line without width at most: on an
+        // edge, if it is nowhere on one side of 0.)
+        let is_monotone = arc_along(c, &slopes.gradient).is_some();
+        if is_monotone && (cut.holds == Holds::OnBothSides || v.hi() <= 0.0) {
+            return Found::Is(State::Inside);
+        }
+        self.spend(costs.enclosure);
+        match only_edge(c, &self.out.sides[side].field, &slopes.gradient) {
+            Some(across) => self.look_at_edge(c, across),
+            // (0 on an upper edge, the next cell's own; or, monotone in both
+            // variables, at a corner: the line goes on in the cells beside.)
+            None if is_monotone && v.lo() >= 0.0 => Found::Outside,
+            None => self.look_for_side(c, side, v.iv, &slopes),
+        }
+    }
+
+    /// Looks at a cell that the line of the jump `side` may cross, whose field
+    /// has the values `v`.
+    fn look_for_side(&mut self, c: Cell, side: usize, v: Interval, slopes: &FieldSlopes) -> Found {
+        let sides = std::mem::take(&mut self.out.sides);
+        let one = &sides[side];
+        // A line along an edge isn't told from one that crosses it while the
+        // field, though 0 there, has a wide enclosure: `(x + y)/x − 1` on
+        // y = 0. Such a cell would stay unknown, so it has to be a small one.
+        let is_told = |s: &Rect| one.of(&one.field.enclose(s)) != Truth::Unknown;
+        let along = arc_along(c, &slopes.gradient).filter(|along| {
+            let d = match along {
+                Axis::X => &slopes.gradient[0],
+                Axis::Y => &slopes.gradient[1],
+            };
+            !within(c, self.floor) && !is_clear(d) && !d.is_point()
+        });
+        let found = match along {
+            Some(along) if !c.rect().sides(along).iter().all(is_told) => Found::Open(None),
+            _ => self.look_for_arc(c, (self.all.len() + side, one), v, slopes),
+        };
+        self.spend(along.map_or(0, |_| 2 * one.field.costs().enclosure));
+        self.out.sides = sides;
+        found
+    }
+
+    /// Looks at a cell that is outside the relation but maybe for its own edge
+    /// `across` a variable. All along that edge, a relation is a line.
+    fn look_at_edge(&mut self, c: Cell, across: Axis) -> Found {
+        if self.is_edge_done(c, across) {
+            return Found::Outside;
+        }
+        let (all, r) = (self.all, c.rect());
+        let [edge, _] = r.sides(other(across));
+        self.spend(cost(all));
+        if !within(c, self.arc) || !all.iter().all(|cond| cond.holds_on(&edge)) {
+            return Found::Open(None);
+        }
+        let Some(line) = self.line(across, &edge) else {
+            return Found::Open(None);
+        };
+        let field = &self.out.sides[line].field;
+        let (v, slopes) = field.enclose_with_slopes(&r, |_| true);
+        self.spend(field.costs().slopes);
+        match slopes {
+            Some(slopes) => self.look_for_side(c, line, v.iv, &slopes),
+            None => Found::Open(None),
+        }
+    }
+
+    /// The number in [`Cells::sides`] of the line that `edge` lies on.
+    fn line(&mut self, across: Axis, edge: &Rect) -> Option<usize> {
+        let at = match across {
+            Axis::X => edge.x.lo(),
+            Axis::Y => edge.y.lo(),
+        };
+        let key = (across == Axis::X, at.to_bits());
+        if let Some(&k) = self.lines.get(&key) {
+            return Some(k);
+        }
+        let k = self.out.sides.len();
+        self.out.sides.push(Condition::is_on(across, at)?);
+        self.lines.insert(key, k);
+        Some(k)
+    }
+
+    /// The number in [`Cells::sides`] of the side of `cut` where a condition
+    /// holds.
+    fn side(&mut self, condition: usize, cut: Cut) -> Option<usize> {
+        if let Some(&k) = self.sides.get(&(condition, cut)) {
+            return Some(k);
+        }
+        let k = self.out.sides.len();
+        self.out.sides.push(self.all[condition].side_of(cut)?);
+        self.sides.insert((condition, cut), k);
+        Some(k)
+    }
+
+    /// Whether a cell's own edge `across` a variable needs nothing of its own,
+    /// where a condition jumps along it: no point of it is in the relation,
+    /// or the cell on its other side is inside and the fill ends there. (Else
+    /// the relation may be the edge and nothing beside it.)
+    fn is_edge_done(&mut self, c: Cell, across: Axis) -> bool {
+        let all = self.all;
+        let [edge, _] = c.rect().sides(other(across));
+        self.spend(cost(all));
+        if all
+            .iter()
+            .any(|cond| cond.of(&cond.field.enclose(&edge)) == Truth::False)
+        {
+            return true;
+        }
+        let next = match across {
+            Axis::X => Cell { i: c.i - 1, ..c },
+            Axis::Y => Cell { j: c.j - 1, ..c },
+        };
+        let r = next.rect();
+        all.iter().all(|cond| {
+            let v = cond.field.enclose(&r);
+            let (truth, known) = cond.decide(&r, &v, &mut self.parts);
+            self.spend(known.work + cond.field.costs().enclosure);
+            truth == Truth::True
+        })
+    }
+
+    /// A cell to be divided beside one of its edges, if the condition's field
+    /// is continuous but for that edge.
+    fn at_edge(&mut self, c: Cell, condition: usize) -> Found {
+        let (field, r) = (&self.all[condition].field, c.rect());
+        for across in [Axis::X, Axis::Y] {
+            if field.seems_to_jump_beside(&r, across) {
+                self.spend(field.costs().enclosure);
+                if field.enclose(&r.without_ends(across)).dec < Dec::Dac {
+                    continue;
+                }
+                let is_narrowest = self.thin_halves(c, across).is_none();
+                return if is_narrowest && self.ends_at_edge(c, condition, across) {
+                    Found::Open(Some(other(across)))
+                } else {
+                    Found::AtEdge(across)
+                };
+            }
+        }
+        Found::Open(None)
+    }
+
+    /// Whether what is open in a cell as narrow as they get, beside an edge
+    /// `across` a variable, seems to be a curve that ends there. Divided along
+    /// the edge, all of it but a speck is decided. Along a pole a curve may go
+    /// on as far as the pole does, and every part is as open as the whole.
+    fn ends_at_edge(&mut self, c: Cell, condition: usize, across: Axis) -> bool {
+        let one = &self.all[condition];
+        self.spend(one.field.costs().enclosure);
+        if one.field.enclose(&c.rect()).iv.is_bounded() {
+            return true;
+        }
+        let halves = self.halves(c, Some(other(across)));
+        halves.into_iter().flatten().any(|half| {
+            let r = half.rect();
+            let v = one.field.enclose(&r);
+            let (truth, known) = one.decide(&r, &v, &mut self.parts);
+            self.spend(known.work + one.field.costs().enclosure);
+            truth != Truth::Unknown
+        })
+    }
+
+    /// Looks at a cell in which only `one` is open, the condition of this
+    /// number, whose field has the values `v`.
+    fn look_for_arc(
+        &mut self,
+        c: Cell,
+        (condition, one): (usize, &Condition),
+        v: Interval,
+        slopes: &FieldSlopes,
+    ) -> Found {
         let gradient = slopes.gradient;
         let Some(along) = arc_along(c, &gradient) else {
             return Found::Open(steeper(c, &gradient));
         };
-        let field = &self.all[condition].field;
+        let field = &one.field;
         let bend = self.bend(c, slopes.of_curve(along), along);
         let small = within(c, self.floor);
-        if !small && bend <= BEND_PX && self.ends_beside(c, field) {
-            return Found::Open(None);
+        let may_touch = one.want == Want::Zero && (v.lo() == 0.0 || v.hi() == 0.0);
+        if !small && bend <= BEND_PX {
+            let hidden =
+                self.ends_beside(c, field) || (may_touch && self.touches_beside(c, one, along));
+            if hidden {
+                return Found::Open(None);
+            }
         }
         if small || bend <= BEND_PX {
             return Found::Arc(Arc {
@@ -589,6 +923,21 @@ impl<'a> Search<'a> {
     fn ends_beside(&mut self, c: Cell, field: &Field) -> bool {
         self.spend(field.costs().enclosure);
         field.enclose(&c.rect().and_beside()).dec < Dec::Dac
+    }
+
+    /// Whether the field of `one`, of one sign on `c`, may be 0 at an edge of
+    /// it without changing its sign there, as |x| is at x = 0: no curve is
+    /// found then. Where it is 0 all along the edge, that is the curve, in a
+    /// cell of any size; elsewhere the cell stays unknown, so it has to be a
+    /// small one.
+    fn touches_beside(&mut self, c: Cell, one: &Condition, along: Axis) -> bool {
+        let r = c.rect();
+        self.spend(one.field.costs().gradient);
+        if !one.may_turn_beside(&r, along) {
+            return false;
+        }
+        self.spend(2 * one.field.costs().enclosure);
+        !r.sides(along).iter().any(|side| one.holds_on(side))
     }
 
     /// How far an arc along `along` in `c` may be from its chord (pixels),
@@ -628,19 +977,70 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Finds out whether a point of the relation is proven to be in one of
-    /// the smallest cells, edges included.
-    fn prove_point(&mut self, c: Cell) {
-        let r = c.rect();
-        let exists = match self.common_zero(&r) {
-            Zero::None => {
-                self.held -= 1;
-                return;
+    /// The halves of a cell in `axis`, however small, down to [`THIN`].
+    fn thin_halves(&self, c: Cell, axis: Axis) -> Option<[Cell; 2]> {
+        // (The halves' numbers are to be exact as doubles.)
+        let has_room = |n: i64| n.unsigned_abs() < 1 << 51;
+        match axis {
+            Axis::X if c.kx > self.floor.0 - THIN && has_room(c.i) => Some(c.split_x()),
+            Axis::Y if c.ky > self.floor.1 - THIN && has_room(c.j) => Some(c.split_y()),
+            _ => None,
+        }
+    }
+
+    /// Finds out whether a point of the relation is proven to be in a group
+    /// of the smallest cells, edges included. The whole of it is asked first:
+    /// a point on an edge between two cells, or so near one that neither has
+    /// it for certain, is well within the group.
+    fn prove_point(&mut self, mut group: Vec<Cell>) {
+        let mut exists = false;
+        if group.len() > 1 {
+            let r = hull(&group);
+            exists = match self.common_zero(&r) {
+                Zero::None => {
+                    self.held -= group.len();
+                    return;
+                }
+                Zero::In(near) => {
+                    // (The only one: it is in no cell that isn't near it.)
+                    let before = group.len();
+                    group.retain(|c| c.rect().meets(&near));
+                    self.held -= before - group.len();
+                    self.others_hold(&near)
+                }
+                Zero::Unknown => self.has_point(&r) && self.is_alone(&group),
+            };
+        }
+        for c in group {
+            match exists.then_some(true).or_else(|| self.exists_in(&c.rect())) {
+                Some(exists) => self.leave(c, exists),
+                None => self.held -= 1,
             }
-            Zero::In(near) => self.others_hold(&near) || self.has_point(&r),
-            Zero::Unknown => self.has_point(&r),
-        };
-        self.settle(c, State::Unknown { exists });
+        }
+    }
+
+    /// Whether the rest of the rectangle round a group is proven outside.
+    fn is_alone(&mut self, group: &[Cell]) -> bool {
+        let (c, r) = (group[0], hull(group));
+        let range = |v: Interval, k: i32| (v.lo() / exp2(k)) as i64..(v.hi() / exp2(k)) as i64;
+        let (columns, rows) = (range(r.x, c.kx), range(r.y, c.ky));
+        rows.flat_map(|j| columns.clone().map(move |i| Cell { i, j, ..c }))
+            .filter(|c| !group.contains(c))
+            .all(|c| {
+                self.spend(cost(self.all));
+                let is_outside = |a: &Condition| a.of(&a.field.enclose(&c.rect())) == Truth::False;
+                self.all.iter().any(is_outside)
+            })
+    }
+
+    /// Whether a point of the relation is proven to be in `r`, edges
+    /// included; `None` if it is proven that there is none.
+    fn exists_in(&mut self, r: &Rect) -> Option<bool> {
+        match self.common_zero(r) {
+            Zero::None => None,
+            Zero::In(near) => Some(self.others_hold(&near) || self.has_point(r)),
+            Zero::Unknown => Some(self.has_point(r)),
+        }
     }
 
     /// Whether every condition but the `= 0` ones holds throughout `r`.
@@ -802,14 +1202,33 @@ fn inverse([[a, b], [c, d]]: [[f64; 2]; 2]) -> Option<[Gradient; 2]> {
 /// changes less in, if it may be either. The slopes across an arc are clear
 /// of 0; those along it may be anything.
 fn arc_along(c: Cell, [dx, dy]: &Gradient) -> Option<Axis> {
-    let clear = |d: &Interval| d.gt0() || d.lt0();
     let [in_x, in_y] = change(c, &[*dx, *dy]);
-    match (clear(dy), clear(dx)) {
+    match (is_clear(dy), is_clear(dx)) {
         (true, true) if in_y >= in_x => Some(Axis::X),
         (_, true) => Some(Axis::Y),
         (true, false) => Some(Axis::X),
         (false, false) => None,
     }
+}
+
+/// The variable that a cell's own edge is across, if a field with this
+/// `gradient` is above 0 everywhere but there. (It is least on that edge, which
+/// says so better than the cell does: √x − x is 0 at x = 0. Monotone along the
+/// edge too, it is above 0 there but for a corner.)
+fn only_edge(c: Cell, field: &Field, gradient: &Gradient) -> Option<Axis> {
+    let along = arc_along(c, gradient)?;
+    let (d_along, d_across) = match along {
+        Axis::X => (&gradient[0], &gradient[1]),
+        Axis::Y => (&gradient[1], &gradient[0]),
+    };
+    let [edge, _] = c.rect().sides(along);
+    let is_only = d_across.gt0() && !is_clear(d_along) && field.enclose(&edge).lo() >= 0.0;
+    is_only.then_some(other(along))
+}
+
+/// Whether a slope is clear of 0.
+fn is_clear(d: &Interval) -> bool {
+    d.gt0() || d.lt0()
 }
 
 /// The variable in which F may change more across a cell.
@@ -835,12 +1254,21 @@ fn within(c: Cell, size: Size) -> bool {
     c.kx <= size.0 && c.ky <= size.1
 }
 
-/// Cells of one size, in groups that touch, corners included.
-fn groups(cells: &[Cell]) -> Vec<Vec<Cell>> {
+/// The rectangle round a group of cells.
+fn hull(group: &[Cell]) -> Rect {
+    group.iter().fold(Rect::NONE, |r, c| r.hull(c.rect()))
+}
+
+/// Cells of one size, in groups that touch, corners included. (Cancelled,
+/// they may be anything.)
+fn groups(cells: &[Cell], cancel: &Cancel<'_>) -> Vec<Vec<Cell>> {
     let mut left: HashSet<Cell> = cells.iter().copied().collect();
     let mut out = Vec::new();
     // (In the order of `cells`: a set has none that is the same twice.)
-    for c in cells {
+    for (k, c) in cells.iter().enumerate() {
+        if k.is_multiple_of(64) && cancel.is_set() {
+            break;
+        }
         if !left.remove(c) {
             continue;
         }
@@ -848,6 +1276,10 @@ fn groups(cells: &[Cell]) -> Vec<Vec<Cell>> {
         let mut n = 0;
         while let Some(&c) = group.get(n) {
             n += 1;
+            // (All cells may be in one.)
+            if n.is_multiple_of(64) && cancel.is_set() {
+                break;
+            }
             for (di, dj) in (-1..=1).flat_map(|i| (-1..=1).map(move |j| (i, j))) {
                 let near = Cell {
                     i: c.i + di,
@@ -889,7 +1321,7 @@ mod tests {
     use crate::compile::CompileOptions;
     use crate::equation::Equation;
     use crate::plot::{Meter, relation::shape, total_length};
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn vp(x: (f64, f64), y: (f64, f64)) -> Viewport {
         Viewport::new(x.0, x.1, y.0, y.1, 800.0, 800.0)
@@ -1078,7 +1510,14 @@ mod tests {
     /// cell of the full search is in one of those listed.
     #[test]
     fn what_is_given_up_is_unknown_and_never_missing() {
-        for text in ["x^2 + y^2 = 25", "x*y = 0", "x^2 = y^2", "x^2 + y^2 < 25"] {
+        for text in [
+            "x^2 + y^2 = 25",
+            "x*y = 0",
+            "x^2 = y^2",
+            "x^2 + y^2 < 25",
+            // (A tile has many of the smallest cells while others are open.)
+            "1/(3x - 1) + y < 0",
+        ] {
             let all = conditions(text);
             let full = cells(&all, &square(), 100_000_000);
             assert!(!full.exhausted);
@@ -1099,6 +1538,37 @@ mod tests {
                     assert!(listed, "{text} on {budget}: {c:?}, {state:?}");
                 }
             }
+        }
+    }
+
+    /// Asked between any two cells, it stops within one look at a cell.
+    #[test]
+    fn a_search_asks_after_every_cell_whether_to_stop() {
+        #[derive(Default)]
+        struct Asked {
+            since: AtomicUsize,
+            most: AtomicUsize,
+        }
+        impl crate::plot::Stop for Asked {
+            fn is_set(&self) -> bool {
+                let since = self.since.swap(0, Ordering::Relaxed);
+                self.most.fetch_max(since, Ordering::Relaxed);
+                false
+            }
+            fn spend(&self, work: usize) {
+                self.since.fetch_add(work, Ordering::Relaxed);
+            }
+        }
+        let view = Viewport::default_for_size(1280.0, 800.0);
+        for text in ["sin(x*y) = 0.5", "mod(mod(mod(x*y, 3), 2), 1) < 0.5"] {
+            let all = conditions(text);
+            let asked = Asked::default();
+            let opts = options(20_000_000);
+            let mut s = Search::new(&all, &view, &opts, &Cancel(Some(&asked)));
+            s.go_on(20_000_000);
+            let look = s.look_cost() + JOIN;
+            let most = asked.most.load(Ordering::Relaxed);
+            assert!(most <= 2 * look, "{text}: {most}, a look is {look}");
         }
     }
 
@@ -1190,17 +1660,62 @@ mod tests {
     }
 
     #[test]
-    fn a_domain_alone_has_no_arcs() {
+    fn a_domain_alone_has_no_arcs_but_along_its_end() {
         let mut all = conditions("sqrt(x + 3y) - 1 < 0");
         all[0].want = Want::Defined;
         let found = cells(&all, &square(), 100_000_000);
         assert!(found.cells.iter().any(|(_, s)| *s == State::Inside));
-        assert!(
-            found
-                .cells
-                .iter()
-                .all(|(_, s)| !matches!(s, State::Arc { .. }))
-        );
+        assert!(unknown(&found).is_empty() && !found.sides.is_empty());
+        assert!(found.sides.iter().all(|c| !c.line));
+        for (c, s) in &found.cells {
+            if let State::Arc { condition, .. } = s {
+                let (r, k) = (c.rect(), condition - all.len());
+                assert!((r.x + r.y * Interval::point(3.0)).contains_zero());
+                assert!(k < found.sides.len());
+            }
+        }
+    }
+
+    /// The cells beside the poles of `x!` become as narrow as the curve needs
+    /// there, not as short: one look at each height is enough.
+    #[test]
+    fn a_cell_beside_a_pole_is_divided_across_it() {
+        let found = cells(&conditions("y^2 = x!"), &square(), 100_000_000);
+        assert!(!found.exhausted);
+        let is_slim = |(c, _): &(Cell, State)| c.kx < -12 && c.ky >= -3;
+        assert!(found.cells.iter().any(is_slim));
+        // (With cells as short as they are narrow it was five times as much.)
+        assert!(found.spent < 60_000_000, "{}", found.spent);
+    }
+
+    #[test]
+    fn a_relation_that_is_an_edge_alone_is_a_line_there() {
+        let vp = square();
+        for text in [
+            "floor(x) = ceil(x)",
+            "abs(sign(y)) < 1",
+            "sign(x) = sign(-x)",
+        ] {
+            let all = conditions(text);
+            let found = cells(&all, &vp, usize::MAX / 2);
+            assert!(!found.cells.is_empty(), "{text}");
+            for (c, s) in &found.cells {
+                let State::Arc {
+                    condition, along, ..
+                } = *s
+                else {
+                    panic!("{text}: {c:?} {s:?}");
+                };
+                let line = &found.sides[condition - all.len()];
+                assert!(line.line && line.holds_on(&c.rect().sides(along)[0]));
+            }
+        }
+        // Where the edge isn't in it, or only ends what is filled beside it.
+        for text in ["floor(x) - ceil(x) = 1", "ceil(sign(y)) + x <= x"] {
+            let found = cells(&conditions(text), &vp, usize::MAX / 2);
+            let is_inside = |(_, s): &(Cell, State)| *s == State::Inside;
+            assert!(found.cells.iter().all(is_inside), "{text}");
+        }
     }
 
     #[test]
@@ -1219,13 +1734,14 @@ mod tests {
         let mut s = Search::new(&all, &square(), &opts, &cancel);
         s.held = both.len();
         let mut kept = s.worth_a_proof(both.clone());
-        kept.sort_by_key(|c| (c.j, c.i));
-        assert_eq!(kept, group);
-        assert_eq!((s.held, s.out.cells.len()), (4, line.len()));
+        assert_eq!(kept.len(), 1);
+        kept[0].sort_by_key(|c| (c.j, c.i));
+        assert_eq!(kept[0], group);
+        assert_eq!((s.held, s.smallest.len()), (both.len(), line.len()));
         // (For two curves a proof may take a cell away.)
         let two = both_zero("x < 0", "y < 0");
         let mut s = Search::new(&two, &square(), &opts, &cancel);
-        assert_eq!(s.worth_a_proof(both.clone()), both);
+        assert_eq!(s.worth_a_proof(both.clone()).concat().len(), both.len());
     }
 
     #[test]
@@ -1412,7 +1928,8 @@ mod tests {
                 let (opts, cancel) = (options(budget), Cancel(Some(&meter)));
                 let found = search(std::slice::from_ref(&all), &view, &opts, &cancel);
                 assert!(found[0].exhausted, "{text} on {budget}");
-                shape::shape(&all, &found[0], &view, &opts, usize::MAX, &cancel);
+                let any = std::slice::from_ref(&all);
+                shape::shape(any, found, &view, &opts, usize::MAX, &cancel);
                 let (least, most) = (budget / 2, budget + budget / 4);
                 let spent = meter.spent();
                 assert!(
@@ -1438,7 +1955,14 @@ mod tests {
             let draw = |most: usize| {
                 let meter = Meter::new(Cancel(None), usize::MAX);
                 let cancel = Cancel(Some(&meter));
-                let shape = shape::shape(&all, &found, &view, &opts, most, &cancel);
+                let shape = shape::shape(
+                    std::slice::from_ref(&all),
+                    vec![found.clone()],
+                    &view,
+                    &opts,
+                    most,
+                    &cancel,
+                );
                 (meter.spent(), total_length(&shape.curves))
             };
             let (work, whole) = draw(usize::MAX);
@@ -1555,7 +2079,14 @@ mod tests {
             let search_ms = ms(start);
             let meter = Meter::new(Cancel(None), usize::MAX);
             let start = std::time::Instant::now();
-            shape::shape(&all, &found, &vp, &opts, usize::MAX, &Cancel(Some(&meter)));
+            shape::shape(
+                std::slice::from_ref(&all),
+                vec![found.clone()],
+                &vp,
+                &opts,
+                usize::MAX,
+                &Cancel(Some(&meter)),
+            );
             let shape_ms = ms(start);
             let count =
                 |wanted: fn(&State) -> bool| found.cells.iter().filter(|(_, s)| wanted(s)).count();
@@ -1571,5 +2102,28 @@ mod tests {
                 meter.spent(),
             );
         }
+    }
+
+    /// One group may have all the cells there are: putting it together has
+    /// to ask whether to stop, too.
+    #[test]
+    fn a_large_group_can_be_stopped() {
+        struct FromTheSecondQuestion(std::sync::atomic::AtomicUsize);
+        impl crate::plot::Stop for FromTheSecondQuestion {
+            fn is_set(&self) -> bool {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0
+            }
+        }
+        let cells: Vec<Cell> = (0..200 * 200)
+            .map(|k| Cell {
+                i: k % 200,
+                j: k / 200,
+                kx: -6,
+                ky: -6,
+            })
+            .collect();
+        let stop = FromTheSecondQuestion(std::sync::atomic::AtomicUsize::new(0));
+        let first = groups(&cells, &Cancel(Some(&stop))).swap_remove(0).len();
+        assert!(first < cells.len() / 4, "{first} cells without a question");
     }
 }

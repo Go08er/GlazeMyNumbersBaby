@@ -154,6 +154,14 @@ pub(crate) struct FieldSlopes {
 }
 
 impl FieldSlopes {
+    /// Those of −F, whose zeros are the same.
+    pub(super) fn turned(self) -> FieldSlopes {
+        FieldSlopes {
+            gradient: self.gradient.map(|d| -d),
+            ..self
+        }
+    }
+
     /// The slopes between any two zeros of F in the rectangle, across by
     /// along (dy/dx along x); all of ℝ, or a half of it, where they have no
     /// bound. `None` unless F is proven strictly monotone across.
