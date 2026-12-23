@@ -10,6 +10,7 @@
 //! An arc is taken only with the work of drawing it, so the budget is the
 //! whole plot's.
 
+use super::tape::FieldSlopes;
 use super::{Cancel, Cell, Cells, Condition, Field, PlotOptions};
 use super::{Rect, State, Truth, Viewport, Want, exp2, log2_floor};
 use crate::equation::Axis;
@@ -494,18 +495,18 @@ impl<'a> Search<'a> {
         let mut cuts = 0;
         for (n, cond) in self.all.iter().enumerate() {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
-            let (v, gradient) = cond.field.enclose_with_gradient(&r, wanted);
+            let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
             let costs = cond.field.costs();
             let (truth, work) = cond.decide(&r, &v, &mut self.parts);
             cuts += work;
             self.dearest_cuts = self.dearest_cuts.max(cuts);
-            self.spend(work + gradient.map_or(costs.enclosure, |_| costs.gradient));
+            self.spend(work + slopes.map_or(costs.enclosure, |_| costs.gradient));
             match truth {
                 Truth::False => return Found::Outside,
                 Truth::True => {}
                 Truth::Unknown => {
                     // (A second one has no slopes: it isn't asked for them.)
-                    open = Some((n, gradient));
+                    open = Some((n, slopes));
                 }
             }
         }
@@ -513,17 +514,18 @@ impl<'a> Search<'a> {
             None => Found::Is(State::Inside),
             // (Never a [`Want::Defined`]: it is open only where its field
             // isn't defined throughout, and has no slopes there.)
-            Some((n, Some(gradient))) => self.look_for_arc(c, n, gradient),
+            Some((n, Some(slopes))) => self.look_for_arc(c, n, &slopes),
             Some(_) => Found::Open(None),
         }
     }
 
     /// Looks at a cell in which only `condition` is open.
-    fn look_for_arc(&self, c: Cell, condition: usize, gradient: Gradient) -> Found {
+    fn look_for_arc(&self, c: Cell, condition: usize, slopes: &FieldSlopes) -> Found {
+        let gradient = slopes.gradient;
         let Some(along) = arc_along(c, &gradient) else {
             return Found::Open(steeper(c, &gradient));
         };
-        let bend = self.bend(c, &gradient, along);
+        let bend = self.bend(c, slopes.of_curve(along), along);
         if within(c, self.floor) || bend <= BEND_PX {
             let gradient_cost = self.all[condition].field.costs().gradient;
             return Found::Arc(Arc {
@@ -540,19 +542,19 @@ impl<'a> Search<'a> {
         Found::Open(Some(along))
     }
 
-    /// How far an arc along `along` in `c` may be from its chord (pixels): a
-    /// graph over a width w with slopes in [a, b] is at most w·(b − a)/4
-    /// from it. (This only chooses a size, so it needn't be rounded outward:
-    /// the arc is proven either way.)
-    fn bend(&self, c: Cell, &[dx, dy]: &Gradient, along: Axis) -> f64 {
-        let (part, across, width, px) = match along {
-            Axis::X => (dx, dy, exp2(c.kx), self.px.1),
-            Axis::Y => (dy, dx, exp2(c.ky), self.px.0),
+    /// How far an arc along `along` in `c` may be from its chord (pixels),
+    /// if the curve's slopes there are in `slope`: a graph over a width w
+    /// with slopes in [a, b] is at most w·(b − a)/4 from it. (This only
+    /// chooses a size, so it needn't be rounded outward: the arc is proven
+    /// either way.)
+    fn bend(&self, c: Cell, slope: Option<Interval>, along: Axis) -> f64 {
+        let (width, px) = match along {
+            Axis::X => (exp2(c.kx), self.px.1),
+            Axis::Y => (exp2(c.ky), self.px.0),
         };
-        if part.is_bounded() {
-            0.25 * width * (part / across).width() / px
-        } else {
-            f64::INFINITY
+        match slope {
+            Some(slope) if slope.is_bounded() => 0.25 * width * slope.width() / px,
+            _ => f64::INFINITY,
         }
     }
 
