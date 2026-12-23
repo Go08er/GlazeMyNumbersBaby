@@ -704,7 +704,13 @@ pub fn nearest_point(
                 }
             }
             CompiledForm::Implicit { .. } | CompiledForm::Inequality { .. } => {
-                if let Some((d, q)) = nearest_on_polylines(vp, &plot.curves, px, py)
+                // (A guessed line is traced like a proven one: the point says
+                // itself what is proven of it.)
+                let near = [&plot.curves, &plot.guess.curves]
+                    .into_iter()
+                    .filter_map(|lines| nearest_on_polylines(vp, lines, px, py))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((d, q)) = near
                     && d <= radius_px + 3.0
                 {
                     relations.push(relation::Drawn {

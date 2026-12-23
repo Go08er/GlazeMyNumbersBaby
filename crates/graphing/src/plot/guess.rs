@@ -1,12 +1,12 @@
 //! A guess at what a proof left unknown: what samples show there
 //! ([`implicit`]), and nothing but that.
 //!
-//! It is made on the grid of the proof's cells. So a piece of it is in an
-//! unknown area or outside it as a whole, its lines meet the proven ones on
-//! the edges they share, and it stays the same as the view is moved.
+//! It is made on the grid of the proof's cells and cut where the unknown
+//! areas end. So its lines go on where the proven ones stop, and it stays the
+//! same as the view is moved.
 
 use super::relation::smallest_cell;
-use super::{Cancel, CompiledForm, Plot, PlotOptions, Polyline, implicit};
+use super::{Cancel, CompiledForm, Plot, PlotOptions, Point, Polyline, implicit};
 use crate::equation::CompiledEquation;
 use crate::viewport::Viewport;
 
@@ -19,11 +19,15 @@ pub struct Guess {
     pub curves: Vec<Polyline>,
     /// As [`Plot::fill`].
     pub fill: Vec<Polyline>,
+    /// Closed polygons in which not even samples show anything: the relation
+    /// is finer there than they are apart (`sin(1000x·y) = 0`), and what they
+    /// make of it would be a pattern of their own.
+    pub unclear: Vec<Polyline>,
 }
 
 impl Guess {
     pub fn is_empty(&self) -> bool {
-        self.curves.is_empty() && self.fill.is_empty()
+        self.curves.is_empty() && self.fill.is_empty() && self.unclear.is_empty()
     }
 }
 
@@ -53,8 +57,83 @@ pub(crate) fn with_guess(
     plot.guess = Guess {
         curves: found.curves,
         fill: found.fill,
+        unclear: found.unclear,
     };
     plot
+}
+
+/// A rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Part {
+    pub x: (f64, f64),
+    pub y: (f64, f64),
+}
+
+impl Part {
+    /// Its sides: whether each is upright, where, and whether what is inside
+    /// is above it (or to the right).
+    fn sides(&self) -> [(bool, f64, bool); 4] {
+        [
+            (true, self.x.0, true),
+            (true, self.x.1, false),
+            (false, self.y.0, true),
+            (false, self.y.1, false),
+        ]
+    }
+
+    /// The part of a convex polygon that is in it. (Fewer than three points:
+    /// none.)
+    pub(super) fn cut(&self, polygon: &[Point]) -> Polyline {
+        let mut out = polygon.to_vec();
+        for side in self.sides() {
+            let ring = std::mem::take(&mut out);
+            let next = ring.iter().cycle().skip(1);
+            for (&a, &b) in ring.iter().zip(next) {
+                if is_inside(side, a) {
+                    out.push(a);
+                }
+                if is_inside(side, a) != is_inside(side, b) {
+                    out.push(on_side(side, a, b));
+                }
+            }
+        }
+        out.dedup();
+        out
+    }
+
+    /// The part of the line from `a` to `b` that is in it.
+    pub(super) fn cut_line(&self, mut a: Point, mut b: Point) -> Option<(Point, Point)> {
+        for side in self.sides() {
+            match (is_inside(side, a), is_inside(side, b)) {
+                (true, true) => {}
+                (true, false) => b = on_side(side, a, b),
+                (false, true) => a = on_side(side, a, b),
+                (false, false) => return None,
+            }
+        }
+        (a != b).then_some((a, b))
+    }
+}
+
+fn is_inside((upright, at, above): (bool, f64, bool), p: Point) -> bool {
+    let v = if upright { p.x } else { p.y };
+    if above { v >= at } else { v <= at }
+}
+
+/// Where the line through two points either side of a side meets it.
+fn on_side((upright, at, _): (bool, f64, bool), a: Point, b: Point) -> Point {
+    // (From the same end whichever comes first: two that share this line
+    // have the same point.)
+    let (a, b) = if (a.x, a.y) < (b.x, b.y) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    if upright {
+        Point::new(at, a.y + (at - a.x) / (b.x - a.x) * (b.y - a.y))
+    } else {
+        Point::new(a.x + (at - a.y) / (b.y - a.y) * (b.x - a.x), at)
+    }
 }
 
 /// Polygons of upright and level sides, their corners on a grid whose rows
@@ -130,11 +209,256 @@ impl Area {
         })
     }
 
+    /// The parts of the rectangle that are inside, side by side or one above
+    /// the other.
+    pub(super) fn parts(&self, x: (f64, f64), y: (f64, f64)) -> Vec<Part> {
+        let mut parts: Vec<Part> = Vec::new();
+        let first = (y.0 / self.height).floor();
+        for (k, runs) in self.rows(y).enumerate() {
+            let from = (first + k as f64) * self.height;
+            let y = (from.max(y.0), (from + self.height).min(y.1));
+            for run in runs.iter().filter(|r| r.0 < x.1 && r.1 > x.0) {
+                let x = (run.0.max(x.0), run.1.min(x.1));
+                match parts.iter_mut().find(|p| p.x == x && p.y.1 == y.0) {
+                    Some(below) => below.y.1 = y.1,
+                    None => parts.push(Part { x, y }),
+                }
+            }
+        }
+        parts
+    }
+
     /// Whether any of it is, more than an edge.
     pub(super) fn touches(&self, x: (f64, f64), y: (f64, f64)) -> bool {
         self.rows(y).any(|runs| {
             let after = runs.partition_point(|r| r.0 < x.1);
             after > 0 && runs[after - 1].1 > x.0
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile::CompileOptions;
+    use crate::equation::Equation;
+    use crate::plot::{Point, Relations, Stop, plot, relation};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn compiled(text: &str) -> CompiledEquation {
+        let eq = Equation::parse(text).unwrap();
+        eq.compile(&CompileOptions::default()).unwrap()
+    }
+
+    fn view() -> Viewport {
+        Viewport::new(-10.0, 10.0, -10.0, 10.0, 400.0, 400.0)
+    }
+
+    /// Few enough units that the relations here run out of them.
+    fn opts() -> PlotOptions {
+        PlotOptions {
+            relations: Relations::Proven,
+            relation_max_work: 10_000_000,
+            ..PlotOptions::default()
+        }
+    }
+
+    fn at(x: f64, y: f64) -> Point {
+        Point::new(x, y)
+    }
+
+    /// A square with a hole, which a line without width leads to, and beside
+    /// it a square that shares a side.
+    #[test]
+    fn an_area_knows_what_is_in_it() {
+        let ring = vec![
+            at(0.0, 0.0),
+            at(8.0, 0.0),
+            at(8.0, 8.0),
+            at(0.0, 8.0),
+            at(0.0, 2.0),
+            at(2.0, 2.0),
+            at(2.0, 6.0),
+            at(6.0, 6.0),
+            at(6.0, 2.0),
+            at(0.0, 2.0),
+        ];
+        let beside = vec![at(8.0, 0.0), at(12.0, 0.0), at(12.0, 4.0), at(8.0, 4.0)];
+        let area = Area::new(&[ring, beside], 1.0, &Cancel(None));
+        for (x, y, covered, touched) in [
+            ((0.0, 2.0), (0.0, 8.0), true, true),
+            ((0.0, 8.0), (0.0, 2.0), true, true),
+            ((2.0, 6.0), (2.0, 6.0), false, false),
+            ((1.0, 3.0), (3.0, 4.0), false, true),
+            ((6.0, 10.0), (0.0, 4.0), true, true),
+            ((6.0, 10.0), (3.0, 5.0), false, true),
+            ((-2.0, 0.0), (0.0, 1.0), false, false),
+            ((0.0, 1.0), (8.0, 9.0), false, false),
+        ] {
+            assert_eq!(area.covers(x, y), covered, "{x:?} {y:?}");
+            assert_eq!(area.touches(x, y), touched, "{x:?} {y:?}");
+        }
+    }
+
+    /// What is cut out of a cell that is inside in part: a line goes on from
+    /// one part to the next, and a polygon keeps its area.
+    #[test]
+    fn a_piece_is_cut_where_the_area_ends() {
+        // An L: all of a cell but its upper right quarter.
+        let l = vec![
+            at(0.0, 0.0),
+            at(4.0, 0.0),
+            at(4.0, 2.0),
+            at(2.0, 2.0),
+            at(2.0, 4.0),
+            at(0.0, 4.0),
+        ];
+        let area = Area::new(&[l], 1.0, &Cancel(None));
+        let parts = area.parts((0.0, 4.0), (0.0, 4.0));
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        let square = [at(0.0, 0.0), at(4.0, 0.0), at(4.0, 4.0), at(0.0, 4.0)];
+        let cut: Vec<_> = parts.iter().map(|p| p.cut(&square)).collect();
+        assert_eq!(crate::plot::total_area(&cut), 12.0);
+        assert!(cut.iter().all(|p| crate::plot::signed_area(p) > 0.0));
+        let line = |a, b| -> Vec<_> { parts.iter().filter_map(|p| p.cut_line(a, b)).collect() };
+        // Through both parts, and out of the area on the way.
+        let through = [(at(1.0, 2.0), at(3.0, 0.0)), (at(0.0, 3.0), at(1.0, 2.0))];
+        assert_eq!(line(at(0.0, 3.0), at(3.0, 0.0)), through);
+        let apart = [(at(2.5, 2.0), at(4.0, 0.5)), (at(0.5, 4.0), at(2.0, 2.5))];
+        assert_eq!(line(at(0.5, 4.0), at(4.0, 0.5)), apart);
+        assert!(line(at(2.5, 4.0), at(4.0, 2.5)).is_empty());
+    }
+
+    /// Where the field is finer than the samples, there is no guess but that
+    /// it isn't clear; and an ordinary curve, a jump and a pole are clear.
+    #[test]
+    fn samples_tell_where_they_show_nothing() {
+        let share = |text: &str| {
+            let p = Plot {
+                unknown: vec![whole()],
+                ..Plot::default()
+            };
+            let guess = with_guess(p, &compiled(text), &view(), &opts(), &Cancel(None)).guess;
+            crate::plot::total_area(&guess.unclear) / crate::plot::total_area(&[whole()])
+        };
+        for text in ["sin(1000x*y)=0", "sin(997x+1013y)<0"] {
+            assert!(share(text) > 0.9, "{text}: {}", share(text));
+        }
+        for text in [
+            "x^2+y^2=25",
+            "sin(x*y)=0.5",
+            "x!+y!=3",
+            "mod(x,1)*mod(y,1)=0.1",
+            "tan(x*y)=1",
+            "floor(x)=y^2",
+        ] {
+            assert!(share(text) < 0.005, "{text}: {}", share(text));
+        }
+    }
+
+    fn whole() -> Polyline {
+        vec![at(-8.0, -8.0), at(8.0, -8.0), at(8.0, 8.0), at(-8.0, 8.0)]
+    }
+
+    /// What is proven is the same with a guess beside it.
+    #[test]
+    fn a_guess_changes_nothing_that_is_proven() {
+        for text in ["sin(20x)*sin(20y)=0.1", "sin(x^2+y^2)<0.3"] {
+            let eq = compiled(text);
+            let (r, strict) = eq.relation().unwrap();
+            let proven = relation::plot(r, strict, &view(), &opts(), &Cancel(None));
+            let mut p = plot(&eq, &view(), &opts());
+            assert!(!p.guess.is_empty(), "{text}");
+            assert_eq!(p.guess.fill.is_empty(), !eq_has_fill(text), "{text}");
+            p.guess = Guess::default();
+            assert!(p == proven, "{text}");
+        }
+    }
+
+    fn eq_has_fill(text: &str) -> bool {
+        text.contains('<')
+    }
+
+    /// The pieces of `lines` in the middle of [`view`], in an order of their
+    /// own.
+    fn pieces(lines: &[Polyline]) -> Vec<[u64; 4]> {
+        let middle = |p: &Point| p.x.abs() < 6.0 && p.y.abs() < 6.0;
+        let mut out: Vec<_> = lines
+            .iter()
+            .flat_map(|l| l.windows(2))
+            .filter(|w| w.iter().all(middle))
+            .map(|w| {
+                let [a, b] = [w[0], w[1]].map(|p| [p.x.to_bits(), p.y.to_bits()]);
+                let (a, b) = (a.min(b), a.max(b));
+                [a[0], a[1], b[0], b[1]]
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The same areas, seen from elsewhere, have the same guess.
+    #[test]
+    fn a_guess_stays_as_the_view_moves() {
+        let unknown = vec![whole()];
+        for text in ["sin(x*y)=0.5", "sin(x*y)<0.5"] {
+            let eq = compiled(text);
+            let from = |dx: f64, dy: f64| {
+                let mut vp = view();
+                vp.pan_pixels(dx, dy);
+                let p = Plot {
+                    unknown: unknown.clone(),
+                    ..Plot::default()
+                };
+                with_guess(p, &eq, &vp, &opts(), &Cancel(None)).guess
+            };
+            let here = from(0.0, 0.0);
+            assert!(pieces(&here.curves).len() > 1000, "{text}");
+            for (dx, dy) in [(1.0, 0.0), (13.0, -7.0), (-31.7, 22.3)] {
+                let there = from(dx, dy);
+                assert!(
+                    pieces(&here.curves) == pieces(&there.curves),
+                    "{text}: {dx}"
+                );
+                assert!(pieces(&here.fill) == pieces(&there.fill), "{text}: {dx}");
+            }
+        }
+    }
+
+    /// Stops at the `at`th question.
+    struct StopsAt {
+        at: usize,
+        asked: AtomicUsize,
+    }
+
+    impl Stop for StopsAt {
+        fn is_set(&self) -> bool {
+            self.asked.fetch_add(1, Ordering::Relaxed) + 1 >= self.at
+        }
+    }
+
+    /// Wherever it is stopped, there is no half of a guess.
+    #[test]
+    fn a_cancelled_guess_is_none() {
+        let eq = compiled("sin(x*y)<0.5");
+        let unknown = vec![whole()];
+        let asked_until = |at: usize| {
+            let stop = StopsAt {
+                at,
+                asked: AtomicUsize::new(0),
+            };
+            let p = Plot {
+                unknown: unknown.clone(),
+                ..Plot::default()
+            };
+            let cancel = Cancel(Some(&stop));
+            let guess = with_guess(p, &eq, &view(), &opts(), &cancel).guess;
+            (guess.is_empty(), stop.asked.into_inner())
+        };
+        let (empty, all) = asked_until(usize::MAX);
+        assert!(!empty && all > 500, "{all}");
+        for at in (1..=all).step_by(all / 40) {
+            assert!(asked_until(at).0, "{at} of {all}");
+        }
     }
 }

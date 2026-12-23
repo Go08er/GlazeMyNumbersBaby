@@ -9,26 +9,43 @@
 //! and segments can be joined into polylines by edge identity.
 //!
 //! Given an [`Area`], it finds what is in that and nothing else, on a lattice
-//! of powers of two, the grid of the proven plots' cells: each cell of it is
-//! a whole number of theirs, or a part of one.
+//! of powers of two, the grid of the proven plots' cells, and what is in a
+//! cell that isn't in the area as a whole is cut where that ends.
 
 use super::explicit::costs;
-use super::guess::Area;
+use super::guess::{Area, Part};
 use super::relation::{exp2, log2_floor};
 use super::{Cancel, PlotOptions, Point, Polyline, stop_at};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Default)]
 pub(crate) struct ContourResult {
     pub curves: Vec<Polyline>,
     pub fill: Vec<Polyline>,
+    /// Within an area: where the field changes sign more often than once from
+    /// one node to the next, so that what the nodes show isn't there.
+    pub unclear: Vec<Polyline>,
     pub missing: bool,
 }
 
 /// Global edge identity: horizontal edge from node (i, j) to (i+1, j) has
-/// dir 0, vertical edge from (i, j) to (i, j+1) has dir 1.
-type EdgeKey = (i64, i64, u8);
+/// dir 0, vertical edge from (i, j) to (i, j+1) has dir 1. Larger ones are
+/// the ends of lines cut inside cell (i, j), each its own.
+type EdgeKey = (i64, i64, u32);
+
+/// A piece of the contour in one cell, with the edges its ends are on.
+type Segment = (EdgeKey, EdgeKey, Point, Point);
+
+/// Points of a block at which [`Lattice::is_unclear`] asks for the field: with
+/// a pattern too fine for the nodes, about one block in a hundred passes for
+/// clear. (A block has 81 nodes.)
+const PROBES: usize = 24;
+
+/// From one of them to the next, in blocks: 1/ρ and 1/ρ² with ρ³ = ρ + 1,
+/// which spreads any number of them evenly.
+const STEP: (f64, f64) = (0.754_877_666_246_692_7, 0.569_840_290_998_053_2);
 
 /// Most fine cells in the lattice, whatever the window size.
 const MAX_FINE_CELLS: f64 = 4.0e6;
@@ -72,6 +89,32 @@ impl Lattice<'_> {
     fn touches(&self, i: i64, j: i64, n: i64) -> bool {
         let (x, y) = self.square(i, j, n);
         self.within.is_none_or(|a| a.touches(x, y))
+    }
+
+    /// Whether the nodes of a block (its lower left one is `at`, the values
+    /// of its rows of `n` are `vals`) are too far apart to show the field.
+    ///
+    /// Between them it is asked for its sign at [`PROBES`] points, and that
+    /// compared with what the nodes around each say. Where the nodes show it
+    /// that is the same nearly everywhere, and where it changes sign more than
+    /// once from one to the next it is as often wrong as right. The points
+    /// are at no simple fraction of a cell: a pattern in step with the nodes
+    /// would look right at those.
+    fn is_unclear(&self, at: (f64, f64), vals: &[f64], n: usize) -> bool {
+        let side = (n - 1) as f64;
+        let mut wrong = 0;
+        for k in 1..=PROBES {
+            let k = k as f64;
+            let (u, v) = (side * (k * STEP.0).fract(), side * (k * STEP.1).fract());
+            let (i, j) = (u as usize, v as usize);
+            let (p, q) = (u - i as f64, v - j as f64);
+            let row = |j: usize| vals[j * n + i] * (1.0 - p) + vals[j * n + i + 1] * p;
+            let shown = row(j) * (1.0 - q) + row(j + 1) * q;
+            let is = self.f.eval(at.0 + u * self.hx, at.1 + v * self.hy);
+            // (Undefined, it says nothing.)
+            wrong += (shown < 0.0 && is > 0.0 || shown > 0.0 && is < 0.0) as usize;
+        }
+        4 * wrong > PROBES
     }
 
     /// Zero crossing on the lattice edge between nodes `p` and `q` (values
@@ -271,9 +314,8 @@ pub(crate) fn contour(
     let coarse = loop {
         let Some(c) = coarse_pass(f, vp, b, cell_px, want_fill, within, cancel) else {
             return ContourResult {
-                curves: Vec::new(),
-                fill: Vec::new(),
                 missing: true,
+                ..ContourResult::default()
             };
         };
         cancel.spend((c.corners.len() + c.centres.len()) * point_cost);
@@ -306,8 +348,9 @@ pub(crate) fn contour(
     };
 
     let inside = |v: f64| if strict { v < 0.0 } else { v <= 0.0 };
-    let mut segments: Vec<(EdgeKey, EdgeKey, Point, Point)> = Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
     let mut fill: Vec<Polyline> = Vec::new();
+    let mut unclear: Vec<Polyline> = Vec::new();
 
     // Unmarked blocks that are entirely inside: merged horizontal runs.
     if want_fill {
@@ -363,6 +406,15 @@ pub(crate) fn contour(
             f.eval_batch(Input::Slice(&bxs), Input::Slice(&bys), &mut vals);
             // (About as much again for its crossings.)
             cancel.spend(2 * n * n * point_cost);
+            if let Some(area) = within {
+                cancel.spend(PROBES * point_cost);
+                if lat.is_unclear((lat.x(bi), lat.y(bj)), &vals, n) {
+                    let (x, y) = lat.square(bi, bj, b);
+                    let parts = area.parts(x, y);
+                    unclear.extend(parts.iter().map(|p| rect(p.x.0, p.y.0, p.x.1, p.y.1)));
+                    continue;
+                }
+            }
             hcache.iter_mut().for_each(|c| *c = None);
             vcache.iter_mut().for_each(|c| *c = None);
             let node = |ii: usize, jj: usize| (bxs[jj * n + ii], bys[jj * n + ii]);
@@ -391,7 +443,14 @@ pub(crate) fn contour(
                 for ii in 0..n {
                     // Cell (ii, jj) with corners 00, 10, 11, 01 (counter-clockwise).
                     let (gi, gj) = (bi + ii as i64, bj + jj as i64);
-                    let in_range = ii < n - 1 && (whole || lat.covers(gi, gj, 1));
+                    let in_range = ii < n - 1 && (whole || lat.touches(gi, gj, 1));
+                    // The parts of the cell to draw, if not all of it.
+                    let parts = within
+                        .filter(|_| in_range && !whole && !lat.covers(gi, gj, 1))
+                        .map(|area| {
+                            let (x, y) = lat.square(gi, gj, 1);
+                            area.parts(x, y)
+                        });
                     let (v00, v10, v11, v01) = if in_range {
                         (
                             vals[jj * n + ii],
@@ -405,6 +464,7 @@ pub(crate) fn contour(
                     let finite =
                         v00.is_finite() && v10.is_finite() && v11.is_finite() && v01.is_finite();
                     // --- contour ---
+                    let first = segments.len();
                     if in_range && finite {
                         let bits = (v00 < 0.0) as u8
                             | ((v10 < 0.0) as u8) << 1
@@ -466,10 +526,13 @@ pub(crate) fn contour(
                             }
                         }
                     }
+                    if let Some(parts) = &parts {
+                        cut_segments(&mut segments, first, (gi, gj), parts);
+                    }
                     // --- fill ---
                     if want_fill {
                         let ins = [inside(v00), inside(v10), inside(v11), inside(v01)];
-                        let full = in_range && ins.iter().all(|&b| b);
+                        let full = in_range && parts.is_none() && ins.iter().all(|&b| b);
                         match (full, run_start) {
                             (true, None) => run_start = Some(ii),
                             (false, Some(s)) => {
@@ -491,7 +554,13 @@ pub(crate) fn contour(
                                 (lat.x(gi), lat.y(gj + 1)),
                             ];
                             let vs = [v00, v10, v11, v01];
+                            let first = fill.len();
                             partial_cell(&lat, &corners, &vs, &ins, &mut fill);
+                            if let Some(parts) = &parts {
+                                let whole = fill.split_off(first);
+                                let cut = whole.iter().flat_map(|w| parts.iter().map(|p| p.cut(w)));
+                                fill.extend(cut.filter(|p| p.len() >= 3));
+                            }
                         }
                     }
                 }
@@ -503,9 +572,8 @@ pub(crate) fn contour(
     let mut curves = join_segments(segments, cancel);
     if cancelled || cancel.is_set() {
         return ContourResult {
-            curves: Vec::new(),
-            fill: Vec::new(),
             missing: true,
+            ..ContourResult::default()
         };
     }
     for c in &mut curves {
@@ -513,9 +581,11 @@ pub(crate) fn contour(
     }
     curves.shrink_to_fit();
     fill.shrink_to_fit();
+    unclear.shrink_to_fit();
     ContourResult {
         curves,
         fill,
+        unclear,
         missing: false,
     }
 }
@@ -586,12 +656,35 @@ fn partial_cell(
     }
 }
 
+/// Leaves of the `segments` from the `first` on, those of `cell`, what is in
+/// `parts` of it.
+fn cut_segments(segments: &mut Vec<Segment>, first: usize, cell: (i64, i64), parts: &[Part]) {
+    let mut own = 2..;
+    for (ka, kb, a, b) in segments.split_off(first) {
+        for (p, q) in parts.iter().filter_map(|part| part.cut_line(a, b)) {
+            let mut key = |p: Point| {
+                // (An end that another part goes on from has its key, so that
+                // the two are joined.)
+                let same = |s: &Segment| [(s.0, s.2), (s.1, s.3)].into_iter().find(|e| e.1 == p);
+                if p == a {
+                    ka
+                } else if p == b {
+                    kb
+                } else if let Some((key, _)) = segments[first..].iter().find_map(same) {
+                    key
+                } else {
+                    (cell.0, cell.1, own.next().unwrap_or(u32::MAX))
+                }
+            };
+            let (from, to) = (key(p), key(q));
+            segments.push((from, to, p, q));
+        }
+    }
+}
+
 /// Joins segments sharing lattice edges into polylines (closed loops end
 /// with their first point repeated).
-fn join_segments(
-    segs: Vec<(EdgeKey, EdgeKey, Point, Point)>,
-    cancel: &Cancel<'_>,
-) -> Vec<Polyline> {
+fn join_segments(segs: Vec<Segment>, cancel: &Cancel<'_>) -> Vec<Polyline> {
     let mut by_edge: HashMap<EdgeKey, Vec<usize>> = HashMap::with_capacity(segs.len() * 2);
     for (i, s) in segs.iter().enumerate() {
         if stop_at(i, cancel) {

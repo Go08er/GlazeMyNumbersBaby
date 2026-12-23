@@ -84,18 +84,20 @@ pub struct PlotOptions {
     /// changes). A relation that changes sign nearly everywhere would need
     /// the whole lattice; past this the cells grow coarser instead.
     /// [`crate::Graph`] lowers it to share [`crate::graph::MAX_IMPLICIT_WORK`]
-    /// between the relations plotted together.
+    /// between the relations plotted together. It bounds the guess of a
+    /// proven plot ([`Plot::guess`]) in the same way.
     pub implicit_max_refined: f64,
     /// How implicit relations and inequality regions without an isolated
     /// side are plotted.
     pub relations: Relations,
-    /// Work budget of a proven plot of one relation, its drawing included,
-    /// counted as [`PlotOptions::max_work`] is. Each part of the view (about
-    /// 64 pixels wide) has an equal share, and what some don't need goes to
-    /// the others. When it runs out, those that need more are finished in
-    /// part, the rest of each is unknown, and `has_missing_data` is set.
-    /// Relations plotted together by [`crate::Graph`] share
-    /// [`crate::graph::MAX_RELATION_WORK`], and none gets more than this.
+    /// Work budget of a proven plot of one relation, its drawing included
+    /// (but not its guess), counted as [`PlotOptions::max_work`] is. Each
+    /// part of the view (about 64 pixels wide) has an equal share, and what
+    /// some don't need goes to the others. When it runs out, those that need
+    /// more are finished in part, the rest of each is unknown, and
+    /// `has_missing_data` is set. Relations plotted together by
+    /// [`crate::Graph`] share [`crate::graph::MAX_RELATION_WORK`], and none
+    /// gets more than this.
     pub relation_max_work: usize,
 }
 
