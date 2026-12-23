@@ -1,5 +1,5 @@
 # The theming acceptance comparison (tools/theming/README.md).
-# Standalone, outside the workspace like tools/bench.
+# Standalone, outside the workspace.
 [package]
 name = "theming-compare"
 version = "0.1.0"

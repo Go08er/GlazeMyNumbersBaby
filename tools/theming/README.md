@@ -3,7 +3,7 @@
 The screenshot comparison that decides whether GMNB's default look, the
 base look, is "identical" to DGMNB's. This README is the definition of
 "identical" (it used to be in `docs/theming.md`). A standalone crate (own `Cargo.lock`,
-excluded from the workspace like `tools/bench`), depending only on `png` and
+excluded from the workspace), depending only on `png` and
 `serde_json`. It needs no display: it compares pictures. Capturing them does
 (`goldens.sh`).
 

@@ -163,8 +163,8 @@ jobs:
           # from, against the RustSec advisories of the day: it can fail with
           # nothing changed here, so it is a job of its own. Vulnerabilities
           # fail it; crates that are only unmaintained, unsound or yanked are
-          # printed as warnings. (tools/ has lock files too; nothing of them
-          # ships.)
+          # printed as warnings. (tools/theming has a lock file too; nothing
+          # of it ships.)
           for lock in Cargo.lock modules/Cargo.lock; do
             nix shell --inputs-from . nixpkgs#cargo-audit nixpkgs#cargo -c \
               cargo audit --file "$lock"
