@@ -8,9 +8,10 @@
 use std::collections::VecDeque;
 
 use super::poly::{Mono, Poly};
-use super::{All, Any, Claim, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, number, value};
+use super::{All, Any, Claim, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, number};
 use crate::ast::{BinOp, Expr, Func};
-use crate::simplify::neg;
+use crate::big::Rat;
+use crate::simplify::{mul, neg};
 
 impl Rewriter<'_> {
     /// `all` and the domain of the relation as typed, without what follows
@@ -23,11 +24,12 @@ impl Rewriter<'_> {
             all.into_iter().partition(|c| matches!(c, Claim::Zero(_)));
         let (mut known, mut kept) = (Vec::new(), All::new());
         for c in zeros {
-            let p = self.read(c.expr(), true);
-            match p.as_ref().and_then(|p| value(p, &known)) {
+            let c = self.without_nonzero(&c, others.iter().chain(domain))?;
+            let p = self.form(c.expr())?;
+            match self.value(&p, &known) {
                 Some(v) if v.is_zero() => continue,
                 Some(_) => return None,
-                None => known.extend(p),
+                None => known.push(p),
             }
             kept.push(c);
         }
@@ -50,7 +52,47 @@ impl Rewriter<'_> {
                 None => kept.push(c),
             }
         }
+        // (A line alone is drawn, whatever bounds it; an area by its edges.)
+        if kept.first().is_some_and(Claim::has_line) && matches!(kept[0], Claim::Zero(_)) {
+            for c in &mut kept {
+                if let Claim::Sign(_, Sign { line, .. }) | Claim::NonZero(_, line) = c {
+                    *line = false;
+                }
+            }
+        }
         Some(kept)
+    }
+
+    /// The product that is 0 in `c` without the factors that aren't, by the
+    /// `others`: xy = 0 where x < 0 is y = 0.
+    fn without_nonzero<'a>(
+        &mut self,
+        c: &Claim,
+        others: impl Iterator<Item = &'a Claim>,
+    ) -> Option<Claim> {
+        let p = self.read(c.expr(), false)?;
+        let Some((m, _)) = p.only_term() else {
+            return Some(c.clone());
+        };
+        let factors: Vec<usize> = m.factors().map(|(n, _)| n).collect();
+        if factors.len() < 2 {
+            return Some(c.clone());
+        }
+        let is_nonzero = |c: &&Claim| {
+            matches!(c, Claim::NonZero(..)) || matches!(c, Claim::Sign(_, s) if s.strict)
+        };
+        let mut gone = Vec::new();
+        for c in others.filter(is_nonzero) {
+            let q = self.form(c.expr())?;
+            gone.extend(
+                factors
+                    .iter()
+                    .filter(|n| self.inside(**n).multiple_of(&q, &self.work).is_some()),
+            );
+        }
+        let left = factors.iter().filter(|n| !gone.contains(n));
+        let left = left.map(|n| self.atoms[*n].e.clone()).reduce(mul);
+        Some(Claim::Zero(left.unwrap_or_else(|| number(1))))
     }
 
     /// a^b where a is known to be 0 is defined just where b > 0.
@@ -58,7 +100,7 @@ impl Rewriter<'_> {
         if let Claim::Defined(Expr::Bin(BinOp::Pow, a, b)) = c
             && Self::varies(b)
             && let Some(a) = self.read(a, true)
-            && value(&a, known).is_some_and(|v| v.is_zero())
+            && self.value(&a, known).is_some_and(|v| v.is_zero())
         {
             return Claim::bound(neg((**b).clone()), true);
         }
@@ -71,14 +113,13 @@ impl Rewriter<'_> {
         if matches!(c, Claim::Defined(_)) {
             return None;
         }
-        let p = self.read(c.expr(), true)?;
-        self.spend_terms(p.len() * known.iter().map(Poly::len).sum::<usize>());
-        if let Some(v) = value(&p, known) {
+        let p = self.form(c.expr())?;
+        if let Some(v) = self.value(&p, known) {
             return Some(c.of(&v));
         }
         let known = match c {
             Claim::NonZero(..) => self.ruled_out(&p, kept).then_some(true),
-            _ => self.sign_known(c, &p, kept),
+            _ => self.sign_known(c, &p, known, kept),
         };
         if known.is_some() {
             return known;
@@ -95,20 +136,23 @@ impl Rewriter<'_> {
     fn ruled_out(&mut self, p: &Poly, kept: &All) -> bool {
         kept.iter().any(|k| {
             let at_zero = self.read(k.expr(), true);
-            self.spend_terms(p.len() * at_zero.as_ref().map_or(0, Poly::len));
-            let at_zero = at_zero.and_then(|k| value(&k, std::slice::from_ref(p)));
+            let at_zero = at_zero.and_then(|k| self.value(&k, std::slice::from_ref(p)));
             at_zero.is_some_and(|v| !k.of(&v))
         })
     }
 
     /// Whether the sign `c` of p follows from a kept sign of a multiple of
-    /// p, or contradicts it. (p ≤ 0 and −p ≤ 0 do neither: p is 0.)
-    fn sign_known(&mut self, c: &Claim, p: &Poly, kept: &All) -> Option<bool> {
+    /// p, or contradicts it, where `known` are 0.
+    fn sign_known(&mut self, c: &Claim, p: &Poly, known: &[Poly], kept: &All) -> Option<bool> {
         let Claim::Sign(_, s) = c else { return None };
+        let p = self.remainder(p, known);
         for k in kept {
             let Claim::Sign(q, t) = k else { continue };
-            let q = self.read(q, true)?;
-            let Some(r) = p.multiple_of(&q) else { continue };
+            let q = self.form(q)?;
+            let q = self.remainder(&q, known);
+            let Some(r) = p.multiple_of(&q, &self.work) else {
+                continue;
+            };
             match r.is_negative() {
                 false if t.strict || !s.strict => return Some(true),
                 true if t.strict || s.strict => return Some(false),
@@ -116,6 +160,26 @@ impl Rewriter<'_> {
             }
         }
         None
+    }
+
+    /// The number that `p` is wherever the polynomials `known` are 0, if they
+    /// show it: one of them, or one after another.
+    fn value(&self, p: &Poly, known: &[Poly]) -> Option<Rat> {
+        let left = |k: &Poly| p.div_rem(k, &self.work)?.1.as_constant();
+        let by_one = || known.iter().find_map(left);
+        let by_all = || {
+            let once = self.remainder(p, known);
+            self.remainder(&once, known).as_constant()
+        };
+        p.as_constant()
+            .or_else(by_one)
+            .or_else(|| by_all().filter(|_| known.len() > 1))
+    }
+
+    /// What is left of `p` where the polynomials `known` are 0.
+    fn remainder(&self, p: &Poly, known: &[Poly]) -> Poly {
+        let less = |p: Poly, k: &Poly| p.div_rem(k, &self.work).map_or(p, |(_, r)| r);
+        known.iter().fold(p.clone(), less)
     }
 
     /// Makes `c` one with a kept claim about the same p, if there is one:
@@ -133,20 +197,27 @@ impl Rewriter<'_> {
     /// Both claims as one, with a line if either has one: then one of the
     /// conditions as typed is 0 there.
     fn joined(&mut self, a: &Claim, b: &Claim) -> Option<Claim> {
-        let (e, strict, line) = match (a, b) {
-            (Claim::Sign(e, s), Claim::Sign(_, t)) => (e, s.strict || t.strict, s.line || t.line),
-            (Claim::Sign(e, s), Claim::NonZero(_, line))
-            | (Claim::NonZero(_, line), Claim::Sign(e, s)) => (e, true, s.line || *line),
-            (Claim::NonZero(e, l), Claim::NonZero(_, m)) => (e, true, *l || *m),
-            _ => return None,
+        // (≠ 0 leaves 0 out as < 0 does.)
+        let parts = |c: &Claim| match c {
+            Claim::Sign(_, s) => Some(*s),
+            Claim::NonZero(_, line) => Some(Sign {
+                strict: true,
+                line: *line,
+            }),
+            _ => None,
         };
-        let (p, q) = (self.read(a.expr(), true)?, self.read(b.expr(), true)?);
-        let r = p.multiple_of(&q)?;
+        let (s, t) = (parts(a)?, parts(b)?);
+        let (p, q) = (self.form(a.expr())?, self.form(b.expr())?);
+        let r = p.multiple_of(&q, &self.work)?;
+        let strict = s.strict || t.strict;
+        let line = s.line || t.line;
+        let sign = |e: &Expr| Some(Claim::Sign(e.clone(), Sign { strict, line }));
         match (a, b) {
-            (Claim::NonZero(..), Claim::NonZero(..)) => Some(Claim::NonZero(e.clone(), line)),
-            // (The two signs of p are no one claim.)
+            (Claim::NonZero(e, _), Claim::NonZero(..)) => Some(Claim::NonZero(e.clone(), line)),
+            // (These contradict each other, or are p = 0: no sign of p.)
             (Claim::Sign(..), Claim::Sign(..)) if r.is_negative() => None,
-            _ => Some(Claim::Sign(e.clone(), Sign { strict, line })),
+            (Claim::Sign(e, _), _) | (_, Claim::Sign(e, _)) => sign(e),
+            _ => None,
         }
     }
 

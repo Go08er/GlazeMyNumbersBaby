@@ -683,6 +683,76 @@ impl Rat {
         self.add(&o.clone().neg())
     }
 
+    /// The bits of its numerator or its denominator, whichever is longer.
+    pub(crate) fn bits(&self) -> u64 {
+        self.n.bits().max(self.d.bits())
+    }
+
+    /// Its denominator as it is written.
+    pub(crate) fn denominator(&self) -> &Nat {
+        &self.d
+    }
+
+    /// Its numerator, a whole number.
+    pub(crate) fn numerator(&self) -> Rat {
+        Rat {
+            neg: self.neg,
+            ..Rat::nat(self.n.clone())
+        }
+    }
+
+    /// The same value written over its denominator times `k` (not 0).
+    pub(crate) fn over_multiple(&self, k: &Nat) -> Option<Rat> {
+        let (neg, n, d) = (self.neg, self.n.mul(k), self.d.mul(k));
+        capped(Rat { neg, n, d })
+    }
+
+    /// self/`by`, a whole number but 0: over the denominator of self, if it
+    /// can be.
+    pub(crate) fn by_whole(&self, by: &Rat) -> Option<Rat> {
+        let (n, rest) = self.n.div_rem(&by.n);
+        if !rest.is_zero() {
+            return self.div(by);
+        }
+        let (neg, d) = (self.neg != by.neg, self.d.clone());
+        Some(Rat { neg, n, d })
+    }
+
+    /// The product of the numerators.
+    pub(crate) fn numerators_cross(&self, o: &Rat) -> Rat {
+        let neg = self.neg != o.neg;
+        Rat {
+            neg,
+            ..Rat::nat(self.n.mul(&o.n))
+        }
+    }
+
+    /// The same value in lowest terms.
+    pub(crate) fn reduced(&self) -> Rat {
+        let by = self.n.gcd(&self.d);
+        let over = |n: &Nat| n.div_rem(&by).0;
+        Rat {
+            neg: self.neg,
+            n: over(&self.n),
+            d: over(&self.d),
+        }
+    }
+
+    /// The sum of two with the same denominator, which it keeps. (Of
+    /// [`Rat::add`] it would be the square.)
+    pub(crate) fn add_alike(&self, o: &Rat) -> Option<Rat> {
+        debug_assert!(self.d == o.d);
+        let (neg, n) = if self.neg == o.neg {
+            (self.neg, self.n.add(&o.n))
+        } else if self.n >= o.n {
+            (self.neg, self.n.sub(&o.n))
+        } else {
+            (o.neg, o.n.sub(&self.n))
+        };
+        let d = self.d.clone();
+        capped(Rat { neg, n, d })
+    }
+
     pub(crate) fn mul(&self, o: &Rat) -> Option<Rat> {
         if self.n.bits() + o.n.bits() > MAX_BITS + 64 || self.d.bits() + o.d.bits() > MAX_BITS + 64
         {
