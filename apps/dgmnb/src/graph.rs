@@ -11,7 +11,7 @@ use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::GRAPH_PAD;
 use appcore::metrics::{graph as mg, shape, text as txt};
-use appcore::plots::{Plan, PlotJobs};
+use appcore::plots::{LeftOut, Plan, PlotJobs};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -103,6 +103,8 @@ pub struct GraphPage {
     manual: bool,
     /// The plots shown, and the requests and worker job that replace them.
     jobs: PlotJobs,
+    /// What the note named when last drawn, and whether that was news.
+    noted: (LeftOut, bool),
     dirty: bool,
     /// Tests: worker jobs are held here, to be reported back by hand.
     #[cfg(test)]
@@ -254,6 +256,7 @@ impl GraphPage {
             vp: None,
             manual: false,
             jobs: PlotJobs::default(),
+            noted: Default::default(),
             dirty: true,
             #[cfg(test)]
             held_jobs: None,
@@ -1889,8 +1892,12 @@ impl GraphPage {
 
     /// In the corner of the canvas `r`, that not everything is drawn: a dot
     /// in the colour of each equation it is about, then the words.
-    fn note(&self, f: &mut Frame, r: Rect, vp: &Viewport, colors: &[(EquationId, Color)]) {
+    fn note(&mut self, f: &mut Frame, r: Rect, vp: &Viewport, colors: &[(EquationId, Color)]) {
         let left_out = self.jobs.left_out(vp);
+        if left_out != self.noted.0 {
+            let news = left_out.is_news(&self.noted.0);
+            self.noted = (left_out.clone(), news);
+        }
         if left_out.is_empty() {
             return;
         }
@@ -1912,7 +1919,9 @@ impl GraphPage {
         }
         f.draw_line(&line, inner, Align::End, t.fg);
         // (A Status, as what tells something and takes nothing: it stays
-        // while a popup covers the page, whose closing isn't news.)
+        // while a popup covers the page, whose closing isn't news. Words
+        // that change are read out while it is live: an equation gone from
+        // them isn't news either.)
         let spoken = left_out.spoken();
         if let Some(n) = f.node(
             id("not-all-drawn"),
@@ -1920,7 +1929,7 @@ impl GraphPage {
             &spoken,
             bubble,
         ) {
-            n.live = true;
+            n.live = self.noted.1;
             n.value = Some(spoken);
         }
     }
@@ -2872,6 +2881,32 @@ mod tests {
             .find(|n| n.label.starts_with(session::NOT_ALL_DRAWN));
         let note = note.expect("the note");
         assert!(note.live && note.label.ends_with("y=x"), "{}", note.label);
+    }
+
+    /// The note is read out when it names another equation, and not when one
+    /// leaves it.
+    #[test]
+    fn the_note_is_live_while_it_is_news() {
+        let mut g = GraphPage::for_test(session::from_list("y=x;y=2x"));
+        frame_nodes(&mut g);
+        let mut note = |missing: [bool; 2]| {
+            for (p, missing) in g.jobs.plots.iter_mut().zip(missing) {
+                p.plot.has_missing_data = missing;
+            }
+            let nodes = frame_nodes(&mut g);
+            let mut notes = nodes
+                .iter()
+                .filter(|n| n.label.starts_with(session::NOT_ALL_DRAWN));
+            notes.next().map(|n| (n.label.clone(), n.live))
+        };
+        let words = |of: &str, live| Some((format!("{}: {of}", session::NOT_ALL_DRAWN), live));
+        assert_eq!(note([true, true]), words("y=x; y=2x", true));
+        assert_eq!(note([true, true]), words("y=x; y=2x", true));
+        assert_eq!(note([false, true]), words("y=2x", false));
+        assert_eq!(note([false, true]), words("y=2x", false));
+        assert_eq!(note([true, true]), words("y=x; y=2x", true));
+        assert_eq!(note([false, false]), None);
+        assert_eq!(note([false, true]), words("y=2x", true));
     }
 
     /// R4-M-04: function analysis results (labels only, nothing focusable)
