@@ -29,8 +29,8 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
   golden files needs the upstream repository checked out at
   `reference/calculator`.
 - A calculator restored from what it saved must show the same and go on
-  the same way. `calcvm`'s `restore_fuzz` tries that on random sessions,
-  always the same ones: 24, and 8 that mostly use memory.
+  the same way. `calcvm`'s `restore_fuzz` tries that on 32 random
+  sessions, the same ones every run; 8 of them mostly use memory.
 - Some tests are `#[ignore]`d, and neither this command nor CI runs them:
   - long ones, or ones that need the network (a live currency fetch, long
     fuzz and sweep runs). `crossfuzz`'s short run is one of the graphing
@@ -231,6 +231,11 @@ A lean smoke and contract suite, in the workspace tests:
     start;
   - Swirls still shown to a user who chose it, where no folder of it can
     be written;
+  - a chosen theme that calls something GMNB no longer has (`gmnb.ramp`,
+    `gmnb.noise`, `draw:field`): called at the top of its file, it doesn't
+    load, and GMNB starts in its base look and says why, in an error that
+    names the call; called in a hook, only that hook fails. Its folder and
+    the choice are left as they are;
   - Glaze loaded under German, which writes decimals with a comma (skipped,
     with a note, without de_DE.UTF-8; the dev shell's `LOCALE_ARCHIVE` has
     it).
