@@ -50,7 +50,7 @@ use crate::viewport::Viewport;
 use cuts::{Cut, Holds};
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
-pub(crate) use field::{Costs, Field};
+pub(crate) use field::{Costs, Field, Parts};
 
 /// A closed rectangle of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -247,25 +247,25 @@ impl Condition {
     }
 
     /// The same for a caller that has the field's enclosure `whole` on `r`
-    /// already, and the work it took more.
+    /// already, and what is known of the parts.
     pub(crate) fn decide(
         &self,
         r: &Rect,
         whole: &DecInterval,
         parts: &mut Vec<DecInterval>,
-    ) -> (Truth, usize) {
+    ) -> (Truth, Parts) {
         parts.clear();
-        let (inner, work) = self.field.parts_of(r, whole, self.line, parts);
+        let known = self.field.parts_of(r, whole, self.line, parts);
         let all = |parts: &[DecInterval], t| parts.iter().all(|p| self.of(p) == t);
         // (A cover of `r`, but for the edges `Truth` leaves out.)
         let truth = if all(&parts[..], Truth::False) {
             Truth::False
-        } else if all(&parts[..inner], Truth::True) {
+        } else if all(&parts[..known.inner], Truth::True) {
             Truth::True
         } else {
             Truth::Unknown
         };
-        (truth, work)
+        (truth, known)
     }
 
     /// Whether it is proven to hold at every point of `r`, any rectangle, its
@@ -288,6 +288,22 @@ impl Condition {
             field: self.field.level(cut)?,
             want: Want::Negative,
             line: false,
+        })
+    }
+
+    /// The condition that a point is on the line where the variable `across`
+    /// is `at`. Its field falls there: of two cells beside a line, the one
+    /// where a field is below 0 draws it, and this is only that one's own.
+    pub(crate) fn is_on(across: Axis, at: f64) -> Option<Condition> {
+        let variable = match across {
+            Axis::X => Expr::X,
+            Axis::Y => Expr::Y,
+        };
+        let field = Field::continuous(&variable, &CompileOptions::default()).ok()?;
+        Some(Condition {
+            field: field.less(Interval::point(at), true),
+            want: Want::Zero,
+            line: true,
         })
     }
 
@@ -422,7 +438,8 @@ pub(crate) struct Cells {
     /// two cells is the upper one's own: the lower one may be missing here
     /// though the point is in the relation, and then the upper one isn't.)
     pub cells: Vec<(Cell, State)>,
-    /// The sides of jumps and poles that arcs lie along.
+    /// The sides of jumps and poles that arcs lie along, and lines that are
+    /// all there is of the relation near them.
     pub sides: Vec<Condition>,
     /// Work done, in the units of [`Costs`].
     pub spent: usize,

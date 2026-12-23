@@ -642,7 +642,7 @@ fn beside_a_pole_there_is_no_bound() {
 fn merged_parts_keep_their_sides() {
     let part = |lo: f64, hi: f64| Part {
         v: DecInterval::new(Interval::new(lo, hi)),
-        edge: false,
+        place: Place::Any,
     };
     let at = |p| Span { lo: p, hi: p };
     let mut c = Cover::new(2);
@@ -720,7 +720,7 @@ fn the_sides_of_a_pole_cost_their_evaluations() {
         let r = rect((1.5, 1.6), (0.0, 0.1));
         let whole = f.enclose(&r);
         (
-            f.parts_of(&r, &whole, true, &mut Vec::new()).1,
+            f.parts_of(&r, &whole, true, &mut Vec::new()).work,
             f.costs().enclosure,
         )
     };
@@ -883,6 +883,26 @@ fn a_boundary_on_an_edge_has_its_line() {
     assert_eq!(on("x>0", (-1.0, 1.0)), Truth::Unknown);
     // (0 is on the lower edge, and in the region.)
     assert_eq!(on("x<=0", (0.0, 1.0)), Truth::Unknown);
+}
+
+/// Which of a cell's edges the parts are on that aren't inside it.
+#[test]
+fn parts_on_one_edge_say_which() {
+    for (text, edge) in [
+        ("ceil(x)=2", Some(Axis::X)),
+        // (The same on the edge as inside.)
+        ("floor(x)=2", None),
+        ("floor(-y)=2", Some(Axis::Y)),
+        ("ceil(y)=2", Some(Axis::Y)),
+        ("ceil(x)+ceil(y)=2", None),
+        ("ceil(x)+ceil(y+0.5)=2", Some(Axis::X)),
+        ("floor(x+y)=2", None),
+    ] {
+        let c = condition(text, true);
+        let r = rect((0.0, 0.25), (1.0, 1.25));
+        let (_, known) = c.decide(&r, &c.field.enclose(&r), &mut Vec::new());
+        assert_eq!(known.edge, edge, "{text}");
+    }
 }
 
 #[test]

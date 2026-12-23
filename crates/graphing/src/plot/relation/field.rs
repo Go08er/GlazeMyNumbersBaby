@@ -40,6 +40,29 @@ pub(crate) struct Field {
     costs: Costs,
 }
 
+/// What is known of the parts of a cell ([`Field::parts`]) besides F's values.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Parts {
+    /// How many cover the cell without its edges. They come first.
+    pub inner: usize,
+    /// The variable that the edge is across which all the others are on, if
+    /// it is one edge.
+    pub edge: Option<Axis>,
+    /// The work of telling them apart.
+    pub work: usize,
+}
+
+impl Parts {
+    /// The whole cell is one part.
+    pub(super) fn one(work: usize) -> Parts {
+        Parts {
+            inner: 1,
+            edge: None,
+            work,
+        }
+    }
+}
+
 /// A number, enclosed.
 #[derive(Clone, Copy, Debug)]
 struct Level {
@@ -131,11 +154,11 @@ impl Field {
     /// false of the cell but for a lower edge.
     #[cfg(test)]
     pub(crate) fn parts(&self, r: &Rect, out: &mut Vec<DecInterval>) -> usize {
-        self.parts_of(r, &self.enclose(r), true, out).0
+        self.parts_of(r, &self.enclose(r), true, out).inner
     }
 
     /// The same for a caller that has the enclosure `whole` of F on `r`
-    /// already; and the work of telling the sides apart.
+    /// already.
     ///
     /// For a condition that draws no `line`, a zero on an edge may be left
     /// out or put last too, for a field that has its zeros on one line x = c
@@ -147,7 +170,7 @@ impl Field {
         whole: &DecInterval,
         line: bool,
         out: &mut Vec<DecInterval>,
-    ) -> (usize, usize) {
+    ) -> Parts {
         let cuts = match (&self.zero, &self.cuts) {
             (Some(zero), _) if !line => Some(zero),
             // (Continuous on `r`: no jump, pole or domain end in it.)
@@ -155,10 +178,10 @@ impl Field {
             _ => None,
         };
         match cuts {
-            Some(cuts) => cuts.parts_and_work(r, whole, out),
+            Some(cuts) => cuts.told_apart(r, whole, out),
             None => {
                 out.push(*whole);
-                (1, 0)
+                Parts::one(0)
             }
         }
     }

@@ -20,7 +20,10 @@
 //! an arc of its line ([`Cells::sides`]). If it lies along a grid line, as
 //! the poles of `x!` do, cells there are halved across it alone, however
 //! narrow they become: a curve that goes up along the pole is an arc in
-//! each but the last, which is too narrow to be seen.
+//! each but the last, which is too narrow to be seen. That one is divided
+//! along the edge where it helps: a strip as long as the pole would be
+//! reported and nobody see it. Where nothing but the edge itself may be in
+//! the relation, the edge is asked by itself: `⌊x⌋ = ⌈x⌉` is lines alone.
 //!
 //! An arc is taken only with the work of drawing it, so the budget is the
 //! whole plot's.
@@ -218,6 +221,9 @@ struct Search<'a> {
     deeper: bool,
     /// The places in [`Cells::sides`] of those found so far.
     sides: HashMap<(usize, Cut), usize>,
+    /// And of those lines, across x or y and where, that are all there is of
+    /// the relation.
+    lines: HashMap<(bool, u64), usize>,
     out: Cells,
 }
 
@@ -323,6 +329,7 @@ impl<'a> Search<'a> {
             having: HashSet::new(),
             deeper: false,
             sides: HashMap::new(),
+            lines: HashMap::new(),
             out: Cells::default(),
             bounds,
         }
@@ -650,14 +657,20 @@ impl<'a> Search<'a> {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
             let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
             let costs = cond.field.costs();
-            let (truth, work) = cond.decide(&r, &v, &mut self.parts);
-            cuts += work;
+            let (truth, known) = cond.decide(&r, &v, &mut self.parts);
+            cuts += known.work;
             self.dearest_cuts = self.dearest_cuts.max(cuts);
-            self.spend(work + slopes.map_or(costs.enclosure, |_| costs.slopes));
+            self.spend(known.work + slopes.map_or(costs.enclosure, |_| costs.slopes));
             match truth {
                 Truth::False => return Found::Outside,
                 Truth::True => {}
                 Truth::Unknown => {
+                    let is_outside = |p| cond.of(p) == Truth::False;
+                    if let Some(across) = known.edge
+                        && self.parts[..known.inner].iter().all(is_outside)
+                    {
+                        return self.look_at_edge(c, across);
+                    }
                     // (A second one has no slopes: it isn't asked for them.)
                     alone = open.is_none();
                     told_apart = self.parts.iter().all(|p| cond.of(p) != Truth::Unknown);
@@ -695,11 +708,24 @@ impl<'a> Search<'a> {
         };
         // (Strictly monotone, so 0 on a line without width at most: on an
         // edge, if it is nowhere on one side of 0.)
-        let across = arc_along(c, &slopes.gradient).map(other);
+        let gradient = slopes.gradient;
+        let across = arc_along(c, &gradient).map(other);
         match across {
             Some(_) if cut.holds == Holds::OnBothSides || v.hi() <= 0.0 => Found::Is(State::Inside),
-            Some(across) if v.lo() >= 0.0 && self.is_next_inside(c, across, &slopes.gradient) => {
-                Found::Outside
+            Some(across) if v.lo() >= 0.0 => {
+                let [in_x, in_y] = gradient.map(|d| is_clear(&d));
+                let rises = match across {
+                    Axis::X => gradient[0].gt0(),
+                    Axis::Y => gradient[1].gt0(),
+                };
+                // (Else 0 on an upper edge, the next cell's own; or, monotone
+                // along the edge too, at a corner: the line goes on in the
+                // cells beside it.)
+                if !rises || (in_x && in_y) {
+                    Found::Outside
+                } else {
+                    self.look_at_edge(c, across)
+                }
             }
             _ => self.look_for_side(c, side, v.iv, &slopes),
         }
@@ -730,6 +756,46 @@ impl<'a> Search<'a> {
         found
     }
 
+    /// Looks at a cell that is outside the relation but maybe for its own edge
+    /// `across` a variable. All along that edge, a relation is a line.
+    fn look_at_edge(&mut self, c: Cell, across: Axis) -> Found {
+        if self.is_edge_done(c, across) {
+            return Found::Outside;
+        }
+        let (all, r) = (self.all, c.rect());
+        let [edge, _] = r.sides(other(across));
+        self.spend(cost(all));
+        if !within(c, self.arc) || !all.iter().all(|cond| cond.holds_on(&edge)) {
+            return Found::Open(None);
+        }
+        let Some(line) = self.line(across, &edge) else {
+            return Found::Open(None);
+        };
+        let field = &self.out.sides[line].field;
+        let (v, slopes) = field.enclose_with_slopes(&r, |_| true);
+        self.spend(field.costs().slopes);
+        match slopes {
+            Some(slopes) => self.look_for_side(c, line, v.iv, &slopes),
+            None => Found::Open(None),
+        }
+    }
+
+    /// The number in [`Cells::sides`] of the line that `edge` lies on.
+    fn line(&mut self, across: Axis, edge: &Rect) -> Option<usize> {
+        let at = match across {
+            Axis::X => edge.x.lo(),
+            Axis::Y => edge.y.lo(),
+        };
+        let key = (across == Axis::X, at.to_bits());
+        if let Some(&k) = self.lines.get(&key) {
+            return Some(k);
+        }
+        let k = self.out.sides.len();
+        self.out.sides.push(Condition::is_on(across, at)?);
+        self.lines.insert(key, k);
+        Some(k)
+    }
+
     /// The number in [`Cells::sides`] of the side of `cut` where a condition
     /// holds.
     fn side(&mut self, condition: usize, cut: Cut) -> Option<usize> {
@@ -742,24 +808,29 @@ impl<'a> Search<'a> {
         Some(k)
     }
 
-    /// Whether nothing has to be drawn in a cell that is outside the relation
-    /// but maybe for one edge `across` a variable, where a field with this
-    /// `gradient` is least: the edge is the next cell's own, or that cell is
-    /// inside, and the fill ends at the edge.
-    fn is_next_inside(&mut self, c: Cell, across: Axis, gradient: &Gradient) -> bool {
-        let (next, rises) = match across {
-            Axis::X => (Cell { i: c.i - 1, ..c }, gradient[0].gt0()),
-            Axis::Y => (Cell { j: c.j - 1, ..c }, gradient[1].gt0()),
-        };
-        if !rises {
+    /// Whether a cell's own edge `across` a variable needs nothing of its own,
+    /// where a condition jumps along it: no point of it is in the relation,
+    /// or the cell on its other side is inside and the fill ends there. (Else
+    /// the relation may be the edge and nothing beside it.)
+    fn is_edge_done(&mut self, c: Cell, across: Axis) -> bool {
+        let all = self.all;
+        let [edge, _] = c.rect().sides(other(across));
+        self.spend(cost(all));
+        if all
+            .iter()
+            .any(|cond| cond.of(&cond.field.enclose(&edge)) == Truth::False)
+        {
             return true;
         }
+        let next = match across {
+            Axis::X => Cell { i: c.i - 1, ..c },
+            Axis::Y => Cell { j: c.j - 1, ..c },
+        };
         let r = next.rect();
-        let all = self.all;
         all.iter().all(|cond| {
             let v = cond.field.enclose(&r);
-            let (truth, work) = cond.decide(&r, &v, &mut self.parts);
-            self.spend(work + cond.field.costs().enclosure);
+            let (truth, known) = cond.decide(&r, &v, &mut self.parts);
+            self.spend(known.work + cond.field.costs().enclosure);
             truth == Truth::True
         })
     }
@@ -771,12 +842,38 @@ impl<'a> Search<'a> {
         for across in [Axis::X, Axis::Y] {
             if field.seems_to_jump_beside(&r, across) {
                 self.spend(field.costs().enclosure);
-                if field.enclose(&r.without_ends(across)).dec >= Dec::Dac {
-                    return Found::AtEdge(across);
+                if field.enclose(&r.without_ends(across)).dec < Dec::Dac {
+                    continue;
                 }
+                let is_narrowest = self.thin_halves(c, across).is_none();
+                return if is_narrowest && self.ends_at_edge(c, condition, across) {
+                    Found::Open(Some(other(across)))
+                } else {
+                    Found::AtEdge(across)
+                };
             }
         }
         Found::Open(None)
+    }
+
+    /// Whether what is open in a cell as narrow as they get, beside an edge
+    /// `across` a variable, seems to be a curve that ends there. Divided along
+    /// the edge, all of it but a speck is decided. Along a pole a curve may go
+    /// on as far as the pole does, and every part is as open as the whole.
+    fn ends_at_edge(&mut self, c: Cell, condition: usize, across: Axis) -> bool {
+        let one = &self.all[condition];
+        self.spend(one.field.costs().enclosure);
+        if one.field.enclose(&c.rect()).iv.is_bounded() {
+            return true;
+        }
+        let halves = self.halves(c, Some(other(across)));
+        halves.into_iter().flatten().any(|half| {
+            let r = half.rect();
+            let v = one.field.enclose(&r);
+            let (truth, known) = one.decide(&r, &v, &mut self.parts);
+            self.spend(known.work + one.field.costs().enclosure);
+            truth != Truth::Unknown
+        })
     }
 
     /// Looks at a cell in which only `one` is open, the condition of this
@@ -1572,6 +1669,36 @@ mod tests {
         assert!(found.cells.iter().any(is_slim));
         // (With cells as short as they are narrow it was five times as much.)
         assert!(found.spent < 60_000_000, "{}", found.spent);
+    }
+
+    #[test]
+    fn a_relation_that_is_an_edge_alone_is_a_line_there() {
+        let vp = square();
+        for text in [
+            "floor(x) = ceil(x)",
+            "abs(sign(y)) < 1",
+            "sign(x) = sign(-x)",
+        ] {
+            let all = conditions(text);
+            let found = cells(&all, &vp, usize::MAX / 2);
+            assert!(!found.cells.is_empty(), "{text}");
+            for (c, s) in &found.cells {
+                let State::Arc {
+                    condition, along, ..
+                } = *s
+                else {
+                    panic!("{text}: {c:?} {s:?}");
+                };
+                let line = &found.sides[condition - all.len()];
+                assert!(line.line && line.holds_on(&c.rect().sides(along)[0]));
+            }
+        }
+        // Where the edge isn't in it, or only ends what is filled beside it.
+        for text in ["floor(x) - ceil(x) = 1", "ceil(sign(y)) + x <= x"] {
+            let found = cells(&conditions(text), &vp, usize::MAX / 2);
+            let is_inside = |(_, s): &(Cell, State)| *s == State::Inside;
+            assert!(found.cells.iter().all(is_inside), "{text}");
+        }
     }
 
     #[test]

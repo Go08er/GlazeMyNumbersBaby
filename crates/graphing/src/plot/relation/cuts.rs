@@ -33,7 +33,7 @@
 //! a − b as a + (−b), and each number by its exact value. Never by their
 //! enclosures: 0.1 and 0.1000000000000000001 have the same one.
 
-use super::{Field, Rect, Truth};
+use super::{Field, Parts, Rect, Truth};
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
@@ -362,10 +362,11 @@ impl Site {
                     // Continuous on the piece, but not on the rectangle.
                     v = v.cap(Dec::Def);
                 }
-                let edge = p.edge || lower;
+                let edge = slope.filter(|_| lower).map(|s| Place::Edge(s.variable));
+                let place = p.place.and(edge.unwrap_or(Place::Any));
                 let sides = spans.iter().enumerate();
                 let sides = sides.map(|(k, s)| if k == n { span } else { *s });
-                out.push(Part { v, edge }, sides);
+                out.push(Part { v, place }, sides);
             }
         }
         out
@@ -379,8 +380,37 @@ impl Site {
 struct Part {
     /// Empty: undefined at each of them. Decorated for these points alone.
     v: DecInterval,
-    /// All of them are on the rectangle's lower edges.
-    edge: bool,
+    place: Place,
+}
+
+/// Where in the rectangle the points of a part are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Any,
+    /// On the lower edge across this variable.
+    Edge(Axis),
+    /// Each on one of the lower edges.
+    Edges,
+}
+
+impl Place {
+    /// Of points that are in both.
+    fn and(self, o: Place) -> Place {
+        if self == Place::Any || (self == Place::Edges && o != Place::Any) {
+            o
+        } else {
+            self
+        }
+    }
+
+    /// Of points that are in either.
+    fn or(self, o: Place) -> Place {
+        match (self, o) {
+            (Place::Any, _) | (_, Place::Any) => Place::Any,
+            _ if self == o => self,
+            _ => Place::Edges,
+        }
+    }
 }
 
 /// An operation's values over the rectangle, in parts (see the module's
@@ -407,7 +437,10 @@ impl Cover {
     fn of(sites: usize, v: DecInterval) -> Cover {
         Cover {
             sites,
-            parts: vec![Part { v, edge: false }],
+            parts: vec![Part {
+                v,
+                place: Place::Any,
+            }],
             spans: vec![Span::ALL; sites],
         }
     }
@@ -442,7 +475,7 @@ impl Cover {
     /// be: this is a guess at the best, in floating point.)
     fn closest(&self) -> (usize, usize) {
         let loss = |a: &Part, b: &Part| {
-            let kind = |p: &Part| (p.edge, p.v.dec >= Dec::Def, p.v.gt0(), p.v.lt0());
+            let kind = |p: &Part| (p.place, p.v.dec >= Dec::Def, p.v.gt0(), p.v.lt0());
             let gap = a.v.lo().max(b.v.lo()) - a.v.hi().min(b.v.hi());
             (kind(a) != kind(b), gap)
         };
@@ -464,7 +497,7 @@ impl Cover {
         let gone = self.parts.swap_remove(j);
         let kept = &mut self.parts[i];
         kept.v = kept.v.hull(&gone.v);
-        kept.edge &= gone.edge;
+        kept.place = kept.place.or(gone.place);
         let n = self.sites;
         for k in 0..n {
             self.spans[i * n + k] = self.spans[i * n + k].hull(self.spans[j * n + k]);
@@ -504,8 +537,8 @@ impl Cover {
                     continue;
                 }
                 if let Some(v) = f(&a.v, &b.v) {
-                    let edge = a.edge || b.edge;
-                    out.push(Part { v, edge }, both().flatten());
+                    let place = a.place.and(b.place);
+                    out.push(Part { v, place }, both().flatten());
                 }
             }
         }
@@ -871,35 +904,40 @@ impl Cuts {
     /// is `whole`.
     #[cfg(test)]
     fn parts(&self, r: &Rect, whole: &DecInterval, out: &mut Vec<DecInterval>) -> usize {
-        self.parts_and_work(r, whole, out).0
+        self.told_apart(r, whole, out).inner
     }
 
-    /// The same, and the work it took ([`super::Costs`]).
-    pub(super) fn parts_and_work(
+    /// The same, and more about them.
+    pub(super) fn told_apart(
         &self,
         r: &Rect,
         whole: &DecInterval,
         out: &mut Vec<DecInterval>,
-    ) -> (usize, usize) {
+    ) -> Parts {
         let first = out.len();
         let mut work = 0;
         if whole.dec > Dec::Ill && !whole.is_empty() {
             let cover = self.cover(r, &mut work);
             // (Both enclose F there, and so does what they share.)
-            let values = |edge: bool| {
-                let parts = cover.parts.iter().filter(move |p| p.edge == edge);
-                parts.filter_map(|p| within(&p.v, whole.iv))
+            let values = |is_inner: bool| {
+                let parts = cover.parts.iter();
+                let parts = parts.filter(move |p| (p.place == Place::Any) == is_inner);
+                parts.filter_map(|p| Some((within(&p.v, whole.iv)?, p.place)))
             };
-            out.extend(values(false));
+            out.extend(values(true).map(|p| p.0));
             let inner = out.len() - first;
             // (There always is one: that of the points off the edges.)
             if inner > 0 {
-                out.extend(values(true));
-                return (inner, work);
+                out.extend(values(false).map(|p| p.0));
+                let edge = match values(false).map(|p| p.1).reduce(Place::or) {
+                    Some(Place::Edge(across)) => Some(across),
+                    _ => None,
+                };
+                return Parts { inner, edge, work };
             }
         }
         out.push(*whole);
-        (1, work)
+        Parts::one(work)
     }
 
     /// (Adds its work to `work`.)
