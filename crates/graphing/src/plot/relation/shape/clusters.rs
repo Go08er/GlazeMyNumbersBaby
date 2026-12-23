@@ -68,6 +68,15 @@ const FIRST_STEP_PX: f64 = 1.0 / 16.0;
 const NEWTON: usize = 8;
 const RESTS_PX: f64 = 1.0 / 64.0;
 
+/// How far from a line led through a group its curve may be, in parts of
+/// the tolerance, and where along the line that is asked.
+const OFF: f64 = 2.0;
+const ASKED: [f64; 2] = [0.5, 0.75];
+
+/// The parts of that distance at which it is looked for, each round where the
+/// last pointed: beside a tip a curve goes there and back in much less.
+const CLOSER: [f64; 3] = [1.0, 0.25, 0.0625];
+
 const NONE: u32 = u32::MAX;
 
 /// The point where a boundary ends at a group.
@@ -288,8 +297,9 @@ impl Group<'_> {
 
     /// Leads the lines through, those that meet by way of `place`, and fills
     /// what is between them and the filled `sides` of the group. False, and
-    /// nothing is drawn, where that would need such a place and has none, or
-    /// where some of the group isn't near any of them.
+    /// nothing is drawn, where that would need such a place and has none,
+    /// where some of the group isn't near any of them, or where one isn't near
+    /// its curve.
     fn lead(&self, lines: &Lines, place: Option<Point>, sides: &[Side], pen: &mut Pen) -> bool {
         let mut ring = sides.to_vec();
         for &[a, b] in &lines.past {
@@ -303,7 +313,8 @@ impl Group<'_> {
             }
         }
         let open: Vec<(u32, bool)> = open_ends(&ring).collect();
-        if place.is_none() && !open.is_empty() || !self.is_beside(lines, place) {
+        let led = self.led(lines, place);
+        if place.is_none() && !open.is_empty() || !self.is_beside(&led) || !self.follow(&led) {
             return false;
         }
         if let Some(place) = place {
@@ -320,17 +331,71 @@ impl Group<'_> {
         true
     }
 
-    /// Whether every cell is near one of the lines.
-    fn is_beside(&self, lines: &Lines, place: Option<Point>) -> bool {
-        let at = |k: usize| self.ends[k].at;
-        let past = lines.past.iter().map(|&[a, b]| [at(a), at(b)]);
-        let to_place = lines.meeting().filter_map(|k| Some([at(k), place?]));
-        let all: Vec<[Point; 2]> = past.chain(to_place).collect();
+    /// Each way from an end to another or to `place`, with its condition.
+    fn led(&self, lines: &Lines, place: Option<Point>) -> Vec<(usize, [Point; 2])> {
+        let from = |k: usize, to: Point| (self.ends[k].condition, [self.ends[k].at, to]);
+        let past = lines.past.iter().map(|&[a, b]| from(a, self.ends[b].at));
+        let to_place = lines.meeting().filter_map(|k| Some(from(k, place?)));
+        past.chain(to_place).collect()
+    }
+
+    /// Whether F is 0 near every line that is led, as far as its values
+    /// across it tell: two tips that don't meet look like a crossing from
+    /// where their lines end. (In a tiny group nothing is far.)
+    fn follow(&self, led: &[(usize, [Point; 2])]) -> bool {
+        let values = (1 + 4 * CLOSER.len()) * ASKED.len();
+        let each = |(condition, _): &(usize, _)| values * self.all[*condition].costs.value;
+        let is_near = |probe: &Probe, mut p: Point, (x, y): (f64, f64)| {
+            let sign = -probe.value(p.x, p.y).signum();
+            CLOSER.iter().any(|part| {
+                let (values, top) = self.across(probe, sign, p, (x * part, y * part), 1.0);
+                p = top.map_or(p, |(_, top)| top);
+                let top = top.map(|(value, _)| value);
+                values.into_iter().chain(top).any(|v| v >= 0.0)
+            })
+        };
+        let is_led_well = |&(condition, [a, b]): &(usize, [Point; 2])| {
+            let (x, y) = self.scale.between(a, b);
+            let part = OFF * self.scale.tolerance_px / length(x, y);
+            let aside = (-y * part, x * part);
+            let mut at = ASKED.iter().map(|&t| between(a, b, t));
+            // (A line shorter than that isn't far from its ends, and which
+            // way is across it may be no more than rounding.)
+            part >= 1.0 || at.all(|p| is_near(&self.all[condition], p, aside))
+        };
+        self.is_tiny()
+            || self.all[0].budget.has(led.iter().map(each).sum()) && led.iter().all(is_led_well)
+    }
+
+    /// F times `sign` across a line at `p`: so far to one side, there, and as
+    /// far to the other (pixels); and where it is largest by the parabola
+    /// through the three, if that is within `most` times as far.
+    fn across(
+        &self,
+        probe: &Probe,
+        sign: f64,
+        p: Point,
+        aside: (f64, f64),
+        most: f64,
+    ) -> ([f64; 3], Option<(f64, Point)>) {
+        let at = |times: f64| self.scale.step(p, aside, times);
+        let value = |p: Point| sign * probe.value(p.x, p.y);
+        let values = [-1.0, 0.0, 1.0].map(|times| value(at(times)));
+        let [low, here, high] = values;
+        let (slope, curve) = (0.5 * (high - low), 0.5 * (high + low) - here);
+        let top = -slope / (2.0 * curve);
+        let is_near = curve < 0.0 && top.abs() <= most;
+        (values, is_near.then(|| (value(at(top)), at(top))))
+    }
+
+    /// Whether every cell is near one of the lines `led`.
+    fn is_beside(&self, led: &[(usize, [Point; 2])]) -> bool {
         let half = self.scale.size(&self.cells[0].cell.rect()) / 2.0;
         let most = BESIDE * self.scale.tolerance_px + half;
         self.cells.iter().all(|u| {
             let p = middle(&u.cell.rect());
-            all.iter().any(|line| self.scale.distance(p, *line) <= most)
+            led.iter()
+                .any(|(_, line)| self.scale.distance(p, *line) <= most)
         })
     }
 
@@ -464,20 +529,14 @@ impl Group<'_> {
         let start = between(a, b, 0.5);
         let sign = probe.value(start.x, start.y).signum();
         // Whether F still has that sign across the way at `p`, and where:
-        // there or, as the way is only roughly known, at the top of the
-        // parabola through three values.
+        // there or, as the way is only roughly known, at the top.
+        let aside = self.scale.between(start, b);
         let across = |p: Point| {
-            let at = |s: f64| Point::new(p.x + s * (b.x - start.x), p.y + s * (b.y - start.y));
-            let value = |p: Point| sign * probe.value(p.x, p.y);
-            let [low, here, high] = [-1.0, 0.0, 1.0].map(|s| value(at(s)));
-            let (slope, curve) = (0.5 * (high - low), 0.5 * (high + low) - here);
-            let top = -slope / (2.0 * curve);
-            let is_near = curve < 0.0 && top.abs() <= ASIDE;
-            let top = if is_near { at(top) } else { p };
-            if is_near && value(top) > 0.0 {
-                (true, top)
-            } else {
-                (here > 0.0, if here > 0.0 { p } else { top })
+            let ([_, here, _], top) = self.across(probe, sign, p, aside, ASIDE);
+            match top {
+                Some((value, top)) if value > 0.0 => (true, top),
+                _ if here > 0.0 => (true, p),
+                _ => (false, top.map_or(p, |(_, top)| top)),
             }
         };
         self.first_past(start, on, across)

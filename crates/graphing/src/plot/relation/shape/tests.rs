@@ -1484,6 +1484,43 @@ fn a_narrow_wedge_ends_at_its_corner() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Two parts of a curve that end 2.3 pixels apart aren't joined: round each
+/// point drawn the curve is within a pixel.
+#[test]
+fn two_tips_more_than_two_pixels_apart_are_not_joined() {
+    let f = |x: f64, y: f64| {
+        let (x, y) = (7.67355 * (x - 2.453), 7.67355 * (y + 3.065));
+        let bent = -0.96 * y - 0.29 * x - (-0.29 * x - 0.96 * y - 0.49).powi(2);
+        let round = (x + 0.1).powi(2) + (y + 0.72).powi(2) - 1.29;
+        bent * (0.2 * x - 0.98 * y + 0.44) * round - 0.0003
+    };
+    let text = "(-0.96*7.67355(y+3.065)-0.29*7.67355(x-2.453)\
+                -(-0.29*7.67355(x-2.453)-0.96*7.67355(y+3.065)-0.49)^2)\
+                *(0.2*7.67355(x-2.453)-0.98*7.67355(y+3.065)+0.44)\
+                *((7.67355(x-2.453)+0.1)^2+(7.67355(y+3.065)+0.72)^2-1.29)=0.0003";
+    let vp = Viewport::default_for_size(1280.0, 800.0);
+    let p = proven(text, &vp);
+    let near = |p: &Point| {
+        let signs = (0..720).map(|k| {
+            let (t, r) = (f64::from(k).to_radians() / 2.0, 1.1 * vp.x_per_px());
+            f(p.x + r * t.cos(), p.y + r * t.sin()) > 0.0
+        });
+        let inside = signs.filter(|s| *s).count();
+        (1..720).contains(&inside)
+    };
+    let between =
+        |a: &Point, b: &Point, t: f64| Point::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+    // (Round the place alone: elsewhere it is fine.)
+    let here = |p: &Point| (p.x - 2.397).abs() < 0.1 && (p.y + 3.3).abs() < 0.1;
+    let steps = p.curves.iter().flat_map(|l| l.windows(2));
+    let all = steps.flat_map(|w| (0..=20).map(move |k| between(&w[0], &w[1], f64::from(k) / 20.0)));
+    let wrong: Vec<Point> = all.filter(|p| here(p) && !near(p)).collect();
+    assert!(
+        wrong.is_empty(),
+        "drawn where no curve is within 1.1 px: {wrong:?}"
+    );
+}
+
 /// Two alternatives may both have a point: it is drawn once, and not at all
 /// on the end of a line.
 #[test]
