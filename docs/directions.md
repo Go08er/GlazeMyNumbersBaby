@@ -97,9 +97,13 @@ owner's rulings after it, which are kept outside this repository.
   someone can easily stumble into. What takes deliberate effort isn't an
   issue. What the last release already had goes to the next one, unless the
   owner says otherwise.
-- **What GMNB carries over:** from 0.5.0 on, nothing from versions before
-  0.4. Settings, History and themes from before 0.4 are left where they are
-  or kept as a copy, and the app starts normally.
+- **Upgrades:** GMNB promises upgrades from 0.4 on, and only those are
+  tested. It has no code of its own for anything older: what an older
+  version saved is read as far as it still fits (History, memory, equations
+  and 0.3's settings do), the rest takes its defaults, and the app starts
+  normally. Nothing of the user's is deleted or overwritten for it: a
+  settings file from 0.2 is kept as `settings.json.0.2`, and a theme that no
+  longer loads stays in its folder.
 - Release notes are checked against the last release's tag. On GitHub they
   have no line breaks inside a paragraph, because GitHub shows each one.
 - **Checked on the commit to be tagged, and written down with the release's
