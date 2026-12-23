@@ -83,9 +83,8 @@ pub fn hash(samples: &[i16]) -> String {
 
 // ---- The ten example sounds ----------------------------------------------------
 //
-// From the design's prototype (theming-work/media/synth/src/main.rs), where
-// they were written as these values; the hashes in `golden.rs` are the ones
-// it printed in five builds.
+// From the design's prototype, where they were written as these values; the
+// hashes in `golden.rs` are the ones it printed in five builds.
 
 fn n(name: &str) -> f64 {
     note_name(name).unwrap()
