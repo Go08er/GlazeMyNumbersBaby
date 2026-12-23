@@ -2,15 +2,16 @@
 //!
 //! Brought to the other side, a denominator is 0 there where F has a pole or
 //! a hole. At a pole the rest isn't, and nothing is wrong. At a hole it is:
-//! `(x² − 4)/(x − 2) < y` would be `x² − 4 < y·(x − 2)`, 0 = 0 all along
+//! `(x² − 4)/(x − 2) = y` would be `x² − 4 = y·(x − 2)`, 0 = 0 all along
 //! x = 2, a line F doesn't have. So a factor both have goes first, by exact
-//! division: `x + 2 < y`.
+//! division: `x + 2 = y`.
 
 use super::poly::{Mono, Poly};
-use super::{Any, Claim, Head, Rewriter, Rewritten, number};
+use super::{All, Any, Claim, Head, Rewriter, number};
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
 use crate::compile::fold_literals;
+use crate::interval::DecInterval;
 use crate::simplify::{add, div, mul, neg, pow_rat, sub};
 
 /// over·m, the atoms below the line those with exponents below 0 in `m`.
@@ -36,8 +37,8 @@ impl Fraction {
 
 impl Rewriter<'_> {
     /// `p` with what the domain says isn't 0 divided out: the same value
-    /// wherever F is defined, so its zeros and its sign are the same. `None`
-    /// if nothing divides. `e` is `p` as it is written.
+    /// wherever F is defined, so its zeros are the same. `None` if nothing
+    /// divides. `e` is `p` as it is written.
     pub(super) fn cancelled(&mut self, e: &Expr, p: &Poly) -> Option<Expr> {
         if self.nonzero.is_empty() {
             return None;
@@ -135,11 +136,11 @@ impl Rewriter<'_> {
     }
 
     /// Keeps a line of an alternative from being drawn along a hole that no
-    /// division takes away: sin(x)/x < y is sin(x) < xy for x > 0, and that
-    /// is 0 = 0 all along x = 0. A cell beside it, [0, w), has x > 0 but on
-    /// its edge ([`super::super::Truth::True`]), and the line would be an arc
-    /// on that edge. Of x·|x| > 0, the same, that isn't proven there, so the
-    /// cells beside the hole are unknown, a pixel wide.
+    /// division takes away: sin(x)/x = y² is sin(x) = xy² where x isn't 0,
+    /// and that is 0 = 0 all along x = 0. A cell beside it, [0, w), has x ≠ 0
+    /// but on its edge ([`super::super::Truth::True`]), and the line would be
+    /// an arc on that edge. Of x² > 0, the same, that isn't proven there, so
+    /// the cells beside the hole are unknown, a pixel wide.
     ///
     /// The line of `< 0` goes only at a hole of its own condition. Where it
     /// is another that isn't defined, it is an edge of the region, dashed.
@@ -174,15 +175,15 @@ impl Rewriter<'_> {
         self.holes.as_ref().is_none_or(|all| all.iter().any(same))
     }
 
-    /// Notes where a condition of a region isn't defined though what it is
-    /// rewritten to is 0 there.
-    pub(super) fn note_holes(&mut self, new: &Rewritten) {
+    /// Notes where a condition of a region isn't defined though the `claims`
+    /// it is rewritten to are 0 there.
+    pub(super) fn note_holes(&mut self, claims: &All, domain: &All) {
         if self.holes.is_none() {
             return;
         }
-        let all = || new.any.iter().flatten();
-        let lines: Vec<&Expr> = all().filter(|c| c.has_line()).map(Claim::expr).collect();
-        for c in all().chain(&new.domain) {
+        let lines = claims.iter().filter(|c| c.has_line());
+        let lines: Vec<&Expr> = lines.map(Claim::expr).collect();
+        for c in claims.iter().chain(domain) {
             let leaves_out = match c {
                 Claim::NonZero(_, line) => !line,
                 Claim::Sign(_, s) => s.strict && !s.line,
@@ -231,35 +232,51 @@ impl Rewriter<'_> {
             return true;
         }
         let is_plain = !e.any(&|n| matches!(n, Expr::Call(..)) || is_exponential(n));
-        let ways = [(Expr::X, Expr::Y), (Expr::Y, Expr::X)];
         !is_plain
-            && ways.iter().any(|(v, other)| {
-                let Some(zero) = self.solved(q, v) else {
-                    return false;
-                };
-                let values = [0.375, 1.625, 4.25].map(|t| {
-                    let t = Expr::exact(t);
-                    let zero = zero.map(&|n| (n == other).then(|| t.clone()));
-                    let here = |n: &Expr| match n {
-                        n if n == v => Some(zero.clone()),
-                        n if n == other => Some(t.clone()),
-                        _ => None,
-                    };
-                    self.enclosed(&fold_literals(&e.map(&here), self.opts))
-                });
-                let defined = || values.iter().filter(|v| !v.is_empty());
-                defined().next().is_some() && defined().all(|v| !v.ne0())
+            && [Expr::X, Expr::Y].iter().any(|v| {
+                let values = self.along(e, q, v, &[0.375, 1.625, 4.25]);
+                let values = values.unwrap_or_default();
+                let mut defined = values.iter().filter(|v| !v.is_empty()).peekable();
+                defined.peek().is_some() && defined.all(|v| !v.ne0())
             })
     }
 
+    /// `e` on q = 0 with the other coordinate `at` these, if `v`, x or y, can
+    /// be worked out from that.
+    pub(super) fn along(
+        &self,
+        e: &Expr,
+        q: &Poly,
+        v: &Expr,
+        at: &[f64],
+    ) -> Option<Vec<DecInterval>> {
+        let other = if *v == Expr::X { Expr::Y } else { Expr::X };
+        let there = self.solved(q, v)?;
+        let e = e.map(&|n| (n == v).then(|| there.clone()));
+        let value = |t: &f64| {
+            let e = e.map(&|n| (*n == other).then(|| Expr::exact(*t)));
+            self.enclosed(&fold_literals(&e, self.opts))
+        };
+        Some(at.iter().map(value).collect())
+    }
+
     /// The `v` for which `d` is 0, where that is a·v + b.
-    pub(super) fn solved(&self, d: &Poly, v: &Expr) -> Option<Expr> {
+    fn solved(&self, d: &Poly, v: &Expr) -> Option<Expr> {
         let n = self.atoms.iter().position(|a| a.e == *v)?;
         let (with, without) = d.parted(|m| m.exponent(n) == 1);
         let a = self.expr(&with.over(&Mono::atom(n)))?;
         let b = self.expr(&without.neg())?;
         let once = !with.is_zero() && ![&a, &b].iter().any(|e| e.any(&|n| n == v));
         once.then(|| div(b, a))
+    }
+
+    /// The same where that is all that d = 0 says: a is a number. (Where
+    /// y is 0, x·y = 0 says nothing of x.)
+    pub(super) fn told(&self, d: &Poly, v: &Expr) -> Option<Expr> {
+        let n = self.atoms.iter().position(|a| a.e == *v)?;
+        let mut terms = d.terms();
+        let alone = terms.all(|(m, _)| m.exponent(n) == 0 || m.single() == Some(n));
+        self.solved(d, v).filter(|_| alone)
     }
 
     /// A sum in the product `m` that `q` divides, and what that leaves.

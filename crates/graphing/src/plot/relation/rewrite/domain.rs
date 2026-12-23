@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use super::{All, Claim, Exponent, Parity, Rewriter, Sign, Split, number};
+use super::{All, Claim, Exponent, Parity, Rewriter, number};
 use crate::ast::{BinOp, Expr, Func};
 use crate::functions::TrigUnit;
 use crate::interval::Dec;
@@ -119,7 +119,7 @@ impl Rewriter<'_> {
         self.nonzero.clear();
         let mut all = Vec::new();
         self.domain(e, &mut all);
-        self.expand(all, Split::Never)?.pop()
+        self.expand(all, 1)?.pop()
     }
 
     /// Notes what the domain says isn't 0, to divide by.
@@ -138,32 +138,5 @@ impl Rewriter<'_> {
                 self.nonzero.push(p);
             }
         }
-    }
-
-    /// Whether the domain says that `e` isn't 0.
-    pub(super) fn is_nonzero(&mut self, e: &Expr) -> bool {
-        let p = self.read(e, true);
-        p.is_some_and(|p| {
-            self.nonzero
-                .iter()
-                .any(|q| p.multiple_of(q, &self.work).is_some())
-        })
-    }
-
-    /// Takes the line from `c` where its 0 is the edge of the domain, or a
-    /// pole: `x·√x < 0` has none at x = 0. (A hole beside other factors is
-    /// [`Rewriter::cancelled`].)
-    pub(super) fn without_edge(&mut self, c: &mut Claim, domain: &All) -> Option<()> {
-        if domain.is_empty() {
-            return Some(());
-        }
-        let p = self.form(c.expr())?;
-        for d in domain.iter().filter(|d| !matches!(d, Claim::Defined(_))) {
-            let at_edge = p.multiple_of(&self.form(d.expr())?, &self.work).is_some();
-            if let Claim::Sign(_, Sign { line, .. }) | Claim::NonZero(_, line) = c {
-                *line &= !at_edge;
-            }
-        }
-        Some(())
     }
 }

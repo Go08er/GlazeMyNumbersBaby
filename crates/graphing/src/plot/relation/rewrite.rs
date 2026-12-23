@@ -12,12 +12,15 @@
 //! think of it. Numbers are the rationals typed ([`Rat`]), sliders too;
 //! doubles only prove the sign of a constant like π − 3, by an enclosure.
 //!
+//! **Regions** are as easily proven as typed, but where F is 0 without
+//! changing sign. So one is rewritten only where its sign is then settled,
+//! all over or all but where F is 0: `(x − y)² > 0`, `x ≤ |x|`.
+//!
 //! **Lines.** The edge of a region is drawn where F as typed is 0, and not
-//! where the fill just ends: at a pole, or where F's domain does. So each
-//! claim of a sign says which it is ([`Sign::line`]), and a quotient is
-//! taken apart by the sign of its denominator rather than made a product.
-//! Without its denominator F is 0 at a hole too, which is no line either:
-//! what both have goes first ([`Rewriter::cancelled`]).
+//! where the fill just ends, as F's domain does. So each claim of a sign
+//! says which it is ([`Sign::line`]). And without its denominator a curve's
+//! F is 0 at a hole too, which is no line of it: what both have goes first
+//! ([`Rewriter::cancelled`]).
 //!
 //! **Products stay products.** Multiplied out, a sum of fractions is
 //! enclosed so widely that nothing near its curve is proven, so a product of
@@ -27,7 +30,6 @@
 //! left as typed, its terms in their order.
 
 mod cancel;
-mod cases;
 mod domain;
 mod ends;
 mod poly;
@@ -46,7 +48,7 @@ use crate::ast::{Expr, Func, Lit};
 use crate::big::Rat;
 use crate::compile::{CompileOptions, fold_literals};
 use crate::simplify::div;
-use poly::{Mono, Poly, Work};
+use poly::{Poly, Work};
 
 /// The largest relation that is rewritten (nodes): the work grows with the
 /// square of it, and a longer one is nothing a person typed.
@@ -61,9 +63,6 @@ const MOST_ALTERNATIVES: usize = 16;
 /// machine makes the same of it. (What people type takes a few hundred to
 /// a few thousand; each is 0.1 to 0.3 µs.)
 const MOST_WORK: usize = 25_000;
-
-/// The same for the relation in cases, besides.
-const MOST_WORK_FOR_CASES: usize = 10_000;
 
 /// The largest whole power that is multiplied out or taken apart.
 const MOST_POWER: i64 = 64;
@@ -93,33 +92,13 @@ pub(super) fn region(
     any.iter().map(|all| lower(all, opts)).collect()
 }
 
-/// In cases if that comes to an end, else by the rules for the whole
-/// relation. Each has work of its own: whatever the cases take, what the
-/// others would find is found.
 fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
-    let cases = cases::in_cases(&vec![Claim::Zero(f.clone())], opts);
-    cases.or_else(|| whole_curve(f, opts))
-}
-
-/// The same for a region.
-fn region_claims(
-    conditions: &[crate::equation::Condition],
-    opts: &CompileOptions<'_>,
-) -> Option<Any> {
-    let claims = conditions
-        .iter()
-        .map(|c| Claim::sign(c.g.clone(), c.strict));
-    let cases = cases::in_cases(&claims.collect(), opts);
-    cases.or_else(|| whole_region(conditions, opts))
-}
-
-fn whole_curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     let f = readable(f, opts)?;
     let mut r = Rewriter::new(opts);
     let domain = r.conditions(&f)?;
     r.learn(&domain);
     r.zero(&f)?;
-    let any = r.expand(vec![Claim::Zero(f)], Split::Zeros(MOST_ALTERNATIVES))?;
+    let any = r.expand(vec![Claim::Zero(f)], MOST_ALTERNATIVES)?;
     let mut settled = Any::new();
     for all in any {
         let Some(mut all) = r.settle(all, &domain) else {
@@ -129,9 +108,7 @@ fn whole_curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
         if !matches!(all.first(), Some(Claim::Zero(_))) {
             all.insert(0, Claim::Zero(number(0)));
         }
-        if !settled.contains(&all) {
-            settled.push(all);
-        }
+        settled.push(all);
     }
     let mut settled = r.uncovered(settled);
     r.guard_holes(&mut settled);
@@ -139,40 +116,35 @@ fn whole_curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     (r.fills_once(&settled) && !r.work.is_out()).then_some(settled)
 }
 
-fn whole_region(
+fn region_claims(
     conditions: &[crate::equation::Condition],
     opts: &CompileOptions<'_>,
 ) -> Option<Any> {
     let mut r = Rewriter::new(opts);
-    let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
+    let (mut all, mut domain, mut typed) = (All::new(), All::new(), All::new());
     let mut helped = false;
     r.holes = (conditions.len() > 1).then(Vec::new);
     for c in conditions {
-        // (None left: a condition before never holds.)
-        let most = MOST_ALTERNATIVES / any.len().max(1);
-        if let Some(new) = r.condition(c, most) {
-            r.note_holes(&new);
-            any = both(&any, &new.any)?;
-            domain.extend(new.domain);
-            helped |= new.helped;
-        } else {
+        let Some(new) = r.condition(c) else {
             typed.push(Claim::sign(c.g.clone(), c.strict));
-        }
+            continue;
+        };
+        let Some(claims) = new.claims else {
+            return Some(truth(false));
+        };
+        r.note_holes(&claims, &new.domain);
+        all.extend(claims);
+        domain.extend(new.domain);
+        helped |= new.helped;
     }
-    let settled = any.into_iter().filter_map(|all| r.settle(all, &domain));
-    let settled: Any = settled.collect();
+    let settled = r.settle(all, &domain);
     // (0 ≤ xy ≤ 0 is xy = 0, though neither half is anything else.)
     let is_zero = |c: &Claim| matches!(c, Claim::Zero(_));
     if !helped && !settled.iter().flatten().any(is_zero) {
         return None;
     }
-    let lines: Any = settled
-        .iter()
-        .cloned()
-        .flat_map(|all| r.lines_of(all))
-        .collect();
-    let few = lines.len() <= MOST_ALTERNATIVES;
-    let mut any = r.parted(if few { lines } else { settled });
+    let lines = settled.map_or_else(Any::new, |all| r.lines_of(all));
+    let mut any = r.parted(lines);
     r.guard_holes(&mut any);
     for all in &mut any {
         all.extend(typed.iter().cloned());
@@ -186,7 +158,8 @@ fn whole_region(
 
 /// What the rules make of one condition of a region.
 struct Rewritten {
-    any: Any,
+    /// `None`: it holds nowhere.
+    claims: Option<All>,
     /// Where it is defined.
     domain: All,
     /// Whether it isn't as it was typed.
@@ -250,7 +223,7 @@ impl Claim {
     }
 
     /// A sign that only bounds where the relation is looked for: the edge of
-    /// a domain, a denominator's sign, the half of a curve.
+    /// a domain, the half of a curve.
     fn bound(e: Expr, strict: bool) -> Claim {
         let line = false;
         Claim::Sign(e, Sign { strict, line })
@@ -262,7 +235,7 @@ impl Claim {
         match self {
             Claim::Zero(e) => *e != number(0),
             Claim::Sign(_, s) => s.line,
-            // (Its field has no 0 to draw: a region's are taken apart.)
+            // (Its field has no 0 to draw: a region's are parted.)
             Claim::NonZero(..) | Claim::Defined(_) => false,
         }
     }
@@ -273,17 +246,13 @@ impl Claim {
         }
     }
 
-    fn is_strict(&self) -> bool {
-        matches!(self, Claim::Sign(_, s) if s.strict)
-    }
-
-    /// The same of what `f` makes of its expression.
-    fn with(&self, f: impl Fn(&Expr) -> Expr) -> Claim {
+    /// The same claim of `e`.
+    fn of_expr(&self, e: Expr) -> Claim {
         match self {
-            Claim::Zero(e) => Claim::Zero(f(e)),
-            Claim::Sign(e, s) => Claim::Sign(f(e), *s),
-            Claim::NonZero(e, line) => Claim::NonZero(f(e), *line),
-            Claim::Defined(e) => Claim::Defined(f(e)),
+            Claim::Zero(_) => Claim::Zero(e),
+            Claim::Sign(_, s) => Claim::Sign(e, *s),
+            Claim::NonZero(_, line) => Claim::NonZero(e, *line),
+            Claim::Defined(_) => Claim::Defined(e),
         }
     }
 
@@ -294,28 +263,6 @@ impl Claim {
             Claim::Sign(_, s) => v.is_negative() || (!s.strict && v.is_zero()),
             Claim::NonZero(..) => !v.is_zero(),
             Claim::Defined(_) => true,
-        }
-    }
-}
-
-/// Which claims may become several alternatives, and how many there may be.
-#[derive(Clone, Copy)]
-enum Split {
-    Never,
-    /// Those of `= 0`: a curve's may cross.
-    Zeros(usize),
-    /// Those of a sign: a region's must not overlap, and the rules for a
-    /// sign see to it.
-    Signs(usize),
-}
-
-impl Split {
-    fn allows(self, c: &Claim, alternatives: usize) -> bool {
-        match (self, c) {
-            (Split::Zeros(most), Claim::Zero(_)) | (Split::Signs(most), Claim::Sign(..)) => {
-                alternatives <= most
-            }
-            _ => false,
         }
     }
 }
@@ -364,11 +311,6 @@ impl End {
     fn not_negative(&self) -> bool {
         !self.value.is_negative()
     }
-
-    /// Everything from here up is above 0.
-    fn positive(&self) -> bool {
-        self.not_negative() && (!self.value.is_zero() || self.at.is_empty())
-    }
 }
 
 /// The least and the greatest value, where there is one that is known.
@@ -413,26 +355,6 @@ enum Parity {
     Unknown,
 }
 
-/// A function of `u` that takes no value twice.
-struct OneToOne {
-    kind: Kind,
-    u: Expr,
-    /// Rising or falling all over where it is defined; `None` where it does
-    /// either in pieces, as 1/u.
-    rises: Option<bool>,
-    /// f(−u) = −f(u).
-    odd: bool,
-}
-
-/// Which function. Two of one kind are the same function.
-#[derive(PartialEq)]
-enum Kind {
-    Of(Func),
-    Log(Expr),
-    Power(Expr),
-    Exponential(Expr),
-}
-
 struct Rewriter<'a> {
     opts: &'a CompileOptions<'a>,
     atoms: Vec<Atom>,
@@ -451,10 +373,6 @@ struct Rewriter<'a> {
 
 impl<'a> Rewriter<'a> {
     fn new(opts: &'a CompileOptions<'a>) -> Rewriter<'a> {
-        Rewriter::with_work(opts, MOST_WORK)
-    }
-
-    fn with_work(opts: &'a CompileOptions<'a>, most: usize) -> Rewriter<'a> {
         Rewriter {
             opts,
             atoms: Vec::new(),
@@ -462,7 +380,7 @@ impl<'a> Rewriter<'a> {
             holes: None,
             waves: Vec::new(),
             depth: 0,
-            work: Work::new(most),
+            work: Work::new(MOST_WORK),
         }
     }
 
@@ -489,9 +407,9 @@ impl<'a> Rewriter<'a> {
     }
 
     /// `all` with each claim replaced by what the rules make of it, until
-    /// none applies. (A claim that would make more alternatives than `split`
-    /// allows stays as it is.)
-    fn expand(&mut self, all: All, split: Split) -> Option<Any> {
+    /// none applies. (A claim that would make more than `most` alternatives
+    /// stays as it is.)
+    fn expand(&mut self, all: All, most: usize) -> Option<Any> {
         // With each, how many of its claims no rule applies to.
         let (mut open, mut done) = (VecDeque::from([(0, all)]), Any::new());
         while let Some((from, mut all)) = open.pop_front() {
@@ -501,7 +419,7 @@ impl<'a> Rewriter<'a> {
             let others = open.len() + done.len();
             let step = (from..all.len()).find_map(|n| {
                 let any = self.step(&all[n])?;
-                let few = any.len() <= 1 || split.allows(&all[n], others + any.len());
+                let few = any.len() <= 1 || others + any.len() <= most;
                 few.then_some((n, any))
             });
             let Some((n, any)) = step else {
@@ -530,20 +448,17 @@ impl<'a> Rewriter<'a> {
     }
 
     /// One condition of a region; `None` to keep it apart, as typed.
-    fn condition(&mut self, c: &crate::equation::Condition, most: usize) -> Option<Rewritten> {
+    fn condition(&mut self, c: &crate::equation::Condition) -> Option<Rewritten> {
         let g = readable(&c.g, self.opts)?;
         let domain = self.conditions(&g)?;
         self.learn(&domain);
         let claim = Claim::sign(g, c.strict);
-        let mut any = self.expand(vec![claim.clone()], Split::Signs(most))?;
-        let helped = any != [[claim]];
-        for c in any.iter_mut().flatten() {
-            self.without_edge(c, &domain)?;
-        }
+        let claims = self.expand(vec![claim.clone()], 1)?.pop();
+        let helped = claims.as_deref() != Some(&[claim]);
         // (As typed it is its own domain: said twice, both would be open at
         // its edge.)
         (helped || domain.is_empty()).then_some(Rewritten {
-            any,
+            claims,
             domain,
             helped,
         })
@@ -569,11 +484,4 @@ fn none_of(any: &Any, line: bool) -> Option<All> {
         _ => None,
     };
     any.iter().map(not).collect()
-}
-
-/// The greatest k for which both products are k-th powers.
-fn common_power(m: &Mono, n: &Mono) -> i32 {
-    let all = m.factors().chain(n.factors());
-    let gcd = |a: u128, k: u32| crate::big::gcd_u128(a, k.into());
-    all.fold(0, |a, (_, k)| gcd(a, k.unsigned_abs())) as i32
 }

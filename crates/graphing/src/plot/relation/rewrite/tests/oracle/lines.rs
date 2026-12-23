@@ -70,15 +70,19 @@ impl Spot {
         if !is_defined(&self.on) {
             return None;
         }
-        if !typed.iter().any(|c| self.on.is_zero(c)) {
+        // (An area F is 0 all over has no line at its edge.)
+        let on_area = |c: &Claim| {
+            let mut beside = self.beside.iter();
+            beside.any(|at| at.is_zero(c) && at.holds_all(typed))
+        };
+        if !typed.iter().any(|c| self.on.is_zero(c) && !on_area(c)) {
             return Some(false);
         }
         let [a, b] = [0, 1].map(|n| self.beside[n].holds_all(typed));
-        Some(match (&typed[0], self.on.holds_all(typed)) {
-            // (An area has no line at its edge.)
-            (Claim::Zero(_), _) => !a && !b,
-            (_, true) => !(a && b),
-            (_, false) => a || b,
+        Some(if self.on.holds_all(typed) {
+            !(a && b)
+        } else {
+            a || b
         })
     }
 

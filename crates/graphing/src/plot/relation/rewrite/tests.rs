@@ -156,6 +156,7 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("x^2+y^2-2x-4y+5=0", "y-2 = 0, x-1 = 0"),
     ("x^2+y^2+1=0", ""),
     ("e^(x*y)=0", ""),
+    ("abs(x)+abs(y)+abs(x+y)=0", "x+y = 0, y = 0"),
     // Products and quotients.
     ("(x^2+y^2-1)*(y-x)=0", "x^2+y^2-1 = 0 or y-x = 0"),
     ("sqrt(x)*sqrt(y)=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
@@ -165,29 +166,24 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
     ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
+    ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
+    ("x*y/x=1", "y-1 = 0, [x != 0]"),
     // Products of sums stay products.
     ("y^2=1/(x-1)+1/(x-2)", "-(2*x)+y^2*(x-1)*(x-2)+3 = 0"),
     (
         "e^(x+2y)+1/(x^2-4)=x^2-y",
         "(-x^2+y+e^(x+2*y))*(x^2-4)+1 = 0",
     ),
-    ("x*y-x-y+1=0", "x-1 = 0 or y-1 = 0"),
-    // Equal squares, equal functions.
-    ("x^2=y^2", "-x+y = 0 or x+y = 0"),
-    ("abs(y)=x^2", "-y+x^2 = 0 or y+x^2 = 0"),
-    ("x^3=y^3", "x-y = 0"),
-    ("cosh(x)^2-sinh(y)^2=1", "x-y = 0 or x+y = 0"),
-    ("e^x=e^(y^2)", "x-y^2 = 0"),
+    // No line at a hole that nothing divides away.
     (
-        "sin(x)=sin(y)",
-        "sin(0.5*(x-y)) = 0 or sin(0.5*(-x-y)+0.5*π) = 0",
+        "sin(x)/x*(y-1)=0",
+        "sin(x) = 0, [-x^2 < 0] or y-1 = 0, [x != 0]",
     ),
     (
-        "sin(x)^2+cos(y)^2=1",
-        "sin(0.5*(x-y)) = 0 or sin(0.5*(-x-y)+0.5*π) = 0 or sin(0.5*(-x-y)) = 0 or sin(0.5*(x-y)+0.5*π) = 0",
+        "sin(x)/sin(-x)=y",
+        "-(sin(-x)*y)+sin(x) = 0, [-sin(-x)^2 < 0]",
     ),
-    // Identities, whole and in part.
-    ("(x+y)^2=x^2+2x*y+y^2", "[0 = 0]"),
+    // An identity.
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
     // tan, cot, sec and csc beside something else.
     ("tan(x)=y^3+y", "(-y^3-y)*cos(x)+sin(x) = 0"),
@@ -200,227 +196,60 @@ const REWRITTEN: &[(&str, &str)] = &[
         "-(cos(x)*cos(y))+sin(x)*sin(y) = 0, [cos(x) != 0], [cos(y) != 0]",
     ),
     ("sec(x)+y=0", "cos(x)*y+1 = 0"),
+    // An area, and no line at its edge.
+    ("abs(x)=x", "[0 = 0], [-(2*x) <= 0]"),
     (
-        "tan(x)<y^3+y",
-        "(-y^3-y)*cos(x)+sin(x) < 0, [-cos(x) < 0] or \
-         -((-y^3-y)*cos(x)+sin(x)) < 0, [cos(x) < 0]",
+        "max(sin(x),cos(x))=sin(x)",
+        "[0 = 0], [-sin(x)+cos(x) <= 0]",
     ),
+    ("(abs(x)+x)*y=0", "[0 = 0], [2*x <= 0] or y = 0"),
+    ("max(x,y)-min(x,y)=1", "-x+y-1 = 0 or x-y-1 = 0"),
+    // Two areas that meet only in a line are the line.
+    ("max(x,y)=min(x,y)", "-x+y = 0"),
     // Regions.
     ("(x-y)^2<=0", "x-y = 0"),
     ("(x-y)^2<0", ""),
-    ("max(x,y)<0", "x < 0, y < 0"),
-    ("abs(x*y)<1", "x*y-1 < 0, -(x*y)-1 < 0"),
+    ("x^4+y^4<=2x^2*y^2", "x^2-y^2 = 0"),
+    ("x^4+y^4-2x^2*y^2<0", ""),
+    ("sin(x)<=1", "[0 <= 0]"),
     // ≠ 0 as < 0 or > 0: with a line (once) where F is 0, without one at a
     // pole.
     ("0<(x-y)^2", "x-y < 0 or [-(x-y) < 0]"),
     ("0<(x^2+y^2-1)^2", "x^2+y^2-1 < 0 or [-(x^2+y^2-1) < 0]"),
     ("0<1/(x-y)^2", "[x-y < 0] or [-(x-y) < 0]"),
-    ("(x-y)^2*x<0", "x < 0, x-y < 0 or x < 0, [-(x-y) < 0]"),
-    // Its line only where it is all there is.
-    ("x^2*y<=0", "y <= 0 or x = 0, [-y < 0]"),
-    ("abs(x)*y<=0", "y <= 0 or x = 0, [-y < 0]"),
-    ("x^2/y<=0", "[y < 0] or x = 0, [-y < 0]"),
-    ("sqrt(x)*y<0", "y < 0, [-x < 0]"),
-    ("ln(x)<ln(y)", "x-y < 0, [-x < 0], [-y < 0]"),
-    ("sin(x)<=1", "[0 <= 0]"),
-    ("y*(e^y-1)^2<0", "y < 0"),
-    // No line at a hole.
-    (
-        "(x^2-4)/(x-2)<y",
-        "x-y+2 < 0, [x-2 < 0] or x-y+2 < 0, [-(x-2) < 0]",
-    ),
-    (
-        "(x-1)/(x^2-1)<y",
-        "-(y*(x+1))+1 < 0, [-(x+1) < 0], [x^2-1 < 0] or \
-         -(y*(x+1))+1 < 0, [-(x+1) < 0], [-(x^2-1) < 0] or \
-         -(-(y*(x+1))+1) < 0, [x+1 < 0], [x^2-1 < 0] or \
-         -(-(y*(x+1))+1) < 0, [x+1 < 0], [-(x^2-1) < 0]",
-    ),
-    // Nor at one that nothing divides away: x·|x| is x's sign.
-    (
-        "sin(x)/x<y",
-        "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0] or \
-         -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0]",
-    ),
-    // Its edge where the other condition isn't defined: dashed or none.
-    (
-        "2x-x*y<x*e^y<0.25/x^2",
-        "2*x-x*y-x*e^y < 0, x^3*e^y-0.25 < 0",
-    ),
-    (
-        "2x-x*y<=x*e^y<=0.25/x^2",
-        "2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [x*abs(x) < 0] or \
-         2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [-x*abs(-x) < 0]",
-    ),
-    ("x<0<=1/x^2", "x < 0"),
-    ("x<=0<=1/x^2", "[x < 0]"),
-    ("x<=0<=1+ln(-x)^2", "[x < 0]"),
-    ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
-    ("x*y/x=1", "y-1 = 0, [x != 0]"),
-    (
-        "sin(x)/x*(y-1)=0",
-        "sin(x) = 0, [-x^2 < 0] or y-1 = 0, [x != 0]",
-    ),
-    // Neither above 0 nor below it.
-    ("x*sqrt(x)<=0", "x = 0"),
-    ("0<=(y-x)*sqrt(x-y)", "-(y-x) = 0"),
-    ("(x-1)*sqrt(x-1)*y^2<=0", "x-1 = 0 or y = 0, [-(x-1) < 0]"),
-    (
-        "0<=abs(x)*y<=0",
-        "y = 0 or x = 0, [-y < 0] or x = 0, [y < 0]",
-    ),
-    ("0<=x*y<=0", "x = 0 or y = 0"),
-    ("0<=x*y<=0<=x", "x = 0 or y = 0, [-x <= 0]"),
-    ("sqrt(x)*sqrt(y)<=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
-    (
-        "(e^x-1)*y/x^2<0",
-        "(e^x-1)*y < 0, [x*abs(x) < 0] or (e^x-1)*y < 0, [-x*abs(-x) < 0]",
-    ),
-    (
-        "(e^x-1)*y/x^2<0<y+9",
-        "(e^x-1)*y < 0, -(y+9) < 0, [x*abs(x) < 0] or (e^x-1)*y < 0, -(y+9) < 0, [-x*abs(-x) < 0]",
-    ),
-    ("x*(x^2+y^2)*sqrt(x)<=0", "x = 0 or x^2+y^2 = 0, [-x < 0]"),
-    ("sqrt(x)*abs(y)<=0", "x = 0 or y = 0, [-x <= 0]"),
-    (
-        "0<=x*abs(y)<=0",
-        "x = 0 or y = 0, [-x < 0] or y = 0, [x < 0]",
-    ),
-    (
-        "sin(x)/sin(-x)=y",
-        "-(sin(-x)*y)+sin(x) = 0, [-sin(-x)^2 < 0]",
-    ),
-    ("(e^x-1)*y<0<1/x^2", "(e^x-1)*y < 0"),
-    ("sin(x)<0<1/x^2", "sin(x) < 0"),
-    (
-        "(e^x-1)*y<=0<1/x^2",
-        "(e^x-1)*y <= 0, [x*abs(x) < 0] or (e^x-1)*y <= 0, [-x*abs(-x) < 0]",
-    ),
-    (
-        "sin(x)/x<y<1/x^2",
-        "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0], x^2*y-1 < 0 or -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0], x^2*y-1 < 0",
-    ),
-    (
-        "(sqrt(x+1)-1)/y<0<1/x^2",
-        "sqrt(x+1)-1 < 0, [-y < 0], [-(x+1) <= 0] or -(sqrt(x+1)-1) < 0, [y < 0], [-(x+1) <= 0]",
-    ),
+    ("2x^2*y<x^4+y^2", "x^2-y < 0 or [-(x^2-y) < 0]"),
     (
         "sin(x*y)<1",
         "sin(-(0.5*x*y)+0.25*π) < 0 or [-sin(-(0.5*x*y)+0.25*π) < 0]",
     ),
-    // By the sign of the denominator, and no line at a pole.
-    ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
-    ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
-    ("x/y<=1", "-y+x <= 0, [-y < 0] or -(-y+x) <= 0, [y < 0]"),
-    ("1/x<0", "[x < 0]"),
-    ("x^2/x*y<0", "y < 0, [-x < 0] or -y < 0, [x < 0]"),
-    ("csch(x)*y<0", "y < 0, [-x < 0] or -y < 0, [x < 0]"),
-    ("y/x^2<0", "y < 0, [x < 0] or y < 0, [-x < 0]"),
-    (
-        "2<(x-1)/(x-y)",
-        "x-2*y+1 < 0, [-(x-y) < 0] or -(x-2*y+1) < 0, [x-y < 0]",
-    ),
-    (
-        "0<x/y<1",
-        "-x < 0, [-y < 0], -y+x < 0 or x < 0, [y < 0], -(-y+x) < 0",
-    ),
-    // An area, and no line at its edge; two that meet in a line.
-    ("abs(x)=x", "[0 = 0], [-x <= 0]"),
-    (
-        "abs(x+y)=abs(x)+abs(y)",
-        "[0 = 0], [x <= 0], [y <= 0] or [0 = 0], [-x <= 0], [-y <= 0]",
-    ),
-    ("min(x,y)+max(x,y)=x+y", "[0 = 0]"),
-    // Case by case, where something cancels in one.
-    (
-        "abs(x)+x<abs(y)+y",
-        "[x <= 0], -y < 0 or x-y < 0, [-x <= 0], [-y <= 0]",
-    ),
-    (
-        "x/abs(x)=y/abs(y)",
-        "[0 = 0], [x < 0], [y < 0] or [0 = 0], [-x < 0], [-y < 0]",
-    ),
-    ("x/abs(x)<y/abs(y)", "[x < 0], [-y < 0]"),
-    ("x/abs(x)+y/abs(y)=1", ""),
-    (
-        "abs(x-1)/(x-1)<y",
-        "-y-1 < 0, [x-1 < 0] or -y+1 < 0, [-x+1 < 0]",
-    ),
-    (
-        "abs(x)*y=x*abs(y)",
-        "[0 = 0], [x <= 0], [y <= 0] or [0 = 0], [-x <= 0], [-y <= 0]",
-    ),
-    ("abs(x)*y<x*abs(y)", "-x < 0, y < 0"),
-    ("x*abs(x)<x^2", "x < 0"),
-    (
-        "(abs(x)-x)*(y-1)<=0",
-        "y-1 <= 0, [x <= 0] or [-x <= 0] or x = 0, [-(y-1) <= 0]",
-    ),
-    (
-        "abs(x+y)<abs(x)+abs(y)",
-        "[x+y <= 0], -y < 0 or [x+y <= 0], -x < 0 or [-x-y <= 0], x < 0 or [-x-y <= 0], y < 0",
-    ),
-    (
-        "sqrt(x^2)+x<sqrt(y^2)+y",
-        "[x <= 0], -y < 0 or x-y < 0, [-x <= 0], [-y <= 0]",
-    ),
-    (
-        "max(sin(x),cos(x))=sin(x)",
-        "[0 = 0], [-sin(x)+cos(x) <= 0]",
-    ),
-    (
-        "(abs(x)-x)*(abs(y)-y)=0",
-        "[0 = 0], [-y <= 0] or [0 = 0], [-x <= 0], [y <= 0]",
-    ),
-    (
-        "(floor(x)-floor(y))*(abs(x)-x)=0",
-        "floor(x)-floor(y) = 0, [x <= 0] or [0 = 0], [-x <= 0]",
-    ),
-    // Its domain too, and none of a case where it is nowhere defined.
-    ("(abs(x)+x)/(abs(y)+y)=1", "-y+x = 0, [-x <= 0], [y+y != 0]"),
-    (
-        "(abs(x)+x)/(abs(y)+y)<1",
-        "[x <= 0], [-y < 0] or -y+x < 0, [-x <= 0], [-y < 0]",
-    ),
-    // sign(0) is a case of its own, unless it belongs to an area.
-    (
-        "sign(x)*abs(y)=y",
-        "[0 = 0], [x < 0], [y <= 0] or [0 = 0], [-x < 0], [-y <= 0] or x = 0, -y = 0",
-    ),
-    ("sign(x)*x=abs(x)", "[0 = 0]"),
-    // No line where the cases of two conditions meet.
-    (
-        "0<=abs(x)-x<y",
-        "-(2*x)-y < 0, [x <= 0] or -y < 0, [-x <= 0]",
-    ),
-    (
-        "0<=x^2-x*abs(x)<y",
-        "2*x^2-y < 0, [x <= 0] or -y < 0, [-x <= 0]",
-    ),
-    // x, y ≥ 0 and x + y ≤ 0 is a point, and no case.
-    ("abs(x)+abs(y)+abs(x+y)=0", "x+y = 0, y = 0"),
-    ("max(x,y)-min(x,y)=1", "-x+y-1 = 0 or x-y-1 = 0"),
-    // The line where two areas meet is a line of one of them.
-    (
-        "abs(abs(x)-1)<y/abs(y)",
-        "-x-2 < 0, [x+1 <= 0], [-y < 0] or x+2 < 0, [x <= 0], [-x-1 <= 0], [y < 0] or x < 0, [-x-1 <= 0], [-y < 0] or -x+2 < 0, [-x <= 0], [x-1 <= 0], [y < 0] or [-x < 0], [x-1 <= 0], [-y < 0] or x-2 < 0, [-x+1 <= 0], [-y < 0]",
-    ),
-    // A square written out.
-    ("x^4+y^4<=2x^2*y^2", "-x+y = 0 or x+y = 0"),
-    ("x^4+y^4-2x^2*y^2<0", ""),
-    ("2x^2*y<x^4+y^2", "x^2-y < 0 or [-(x^2-y) < 0]"),
-    (
-        "sign(x)=sign(y)",
-        "[0 = 0], [x < 0], [y < 0] or [0 = 0], [-x < 0], [-y < 0] or y = 0, x = 0",
-    ),
+    // The sign of the one that isn't a number, and no line at the edge
+    // where F is 0 all over the area.
+    ("x<abs(x)", "2*x < 0"),
+    ("x<=abs(x)", "[0 <= 0]"),
+    ("abs(x)<=x", "[-(2*x) <= 0]"),
+    ("x-3<abs(x-3)", "2*x-6 < 0"),
     ("x<=max(x,y)", "[0 <= 0]"),
-    ("max(x,0)<=0", "[x <= 0] or x = 0"),
+    ("max(x,0)<=0", "[x <= 0]"),
+    ("max(x,y,1)<=1", "[x-1 <= 0], [y-1 <= 0]"),
+    ("3-2*max(x,1)<0", "-(2*x)+3 < 0"),
+    // Its edge where the other condition isn't defined: dashed or none.
+    ("x<0<=1/x^2", "x < 0"),
+    ("x<=0<=1/x^2", "[x < 0]"),
+    ("x<=0<=1+ln(-x)^2", "[x < 0]"),
     (
-        "max(x,y,1)<=1",
-        "[x-y <= 0], [y-1 <= 0] or [-x+y <= 0], [x-1 <= 0] or y-1 = 0, [x-y <= 0] or x-1 = 0, [-x+y <= 0]",
+        "sin(x)<0<1/x^2",
+        "sin(x) < 0, [x < 0] or sin(x) < 0, [-x < 0]",
     ),
-    ("abs(x)<=x<=abs(x)", "[-x <= 0] or x = 0"),
-    ("abs(x^2)+x^2<=y", "2*x^2-y <= 0, -y <= 0"),
+    (
+        "(e^x-1)*y<=0<1/x^2",
+        "(e^x-1)*y <= 0, [x*abs(x) < 0] or (e^x-1)*y <= 0, [-x*abs(-x) < 0]",
+    ),
+    // Neither above 0 nor below it, by one condition or by two.
+    ("sqrt(x)*sqrt(y)<=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
+    ("sqrt(x)*abs(y)<=0", "x = 0 or y = 0, [-x <= 0]"),
+    ("0<=x*y<=0", "x = 0 or y = 0"),
+    ("0<=x*y<=0<=x", "x = 0 or y = 0, [-x <= 0]"),
+    ("0<=abs(x)*y<=0", "x = 0 or y = 0"),
 ];
 
 /// Relations left as they are typed.
@@ -439,11 +268,18 @@ const TYPED: &[&str] = &[
     "x^0=y",
     "root(x,y)=0",
     "log(x,y)=0",
-    "3-2*max(x,1)<0",
     "y=abs(x)",
     "abs(x)+abs(y)<=3",
     "abs(x+y)+abs(x-y)=4",
     "sign(x)*y=x*sign(y)",
+    "x^2=y^2",
+    "ln(x)=ln(y)",
+    "sin(x)=sin(y)",
+    "x/y<0",
+    "(x^2-4)/(x-2)<y",
+    "x^2*y<=0",
+    "max(x,y)<0",
+    "abs(x)+x<abs(y)+y",
 ];
 
 #[test]
@@ -467,42 +303,11 @@ fn what_needs_no_rule_stays_as_typed() {
     }
 }
 
-/// A region is as large as it should be, and has a line where F is 0: none
-/// at a pole, where the fill just ends, and none inside the fill.
-#[test]
-fn regions_have_their_lines_and_no_others() {
-    let mut wrong = Vec::new();
-    let circle = 2.0 * std::f64::consts::PI;
-    let diagonal = 16.0 * std::f64::consts::SQRT_2;
-    for (text, area, length) in [
-        ("x/y<0", 128.0, 16.0),
-        ("(x-y)^2>0", 256.0, diagonal),
-        ("(x^2+y^2-1)^2>0", 256.0, circle),
-        ("1/(x-y)^2>0", 256.0, 0.0),
-        // Case by case: as typed F is 0 all over a part of the view.
-        ("abs(x)+x<abs(y)+y", 96.0, 8.0 + diagonal / 2.0),
-        ("x/abs(x)=y/abs(y)", 128.0, 0.0),
-        ("abs(x)*y=x*abs(y)", 128.0, 0.0),
-        ("x^4+y^4<=2x^2*y^2", 0.0, 2.0 * diagonal),
-        // y = 0, and x = 0 above it.
-        ("x^2*y<=0", 128.0, 24.0),
-        // x = 0, where the other condition isn't defined.
-        ("2x-x*y<x*e^y<0.25/x^2", 69.0, 32.1),
-        ("2x-x*y<=x*e^y<=0.25/x^2", 69.0, 16.1),
-    ] {
-        let (fill, lines) = drawn(text);
-        if (fill - area).abs() > 1.5 || (lines - length).abs() > 0.2 {
-            wrong.push(format!("{text}: area {fill}, length {lines}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
 /// What is wrong in `all`, relations with the area and the length they have.
 fn drawn_otherwise(all: &[(&str, f64, f64)]) -> String {
     let wrong = all.iter().filter_map(|(text, area, length)| {
         let (fill, lines) = drawn(text);
-        let is_wrong = (fill - area).abs() > 1.5 || (lines - length).abs() > 0.2;
+        let is_wrong = (fill - area).abs() > 1.5 || (lines - length).abs() > 0.02 * length + 0.1;
         is_wrong.then(|| {
             format!("{text}: area {fill:.2}, not {area}; length {lines:.2}, not {length:.2}")
         })
@@ -510,83 +315,40 @@ fn drawn_otherwise(all: &[(&str, f64, f64)]) -> String {
     wrong.collect::<Vec<_>>().join("\n")
 }
 
-/// Where a relation holds on both sides of u = 0 and beside it, that is no
-/// line of it.
+/// A diagonal of the view.
+const DIAGONAL: f64 = 16.0 * std::f64::consts::SQRT_2;
+
+/// Two areas on both sides of a line, each with another claim that is 0 all
+/// along it, would be drawn over each other there.
 #[test]
-fn no_line_where_two_cases_meet() {
+fn areas_open_where_they_meet_stay_as_typed() {
+    for text in [
+        "max(x,y)-min(x,y)=abs(x-y)",
+        "abs(x*y-1)*(y+1)=abs((x*y-1)*(y+1))",
+    ] {
+        assert!(rewritten(text, TrigUnit::Radians).is_none(), "{text}");
+    }
+}
+
+/// A region is as large as it should be, and has a line where F is 0: none
+/// at a pole, where the fill just ends, and none inside the fill.
+#[test]
+fn regions_have_their_lines_and_no_others() {
     let wrong = drawn_otherwise(&[
-        ("x<=max(x,y)", 256.0, 0.0),
-        ("x-y<=abs(x-y)", 256.0, 0.0),
-        ("x*y<=abs(x*y)", 256.0, 0.0),
+        ("(x-y)^2>0", 256.0, DIAGONAL),
+        ("(x^2+y^2-1)^2>0", 256.0, 2.0 * std::f64::consts::PI),
+        ("1/(x-y)^2>0", 256.0, 0.0),
+        ("x^4+y^4<=2x^2*y^2", 0.0, 2.0 * DIAGONAL),
+        ("x<abs(x)", 128.0, 16.0),
+        ("-x<abs(x)", 128.0, 16.0),
+        ("abs(x-3)>x-3", 176.0, 16.0),
+        ("abs(x)<=x", 128.0, 0.0),
+        ("x*y<abs(x*y)", 128.0, 32.0),
         ("x^2-1<=abs(x^2-1)", 256.0, 0.0),
-        ("abs(x)*abs(y)<=abs(x*y)", 256.0, 0.0),
-        ("sign(x)*x*y=abs(x)*y", 256.0, 0.0),
-        ("(sign(x)+1)*(sign(y)+1)=0", 192.0, 0.0),
-        // (x = 0 below the area only.)
-        ("sign(x)*(abs(y)-y)=0", 128.0, 8.0),
+        ("x<=max(x,y)", 256.0, 0.0),
+        ("max(x,1)<=1", 144.0, 0.0),
     ]);
     assert!(wrong.is_empty(), "{wrong}");
-}
-
-/// u ≤ 0 is no more than a line for a u that is never below 0: no case, and
-/// F needn't be 0 there.
-#[test]
-fn no_line_where_a_square_is_zero() {
-    let wrong = drawn_otherwise(&[
-        ("abs(x^2)-x^2<=y", 128.0, 16.0),
-        ("abs(x^2)+x^2<=y", 64.0 / 3.0, 16.82),
-        ("abs(y^2)+y^2<x", 64.0 / 3.0, 16.82),
-        ("x^2<=abs(x^2)", 256.0, 0.0),
-    ]);
-    assert!(wrong.is_empty(), "{wrong}");
-}
-
-/// An edge that is the line of one case and the seam of two others.
-#[test]
-fn an_edge_that_is_a_seam_too_is_a_line() {
-    let diagonal = 16.0 * std::f64::consts::SQRT_2;
-    let wrong = drawn_otherwise(&[
-        ("abs(x)<=x<=abs(x)", 128.0, 16.0),
-        ("x*y<=abs(x*y)<=x*y", 128.0, 32.0),
-        (
-            "abs(x)-abs(y)<=x-y<=abs(x)+abs(y)",
-            160.0,
-            8.0 + diagonal / 2.0,
-        ),
-    ]);
-    assert!(wrong.is_empty(), "{wrong}");
-}
-
-/// x = 0 is a dashed line of −x < 0 and of −2xy − x < 0, neither a number
-/// times the other.
-#[test]
-fn a_dashed_line_of_two_cases_is_drawn_once() {
-    let wrong = drawn_otherwise(&[
-        ("abs(x)*y-x*y<x", 188.0, 24.0),
-        ("(abs(x)-x)*(y+1)<x", 180.0, 24.0),
-        ("abs(y)-y<abs(x-1)*x-x+1", 107.33, 27.59),
-    ]);
-    assert!(wrong.is_empty(), "{wrong}");
-}
-
-/// Looking for cases mustn't take the work that the other rules need: before
-/// there were cases these took 1,200 to 19,400 units, and were rewritten.
-#[test]
-fn cases_leave_work_for_the_other_rules() {
-    let left = [
-        "(abs(x)-x)*(-x^2-2x-1)<=0<=(1-e^y)/((y-1)*(x^2-2x*y+y^2))+1",
-        "abs(x+y)-(x^2-4)/((x^2+2x+1)*(1-x))<y",
-        "-abs(x+y)+(x^2-4)/((x^2+2x+1)*(1-x))<=y",
-        "0<=abs(y-1)*sqrt(x)*(x+y+1)^12<=0",
-        "0<=(x+y+1)^64*abs(y-1)<=0<y+9",
-        "(x+0.5)/(x^2+2x+1)+1/(2*y-x)<=x",
-        "((x+y)^60-1)^2=0",
-        "ln(y+1)*e^y/(e^y-1)^2+(e^y-1)^2*x^2*(x^2-2x*y+y^2)<=0",
-    ]
-    .into_iter()
-    .filter(|text| rewritten(text, TrigUnit::Radians).is_none());
-    let left: Vec<&str> = left.collect();
-    assert!(left.is_empty(), "left as typed: {}", left.join("\n"));
 }
 
 /// A long relation of nested fractions, products and |·| is given up on, or
@@ -610,84 +372,39 @@ fn nesting_ends() {
 /// The plotter draws what a rule made provable.
 #[test]
 fn touching_zeros_are_drawn() {
-    let diagonal = 16.0 * std::f64::consts::SQRT_2;
-    let mut wrong = Vec::new();
-    for (text, area, length) in [
-        ("(x-y)^2=0", 0.0, diagonal),
-        ("abs(x-y)=0", 0.0, diagonal),
-        ("(x^2-y^2)/(x-y)=0", 0.0, diagonal),
-        ("x^2=y^2", 0.0, 2.0 * diagonal),
+    let wrong = drawn_otherwise(&[
+        ("(x-y)^2=0", 0.0, DIAGONAL),
+        ("abs(x-y)=0", 0.0, DIAGONAL),
+        ("(x^2-y^2)/(x-y)=0", 0.0, DIAGONAL),
+        ("max(x,y)=min(x,y)", 0.0, DIAGONAL),
         ("x^2+y^2+1=0", 0.0, 0.0),
-        ("max(x,y)<0", 64.0, 16.0),
         ("abs(x)=x", 128.0, 0.0),
-    ] {
-        let (fill, lines) = drawn(text);
-        // (Up to a cell of a crossing or a pole is left unknown.)
-        if (fill - area).abs() > 0.5 || (lines - length).abs() > 0.2 {
-            wrong.push(format!("{text}: area {fill}, length {lines}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        ("abs(x+y)=abs(x)+abs(y)", 128.0, 0.0),
+        ("min(x,y)+max(x,y)=x+y", 256.0, 0.0),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// A hole in the domain is no line, whatever else the numerator is 0 at:
-/// `(x² − 4)/(x − 2) < y` has the line y = x + 2 and nothing at x = 2, where
-/// what it is rewritten to, `x² − xy + 2y − 4 < 0`, is 0 too.
+/// `(x² − 4)/(x − 2) = y²` is the curve x + 2 = y² and nothing at x = 2, where
+/// `x² − 4 = y²·(x − 2)` too. Nor is one that no division takes away, as
+/// of sin(x)/x.
 #[test]
-fn a_hole_is_no_line_beside_other_factors() {
-    let mut wrong = Vec::new();
-    let diagonal = 2.0 * std::f64::consts::SQRT_2;
-    for (text, length) in [
-        ("(x^2-4)/(x-2)<y", 7.0 * diagonal),
-        ("(x^3-1)/(x-1)>y", 15.94),
-        ("(x^2-1)*y/(x-1)>0", 32.0),
-        ("(x^2-1)*(y-x)/(x-1)<0", 16.0 + 8.0 * diagonal),
-        ("(x^2-y^2)/(x-y)>1", 7.5 * diagonal),
-        ("(y-x)/(x^2-2x*y+y^2)>2", 7.75 * diagonal),
-    ] {
-        let (_, found) = drawn(text);
-        if (found - length).abs() > 0.02 * length {
-            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// Nor is one that no division takes away, as of sin(x)/x.
-#[test]
-fn a_hole_of_a_function_is_no_line() {
-    let mut wrong = Vec::new();
-    for (text, length) in [
-        ("sin(x)/x<y", 16.4),
-        ("sin(x)/x=y^2", 20.8),
-        ("(e^x-1)/x<y", 16.1),
-    ] {
-        let (_, found) = drawn(text);
-        // (The line x = 0 would be 16 more.)
-        if (found - length).abs() > 0.05 * length {
-            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// What holds only on the edge of its domain is a line there, not nothing:
-/// `x·√x ≤ 0` is x = 0. (As typed, the plot says at least that it is
-/// unknown.)
-#[test]
-fn a_region_that_is_an_edge_of_its_domain_is_a_line() {
-    let mut wrong = Vec::new();
-    for (text, length) in [
-        ("x*sqrt(x)<=0", 16.0),
-        ("(y-x)*sqrt(x-y)>=0", 16.0 * std::f64::consts::SQRT_2),
-        ("(x-1)*sqrt(x-1)*y^2<=0", 23.0),
-    ] {
-        let (_, found) = drawn(text);
-        if (found - length).abs() > 0.02 * length {
-            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+fn a_hole_is_no_line() {
+    let wrong = drawn_otherwise(&[
+        ("(x^2-4)/(x-2)=y^2", 0.0, 21.52),
+        ("(x^3-1)/(x-1)=y^2", 0.0, 41.77),
+        ("(x^2-1)*y/(x-1)=0", 0.0, 32.0),
+        ("(x^2-1)*(y-x)/(x-1)=0", 0.0, 16.0 + DIAGONAL),
+        (
+            "(y-x)/(x^2-2x*y+y^2)=2",
+            0.0,
+            15.5 * std::f64::consts::SQRT_2,
+        ),
+        ("sin(x)/x=y^2", 0.0, 20.88),
+        ("(e^x-1)/x=y^2", 0.0, 35.47),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// A product that is never below 0 is ≤ 0 on the lines of its factors, as
@@ -695,63 +412,41 @@ fn a_region_that_is_an_edge_of_its_domain_is_a_line() {
 /// drawn; as one product = 0, neither is.)
 #[test]
 fn a_product_that_is_not_above_zero_is_the_lines_of_its_factors() {
-    let mut wrong = Vec::new();
-    for (text, length) in [
-        ("sqrt(x)*sqrt(y)<=0", 16.0),
-        ("sqrt(x)*abs(y)<=0", 24.0),
-        ("y*sqrt(y)^3<=0", 16.0),
-    ] {
-        let (_, found) = drawn(text);
-        if (found - length).abs() > 0.02 * length {
-            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let wrong = drawn_otherwise(&[
+        ("sqrt(x)*sqrt(y)<=0", 0.0, 16.0),
+        ("sqrt(x)*abs(y)<=0", 0.0, 24.0),
+        ("y*sqrt(y)^3<=0", 0.0, 16.0),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// Where another condition isn't defined, the line of `< 0` stays (ruling
 /// 42), for a function as for a polynomial: x = 0 is no hole of (eˣ − 1)·y.
 #[test]
 fn a_strict_edge_stays_where_another_condition_is_not_defined() {
-    let mut wrong = Vec::new();
-    for (text, length) in [
-        ("x*y<0<1/x^2", 32.0),
-        ("(e^x-1)*y<0<1/x^2", 32.0),
-        ("(e^x-1)*(y-1)/(y+1)<0<1/x^2", 32.0),
-        ("(sqrt(x+1)-1)/y<0<1/x^2", 16.0),
-        ("sin(x)<0<1/x^2", 80.0),
-    ] {
-        let (_, found) = drawn(text);
-        if (found - length).abs() > 0.02 * length {
-            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let wrong = drawn_otherwise(&[
+        ("x*y<0<1/x^2", 128.0, 32.0),
+        ("(e^x-1)*y<0<1/x^2", 128.0, 32.0),
+        ("sin(x)<0<1/x^2", 128.0, 80.0),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// A slider at 0.1 gets the rules that 0.1 typed in gets: its number is
 /// longer, but the work for an ordinary quotient isn't past the limit.
 #[test]
 fn a_decimal_slider_is_rewritten_as_its_number_is() {
-    let mut wrong = Vec::new();
-    for text in [
-        "(x^2+1)/(x-d)<y",
-        "(x^2-d)/(x-1)<y",
-        "(x^2+d*x+1)/(x-1)<y",
-        "(x^2-y^2)/(x-d*y)<1",
-        "(x-d)*(y-d)/(x-y)=x",
-        "x/(x-d)+y/(y-d)<1",
-        "(x+y)/(x^2+y^2-d)<1",
-    ] {
-        let typed_in = text.replace('d', "0.1");
-        assert!(
-            rewritten(&typed_in, TrigUnit::Radians).is_some(),
-            "{typed_in}"
-        );
-        if rewritten(text, TrigUnit::Radians).is_none() {
-            wrong.push(text);
-        }
-    }
+    let as_typed = |text: &&str| rewritten(text, TrigUnit::Radians).is_none();
+    let wrong: Vec<&str> = [
+        "(x^2+1)/(x-d)=y",
+        "(x^2+d*x+1)/(x-1)=y",
+        "(x^2-y^2)/(x-d*y)=1",
+        "x/(x-d)+y/(y-d)=1",
+        "(x+y)/(x^2+y^2-d)=1",
+    ]
+    .into_iter()
+    .filter(as_typed)
+    .collect();
     assert!(wrong.is_empty(), "as typed: {}", wrong.join(", "));
 }
 
@@ -840,24 +535,9 @@ fn costly() -> Vec<String> {
         format!("{}<1", ["x/y"; 12].join("<")),
         "0<(x*(x-1)*(x-2)*(y-3)*y*(y-1)*(y-2))^2".into(),
     ];
-    // (The root of a number is work too, and the more the higher it is: its
-    // bits are found one by one, by a power of the whole number at each.)
-    let roots = [
-        "x^64=d*y^64",
-        "x^16=d^5*y^16",
-        "x^64=d^2*y^64",
-        "(x/d)^8=(y/3)^8",
-        "tan(x)^63<=d",
-        "x^63=d^12*y^63",
-        "((d+c)*x)^63=d^12*y^63",
-        "(x/d)^64=(-3)*(y/c)^64",
-        "e^(d^5*x)^32=c*tan(d^5*x)^32",
-        // (Sums over a high power of 2, as a slider's double is.)
-        "(d*x)^63<y",
-        "((d+c)^3*x)^63=y^63",
-        "((d+c)^4*x)^63<y",
-    ];
-    all.extend(roots.map(String::from));
+    // (Sums over a high power of 2, as a slider's double is.)
+    let long = ["(d*x)^63<y", "((d+c)^3*x)^63=y^63", "((d+c)^4*x)^63<y"];
+    all.extend(long.map(String::from));
     all
 }
 
@@ -887,11 +567,7 @@ fn rewriting_counts_its_work() {
     let mut wrong = Vec::new();
     for (text, costly) in all_costs() {
         let (work, limbs) = counted(&text);
-        let most = if costly {
-            MOST_WORK + MOST_WORK_FOR_CASES
-        } else {
-            MOST_EVERYDAY
-        };
+        let most = if costly { MOST_WORK } else { MOST_EVERYDAY };
         let short: String = text.chars().take(50).collect();
         println!("{work:6} units, {limbs:8} limbs  {short}");
         if work > most {
@@ -1392,21 +1068,9 @@ mod oracle {
         "x^0=1",
         "x^y=0",
         "x^y*(x-y)=0",
-        "x^0.2=y^0.2",
-        "x^(1/5)=y^(1/5)",
-        "x^(a/3)=y^(a/3)",
-        "x^(1/3)=y^(1/3)",
-        "x^(-1/3)=y^(-1/3)",
-        "x^(-0.5)=y^(-0.5)",
-        "root(x,3)=root(y,3)",
         "root(x,4)*y=0",
         "root(x,-3)*y=0",
         "cbrt(x*y)=0",
-        "x^4=y^4",
-        "x^4=y^2",
-        "x^3+8y^3=0",
-        "2x^2=y^2",
-        "0.01x^2=y^2",
         "x^2*y=x*y^2",
         // Both sides by the same thing.
         "x*y/y=x",
@@ -1418,7 +1082,6 @@ mod oracle {
         "(x-y)/(x^2-2x*y+y^2)=1",
         "e^(x+y)+1/(x^2-4)=x^2-y",
         "y^2=1/(x-1)+1/(x-2)+1/(x-3)",
-        "e^(x*y)=1",
         "x/y=1/y",
         "x/y=y/x",
         "(x-y)*(x+y)=2*(x-y)",
@@ -1431,8 +1094,6 @@ mod oracle {
         "e^x*y=e^x",
         "pi*x*y=pi*x",
         // |·|, max and min.
-        "abs(x)=abs(y)",
-        "abs(x)=x",
         "abs(x-y)=x-y",
         "abs(abs(x)-abs(y))=0",
         "abs(x)*x=x^2",
@@ -1446,31 +1107,14 @@ mod oracle {
         "max(0,x^2+y^2-4)=0",
         "min(x^2,y)=0",
         "min(abs(x),abs(y))=0",
-        "sqrt(x^2+y^2)=abs(x)",
-        "sqrt(x^2+y^2)=x",
-        "sqrt(x^2+y^2)=x+y",
-        "sqrt((x-y)^2+4)=2",
-        "sqrt(x-y)=sqrt(y-x)",
-        "sqrt(x)=sqrt(y)",
         // Logarithms and exponentials.
-        "ln(x)=ln(y)",
-        "ln(x^2)=ln(y^2)",
         "ln(x*y)=0",
         "ln((x-y)^2+1)=0",
         "log(x)*log(y)=0",
-        "log(0.5,x)=log(0.5,y)",
-        "2^x=2^y",
-        "0.5^(x^2)=0.5^y",
         "e^(-(x-y)^2)=1",
         "e^(x^2)+e^(y^2)=2",
         "x*ln(y)=x",
         // Trigonometry.
-        "sin(x)=sin(y)",
-        "sin(x)+sin(y)=0",
-        "cos(x)=cos(y)",
-        "cos(x)+cos(y)=0",
-        "sin(x)=cos(y)",
-        "sin(x)+cos(y)=0",
         "tan(x)=tan(y)",
         "tan(x)+tan(y)=0",
         "cot(x)=cot(y)",
@@ -1482,30 +1126,21 @@ mod oracle {
         "sin(x)+cos(y)=-2",
         "x^2-cos(y)=-1",
         "sin(x)^2=1",
-        "sin(x)^2+cos(y)^2=1",
-        "sin(x)^2=sin(y)^2",
         "sec(x)*y=0",
         "tan(x)=y",
         "cot(x)=y",
-        "tan(x)+tan(y)=1",
-        "tan(x)*tan(y)=1",
-        "sec(x)+y=0",
         "csc(x)*y=2",
         "tan(x)^2=y",
         "tan(x)=sec(y)",
-        "sin(x)/sin(-x)=y",
         "tan(x)*x=y",
         "tan(x)-sin(x)=y*tan(x)",
         "asin(x)*acos(y)=0",
-        "arcsin(x)=arcsin(y)",
         "arccos(x)+y^2=0",
         "arcsec(x)*y=0",
         // Hyperbolic.
         "cosh(x)=1",
         "cosh(x)+cosh(y)=2",
-        "cosh(x)^2-sinh(y)^2=1",
         "sinh(x)*csch(y)=0",
-        "csch(x)=csch(y)",
         "arcosh(x)+abs(y)=0",
         "artanh(x)*y=0",
         "arsech(x)*y=0",
@@ -1520,164 +1155,39 @@ mod oracle {
         "sign(x-y)=0",
         "x!*y=0",
         // Regions.
-        "1/x+1/y<1",
-        "(x^2-4)/(x-2)<y",
-        "(x^3-1)/(x-1)<=y",
-        "(x^2-1)*(y-x)/(x-1)<0",
-        "2<(y-x)/(x^2-2x*y+y^2)",
-        "(x-1)/(x^2-1)<y",
-        "1/(x-1)-2/(x^2-1)<=y",
-        "(x^2-4)*ln(x-2)<0",
-        "y^2<1/(x-1)+1/(x-2)+1/(x-3)",
-        "x*sqrt(x)<=0",
-        "x^3*sqrt(x)<=0",
-        "0<=(x^2-1)*sqrt(1-x^2)",
-        "(x-1)*sqrt(x-1)*y^2<=0",
-        "0<=(y-x)*sqrt(x-y)",
-        "0<=abs(x)*y<=0",
-        "0<=x*y<=0",
-        "0<=x*y<=0<=x",
-        "sqrt(x)*sqrt(y)<=0",
-        "sqrt(x)*abs(y)<=0",
         "sqrt(x-y)*sqrt(y)<=0",
         "y*sqrt(y)^3<=0",
-        "x*(x^2+y^2)*sqrt(x)<=0",
         "0<=x*abs(y)<=0",
-        "0<=x*abs(y)*ln(x+1)<=0",
         "(e^x-1)*y<0<1/x^2",
-        "sin(x)<0<1/x^2",
         "(sqrt(x+1)-1)/y<0<1/x^2",
-        "(e^x-1)*y<=0<1/x^2",
-        "sin(x*y)<1",
-        "y*(e^y-1)^2<0",
-        "e^(x*y)<1",
-        "1/(x*y)<=1",
-        "x/(y^2-1)<1",
-        "x/(y*sqrt(x+1))<=0",
-        "(x-y)/(x+y)<=(x+y)/(x-y)",
-        "abs(x/y)<1",
-        "ln(x/y)<0",
-        "e^(1/x)<e^y",
-        "(1+1/x)/(1+1/y)<1",
-        "x^(-1/3)*y<0",
-        "x^(-1/3)*y<=0",
-        "coth(x)*y<=0",
-        "0<=x/y<1",
-        "0<1/x<1/y",
-        "-1<=x/y<=y/x",
-        "x<=0<1/x",
-        "0<sqrt(x)*y<2",
         "x^2<=0<=y",
         "0<x^2*y^2",
         "0<1/x^2+1/y^2",
-        "x^2*y^4*(x-y)<=0",
-        "x^2*(x-y)/(y+1)<=0",
-        "abs(x)*abs(y)*(x+y)<=0",
-        "sqrt(x)*(x-y)<=0",
-        "(x^2+y^2)*(x-y)<=0",
-        "ln(x)^2*y<=0",
-        "ln(x)^2*y<0",
-        "x*ln(-x)^2<0",
-        "x^3/x*y<=0",
-        "(x^2-1)/(x-1)<0",
-        "0<=y<1/x^2",
-        "x/y<1<y+1",
         "x<=0<x^2",
-        "1/x<1/y",
-        "x^3/y<=0",
-        "x^2/y<0",
-        "x^2/y<=0",
-        "x^2*y<0",
-        "x^2*y<=0",
-        "sqrt(x)*y<0",
-        "sqrt(x)*y<=0",
-        "e^x*(x-y)<=0",
-        "abs(x)*y<0",
-        "ln(x)*y<0",
-        "ln(x)<ln(y)",
-        "ln(x)<=ln(y)",
-        "log(0.5,x)<log(0.5,y)",
-        "sqrt(x)<sqrt(y)",
-        "e^x<e^y",
-        "0.5^x<0.5^y",
-        "arccos(x)<arccos(y)",
-        "x^3<y^3",
-        "x^3+y^3<=0",
-        "x^(-0.5)<y^(-0.5)",
         "x^2+y^2<=0",
         "x^2-2x*y+y^2<=0",
         "x^2-2x*y+y^2<0",
         "0<x^2-2x*y+y^2",
         "0<=(x-y)^2",
-        "0<(x-y)^2",
         "0<ln(x)^2",
-        "abs(x)<y",
-        "abs(x-y)<=x",
-        "max(x,y)<=1",
-        "1<min(x,y)",
-        "max(abs(x),abs(y))<1",
         "max(x^2,y)<=0",
-        "tan(x)<y",
-        "tan(x)<=y",
-        "cot(x)*y<=1",
-        "sec(x)<y",
-        "0<tan(x)*tan(y)",
-        "tan(x)^2<=y",
         "sin(x)<=-1",
-        "sin(x)<=1",
         "cosh(x)<=1",
         "(x-1)/(x-1)<=1",
-    ];
-
-    /// Relations of |·|, max, min and sign that are taken case by case, or by
-    /// the squares in them.
-    const CASES: &[&str] = &[
+        // |·|, max, min and sign, in curves and regions.
         "x*abs(x)-x^2<=0<=abs(x)-x",
         "0<=abs(x)-x<=abs(y)-y",
         "abs(x)-x<=0<=abs(x)*y-x*y",
-        "0<=abs(x)*y-x*y<=1",
-        "x*y<=abs(x)*y<=x*y",
-        "0<=x*abs(y)-x*y<=abs(x)-x",
-        "-1<=x/abs(x)<=1",
         "0<=abs(x)-x<=y",
-        "abs(x)-x<=y<=abs(x)+x",
-        "abs(x)*y<=x*y<=abs(x)*y",
         "x<=abs(x)<y",
-        "x*abs(x)<=x^2<=4",
         "0<=abs(x)+x<=2*y",
-        "0<=abs(x)*x-x^2<y",
-        "0<=(abs(x)-x)*y<=x*abs(x)-x^2",
-        "abs(x)+abs(y)+abs(x+y)<=2*x+2*y",
-        "abs(x)+abs(y)+abs(x+y)<2*x+2*y+1",
-        "x*abs(x)+y*abs(y)+abs(x+y)<=x^2+y^2",
-        "abs(x)*abs(y)=x*y",
-        "abs(x)+abs(y)=abs(x+y)",
         "abs(x)+x=abs(y)+y",
-        "abs(x)-x<abs(y)-y",
-        "abs(x)+x<y",
-        "abs(x)<x",
-        "abs(x)<=x",
-        "abs(x)*abs(y)<x*y",
-        "abs(x)*abs(y)<=x*y",
-        "x*y<abs(x)*abs(y)",
-        "abs(x)+abs(y)<=abs(x+y)",
         "y<abs(x-y)+x",
-        "x/abs(x)<=y/abs(y)",
         "x/abs(x)+y/abs(y)=0",
-        "abs(x)/x<y",
-        "sign(x)*sign(y)<0",
-        "max(x,y)=y",
         "max(x,y)<=x",
         "max(x,y)<x",
-        "max(x,y)+min(x,y)=x+y",
-        "max(x,y)-min(x,y)=abs(x-y)",
         "max(x,0)=max(y,0)",
-        "max(x,0)*y=x*max(y,0)",
-        "abs(abs(x)-1)=abs(y)",
-        "abs(x)-abs(y)<x-y",
         "abs(x+y)+abs(x-y)=2*x",
-        "abs(x+y)+abs(x-y)<2*x+1",
-        "abs(x+y)-abs(x-y)=2*y",
         "abs(x*y)=x*y",
         "x*y<abs(x*y)",
         "abs(x^2-y)=x^2-y",
@@ -1685,100 +1195,43 @@ mod oracle {
         "abs(x^2-1)+y^2=1-x^2",
         "abs(sin(x))=sin(x)",
         "abs(sin(x))<sin(x)",
-        "abs(sin(x))=abs(cos(y))",
-        "sin(abs(x))+abs(sin(x))<y",
-        "sqrt(x^2)=x",
-        "sqrt(x^2)*y=x*sqrt(y^2)",
-        "e^abs(x)=e^x",
-        "abs(x)^3=x^3",
-        "(abs(x)+x)*y=0",
-        "(abs(x)+x)*y<0",
-        "0<(abs(x)-x)*(abs(y)-y)",
-        "x^4+y^4=2x^2*y^2",
         "x^4-2x^2*y^2+y^4<0",
         "2x^2*y^2<x^4+y^4",
         "x^4+4x^2+4<=4*y*(x^2+2)-4*y^2",
         "x^2+y^2<=2x*y",
-        "1/(x^2-2x*y+y^2)<1",
-        "sin(x^2+y^2)=cos(x*y)",
-        "sin(2x+2y)=sin(x*y)",
-        "cos(x^2)=cos(y^2)",
-        "sin(x/3)=sin(y)",
-        "sin(0.1x)=sin(0.3y)",
-        "sin(x^2+y^2)=1",
         "cos(x*y)=1",
-        "mod(x,2)=0",
-        "floor(x*y)=x*y",
-        "sqrt((x-y)^2)=x-y",
-        "abs(sin(x))+sin(x)<y",
         "abs(sin(x))-sin(x)=abs(y)",
-        "abs(ln(x))-ln(x)<y",
         "abs(ln(x))=ln(x)",
-        "ln(abs(x))=ln(x)",
         "abs(e^x-1)+1=e^x",
         "abs(sin(x))+sin(x)=abs(cos(y))+cos(y)",
-        "abs(sin(x))+sin(x)<abs(cos(y))+cos(y)",
-        "sin(x)/abs(sin(x))<cos(y)/abs(cos(y))",
-        "abs(x)/x+abs(y)/y=2",
         "abs(x)/x=1",
-        "abs(x)+1/x<x+y",
-        "abs(x)<x+1/y",
-        "abs(x)-x<1/y",
-        "x*abs(x)<=x^2",
-        "x*abs(x)=x^2",
         "abs(x^2+y^2-9)=x^2+y^2-9",
         "abs(x^2+y^2-9)<=9-x^2-y^2",
         "abs(x^2+y^2-9)+x^2+y^2<9",
         "abs(x)+x<abs(y)+y<3",
-        "0<=abs(x)-x<=0",
-        "abs(x)-x<=abs(y)-y<1/x",
-        "max(x^2,y)=x^2",
-        "max(x,y)*min(x,y)=x*y",
-        "max(x,y)*min(x,y)<=x*y",
         "max(x,1)=1",
         "max(x,y,0)=x",
         "min(abs(x),abs(y))=x",
-        "max(abs(x),abs(y))=x",
-        "max(abs(x),abs(y))<=abs(x)",
         "abs(max(x,y))=max(x,y)",
         "abs(x)+abs(y)+abs(x+y)=2*x+2*y",
         "abs(abs(x)-x)=0",
         "abs(abs(x)-2)=abs(x)-2",
-        "abs(abs(x)-2)+abs(x)<2",
-        "sign(x-y)*(x-y)=abs(x-y)",
         "sign(x)=x/abs(x)",
-        "abs(sign(x))*y=y",
-        "floor(x)*(abs(x)-x)=0",
         "(abs(x)-x)*(y-1)=0",
-        "(abs(x)-x)*(y-1)<0",
-        "1/(abs(x)-x)<y",
         "sqrt(x-abs(x))+sqrt(y-abs(y))=0",
         "ln(1+x-abs(x))=0",
-        "e^(abs(x)-x)=1",
         "abs(x-y)+abs(y-1)=abs(x-1)",
-        "abs(x-y)+abs(y-1)<=abs(x-1)",
         "abs(x)-abs(x-1)=1",
-        "abs(x)-abs(x-1)<1",
         "abs(x-1)+abs(x+1)=2",
-        "abs(x-1)+abs(x+1)<=2",
         "abs(x-1)-abs(y-1)=x-y",
         "abs(x+d)-x<=d",
-        "abs(d*x)*y=d*x*abs(y)",
-        "x^4+2x^2+1<=2*y*(x^2+1)-y^2",
         "4x^2+4x*y+y^2<0",
         "(x^2+y^2)^2<=4x^2*y^2",
-        "x^6-2x^3*y^3+y^6<=0",
         "9-6x+x^2<=0<y",
-        "sqrt(x)+abs(x)-x<y",
-        "sqrt(x)+abs(x)-x<=y",
         "abs(x)<=x<=abs(x)",
-        "abs(x)-x<y<abs(x)+x+1",
-        "abs(x)+x<=y<=abs(x)-x+4",
         "x<=abs(x)<=2",
         "abs(x)<=x<y",
         "abs(y)-y<=0<=abs(x)-x",
-        "ln(x)+abs(x)-x<y",
-        "sqrt(x)*(abs(x)-x)<=0",
     ];
 
     /// A rewritten relation holds just where the typed one does, and has its
@@ -1798,17 +1251,8 @@ mod oracle {
         hold_where_typed(TrigUnit::Grads);
     }
 
-    #[test]
-    fn as_typed_in_each_case() {
-        hold_as_typed(CASES.iter(), TrigUnit::Radians);
-    }
-
     fn hold_where_typed(unit: TrigUnit) {
-        let texts = REWRITTEN.iter().map(|(text, _)| text);
-        hold_as_typed(texts.chain(MORE), unit);
-    }
-
-    fn hold_as_typed<'a>(texts: impl Iterator<Item = &'a &'a str>, unit: TrigUnit) {
+        let texts = REWRITTEN.iter().map(|(text, _)| text).chain(MORE);
         let mut wrong = Vec::new();
         for text in texts {
             let Some(any) = rewritten(text, unit) else {
@@ -1967,14 +1411,7 @@ mod oracle {
         ];
         let points: Vec<Val> = few.iter().map(|q| exact(Rational::from(*q))).collect();
         let count = std::env::var("RELATIONS").map_or(600, |n| n.parse().expect("a number"));
-        let mut state = 1u64;
-        let mut next = |n: usize| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 33) as usize % n
-        };
-        let texts: Vec<String> = (0..count).map(|_| random(&mut next)).collect();
+        let texts = random_texts(random, count);
         let (mut wrong, mut done) = (Vec::new(), 0);
         for text in texts.iter().skip(k).step_by(3) {
             let unit = TrigUnit::Radians;
@@ -1991,7 +1428,7 @@ mod oracle {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-        assert!(done * 6 > count, "only {done} were rewritten");
+        assert!(done * 12 > count, "only {done} were rewritten");
     }
 
     #[test]
@@ -2039,18 +1476,11 @@ mod oracle {
         (0..count).map(|_| random(&mut next)).collect()
     }
 
-    /// The lines of `any` that are wrong, but those that are only remarks. One
-    /// too many that the relation as typed has as well counts where the
-    /// whole relation is put in cases, which are there to know.
+    /// The lines of `any` that are wrong, but those that are only remarks.
     fn wrong_lines(text: &str, any: &Any) -> Vec<(Fault, String)> {
-        let unit = TrigUnit::Radians;
-        let all = typed(text);
-        let in_cases = all.len() == 1 && cases::in_cases(&all, &opts(unit)).is_some();
-        let mut faults = line_faults(text, any, unit);
-        faults.retain(|(fault, _)| match fault {
-            Fault::Missing | Fault::TooMany | Fault::DashedTwice => true,
-            Fault::TooManyAsTyped => in_cases,
-            Fault::SolidTwice => false,
+        let mut faults = line_faults(text, any, TrigUnit::Radians);
+        faults.retain(|(fault, _)| {
+            matches!(fault, Fault::Missing | Fault::TooMany | Fault::DashedTwice)
         });
         faults
     }
@@ -2083,36 +1513,6 @@ mod oracle {
         random_ones_have_their_lines(random_case);
     }
 
-    /// Where a line ends, where three of them meet, and where F is 0 on a
-    /// part of one.
-    #[test]
-    fn lines_have_their_ends() {
-        let mut wrong = Vec::new();
-        for text in [
-            "max(x,0)<abs(x-y)+abs(y)",
-            "2*sign(x-y)=-sign(x)",
-            "x^2-1<=(abs(x^2-1)-(x^2-1))*(abs(y)+y)<y",
-            "(y/abs(y)-x/abs(x)-2*abs(y))*(abs(y)-sign(x))=0",
-            "-x<=(-x)/abs(-x)+max(x^2-1,0)<y",
-            "(y^2-x^2)*(x+y)<abs(y^2-x^2)*abs(x+y)",
-            "-min(x,y)<-x+x*abs(y)<=2*max(x,0)+abs(x)*y",
-            "(sin(x)^2-y^2)*(sin(x)-y)<=abs(sin(x)^2-y^2)*(sin(x)-y)",
-            "sign(x)*(abs(y)-y)=0",
-            "x*abs(sin(x))<=x*sin(x)",
-        ] {
-            let Some(any) = rewritten(text, TrigUnit::Radians) else {
-                continue;
-            };
-            for (fault, at) in wrong_lines(text, &any) {
-                wrong.push(format!("{text}: {}: {fault:?} at {at}", shown(&any)));
-            }
-            if let Some(why) = fault(text, &any, TrigUnit::Radians) {
-                wrong.push(format!("{text}: {}: {why}", shown(&any)));
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-
     /// The same of as many as RELATIONS says, a sixth (PART) of them, and
     /// what else is known of each: a table.
     #[test]
@@ -2134,10 +1534,8 @@ mod oracle {
                     println!("@\t{name}\ttyped\t{text}");
                     continue;
                 };
-                let by_cases = cases::in_cases(&typed(text), &opts(unit)).is_some();
-                let by = if by_cases { "cases" } else { "older" };
                 let say = |what: String, at: &str| {
-                    println!("@\t{name}\t{what}-{by}\t{text}\t{at}\t{}", shown(&any));
+                    println!("@\t{name}\t{what}\t{text}\t{at}\t{}", shown(&any));
                 };
                 say("done".into(), "");
                 let mut last = None;
@@ -2164,53 +1562,24 @@ mod oracle {
             ("sqrt(x)*sqrt(y)=0", &[&["x=0"], &["y=0"]]),
             ("(x^2-y^2)/(x-y)=0", &[&["x+y=0"]]),
             ("(x^3-y^3)/(x-y)=0", &[&["x-y=0"]]),
-            ("sqrt(x^2+y^2)=x", &[&["y=0"]]),
             ("abs(x)=x", &[&["0=0"]]),
             ("max(x,y)=x", &[&["0=0"]]),
-            ("sqrt(x)=sqrt(y)", &[&["x=y"]]),
-            ("ln(x)=ln(y)", &[&["x=y"]]),
             ("x^y=0", &[&["x=0"]]),
-            ("root(x,y)=0", &[&["x=0"]]),
             ("tan(x)=tan(y)", &[&["sin(x-y)=0"]]),
-            ("log(x,y)=0", &[&["y=1"]]),
-            ("arcsin(x)=arcsin(y)", &[&["x=y"]]),
             // One of two solutions, or one too many.
-            ("x^2=y^2", &[&["x=y"]]),
-            ("ln(x^2)=ln(y^2)", &[&["x=y"]]),
-            ("sin(x)=sin(y)", &[&["x=y"]]),
-            ("sin(x)=sin(y)", &[&["sin(x-y)=0"]]),
+            ("x*y=x", &[&["y=1"]]),
             ("sin(x)=1", &[&["cos(x)=0"]]),
             ("x*y=2x", &[&["y=2"]]),
-            ("abs(x)<y", &[&["x<y"]]),
-            // An exponent's kind.
-            ("x^0.2=y^0.2", &[&["x=y"]]),
-            ("x^(a/3)=y^(a/3)", &[&["x=y"]]),
-            // The way round.
-            ("1/x<1/y", &[&["y<x"]]),
-            ("log(0.5,x)<log(0.5,y)", &[&["x<y"]]),
-            ("0.5^x<0.5^y", &[&["x<y"]]),
-            ("x/y<=0", &[&["x*y<=0"]]),
-            ("x^2*y<0", &[&["y<0"]]),
-            ("x^2*y<=0", &[&["y<=0"]]),
-            ("sqrt(x)*y<=0", &[&["y<=0"]]),
-            // A line at a pole, or at a domain's edge.
-            ("x/y<0", &[&["x*y<0"]]),
-            ("x/y<=1", &[&["x-y<=0", "0<y"], &["y-x<=0", "y<0"]]),
-            ("x^(-1/3)*y<0", &[&["x*y<0"]]),
-            ("ln(x)<ln(y)", &[&["x<y", "0<x", "0<y"]]),
+            // A line at a pole.
             ("0<1/(x-y)^2", &[&["x<y"], &["y<x"]]),
-            ("x^2/x*y<0", &[&["x*y<0"]]),
+            ("x<abs(x)", &[&["x<=0"]]),
             // A line without its area's points, or inside the area.
-            ("x^2*y<=0", &[&["y<=0"], &["x=0"]]),
             ("0<(x-y)^2", &[&["x<y"]]),
             ("0<(x-y)^2", &[&["x<=y"], &["y<x"]]),
             // The one line of both.
             ("0<(x-y)^2", &[&["x<y"], &["y<x"]]),
             // Alternatives that overlap.
-            (
-                "max(x,y)<=0",
-                &[&["x<=0", "y<=0"], &["x<=0", "y<=0", "x+y<=1"]],
-            ),
+            ("x<=max(x,y)", &[&["x<=y"], &["y<=x+1"]]),
         ];
         for (text, alternatives) in wrong {
             let all = |all: &&[&str]| all.iter().flat_map(|c| typed(c)).collect();

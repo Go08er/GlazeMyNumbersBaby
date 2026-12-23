@@ -235,7 +235,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("tan(x) = tan(y)").length(181.09444281435336).pieces(13).on(&[(1.0, 1.0), (1.0, 4.141592653589793)]).off(&[(FRAC_PI_2, 0.0), (0.0, FRAC_PI_2)]).unknown(0.00118),
         rel("1/x = 1/y").length(20.0 * SQRT_2).on(&[(1.0, 1.0), (-5.0, -5.0)]).off(&[(0.0, 5.0), (5.0, 0.0), (5.0, -5.0)]),
         rel("x/(x^2 + y^2 - 4) = 0").length(20.0).on(&[(0.0, 0.0), (0.0, 5.0)]).off(&[(2.0, 0.0), (SQRT_2, SQRT_2)]).unknown(0.000079),
-        rel("1/(x^2 + y^2 - 4) < 0").area(4.0 * PI).pieces(1).on(&[(0.0, 0.0)]).off(&[(3.0, 0.0)]),
+        rel("1/(x^2 + y^2 - 4) < 0").area(4.0 * PI).pieces(1).on(&[(0.0, 0.0)]).off(&[(3.0, 0.0)]).unknown(0.00247),
         rel("floor(x) < floor(y)").area(190.0).on(&[(0.5, 1.5)]).off(&[(0.5, 0.5), (1.5, 0.5)]),
     ]),
     ("domains with edges", &[
@@ -330,7 +330,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("(x - 1)(y - 2) < 0").view(1.0, 5.0, 0.0, 4.0).area(8.0).off(&[(3.0, 3.0)]),
         rel("x y = 1").smooth().view(0.0, 10.0, 0.0, 10.0).length(HYPERBOLA / 2.0).pieces(1).on(&[(1.0, 1.0)]),
         rel("1/x = 1/y").view(0.0, 10.0, 0.0, 10.0).length(10.0 * SQRT_2).pieces(1).on(&[(5.0, 5.0)]).off(&[(1.0, 8.0)]),
-        rel("1/x < 1/y").view(0.0, 10.0, -5.0, 5.0).area(37.5).pieces(1).on(&[(8.0, 2.0)]).off(&[(3.0, 4.0), (5.0, -3.0)]),
+        rel("1/x < 1/y").view(0.0, 10.0, -5.0, 5.0).area(37.5).pieces(1).on(&[(8.0, 2.0)]).off(&[(3.0, 4.0), (5.0, -3.0)]).unknown(0.00002),
         rel("tan(x) = y^3").view(-FRAC_PI_2, FRAC_PI_2, -5.0, 5.0).pieces(1).on(&[(0.0, 0.0)]),
         rel("floor(x) = floor(y)").view(1.0, 5.0, 2.0, 6.0).area(3.0).on(&[(2.5, 2.5)]).off(&[(1.5, 2.5)]),
         rel("sqrt(x) + sqrt(y) = 3").smooth().view(0.0, 9.0, 0.0, 9.0).length(14.609027157512092).pieces(1).on(&[(4.0, 1.0)]),
@@ -346,7 +346,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("x^2 - y^2 = 0.001").smooth().length(40.0 * SQRT_2).on(&[(-5.0, 4.9999)]).off(&[(3.0, 0.0)]).unknown(0.00004),
         rel("cos(x) cos(y) = 0.001").smooth().on(&[(1.5697963266282298, 0.0)]).off(&[(0.0, 0.0)]),
         rel("x^2 y^2 = 0.0001").smooth().on(&[(0.1, 0.1), (-0.1, 0.1)]).off(&[(1.0, 1.0)]).unknown(0.0124),
-        rel("sqrt(y) + y = 0").length(20.0).pieces(1).on(&[(0.0, 0.0), (5.0, 0.0)]).off(&[(0.0, 1.0), (0.0, -1.0)]).same(&["y = 0"]),
+        rel("sqrt(y) + y = 0").length(20.0).pieces(1).on(&[(0.0, 0.0), (5.0, 0.0)]).off(&[(0.0, 1.0), (0.0, -1.0)]).same(&["y = 0"]).unknown(0.00313),
         rel("acos(x) = 0").length(20.0).pieces(1).on(&[(1.0, 0.0), (1.0, 5.0)]).off(&[(0.0, 0.0), (2.0, 0.0)]).same(&["x = 1"]),
         rel("acos(x) + sqrt(y) = 0").length(0.0).pieces(1).on(&[(1.0, 0.0)]).off(&[(0.0, 1.0)]).same(&["x = 1 and y = 0"]),
         rel("sqrt(x) + sqrt(-x) + y^2 = 1").pieces(2).on(&[(0.0, 1.0), (0.0, -1.0)]).off(&[(1.0, 0.0), (0.0, 0.0)]).same(&["x = 0 and y = 1", "x = 0 and y = -1"]),
@@ -391,7 +391,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("floor(x)^2 + floor(y)^2 = 25").area(12.0).on(&[(3.5, 4.5), (-4.5, 0.5)]).off(&[(0.0, 0.0), (5.5, 5.5)]), // Pythagorean Triples
         rel("floor(x)^2 + floor(y)^2 = floor(sqrt(floor(x)^2 + floor(y)^2))^2").area(55.0).on(&[(3.5, 4.5), (0.5, 7.5)]).off(&[(1.5, 1.5)]), // Pythagorean Pairs
         rel("|sin(sqrt(x^2 + y^2))| = |cos(x)|").on(&[(0.7, -5.36693157), (2.3, -5.055364674), (5.35, -4.390321377)]).off(&[(-3.0, -1.0)]), // Parabolic Waves
-        rel("|x cos(x) - y sin(y)| = |x cos(y) - y sin(x)|").on(&[(0.7, -5.583185307), (2.3, -4.495850952), (-4.6, -4.6)]).off(&[(1.0, 3.0)]).unknown(0.000304), // Highwire
+        rel("|x cos(x) - y sin(y)| = |x cos(y) - y sin(x)|").on(&[(0.7, -5.583185307), (2.3, -4.495850952), (-4.6, -4.6)]).off(&[(1.0, 3.0)]).unknown(0.00246), // Highwire
         rel("|x cos(x) + y sin(y)| = x cos(y) - y sin(x)").on(&[(0.7, -5.321608714), (5.35, -0.680245261)]).off(&[(-3.0, -1.0)]).unknown(0.000714), // Trapezoidal Fortress
         rel("sin(|x + y|) > max(cos(x^2), sin(y^2))").on(&[(1.0, 0.5), (2.0, -4.0)]).off(&[(-3.0, -1.0), (1.0, 3.0)]).unknown(0.178), // The Disco Hall
         rel("x/sin(x) + y/sin(y) = x y/sin(x y)").on(&[(0.7, -5.436875123), (2.3, -1.095018495), (5.35, -0.952183217)]).unknown(0.588), // Frontispiece, one of its four

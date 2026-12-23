@@ -67,15 +67,6 @@ impl Work {
         self.spend(bits / 2 + bits * bits / 1600)
     }
 
-    /// The same for the k-th root of a number with `bits`: once in lowest
-    /// terms, for each bit of the root its k-th power.
-    pub(super) fn spend_root(&self, bits: u64, k: u32) -> Option<()> {
-        self.spend_steps(bits)?;
-        let (bits, k) = (bits as usize, k as usize);
-        let (whole, root) = (bits / 32 + 1, bits / k / 32 + 1);
-        self.spend((bits + k) * (1 + whole * root / 400) / 2)
-    }
-
     pub(super) fn give_up(&self) {
         self.out.set(true);
     }
@@ -234,15 +225,6 @@ impl Poly {
     /// Its term, if it has just one.
     pub(super) fn only_term(&self) -> Option<(&Mono, &Rat)> {
         self.0.first_key_value().filter(|_| self.len() == 1)
-    }
-
-    /// Its terms, if it has just two.
-    pub(super) fn two_terms(&self) -> Option<[(&Mono, &Rat); 2]> {
-        let mut t = self.terms();
-        match (t.next(), t.next(), t.next()) {
-            (Some(a), Some(b), None) => Some([a, b]),
-            _ => None,
-        }
     }
 
     /// The coefficient of `m`.
@@ -586,23 +568,5 @@ impl Poly {
             done.push((c, l));
         }
         Some((done, rest))
-    }
-
-    /// Two linear factors of a quadratic polynomial without squares:
-    /// `xy − x − y + 1` is `(x − 1)·(y − 1)`.
-    pub(super) fn linear_factors(&self, work: &Work) -> Option<[Poly; 2]> {
-        if !self.is_quadratic() {
-            return None;
-        }
-        let (m, c) = self.terms().find(|(m, _)| m.degree() == 2)?;
-        let mut atoms = m.factors();
-        let (a, b) = (atoms.next()?.0, atoms.next()?.0);
-        // c·a·b + a·L + b·M + N = (a + M/c)·(c·b + L), if N = L·M/c.
-        let of = |n: usize| Poly::term(c.clone(), Mono::atom(n));
-        let l = self.beside(a).sub(&of(b), work)?;
-        let m = self.beside(b).sub(&of(a), work)?;
-        let f = Poly::atom(a).add(&m.scale(&Rat::int(1).div(c)?, work)?, work)?;
-        let g = of(b).add(&l, work)?;
-        (f.mul(&g, work)? == *self).then_some([f, g])
     }
 }

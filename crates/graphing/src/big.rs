@@ -184,26 +184,6 @@ impl Nat {
         n
     }
 
-    /// The k-th root (k ≥ 1), if it is whole: its bits found from the top.
-    pub(crate) fn root(&self, k: u32) -> Option<Nat> {
-        if self.is_zero() || self.bits() == 1 {
-            return Some(self.clone());
-        }
-        // (2ᵏ is the least there is, and a power of 2 in it is a k-th one.)
-        if self.bits() <= u64::from(k) || !self.trailing_zeros().is_multiple_of(u64::from(k)) {
-            return None;
-        }
-        let power = |r: &Nat| (1..k).fold(r.clone(), |p, _| p.mul(r));
-        let mut r = Nat::zero();
-        for b in (0..=self.bits() / u64::from(k)).rev() {
-            let next = r.add(&Nat::from_u64(1).shl(b));
-            if power(&next) <= *self {
-                r = next;
-            }
-        }
-        (power(&r) == *self).then_some(r)
-    }
-
     /// The value, if it fits a `u128`.
     pub(crate) fn to_u128(&self) -> Option<u128> {
         if self.0.len() > 4 {
@@ -861,21 +841,6 @@ impl Rat {
         if self.neg { -v } else { v }
     }
 
-    /// The k-th root of a value ≥ 0, if it is rational.
-    pub(crate) fn root(&self, k: u32) -> Option<Rat> {
-        if self.is_negative() || k == 0 {
-            return None;
-        }
-        // In lowest terms n and d have no factor in common, so n/d is a
-        // k-th power just when both are.
-        let r = self.reduced();
-        Some(Rat {
-            neg: false,
-            n: r.n.root(k)?,
-            d: r.d.root(k)?,
-        })
-    }
-
     /// The double nearest (or below, or above) the value.
     pub(crate) fn to_f64(&self, mode: Round) -> f64 {
         if self.is_zero() {
@@ -923,24 +888,6 @@ mod tests {
 
     fn nat(s: &str) -> Nat {
         dec(s).integer().unwrap().1
-    }
-
-    #[test]
-    fn roots_are_exact_or_none() {
-        let root = |n: u64, d: u64, k| Rat::int(n).div(&Rat::int(d)).unwrap().root(k);
-        let ratio = |n: u64, d: u64| Rat::int(n).div(&Rat::int(d));
-        assert_eq!(root(9, 4, 2), ratio(3, 2));
-        assert_eq!(root(1, 100, 2), ratio(1, 10));
-        assert_eq!(root(8, 27, 3), ratio(2, 3));
-        assert_eq!(root(7, 5, 1), ratio(7, 5));
-        assert_eq!(root(0, 1, 2), ratio(0, 1));
-        assert_eq!(root(2, 1, 2), None);
-        assert_eq!(root(4, 1, 3), None);
-        // Beyond the doubles' 53 bits: 10⁴⁰, and one more.
-        let ten = |k| Rat::int(10).powi(k).unwrap();
-        assert_eq!(ten(40).root(2), Some(ten(20)));
-        assert_eq!(ten(40).add(&Rat::int(1)).unwrap().root(2), None);
-        assert_eq!(Rat::int(4).neg().root(2), None);
     }
 
     #[test]
