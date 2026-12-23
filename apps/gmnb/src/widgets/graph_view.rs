@@ -34,7 +34,7 @@ use appcore::graph::{
     KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, striped, trace_cursor,
     trace_ticks,
 };
-use appcore::metrics::graph as mg;
+use appcore::metrics::{graph as mg, shape};
 use appcore::plots::{LeftOut, Plan, PlotJobs};
 use gmnb_theme::Style;
 use gmnb_theme::types::{
@@ -1057,7 +1057,7 @@ impl GraphView {
     /// certain.
     fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
         let left_out = self.imp().left_out.borrow();
-        let bubble = &look.bubble;
+        let bubble = &look.key;
         let rows = left_out.key().into_iter();
         let rows: Vec<_> = rows
             .map(|(known, of)| (known, of, self.label_layout(known.words(), &bubble.font)))
@@ -1402,8 +1402,12 @@ struct Look {
     halo: Option<(f32, Option<Rgba>, f32)>,
     ring: Option<Border>,
     bubble: Bubble,
+    /// The key's: the canvas's colour, which the plots' colours stand out
+    /// from, and a thin border.
+    key: Bubble,
 }
 
+#[derive(Clone)]
 struct Bubble {
     background: Rgba,
     color: Rgba,
@@ -1497,10 +1501,20 @@ impl Look {
             Some(Value::Paint(p)) => p.clone(),
             _ => Paint::Color(c.surface),
         };
+        let grounds: Vec<_> = (background.samples().iter())
+            .map(|g| over(*g, c.bg))
+            .collect();
+        let key = Bubble {
+            background: grounds.last().copied().unwrap_or(c.surface),
+            color: c.fg,
+            border: Some(Border {
+                width: shape::BORDER,
+                color: c.border,
+            }),
+            ..bubble.clone()
+        };
         Look {
-            grounds: (background.samples().iter())
-                .map(|g| rgb3(over(*g, c.bg)))
-                .collect(),
+            grounds: grounds.into_iter().map(rgb3).collect(),
             background,
             radius: style.number("graph.canvas.radius"),
             border: border(style.get("graph.canvas.border")),
@@ -1526,6 +1540,7 @@ impl Look {
             halo,
             ring: border(style.get("graph.canvas.trace.ring")),
             bubble,
+            key,
         }
     }
 }
