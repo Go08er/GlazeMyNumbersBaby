@@ -38,22 +38,6 @@ pub struct PlotJobs {
 
 type Texts = Vec<(EquationId, String)>;
 
-/// The plots of `graph` as a worker makes them ([`Plan::Worker`]), or `None`
-/// if it is cancelled.
-pub fn plot(graph: &Graph, vp: &Viewport, cancel: &AtomicBool) -> Option<Vec<EquationPlot>> {
-    let plots = graph.plot_parallel_cancellable(vp, cancel)?;
-    Some(merged(plots, vp))
-}
-
-/// As they are shown: a guess with what is near it, or it would be many
-/// small blocks among what is certain.
-fn merged(mut plots: Vec<EquationPlot>, vp: &Viewport) -> Vec<EquationPlot> {
-    for p in &mut plots {
-        p.plot.merge_guess(vp);
-    }
-    plots
-}
-
 struct Job {
     number: u64,
     cancel: Arc<AtomicBool>,
@@ -64,7 +48,7 @@ struct Job {
 pub enum Plan {
     /// Plotted: [`PlotJobs::plots`] are the new ones.
     Shown,
-    /// Plot on a worker ([`plot`]), polling the flag, then [`PlotJobs::finish`] with
+    /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
     /// this job's number.
     Worker(u64, Arc<AtomicBool>),
     /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
@@ -95,7 +79,7 @@ impl PlotJobs {
         if !self.too_long {
             if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
                 self.again = false;
-                self.plots = merged(plots, vp);
+                self.plots = plots;
                 self.texts = texts(graph);
                 return Plan::Shown;
             }

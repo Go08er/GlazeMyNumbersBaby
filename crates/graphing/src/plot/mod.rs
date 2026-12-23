@@ -22,7 +22,6 @@ mod explicit;
 mod guess;
 mod ifn;
 mod implicit;
-mod merge;
 mod relation;
 
 use crate::equation::{Axis, CompiledEquation, CompiledForm, EquationKind};

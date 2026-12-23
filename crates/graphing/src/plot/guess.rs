@@ -159,10 +159,6 @@ impl Part {
         corners.map(|(x, y)| Point::new(x, y)).to_vec()
     }
 
-    pub(super) fn area(&self) -> f64 {
-        (self.x.1 - self.x.0) * (self.y.1 - self.y.0)
-    }
-
     /// Its sides: whether each is upright, where, and whether what is inside
     /// is above it (or to the right).
     fn sides(&self) -> [(bool, f64, bool); 4] {

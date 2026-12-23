@@ -35,7 +35,7 @@ use appcore::graph::{
     trace_ticks,
 };
 use appcore::metrics::graph as mg;
-use appcore::plots::{self, LeftOut, Plan, PlotJobs};
+use appcore::plots::{LeftOut, Plan, PlotJobs};
 use gmnb_theme::Style;
 use gmnb_theme::types::{
     Border, Fill, Font, GradientKind, Paint, Rgba, Shadow, TRANSPARENT, Text, Value, alpha,
@@ -671,7 +671,8 @@ impl GraphView {
                 let weak = self.downgrade();
                 glib::spawn_future_local(async move {
                     let plots =
-                        gio::spawn_blocking(move || plots::plot(&graph, &vp, &cancel)).await;
+                        gio::spawn_blocking(move || graph.plot_parallel_cancellable(&vp, &cancel))
+                            .await;
                     let Some(this) = weak.upgrade() else { return };
                     let imp = this.imp();
                     if imp.jobs.borrow_mut().finish(job, plots.ok().flatten()) {

@@ -11,7 +11,7 @@ use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::GRAPH_PAD;
 use appcore::metrics::{graph as mg, shape, text as txt};
-use appcore::plots::{self, LeftOut, Plan, PlotJobs};
+use appcore::plots::{LeftOut, Plan, PlotJobs};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -1158,7 +1158,7 @@ impl GraphPage {
             std::thread::Builder::new()
                 .name("plot".into())
                 .spawn(move || {
-                    let plots = plots::plot(&graph, &vp, &cancel);
+                    let plots = graph.plot_parallel_cancellable(&vp, &cancel);
                     let _ = proxy.send_event(UserEvent::Plot(seq, plots));
                 })
                 .is_ok()
