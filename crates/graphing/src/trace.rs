@@ -59,8 +59,8 @@ pub enum TraceValue {
     /// Neither: the enclosure is too wide to tell, or to fix the digits.
     Unknown,
     /// A point found in floating point alone (where a relation only
-    /// touches 0, crosses itself or has a cusp): both coordinates are
-    /// approximate.
+    /// touches 0, crosses itself or has a cusp, or its digits aren't
+    /// fixed): both coordinates are approximate.
     Approximate,
 }
 
@@ -90,9 +90,10 @@ pub struct TracePoint {
 
 impl TracePoint {
     /// `(x, y)` as shown. The traced coordinate is written to its step (the
-    /// tracing precision, or finer where the curve is too steep for it)
-    /// and the value to the digits its enclosure fixes, "≈" unless exact, or "undefined"/"unknown"; of an
-    /// approximate point both are written to their steps, "≈".
+    /// tracing precision, or finer where the curve is too steep for it) and
+    /// the value to the digits its enclosure fixes, "≈" unless exact, or
+    /// "undefined"/"unknown"; of an approximate point both are written to
+    /// their steps, "≈".
     pub fn text(&self) -> String {
         let (x, y) = match self.value {
             TraceValue::Approximate => (
@@ -561,6 +562,7 @@ pub fn nearest_point(
             ));
         }
     };
+    let mut relations = Vec::new();
     for (index, (eq, plot)) in curves.iter().enumerate() {
         match &eq.form {
             CompiledForm::Explicit { axis, f, iv }
@@ -704,12 +706,19 @@ pub fn nearest_point(
             CompiledForm::Implicit { .. } | CompiledForm::Inequality { .. } => {
                 if let Some((d, q)) = nearest_on_polylines(vp, &plot.curves, px, py)
                     && d <= radius_px + 3.0
-                    && let Some(c) = relation::trace(eq, q, vp, n0, (px, py), radius_px)
                 {
-                    offer(index, c, 0.0, &mut best);
+                    relations.push(relation::Drawn {
+                        index,
+                        eq,
+                        nearest: q,
+                        distance_px: d,
+                    });
                 }
             }
         }
+    }
+    if let Some((index, c)) = relation::trace(relations, vp, n0, (px, py), radius_px) {
+        offer(index, c, 0.0, &mut best);
     }
     best.map(|(_, t)| t)
 }

@@ -11,14 +11,16 @@
 //! tell apart, so they fix as many digits as interval Newton would.)
 //!
 //! Where that proves nothing (a curve that only touches 0, a crossing, a
-//! cusp), the point is found in floating point alone and says so.
+//! cusp), or not the digits, the point is found in floating point alone and
+//! says so.
 
 use super::{Candidate, Decimal, TraceValue, exponent_at_least, pow10, ulp, value_text};
 use crate::equation::{Axis, CompiledEquation};
-use crate::interval::{Dec, Interval};
-use crate::plot::{Condition, Field, Point, Rect, Want};
+use crate::interval::{Dec, DecInterval, Interval};
+use crate::plot::{Condition, Field, Point, Rect, RelationFn, Want};
 use crate::simplify::Q;
 use crate::viewport::Viewport;
+use std::cell::Cell;
 
 /// The farthest a traced point may be from the drawn point it was found
 /// from (pixels): farther is another part of the curve.
@@ -28,30 +30,95 @@ const REACH_PX: f64 = 3.0;
 /// about a zero at 0 ends: the doubles go on to 10⁻³²⁴.
 const NARROWEST_PX: f64 = 1.0 / (1u64 << 60) as f64;
 
-/// The point to trace near `q`, the drawn point nearest to the pointer:
-/// the nearest to the pointer of those proven, if one is within
-/// `radius_px` of it, else one found in floating point.
+/// The most steps to a zero in floating point: far more than a curve takes
+/// that crosses 0 with a slope.
+const MOST_STEPS: usize = 24;
+
+/// The work of a line, or of a value in fractions, besides F's: their
+/// decimals and big numbers take about 10 µs, more than a short F itself.
+const DECIMAL_COST: usize = 10_000;
+
+/// F in fractions, in values of it in floating point (roughly).
+const RATIONAL_COST: usize = 100;
+
+/// The most work of the proofs of one pointer move, over all relations, in
+/// the units of [`Field::costs`], about a nanosecond: a held arrow moves the
+/// point every 10 ms.
+const WORK_PER_MOVE: usize = 2_000_000;
+
+/// What is left of the work.
+struct Work(Cell<usize>);
+
+impl Work {
+    /// Takes `cost` from it; None, and nothing taken, if that isn't left.
+    fn spend(&self, cost: usize) -> Option<()> {
+        self.0.set(self.0.get().checked_sub(cost)?);
+        Some(())
+    }
+}
+
+/// A relation, by its place in the list, and the point drawn of it that is
+/// nearest to the pointer, so many pixels away.
+pub(super) struct Drawn<'a> {
+    pub index: usize,
+    pub eq: &'a CompiledEquation,
+    pub nearest: Point,
+    pub distance_px: f64,
+}
+
+/// The point to trace: the nearest to the pointer of those of `relations`,
+/// and whose it is. The nearest relation is the first to use the work.
 pub(super) fn trace(
-    eq: &CompiledEquation,
-    q: Point,
+    mut relations: Vec<Drawn<'_>>,
     vp: &Viewport,
     n0: i32,
     pointer: (f64, f64),
     radius_px: f64,
-) -> Option<Candidate> {
-    let mut best: Option<(f64, Candidate)> = None;
-    for all in eq.relation().into_iter().flat_map(|(r, _)| &r.any) {
-        for k in 0..all.len() {
-            let Some(c) = boundary_point(all, k, q, vp, n0) else {
-                continue;
-            };
-            let d = distance(vp.to_screen(c.0.0, c.0.1), pointer);
-            if d <= radius_px && best.is_none_or(|(b, _)| d < b) {
-                best = Some((d, c));
-            }
+) -> Option<(usize, Candidate)> {
+    relations.sort_by(|a, b| a.distance_px.total_cmp(&b.distance_px));
+    let work = Work(Cell::new(WORK_PER_MOVE));
+    let mut best: Option<(f64, usize, Candidate)> = None;
+    for r in &relations {
+        // A traced point is within REACH_PX of the drawn one.
+        if best.is_some_and(|(d, ..)| d + REACH_PX < r.distance_px) {
+            break;
+        }
+        let proven = r.eq.relation().and_then(|(f, _)| {
+            nearest_proven(f, r.nearest, vp, n0, pointer, &work).filter(|&(d, _)| d <= radius_px)
+        });
+        let found = proven.or_else(|| {
+            let c = approximate(r.eq, r.nearest, vp)?;
+            Some((pixels_away(&c, vp, pointer), c))
+        });
+        if let Some((d, c)) = found
+            && best.is_none_or(|(b, ..)| d < b)
+        {
+            best = Some((d, r.index, c));
         }
     }
-    best.map(|(_, c)| c).or_else(|| approximate(eq, q, vp))
+    best.map(|(_, index, c)| (index, c))
+}
+
+/// The nearest to the pointer of the points proven near `q`, one for each
+/// condition at most, and how many pixels away it is.
+fn nearest_proven(
+    f: &RelationFn,
+    q: Point,
+    vp: &Viewport,
+    n0: i32,
+    pointer: (f64, f64),
+    work: &Work,
+) -> Option<(f64, Candidate)> {
+    let proven = f.any.iter().flat_map(|all| {
+        (0..all.len()).filter_map(move |k| boundary_point(all, k, q, vp, n0, work))
+    });
+    proven
+        .map(|c| (pixels_away(&c, vp, pointer), c))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+fn pixels_away(c: &Candidate, vp: &Viewport, pointer: (f64, f64)) -> f64 {
+    distance(vp.to_screen(c.0.0, c.0.1), pointer)
 }
 
 /// The distance between two points of the screen.
@@ -67,6 +134,7 @@ fn boundary_point(
     q: Point,
     vp: &Viewport,
     n0: i32,
+    work: &Work,
 ) -> Option<Candidate> {
     if !all[k].line || all[k].want == Want::Defined {
         return None;
@@ -78,15 +146,15 @@ fn boundary_point(
         .iter()
         .enumerate()
         .find(other_zero)
-        .and_then(|(_, c)| common_zero([f, &c.field], q, vp))
+        .and_then(|(_, c)| common_zero([f, &c.field], q, vp, work))
         .unwrap_or(q);
-    let axes = if runs_flat(f, q, vp)? {
+    let axes = if runs_flat(f, q, vp, work)? {
         [Axis::X, Axis::Y]
     } else {
         [Axis::Y, Axis::X]
     };
     axes.into_iter()
-        .find_map(|axis| point_on_line(all, k, axis, q, vp, n0))
+        .find_map(|axis| point_on_line(all, k, axis, q, vp, n0, work))
 }
 
 /// The pixel about `q`, for the slopes near it: a rectangle without width
@@ -101,9 +169,12 @@ fn pixel_about(q: Point, vp: &Viewport) -> Rect {
 
 /// Where both fields are 0 near `q`, by Newton's method in floating point:
 /// a guess. None where it leads away, or a field is constant.
-fn common_zero(fields: [&Field; 2], q: Point, vp: &Viewport) -> Option<Point> {
+fn common_zero(fields: [&Field; 2], q: Point, vp: &Viewport, work: &Work) -> Option<Point> {
     let mut p = q;
     for _ in 0..6 {
+        for f in fields {
+            work.spend(f.costs().gradient + f.costs().value)?;
+        }
         let r = pixel_about(p, vp);
         let [[a, b], [c, d]] = [
             fields[0].gradient(&r)?.map(Interval::mid),
@@ -118,10 +189,11 @@ fn common_zero(fields: [&Field; 2], q: Point, vp: &Viewport) -> Option<Point> {
 }
 
 /// Whether the curve through `q` runs less than 45° steep on the screen,
-/// by F's slopes about `q`. None where F is constant: its zeros are an
-/// area, not a curve. (Only the choice of the line depends on it, not the
-/// proof.)
-fn runs_flat(f: &Field, q: Point, vp: &Viewport) -> Option<bool> {
+/// by F's slopes about `q`. None where F is constant (its zeros are an
+/// area, not a curve) or no work is left. (Only the choice of the line
+/// depends on it, not the proof.)
+fn runs_flat(f: &Field, q: Point, vp: &Viewport, work: &Work) -> Option<bool> {
+    work.spend(f.costs().gradient)?;
     let Some([dx, dy]) = f.gradient(&pixel_about(q, vp)) else {
         return Some(true);
     };
@@ -141,31 +213,36 @@ fn point_on_line(
     q: Point,
     vp: &Viewport,
     n0: i32,
+    work: &Work,
 ) -> Option<Candidate> {
     let (t, u, t_px, u_px) = match axis {
         Axis::X => (q.x, q.y, vp.x_per_px(), vp.y_per_px()),
         Axis::Y => (q.y, q.x, vp.y_per_px(), vp.x_per_px()),
     };
+    work.spend(DECIMAL_COST)?;
     let n = decimal_step(t, n0, t_px);
-    let line = Line::new(&all[k].field, axis, t, n);
+    let line = Line::new(&all[k].field, axis, t, n, work);
     let zero = line.zero_near(u, u_px, n0)?;
-    let there = line.rect(zero);
-    let others_hold = all.iter().enumerate().all(|(i, c)| i == k || c.holds_on(&there));
+    let (lo, hi) = (zero.lo(), zero.hi());
+    // A zero whose digits aren't fixed: the other axis may do, and if not
+    // the point found in floating point says more.
+    value_text(lo, hi, n0)?;
     let p = line.point(zero.mid());
-    let near = distance(vp.to_screen(p.0, p.1), vp.to_screen(q.x, q.y)) <= REACH_PX;
-    if !(others_hold && near) {
+    if distance(vp.to_screen(p.0, p.1), vp.to_screen(q.x, q.y)) > REACH_PX {
         return None;
     }
-    let (lo, hi) = (zero.lo(), zero.hi());
-    let value = match value_text(lo, hi, n0) {
-        Some(_) => TraceValue::Defined { lo, hi },
-        None => TraceValue::Unknown,
-    };
+    let there = line.rect(zero);
+    for (_, c) in all.iter().enumerate().filter(|&(i, _)| i != k) {
+        work.spend(c.field.costs().enclosure)?;
+        if !c.holds_on(&there) {
+            return None;
+        }
+    }
     let steps = match axis {
         Axis::X => (pow10(n), pow10(n0)),
         Axis::Y => (pow10(n0), pow10(n)),
     };
-    Some((p, steps, axis, value))
+    Some((p, steps, axis, TraceValue::Defined { lo, hi }))
 }
 
 /// The n of the step 10ⁿ the traced coordinate is rounded to near `t`: the
@@ -193,11 +270,12 @@ struct Line<'a> {
     /// The decimal's enclosure: the double itself where that is exact,
     /// else the doubles either side of it.
     around: Interval,
+    work: &'a Work,
 }
 
 impl<'a> Line<'a> {
     /// The line at `t` rounded to 10ⁿ.
-    fn new(field: &'a Field, axis: Axis, t: f64, n: i32) -> Line<'a> {
+    fn new(field: &'a Field, axis: Axis, t: f64, n: i32, work: &'a Work) -> Line<'a> {
         let shown = Decimal::round(t, n).0;
         let t = shown.to_f64();
         let exact = Decimal::round(t, n) == (shown.clone(), true);
@@ -211,6 +289,7 @@ impl<'a> Line<'a> {
             } else {
                 Interval::around(t)
             },
+            work,
         }
     }
 
@@ -231,97 +310,142 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// F at `u` in floating point: a guess.
-    fn value(&self, u: f64) -> f64 {
+    /// F at `u` in floating point: a guess. None if it isn't finite, or no
+    /// work is left.
+    fn value(&self, u: f64) -> Option<f64> {
+        self.work.spend(self.field.costs().value)?;
         let (x, y) = self.point(u);
-        self.field.value(x, y)
+        let v = self.field.value(x, y);
+        v.is_finite().then_some(v)
+    }
+
+    fn enclose(&self, u: Interval) -> Option<DecInterval> {
+        self.work.spend(self.field.costs().enclosure)?;
+        Some(self.field.enclose(&self.rect(u)))
     }
 
     /// Whether F is positive (or negative) at `u`, where that is proven.
+    /// (That F is defined there is part of its being continuous between the
+    /// ends, which [`Line::sign_change`] asks for.)
     fn positive(&self, u: f64) -> Option<bool> {
-        let v = self.field.enclose(&self.rect(Interval::point(u)));
-        (v.dec >= Dec::Def && v.ne0()).then(|| v.gt0())
+        let v = self.enclose(Interval::point(u))?;
+        v.ne0().then(|| v.gt0())
     }
 
     /// An enclosure proven to hold a zero, near `u` (`px`: a pixel in its
     /// units): one number where that is proven to be the zero exactly.
     fn zero_near(&self, u: f64, px: f64, n0: i32) -> Option<Interval> {
-        let Some(zero) = self.guess(u, px).and_then(|g| self.sign_change(g, px)) else {
-            // A curve that only touches 0 can still have an exact point.
-            return self.exact_zero(u, n0).map(Interval::point);
-        };
-        match self.exact_zero(zero.mid(), n0) {
-            Some(v) if zero.contains(v) => Some(Interval::point(v)),
-            _ => Some(zero),
+        let zero = self
+            .guess(u, px)
+            .and_then(|(g, slopes)| self.sign_change(g, slopes, px));
+        // (A curve that only touches 0 can still have an exact point.)
+        let v = Decimal::round(zero.map_or(u, Interval::mid), n0).0.to_f64();
+        // (Outside `zero` it could be another zero, but hardly is: not
+        // worth the work.)
+        if zero.is_none_or(|z| z.contains(v)) && self.is_zero_at(v)? {
+            return Some(Interval::point(v));
         }
+        zero
     }
 
-    /// Where F changes sign near `u`, in floating point: between the
-    /// nearest points either side of `u` where its signs differ, by
-    /// bisection.
-    fn guess(&self, u: f64, px: f64) -> Option<f64> {
-        let opposite = |a: f64, b: f64| (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0);
-        let (mut a, mut b) = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0]
-            .map(|r| (u - r * px, u + r * px))
-            .into_iter()
-            .find(|&(a, b)| opposite(self.value(a), self.value(b)))?;
-        let rises = self.value(b) > 0.0;
-        while b - a > NARROWEST_PX * px {
-            let m = a + 0.5 * (b - a);
-            if !(a < m && m < b) {
+    /// Where F changes sign near `u`, in floating point, and its slopes
+    /// there, from close by and over up to a few pixels: by regula falsi (the Illinois way, which halves the value of
+    /// an end that stays twice) from the nearest points either side of `u`
+    /// where the signs differ.
+    fn guess(&self, u: f64, px: f64) -> Option<(f64, [f64; 2])> {
+        let mut ends = None;
+        for r in [0.0625, 0.25, 1.0, 2.0] {
+            let (a, b) = (u - r * px, u + r * px);
+            let (p, q) = (self.value(a)?, self.value(b)?);
+            if (p < 0.0 && q > 0.0) || (p > 0.0 && q < 0.0) {
+                ends = Some(((a, p), (b, q)));
                 break;
             }
-            let v = self.value(m);
-            if v.is_nan() {
-                return None;
+        }
+        let ((mut a, mut p), (mut b, mut q)) = ends?;
+        let over_pixels = (q - p) / (b - a);
+        let mut slope = over_pixels;
+        // The last step's end, F there, and which end it moved.
+        let (mut g, mut at_g, mut moved_b) = (b, q, None);
+        for _ in 0..MOST_STEPS {
+            let m = a - p * ((b - a) / (q - p));
+            // An end itself is as near as doubles come.
+            if !(a < m && m < b) {
+                return Some((m.clamp(a, b), [slope, over_pixels]));
             }
-            if v == 0.0 {
-                return Some(m);
+            let v = self.value(m)?;
+            let step = (m - g).abs();
+            // (Over fewer floats, the difference is mostly rounding.)
+            if step > 1024.0 * ulp(m) {
+                slope = (v - at_g) / (m - g);
             }
-            if (v > 0.0) == rises {
-                b = m;
+            (g, at_g) = (m, v);
+            if v == 0.0 || step <= ulp(m).max(NARROWEST_PX * px) {
+                break;
+            }
+            let moves_b = (v > 0.0) == (q > 0.0);
+            let again = moved_b.replace(moves_b) == Some(moves_b);
+            let kept = if again { 0.5 } else { 1.0 };
+            if moves_b {
+                (b, q, p) = (m, v, kept * p);
             } else {
-                a = m;
+                (a, p, q) = (m, v, kept * q);
             }
         }
-        Some(a + 0.5 * (b - a))
+        Some((g, [slope, over_pixels]))
     }
 
-    /// The narrowest interval about `g`, no more than a pixel either way,
-    /// that a sign change proves to hold a zero: F continuous on it, with
-    /// opposite signs at its ends. (Its ends start at the doubles beside
-    /// `g` and move out until F's enclosures there leave 0.)
-    fn sign_change(&self, g: f64, px: f64) -> Option<Interval> {
-        let mut w = ulp(g).max(NARROWEST_PX * px);
-        while w <= px {
+    /// An interval about `g`, no more than a pixel either way, that a sign
+    /// change proves to hold a zero: F continuous on it, with opposite signs
+    /// at its ends.
+    ///
+    /// Its width is where F, by its slope, has left 0 behind by more than
+    /// its enclosure at `g` is wide: narrower it couldn't be proven, and much
+    /// wider it would fix fewer digits. Which of the `slopes` is right
+    /// depends on F: a wild one has another over a pixel, and one that is
+    /// mostly rounding has another close by. Where F is flatter than both
+    /// say, one more is tried.
+    fn sign_change(&self, g: f64, slopes: [f64; 2], px: f64) -> Option<Interval> {
+        let v = self.enclose(Interval::point(g))?;
+        if v.is_empty() {
+            return None;
+        }
+        let least = ulp(g).max(NARROWEST_PX * px);
+        let [near, over_pixels] =
+            slopes.map(|slope| (2.0 * v.iv.mig_mag().1 / slope.abs()).max(least));
+        for w in [near, over_pixels, 64.0 * near.max(over_pixels)] {
+            if w > px {
+                continue;
+            }
             let (a, b) = (g - w, g + w);
             if let (Some(p), Some(q)) = (self.positive(a), self.positive(b))
                 && p != q
             {
                 let u = Interval::new(a, b);
-                let continuous = self.field.enclose(&self.rect(u)).dec >= Dec::Dac;
-                return continuous.then_some(u);
+                return (self.enclose(u)?.dec >= Dec::Dac).then_some(u);
             }
-            w *= 4.0;
         }
         None
     }
 
-    /// `u` rounded to 10^`n0`, where that is a double and F is exactly 0
-    /// there: by its enclosure, or in rational arithmetic (x·y = 2 at
-    /// (1.6, 1.25): 1.6 is no double).
-    fn exact_zero(&self, u: f64, n0: i32) -> Option<f64> {
-        let v = Decimal::round(u, n0).0.to_f64();
-        if !(v.is_finite() && Decimal::round(v, n0).1) {
-            return None;
+    /// Whether F is exactly 0 at `v`: by its enclosure, or in rational
+    /// arithmetic (x·y = 2 at (1.6, 1.25): 1.6 is no double). None if no
+    /// work is left.
+    fn is_zero_at(&self, v: f64) -> Option<bool> {
+        let e = self.enclose(Interval::point(v))?;
+        if e.is_empty() || !e.iv.contains_zero() {
+            return Some(false);
         }
-        let e = self.field.enclose(&self.rect(Interval::point(v)));
-        let enclosed = e.dec >= Dec::Def && e.lo() == 0.0 && e.hi() == 0.0;
-        (enclosed || self.is_zero_at(v)).then_some(v)
+        if e.dec >= Dec::Def && e.iv.is_point() {
+            return Some(true);
+        }
+        self.work
+            .spend(DECIMAL_COST + RATIONAL_COST * self.field.costs().value)?;
+        Some(self.is_rational_zero(v))
     }
 
     /// Whether F is a rational function that is 0 at `v`, exactly.
-    fn is_zero_at(&self, v: f64) -> bool {
+    fn is_rational_zero(&self, v: f64) -> bool {
         let (Some(t), Some(v)) = (self.shown.to_q(), Q::from_f64(v)) else {
             return false;
         };
@@ -389,7 +513,7 @@ mod tests {
             .compile(&CompileOptions::default())
             .unwrap();
         let (r, _) = eq.relation().expect("a relation");
-        boundary_point(&r.any[0], k, Point::new(x, y), &vp(), -2)
+        near(&r.any[0], k, x, y)
     }
 
     #[test]
@@ -429,15 +553,49 @@ mod tests {
     }
 
     #[test]
-    fn digits_that_are_not_fixed_are_not_shown() {
+    fn a_zero_whose_digits_are_not_fixed_is_no_proven_point() {
         // sin² + cos² − 1 is 0, but an enclosure of it is some 10⁻¹⁶ wide:
-        // times 10¹², the zero is known to 0.001, times 2·10¹³ not to 0.01.
-        let value = |noise: &str| {
+        // times 10¹², the zero is known to 0.001, times 10¹³ not to 0.01.
+        let near = |noise: &str| {
             let text = format!("x^3 + y^3 + {noise}*(sin(4)^2 + cos(4)^2 - 1) = 0.6");
-            proven(&text, 0, 0.0, 0.843).unwrap().3
+            proven(&text, 0, 0.0, 0.843)
         };
-        assert!(matches!(value("10^12"), TraceValue::Defined { .. }));
-        assert_eq!(value("2*10^13"), TraceValue::Unknown);
+        assert!(near("10^12").is_some());
+        assert_eq!(near("10^13"), None);
+    }
+
+    /// A curve that only touches 0: F is proven positive on both sides, and
+    /// that is no sign change.
+    #[test]
+    fn the_same_sign_on_both_sides_proves_no_zero() {
+        let all = conditions(&[("(y^2 - 2*y + 1)*(x^2 + 1)", Want::Zero, true)]);
+        let work = Work(Cell::new(WORK_PER_MOVE));
+        let line = Line::new(&all[0].field, Axis::X, 0.0, -2, &work);
+        // A guess beside y = 1, and a slope that makes the first width 0.002.
+        assert_eq!(line.positive(1.001 - 0.002), Some(true));
+        assert_eq!(line.positive(1.001 + 0.002), Some(true));
+        assert_eq!(line.sign_change(1.001, [0.001; 2], 0.025), None);
+    }
+
+    /// No proof is begun that the work doesn't suffice for, and none taken
+    /// that isn't finished.
+    #[test]
+    fn less_work_means_no_point_and_not_a_wrong_one() {
+        let all = conditions(&[("x^2 + y^2 - 25", Want::Zero, true)]);
+        let within = |most: usize| {
+            let work = Work(Cell::new(most));
+            let c = boundary_point(&all, 0, Point::new(1.0, 4.9), &vp(), -2, &work);
+            (c, most - work.0.get())
+        };
+        let (enough, spent) = within(WORK_PER_MOVE);
+        assert!(enough.is_some() && spent < 20_000, "{spent}");
+        for most in (0..spent).step_by(50) {
+            let c = within(most).0;
+            // (Without the work to try it, an exact point isn't found, but
+            // here there is none.)
+            assert!(c.is_none() || c == enough, "{most}: {c:?}");
+        }
+        assert_eq!(within(spent).0, enough);
     }
 
     /// The conditions of a rewritten relation, each a field that is wanted
@@ -455,7 +613,8 @@ mod tests {
     }
 
     fn near(all: &[Condition], k: usize, x: f64, y: f64) -> Option<Candidate> {
-        boundary_point(all, k, Point::new(x, y), &vp(), -2)
+        let work = Work(Cell::new(WORK_PER_MOVE));
+        boundary_point(all, k, Point::new(x, y), &vp(), -2, &work)
     }
 
     #[test]
