@@ -344,6 +344,10 @@ impl<'a> ExplicitSampler<'a> {
     /// Charges `n` work of interval evaluations to the budget; false once it is spent (or the
     /// caller cancelled), or the box's or the pass's share is.
     fn charge(&mut self, n: usize) -> bool {
+        // (What isn't done costs nothing.)
+        if self.exhausted {
+            return false;
+        }
         self.work += n;
         self.uncharged += n * self.iv_more;
         if self.stopped() || self.work >= self.opts.max_work {
@@ -393,7 +397,11 @@ impl<'a> ExplicitSampler<'a> {
             }
         }
         self.chunk_limit = usize::MAX;
-        self.draw(iv, &boxes, h);
+        // (Cancelled, no one looks at the drawing, and with a proof for each
+        // of its points it takes longer than all before it may have.)
+        if !self.cancel.is_set() {
+            self.draw(iv, &boxes, h);
+        }
     }
 
     /// The narrowest box worth splitting around t (in t units).
@@ -1242,6 +1250,26 @@ mod tests {
         assert_eq!(charged, spent);
         let (charged, spent) = told("nCr(x, 30)");
         assert!(spent > 4 * charged, "{spent} of {charged}");
+    }
+
+    /// Once it is stopped a curve isn't drawn: that would take a proof for
+    /// each of its points.
+    #[test]
+    fn a_stopped_curve_takes_no_more_work() {
+        let src = "mod(mod(mod(x^2, 3), 2), 1)";
+        let most = 2_000_000;
+        let meter = crate::plot::Meter::new(Cancel(None), most);
+        let eq = crate::Equation::parse(&format!("y = {src}")).unwrap();
+        let e = eq.explicit().unwrap().1.clone();
+        let p = compile_str(src, TrigUnit::Radians).unwrap();
+        let iv = IntervalFn::new(e, &crate::compile::CompileOptions::default());
+        let (view, opts) = (vp(), PlotOptions::default());
+        let mut s = ExplicitSampler::new(&p, Axis::X, &view, &opts);
+        s.set_interval(Some(&iv));
+        s.set_cancel(Cancel(Some(&meter)));
+        s.run();
+        let spent = meter.spent();
+        assert!(spent > most && spent < most + most / 10, "{spent}");
     }
 
     /// No stroked segment may cross the visible area vertically by more
