@@ -2,7 +2,6 @@
 //! failed when it was written.
 
 use graphing::{Graph, Viewport, graph::EquationPlot};
-use std::time::Instant;
 
 /// The apps' first view of `w` × `h` pixels, moved `dx` to the right.
 fn view(w: f64, h: f64, dx: f64) -> Viewport {
@@ -67,28 +66,4 @@ fn a_peak_drawn_too_short_is_said() {
         worst <= 3.0 || p.has_missing_data,
         "a point is {worst:.1} pixels from what is drawn, and nothing says so"
     );
-}
-
-/// A decimal that is no double costs what one that is does, or is priced:
-/// else a curve that is counted as quick holds the UI thread.
-#[test]
-#[ignore = "timing: twenty times against five"]
-fn a_decimal_costs_no_more_than_its_price() {
-    let vp = view(1280.0, 800.0, 0.0);
-    let ns_a_unit = |eq: &str| {
-        let times = (0..7).map(|_| {
-            let began = Instant::now();
-            let work = plot(eq, &vp).work;
-            began.elapsed().as_secs_f64() * 1e9 / work as f64
-        });
-        times.fold(f64::MAX, f64::min)
-    };
-    for (decimal, double) in [
-        ("y=sin(x-1.1)", "y=sin(x-1.5)"),
-        ("y=sin(x-1.1)/(x-1.1)", "y=sin(x-1.5)/(x-1.5)"),
-        ("y=0.1x^2+0.3x", "y=0.5x^2+0.25x"),
-    ] {
-        let (a, b) = (ns_a_unit(decimal), ns_a_unit(double));
-        assert!(a < 5.0 * b, "{decimal}: {a:.1} ns a unit, {double}: {b:.1}");
-    }
 }

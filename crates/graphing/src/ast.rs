@@ -284,7 +284,7 @@ pub enum Lit {
     /// exactly ([`Expr::int`]). Its digits, canonical (one integer digit at
     /// least, no leading zeros before it, none trailing after the point),
     /// with a `-` in front once a sign is folded onto it.
-    Decimal(Arc<str>),
+    Decimal(Decimal),
     /// A value folded exactly from typed literals and sliders
     /// (`compile::fold_literals`) that no double is: its double is the
     /// nearest one.
@@ -295,9 +295,69 @@ pub enum Lit {
     Near,
 }
 
-/// An exact rational a [`Lit::Folded`] number stands for.
+/// The digits of a [`Lit::Decimal`] number, with the double it is held as
+/// and on which side of it the decimal lies: a number is enclosed at every
+/// evaluation of what it is in, which comparing its digits with all of the
+/// double's would take most of the time of.
+#[derive(Clone)]
+pub struct Decimal {
+    digits: Arc<str>,
+    near: f64,
+    side: Ordering,
+}
+
+impl Decimal {
+    fn new(digits: Arc<str>, near: f64) -> Decimal {
+        let side = decimal_side(&digits, near);
+        Decimal { digits, near, side }
+    }
+}
+
+/// Held as the double nearest it.
+impl From<&str> for Decimal {
+    fn from(digits: &str) -> Decimal {
+        Decimal::new(digits.into(), digits.parse().unwrap_or(f64::NAN))
+    }
+}
+
+impl std::ops::Deref for Decimal {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.digits
+    }
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self)
+    }
+}
+
+impl fmt::Debug for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.digits, f)
+    }
+}
+
+impl PartialEq for Decimal {
+    fn eq(&self, o: &Decimal) -> bool {
+        self.digits == o.digits
+    }
+}
+
+/// An exact rational a [`Lit::Folded`] number stands for, with the doubles
+/// below and above it (or it twice, if it is one).
 #[derive(Clone, Debug)]
-pub struct Folded(pub(crate) Arc<crate::big::Rat>);
+pub struct Folded(pub(crate) Arc<crate::big::Rat>, (f64, f64));
+
+impl Folded {
+    pub(crate) fn new(r: crate::big::Rat) -> Folded {
+        use crate::big::Round;
+        let ends = (r.to_f64(Round::Down), r.to_f64(Round::Up));
+        Folded(Arc::new(r), ends)
+    }
+}
 
 impl PartialEq for Folded {
     fn eq(&self, o: &Folded) -> bool {
@@ -310,15 +370,17 @@ impl Lit {
     /// one `.`), which parsed to the double `v`.
     pub fn typed(v: f64, digits: &str) -> Lit {
         let (i, f) = split_decimal(digits);
-        if v.is_finite() && cmp_decimal((&i, &f), &exact_decimal(v.abs())) == Ordering::Equal {
+        let i = if i.is_empty() { "0" } else { &i };
+        let digits = if f.is_empty() {
+            i.into()
+        } else {
+            format!("{i}.{f}").into()
+        };
+        let d = Decimal::new(digits, v);
+        if v.is_finite() && d.side == Ordering::Equal {
             Lit::Exact
         } else {
-            let i = if i.is_empty() { "0" } else { &i };
-            Lit::Decimal(if f.is_empty() {
-                i.into()
-            } else {
-                format!("{i}.{f}").into()
-            })
+            Lit::Decimal(d)
         }
     }
 
@@ -339,11 +401,15 @@ impl Lit {
     /// The same number negated.
     pub fn neg(&self) -> Lit {
         match self {
-            Lit::Decimal(d) => Lit::Decimal(match d.strip_prefix('-') {
-                Some(p) => p.into(),
-                None => format!("-{d}").into(),
+            Lit::Decimal(d) => Lit::Decimal(Decimal {
+                digits: match d.strip_prefix('-') {
+                    Some(p) => p.into(),
+                    None => format!("-{d}").into(),
+                },
+                near: -d.near,
+                side: d.side.reverse(),
             }),
-            Lit::Folded(r) => Lit::Folded(Folded(Arc::new((*r.0).clone().neg()))),
+            Lit::Folded(r) => Lit::Folded(Folded::new((*r.0).clone().neg())),
             other => other.clone(),
         }
     }
@@ -367,34 +433,34 @@ impl Lit {
     pub(crate) fn side(&self, v: f64) -> Option<Ordering> {
         match self {
             Lit::Exact => Some(Ordering::Equal),
-            Lit::Decimal(d) => {
-                let (neg, d) = match d.strip_prefix('-') {
-                    Some(p) => (true, p),
-                    None => (false, &**d),
-                };
-                // Beyond the doubles, the decimal is below ∞ (above MAX).
-                let o = if v.is_finite() {
-                    let (i, f) = split_decimal(d);
-                    cmp_decimal((&i, &f), &exact_decimal(v.abs()))
-                } else {
-                    Ordering::Less
-                };
-                Some(if neg { o.reverse() } else { o })
-            }
-            Lit::Folded(r) => {
-                use crate::big::Round;
-                let (lo, hi) = (r.0.to_f64(Round::Down), r.0.to_f64(Round::Up));
-                Some(if lo == hi {
-                    Ordering::Equal
-                } else if hi == v {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                })
-            }
+            Lit::Decimal(d) if d.near.to_bits() == v.to_bits() => Some(d.side),
+            Lit::Decimal(d) => Some(decimal_side(d, v)),
+            Lit::Folded(Folded(_, (lo, hi))) => Some(if lo == hi {
+                Ordering::Equal
+            } else if *hi == v {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }),
             Lit::Near => None,
         }
     }
+}
+
+/// Where the decimal `d` lies relative to the double `v` it is held as.
+fn decimal_side(d: &str, v: f64) -> Ordering {
+    let (neg, d) = match d.strip_prefix('-') {
+        Some(p) => (true, p),
+        None => (false, d),
+    };
+    // Beyond the doubles, the decimal is below ∞ (above MAX).
+    let o = if v.is_finite() {
+        let (i, f) = split_decimal(d);
+        cmp_decimal((&i, &f), &exact_decimal(v.abs()))
+    } else {
+        Ordering::Less
+    };
+    if neg { o.reverse() } else { o }
 }
 
 /// Integer digits without leading zeros, fraction digits without trailing
@@ -410,7 +476,16 @@ fn split_decimal(s: &str) -> (String, String) {
 /// The exact decimal expansion of a finite double ≥ 0, split as
 /// [`split_decimal`] does (a double has at most 1074 fractional digits).
 fn exact_decimal(v: f64) -> (String, String) {
+    #[cfg(test)]
+    EXPANSIONS.set(EXPANSIONS.get() + 1);
     split_decimal(&format!("{v:.1074}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread wrote a double out in all of its digits: once
+    /// for each number read, and not for one evaluated.
+    pub(crate) static EXPANSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn cmp_decimal(a: (&str, &str), b: &(String, String)) -> Ordering {

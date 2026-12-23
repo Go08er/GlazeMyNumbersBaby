@@ -1904,7 +1904,7 @@ pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
     let lit = if Rat::from_f64(v.abs()).is_some_and(|d| d == r) {
         Lit::Exact
     } else {
-        Lit::Folded(crate::ast::Folded(std::sync::Arc::new(r)))
+        Lit::Folded(crate::ast::Folded::new(r))
     };
     let n = Expr::Num(v.abs(), lit);
     Some(if v < 0.0 { Expr::Neg(Box::new(n)) } else { n })
