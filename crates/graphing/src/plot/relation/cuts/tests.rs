@@ -833,7 +833,9 @@ fn only_the_cells_on_a_jump_are_unknown() {
     ];
     for (text, jumps) in on_a_jump {
         for c in unknown(&cells(text)) {
-            assert!(jumps(&c.rect()), "{text}: {:?}", c.rect());
+            // (A small group that a jump runs through is divided until it has
+            // too many cells, so one of them may be only near the jump.)
+            assert!(jumps(&c.rect().grown(1.0)), "{text}: {:?}", c.rect());
         }
     }
 }

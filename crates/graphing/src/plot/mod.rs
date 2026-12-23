@@ -107,9 +107,9 @@ pub struct PlotOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Relations {
     /// From samples in floating point (marching squares).
-    #[default]
     Sampled,
     /// Proven with interval arithmetic (`relation`).
+    #[default]
     Proven,
 }
 
@@ -123,7 +123,7 @@ impl Default for PlotOptions {
             implicit_cell_px: 2.0,
             implicit_block: 8,
             implicit_max_refined: 4.0e6,
-            relations: Relations::Sampled,
+            relations: Relations::Proven,
             relation_max_work: crate::graph::MAX_RELATION_WORK,
         }
     }

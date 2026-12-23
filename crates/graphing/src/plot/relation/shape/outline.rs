@@ -34,6 +34,10 @@ struct Side {
     polygon: u32,
 }
 
+/// A polygon's points, counter-clockwise, each with whether the side from it
+/// to the next is on an edge of its cell.
+pub(super) type Ring = Vec<(u32, bool)>;
+
 /// Polygons to be merged.
 #[derive(Default)]
 pub(super) struct Outline {
@@ -50,8 +54,7 @@ impl Outline {
         self.add_ring(corners.iter().map(|&id| (id, true)));
     }
 
-    /// Adds a polygon, given its points counter-clockwise, each with whether
-    /// the side from it to the next is on an edge of its cell.
+    /// Adds a [`Ring`].
     pub(super) fn add(&mut self, ring: &[(u32, bool)]) {
         self.add_ring(ring.iter().copied());
     }
@@ -74,15 +77,39 @@ impl Outline {
         self.polygons += 1;
     }
 
-    /// For each of the first `corners` points, whether a polygon has it.
-    pub(super) fn touched(&self, corners: usize) -> Vec<bool> {
-        let mut touched = vec![false; corners];
-        for s in &self.sides {
-            if let Some(t) = touched.get_mut(s.from as usize) {
-                *t = true;
-            }
+    /// Adds the polygons of another.
+    pub(super) fn append(&mut self, other: Outline) {
+        let (first, polygons) = (self.sides.len() as u32, self.polygons);
+        let on_edges = other.on_edges.into_iter();
+        self.on_edges
+            .extend(on_edges.map(|(a, b, k)| (a, b, first + k)));
+        self.sides.extend(other.sides.into_iter().map(|s| Side {
+            next: first + s.next,
+            previous: first + s.previous,
+            polygon: polygons + s.polygon,
+            ..s
+        }));
+        self.polygons += other.polygons;
+    }
+
+    /// Calls `f` with the points of every side on an edge.
+    pub(super) fn corners(&self, mut f: impl FnMut(u32)) {
+        for &(a, b, _) in &self.on_edges {
+            f(a);
+            f(b);
         }
-        touched
+    }
+
+    /// Makes [`Outline::has_side`] ready.
+    pub(super) fn sort(&mut self, cancel: &Cancel<'_>) {
+        sort_by(&mut self.on_edges, &Ord::cmp, cancel);
+    }
+
+    /// Whether a polygon has the side between two points on edges of cells.
+    pub(super) fn has_side(&self, a: u32, b: u32) -> bool {
+        let ends = (a.min(b), a.max(b));
+        let at = self.on_edges.binary_search_by_key(&ends, |s| (s.0, s.1));
+        at.is_ok()
     }
 
     /// The merged polygons. (Of a cancelled plot they may be anything.)
@@ -95,7 +122,9 @@ impl Outline {
                 break;
             }
             let polygon = self.walk(start, grid, cancel);
-            if polygon.len() >= 3 {
+            // (One that turns clockwise is what lines that pass each other
+            // by less than they may be off by leave between them: nothing.)
+            if polygon.len() >= 3 && turns_left(&polygon) {
                 out.push(polygon);
             }
         }
@@ -109,9 +138,8 @@ impl Outline {
         sort_by(&mut self.on_edges, &Ord::cmp, cancel);
         let pairs: Vec<[u32; 2]> = self
             .on_edges
-            .windows(2)
-            .filter(|w| (w[0].0, w[0].1) == (w[1].0, w[1].1))
-            .map(|w| [w[0].2, w[1].2])
+            .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
+            .filter_map(|at| Some([at.first()?.2, at.get(1)?.2]))
             .collect();
         let mut twin = vec![NONE; self.sides.len()];
         let mut groups = Groups::new(self.polygons as usize);
@@ -193,6 +221,15 @@ impl Outline {
         out.shrink_to_fit();
         out
     }
+}
+
+/// Whether a polygon turns counter-clockwise.
+fn turns_left(polygon: &[Point]) -> bool {
+    let first = polygon[0];
+    let cross = |w: &[Point]| {
+        (w[0].x - first.x) * (w[1].y - first.y) - (w[1].x - first.x) * (w[0].y - first.y)
+    };
+    polygon.windows(2).map(cross).sum::<f64>() > 0.0
 }
 
 /// Whether `b` is on the way straight from `a` to `c`, along an axis.

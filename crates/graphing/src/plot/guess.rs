@@ -6,7 +6,7 @@
 //! same as the view is moved.
 
 use super::implicit::{ContourResult, Look, Sampled, contour_within};
-use super::relation::{Found, RelationFn, smallest_cell};
+use super::relation::{RelationFn, smallest_cell};
 use super::{Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, stop_at};
 use crate::equation::CompiledEquation;
 use crate::viewport::Viewport;
@@ -35,7 +35,7 @@ impl Guess {
     }
 }
 
-/// The plot that was `found` of `eq`, with a guess if something large enough
+/// The proven `plot` of `eq`, with a guess if something large enough
 /// to be seen is unknown, or the proof's budget ran out and something is
 /// ([`Plot::leaves_out`]). If it is cancelled on the way, there is none.
 ///
@@ -43,25 +43,23 @@ impl Guess {
 /// [`PlotOptions::relation_max_work`]: what bounds it is
 /// [`PlotOptions::implicit_max_refined`].
 pub(crate) fn with_guess(
-    found: Found,
+    mut plot: Plot,
     eq: &CompiledEquation,
     vp: &Viewport,
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Plot {
-    let mut plot = found.plot;
     if plot.unknown.is_empty() || !plot.leaves_out(vp) {
         return plot;
     }
     let meter = Meter::new(*cancel, usize::MAX);
     let cancel = &Cancel(Some(&meter));
+    let within = Area::new(&plot.unknown, smallest_cell(vp).1, cancel);
     let mut guess = match &eq.form {
         CompiledForm::Implicit { f, rel, .. } => {
-            let looked_for = alternatives(rel, &found.unknown_of, &plot.unknown);
-            of_lines(f.cost(), &looked_for, vp, opts, cancel)
+            of_lines(f.cost(), &alternatives(rel), &within, vp, opts, cancel)
         }
         CompiledForm::Inequality { field, strict, .. } => {
-            let within = Area::new(&plot.unknown, smallest_cell(vp).1, cancel);
             let look = Look::Region { strict: *strict };
             contour_within(Sampled::typed(field), look, &within, vp, opts, cancel).into()
         }
@@ -74,31 +72,19 @@ pub(crate) fn with_guess(
     plot
 }
 
-/// The alternatives of a curve, each with what is unknown of it. Samples see a
-/// curve where its field changes sign, so of `(x−y)² = 0` they see nothing,
+/// The alternatives of a curve, as each is looked for. Samples see a curve where its field changes sign, so of `(x−y)² = 0` they see nothing,
 /// and where the lines of `sin(x²+y²) = cos(xy)` cross they see bends. Each
 /// alternative by itself has its line, and it runs through.
 ///
 /// One that is an area has the field 0 (`|x| = x` is 0 = 0 where x ≥ 0): no
 /// line, but unclear where its conditions hold ([`Look::Line`]).
-fn alternatives<'a>(
-    rel: &'a RelationFn,
-    unknown_of: &[usize],
-    unknown: &'a [Polyline],
-) -> Vec<(Sampled<'a>, &'a [Polyline])> {
-    let mut rest = unknown;
-    let mut out = Vec::new();
-    for (all, &n) in rel.any.iter().zip(unknown_of) {
-        let (own, after) = rest.split_at(n);
-        rest = after;
-        if let Some((zero, only)) = all.split_first()
-            && !own.is_empty()
-        {
-            let f = zero.field.program();
-            out.push((Sampled { f, only }, own));
-        }
-    }
-    out
+fn alternatives(rel: &RelationFn) -> Vec<Sampled<'_>> {
+    let conditions = rel.any.iter().filter_map(|all| all.split_first());
+    let sampled = conditions.map(|(zero, only)| Sampled {
+        f: zero.field.program(),
+        only,
+    });
+    sampled.collect()
 }
 
 /// What part of the points that a curve as typed may ask at each of its
@@ -111,23 +97,23 @@ fn part_of_each(typed: usize, alternatives: &[usize]) -> f64 {
     by_work.max(by_points).min(1.0)
 }
 
-/// A guess at each of those lines in its area. `cost`: of the curve as typed.
+/// A guess at each of those lines. `cost`: of the curve as typed.
 fn of_lines(
     cost: usize,
-    looked_for: &[(Sampled<'_>, &[Polyline])],
+    looked_for: &[Sampled<'_>],
+    within: &Area,
     vp: &Viewport,
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
 ) -> Guess {
-    let costs: Vec<usize> = looked_for.iter().map(|(f, _)| f.cost()).collect();
+    let costs: Vec<usize> = looked_for.iter().map(Sampled::cost).collect();
     let opts = PlotOptions {
         implicit_max_refined: opts.implicit_max_refined * part_of_each(cost, &costs),
         ..*opts
     };
     let mut out = Guess::default();
-    for (f, unknown) in looked_for {
-        let within = Area::new(unknown, smallest_cell(vp).1, cancel);
-        let found = contour_within(*f, Look::Line, &within, vp, &opts, cancel);
+    for f in looked_for {
+        let found = contour_within(*f, Look::Line, within, vp, &opts, cancel);
         out.curves.extend(found.curves);
         out.unclear.extend(found.unclear);
     }
@@ -394,22 +380,18 @@ mod tests {
         }
     }
 
-    /// Nothing found of a relation in those areas, whichever alternative it
-    /// may be.
-    fn nothing_known(eq: &CompiledEquation, areas: &[Polyline]) -> Found {
-        let (r, _) = eq.relation().unwrap();
-        let plot = Plot {
-            unknown: r.any.iter().flat_map(|_| areas.to_vec()).collect(),
+    /// Nothing found of a relation in those areas.
+    fn nothing_known(areas: &[Polyline]) -> Plot {
+        Plot {
+            unknown: areas.to_vec(),
             ..Plot::default()
-        };
-        let unknown_of = vec![areas.len(); r.any.len()];
-        Found { plot, unknown_of }
+        }
     }
 
     /// The guess at a relation of which nothing is known in those areas.
     fn guess_in(text: &str, areas: &[Polyline], opts: &PlotOptions) -> Guess {
         let eq = compiled(text);
-        let found = nothing_known(&eq, areas);
+        let found = nothing_known(areas);
         with_guess(found, &eq, &view(), opts, &Cancel(None)).guess
     }
 
@@ -523,7 +505,7 @@ mod tests {
             assert!(!p.guess.is_empty(), "{text}");
             assert_eq!(p.guess.fill.is_empty(), !eq_has_fill(text), "{text}");
             p.guess = Guess::default();
-            assert!(p == proven.plot, "{text}");
+            assert!(p == proven, "{text}");
         }
     }
 
@@ -557,7 +539,7 @@ mod tests {
             let from = |dx: f64, dy: f64| {
                 let mut vp = view();
                 vp.pan_pixels(dx, dy);
-                let found = nothing_known(&eq, &[whole()]);
+                let found = nothing_known(&[whole()]);
                 with_guess(found, &eq, &vp, &opts(), &Cancel(None)).guess
             };
             let here = from(0.0, 0.0);
@@ -600,7 +582,7 @@ mod tests {
         for (side, seen) in [(0.0625, false), (0.25, true)] {
             let (x, y) = (3.0 + side, 4.0 - side);
             let area = vec![at(3.0, y), at(x, y), at(x, 4.0), at(3.0, 4.0)];
-            let found = nothing_known(&eq, &[area]);
+            let found = nothing_known(&[area]);
             let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
             assert_eq!(guess.is_empty(), !seen, "{side}");
         }
@@ -616,32 +598,6 @@ mod tests {
             let is = crate::plot::total_length(&guess.curves);
             assert!((is - 2048.0).abs() < 1.0, "{text}: {is}");
         }
-    }
-
-    /// An alternative is guessed at in its own unknown areas: what is proven
-    /// of it elsewhere may be unknown of another.
-    #[test]
-    fn each_alternative_is_guessed_at_where_it_is_unknown() {
-        let eq = compiled("(x-1)*(y-1)=0");
-        assert_eq!(eq.relation().unwrap().0.any.len(), 2);
-        let left = vec![at(-8.0, -8.0), at(0.0, -8.0), at(0.0, 8.0), at(-8.0, 8.0)];
-        let right = vec![at(0.0, -8.0), at(8.0, -8.0), at(8.0, 8.0), at(0.0, 8.0)];
-        // (The one is on the right only, the other on both sides.)
-        let long = |areas: [&Polyline; 2]| {
-            let found = Found {
-                plot: Plot {
-                    unknown: areas.map(Clone::clone).to_vec(),
-                    ..Plot::default()
-                },
-                unknown_of: vec![1, 1],
-            };
-            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
-            crate::plot::total_length(&guess.curves)
-        };
-        let mut both = [long([&left, &right]), long([&right, &left])];
-        both.sort_by(f64::total_cmp);
-        let is = |long: f64, should: f64| (long - should).abs() < 1e-6;
-        assert!(is(both[0], 8.0) && is(both[1], 24.0), "{both:?}");
     }
 
     /// Where a field is 0 all over, `<=` holds and `<` doesn't; and a curve
@@ -768,7 +724,7 @@ mod tests {
             // (Those alone are too small to be seen.)
             areas.push(whole());
             let watch = Watch::default();
-            let found = nothing_known(&eq, &areas);
+            let found = nothing_known(&areas);
             let cancel = Cancel(Some(&watch));
             let guess = with_guess(found, &eq, &vp, &opts(), &cancel).guess;
             assert!(!guess.curves.is_empty(), "{text}");
@@ -830,19 +786,18 @@ mod tests {
             implicit_max_refined: 2e4,
             ..opts()
         };
-        // (Where the first is unknown, and where the second is.)
-        let work = |unknown_of: [usize; 2]| {
-            let found = Found {
-                plot: Plot {
-                    unknown: vec![whole(); unknown_of.iter().sum()],
-                    ..Plot::default()
-                },
-                unknown_of: unknown_of.to_vec(),
-            };
-            let guess = with_guess(found, &eq, &view(), &opts, &Cancel(None)).guess;
-            guess.work as f64
+        let CompiledForm::Implicit { f, rel, .. } = &eq.form else {
+            panic!("it is a curve");
         };
-        let (one, other, both) = (work([1, 0]), work([0, 1]), work([1, 1]));
+        let all = alternatives(rel);
+        let work = |looked_for: &[Sampled<'_>]| {
+            let meter = Meter::new(Cancel(None), usize::MAX);
+            let cancel = Cancel(Some(&meter));
+            let within = Area::new(&[whole()], smallest_cell(&view()).1, &cancel);
+            of_lines(f.cost(), looked_for, &within, &view(), &opts, &cancel);
+            meter.spent() as f64
+        };
+        let (one, other, both) = (work(&all[..1]), work(&all[1..]), work(&all));
         assert!(both < 0.7 * (one + other), "{one} {other} {both}");
     }
 
@@ -872,7 +827,7 @@ mod tests {
                 at,
                 asked: AtomicUsize::new(0),
             };
-            let found = nothing_known(eq, &[whole()]);
+            let found = nothing_known(&[whole()]);
             let cancel = Cancel(Some(&stop));
             let guess = with_guess(found, eq, &view(), &opts(), &cancel).guess;
             (guess.is_empty(), stop.asked.into_inner())

@@ -99,8 +99,7 @@ fn drawn(text: &str) -> (f64, f64) {
         &view(),
         &PlotOptions::default(),
         &Cancel(None),
-    )
-    .plot;
+    );
     let fill: Vec<Polyline> = plot.fill.iter().map(|p| in_view(p)).collect();
     // (A segment is a polygon of two corners, there and back.)
     let segments = plot.curves.iter().flat_map(|l| l.windows(2));

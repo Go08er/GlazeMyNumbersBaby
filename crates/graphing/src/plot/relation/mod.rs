@@ -16,12 +16,16 @@
 //! within the tolerance of its boundary (or on a line without width, itself
 //! a boundary: `1/x² > 0` is filled across x = 0); nothing of the relation
 //! is outside what is drawn; and what is neither proven nor ruled out is
-//! reported as unknown, never drawn as if it were known. (What samples show
-//! there is added by `plot/guess.rs`, apart from what is proven.)
+//! reported as unknown, never drawn as if it were known. Nothing is ever
+//! neither filled, nor outside, nor unknown, and nothing is two of them: a
+//! relation has one set of areas, whatever alternatives it is made of. (What
+//! samples show in the unknown ones is added by `plot/guess.rs`, apart from
+//! what is proven.)
 //!
 //! One exception: where lines cross, meet or turn too sharply for the
-//! smallest cells, a line is drawn through a group of unknown cells a few
-//! pixels across, and those cells aren't reported. It is proven that a
+//! smallest cells, lines are drawn through a group of unknown cells a few
+//! pixels across, what is between them is filled where the group's edge is
+//! proven inside, and those cells aren't reported. It is proven that a
 //! boundary enters and leaves there; not by which way, nor that nothing
 //! smaller is there.
 //!
@@ -56,10 +60,37 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+    /// Nothing at all: what the hull of rectangles starts from.
+    pub(crate) const NONE: Rect = Rect {
+        x: Interval::EMPTY,
+        y: Interval::EMPTY,
+    };
+
+    /// Whether they have a point in common, edges included.
+    pub(crate) fn meets(&self, other: &Rect) -> bool {
+        !self.x.intersect(other.x).is_empty() && !self.y.intersect(other.y).is_empty()
+    }
+
+    pub(crate) fn hull(self, other: Rect) -> Rect {
+        Rect {
+            x: self.x.hull(other.x),
+            y: self.y.hull(other.y),
+        }
+    }
+
     pub(crate) fn point(x: f64, y: f64) -> Rect {
         Rect {
             x: Interval::point(x),
             y: Interval::point(y),
+        }
+    }
+
+    /// Its two sides that run along an axis.
+    pub(crate) fn sides(&self, along: Axis) -> [Rect; 2] {
+        let ends = |v: Interval| [v.lo(), v.hi()].map(Interval::point);
+        match along {
+            Axis::X => ends(self.y).map(|y| Rect { y, ..*self }),
+            Axis::Y => ends(self.x).map(|x| Rect { x, ..*self }),
         }
     }
 
@@ -235,6 +266,18 @@ impl Condition {
         }
     }
 
+    /// Whether its field, monotone in the variable that isn't `along` on `r`,
+    /// may turn back just beside it, as |x| does at x = 0: it may be 0 at an
+    /// edge then and nowhere change its sign.
+    pub(crate) fn may_turn_beside(&self, r: &Rect, along: Axis) -> bool {
+        self.field
+            .gradient(&r.and_beside())
+            .is_none_or(|[dx, dy]| match along {
+                Axis::X => dy.contains_zero(),
+                Axis::Y => dx.contains_zero(),
+            })
+    }
+
     /// Whether it holds where the field's values are `v`.
     fn of(&self, v: &DecInterval) -> Truth {
         if v.dec == Dec::Ill {
@@ -361,26 +404,6 @@ pub(crate) struct Shape {
     pub exhausted: bool,
 }
 
-/// The proven plot of a relation, and how many of its unknown areas each
-/// alternative has: they are in the alternatives' order.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Found {
-    pub plot: Plot,
-    pub unknown_of: Vec<usize>,
-}
-
-impl Found {
-    fn nothing(strict: bool) -> Found {
-        Found {
-            plot: Plot {
-                boundary_dashed: strict,
-                ..Plot::default()
-            },
-            unknown_of: Vec::new(),
-        }
-    }
-}
-
 /// The proven plot of a relation, on a budget of its own.
 pub(super) fn plot(
     r: &RelationFn,
@@ -388,7 +411,7 @@ pub(super) fn plot(
     vp: &Viewport,
     opts: &PlotOptions,
     cancel: &Cancel<'_>,
-) -> Found {
+) -> Plot {
     let mut p = Plotting::new(r, strict, vp, opts, cancel);
     p.go_on(opts.relation_max_work);
     p.finish(opts.relation_max_work)
@@ -404,15 +427,14 @@ pub(crate) struct Plotting<'a> {
     stage: Stage<'a>,
     /// What it has taken, but for what the stage says itself.
     spent: usize,
-    out: Found,
+    out: Plot,
 }
 
 /// What a [`Plotting`] is at. It is drawn as soon as its search is done:
 /// only then is it known what that takes.
 enum Stage<'a> {
     Search(search::Searches<'a>),
-    /// Each alternative.
-    Draw(Vec<shape::Drawing<'a>>),
+    Draw(Box<shape::Drawing<'a>>),
     Done,
 }
 
@@ -431,7 +453,10 @@ impl<'a> Plotting<'a> {
             cancel: *cancel,
             stage: Stage::Search(search::Searches::new(&r.any, vp, opts, cancel)),
             spent: 0,
-            out: Found::nothing(strict),
+            out: Plot {
+                boundary_dashed: strict,
+                ..Plot::default()
+            },
         }
     }
 
@@ -444,8 +469,8 @@ impl<'a> Plotting<'a> {
             }
         }
         self.go_on_drawing(budget);
-        if let Stage::Draw(all) = &self.stage
-            && all.iter().all(shape::Drawing::is_done)
+        if let Stage::Draw(d) = &self.stage
+            && d.is_done()
         {
             self.end();
         }
@@ -457,7 +482,7 @@ impl<'a> Plotting<'a> {
         self.spent
             + match &self.stage {
                 Stage::Search(s) => s.used(),
-                Stage::Draw(all) => all.iter().map(shape::Drawing::spent).sum(),
+                Stage::Draw(d) => d.spent(),
                 Stage::Done => 0,
             }
     }
@@ -469,7 +494,7 @@ impl<'a> Plotting<'a> {
 
     /// Ends it, with what is left of `budget`: what is still open then is
     /// unknown.
-    pub(crate) fn finish(mut self, budget: usize) -> Found {
+    pub(crate) fn finish(mut self, budget: usize) -> Plot {
         // (What it has is dropped then: no work for it.)
         if !self.cancel.is_set() {
             self.draw();
@@ -477,8 +502,11 @@ impl<'a> Plotting<'a> {
             self.end();
         }
         if self.cancel.is_set() {
-            self.out = Found::nothing(self.out.plot.boundary_dashed);
-            self.out.plot.has_missing_data = true;
+            return Plot {
+                boundary_dashed: self.out.boundary_dashed,
+                has_missing_data: true,
+                ..Plot::default()
+            };
         }
         self.out
     }
@@ -493,52 +521,27 @@ impl<'a> Plotting<'a> {
         };
         let found = s.cells();
         self.spent += found.iter().map(|c| c.spent).sum::<usize>();
-        self.out.plot.has_missing_data |= found.iter().any(|c| c.exhausted);
-        let each = self.any.iter().zip(&found);
-        let draw = |(all, cells): (&'a Vec<Condition>, &Cells)| {
-            shape::Drawing::new(all, cells, self.vp, self.opts, &self.cancel)
-        };
-        self.stage = Stage::Draw(each.map(draw).collect());
+        self.out.has_missing_data |= found.iter().any(|c| c.exhausted);
+        let drawing = shape::Drawing::new(self.any, found, self.vp, self.opts, &self.cancel);
+        self.stage = Stage::Draw(Box::new(drawing));
     }
 
-    /// Goes on drawing, if it is at that. Each alternative gets an equal
-    /// part, and those it wasn't enough for share what the others left.
+    /// Goes on drawing, if it is at that.
     fn go_on_drawing(&mut self, budget: usize) {
-        let mut before = usize::MAX;
-        loop {
-            let left = budget.saturating_sub(self.used());
-            let Stage::Draw(all) = &mut self.stage else {
-                return;
-            };
-            let unfinished = all.iter().filter(|d| !d.is_done()).count();
-            if unfinished == 0 || unfinished == before {
-                // (Lines through unknown cells take some work too.)
-                let part = left / all.len().max(1);
-                all.iter_mut().for_each(|d| d.go_on(d.spent() + part));
-                return;
-            }
-            before = unfinished;
-            for d in all.iter_mut().filter(|d| !d.is_done()) {
-                d.go_on(d.spent() + left / unfinished);
-            }
+        if let Stage::Draw(d) = &mut self.stage {
+            d.go_on(budget.saturating_sub(self.spent));
         }
     }
 
     /// Ends the drawing, if it is at that.
     fn end(&mut self) {
-        let Stage::Draw(all) = std::mem::replace(&mut self.stage, Stage::Done) else {
+        let Stage::Draw(mut d) = std::mem::replace(&mut self.stage, Stage::Done) else {
             return;
         };
-        for mut d in all {
-            let s = d.finish();
-            self.spent += d.spent();
-            self.out.unknown_of.push(s.unknown.len());
-            let plot = &mut self.out.plot;
-            plot.curves.extend(s.curves);
-            plot.fill.extend(s.fill);
-            plot.unknown.extend(s.unknown);
-            plot.has_missing_data |= s.exhausted;
-        }
+        let s = d.finish();
+        self.spent += d.spent();
+        (self.out.curves, self.out.fill, self.out.unknown) = (s.curves, s.fill, s.unknown);
+        self.out.has_missing_data |= s.exhausted;
     }
 }
 
@@ -572,7 +575,6 @@ mod tests {
             &PlotOptions::default(),
             &Cancel(None),
         )
-        .plot
     }
 
     #[test]
