@@ -229,29 +229,6 @@ impl Extremes {
     }
 }
 
-/// How far, in the other variable, the zeros of F in `r` are from the chord
-/// between any two of them, at most, by `gradient`, F's on `r`; `None`
-/// where their slope isn't bounded.
-///
-/// From one zero to another, first in one variable and then in the other, F
-/// changes by 0: so the slope between any two is a value of −Fx/Fy (along
-/// x), in [m, M], and what lies between them within w·(M − m)/4 of their
-/// chord, w the width of `r`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn chord_error(r: &Rect, [dx, dy]: [Interval; 2], along: Axis) -> Option<f64> {
-    let (side, own, across) = match along {
-        Axis::X => (r.x, dx, dy),
-        Axis::Y => (r.y, dy, dx),
-    };
-    let slope = own / across;
-    if across.contains_zero() || !slope.is_bounded() {
-        return None;
-    }
-    let bound = Interval::point(side.width()) * Interval::point(slope.width());
-    let quarter = bound * Interval::point(0.25);
-    (!quarter.is_empty() && quarter.is_bounded()).then_some(quarter.hi())
-}
-
 /// F on a rectangle, for the tests against MPFR.
 #[cfg(feature = "mpfr-oracle")]
 pub struct Probed {
@@ -327,35 +304,6 @@ mod tests {
         let (v, cut) = (f.enclose(&r), tightened(&f, &r));
         assert!(cut.iv.subset(v.iv) && cut.iv.width() < v.iv.width() / 4.0);
         assert!(cut.iv.contains(-2.0));
-    }
-
-    #[test]
-    fn an_arc_is_as_near_its_chord_as_the_bound_says() {
-        let f = field("x^2 + y^2 = 25");
-        let r = rect((2.5, 3.5), (3.5, 4.5));
-        let gradient = f.gradient(&r).unwrap();
-        let bound = chord_error(&r, gradient, Axis::X).unwrap();
-        // The circle's own distance from its chord there, at x = 3.
-        let y = |x: f64| (25.0 - x * x).sqrt();
-        let own = y(3.0) - (y(2.5) + y(3.5)) / 2.0;
-        assert!(own < bound && bound < 0.2, "{own} {bound}");
-        // A line is its chord.
-        let line = field("2*x + 3*y < 1").gradient(&r).unwrap();
-        assert!(chord_error(&r, line, Axis::Y).unwrap() < 1e-12);
-    }
-
-    #[test]
-    fn a_slope_without_bound_bounds_no_chord() {
-        let r = rect((0.0, 0.125), (0.75, 0.875));
-        let steep = Interval::new(2.0, f64::INFINITY);
-        let (one, any) = (Interval::point(1.0), Interval::ENTIRE);
-        assert_eq!(chord_error(&r, [steep, one], Axis::X), None);
-        assert_eq!(chord_error(&r, [any, one], Axis::X), None);
-        assert_eq!(chord_error(&r, [steep, steep], Axis::X), None);
-        // Nor does a part across that may be 0.
-        assert_eq!(chord_error(&r, [Interval::point(0.0), any], Axis::X), None);
-        // Along y the same arc has a slope from 0 to ½.
-        assert_eq!(chord_error(&r, [steep, one], Axis::Y), Some(0.015625));
     }
 
     #[test]
