@@ -2003,9 +2003,10 @@ impl GraphPage {
         }
         // (Its ends are round.)
         let (x0, x1) = (area.x + width / 2.0, area.right() - width / 2.0);
+        let y = session::crisp(area.cy(), width);
         let mut line = PathBuilder::new();
-        line.move_to(x0, area.cy());
-        line.line_to(x1.max(x0 + 0.1), area.cy());
+        line.move_to(x0, y);
+        line.line_to(x1.max(x0 + 0.1), y);
         if let Some(p) = line.finish() {
             f.cv.stroke_path(&p, color, width, Some(dash));
         }

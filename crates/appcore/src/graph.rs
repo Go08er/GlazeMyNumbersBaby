@@ -420,6 +420,13 @@ impl KeyLayout {
     }
 }
 
+/// The middle of a level line so wide, near `middle`: its upper side is
+/// between two pixels, so a thin line in the key has its whole colour, not
+/// two rows of half of it.
+pub fn crisp(middle: f32, width: f32) -> f32 {
+    (middle - width / 2.0).round() + width / 2.0
+}
+
 /// "Number precision": how many significant digits each number typed in
 /// a graph equation keeps, rounded on entry as a TI-84 does; or Off, the
 /// decimals exactly as typed. Saved as the digits, or `null` for Off; a

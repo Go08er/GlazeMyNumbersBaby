@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use appcore::color::{over, red_shifted};
 use appcore::graph::{
-    KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, guess_width, striped, trace_cursor,
+    KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, striped, trace_cursor,
     trace_ticks,
 };
 use appcore::metrics::graph as mg;
@@ -1118,6 +1118,7 @@ impl GraphView {
         if p.is_region() {
             s.append_color(&rgba3(color, opacity), &area);
         }
+        let middle = crisp(middle, width);
         let b = gsk::PathBuilder::new();
         // (Its ends are round.)
         b.move_to(x0 + width / 2.0, middle);
@@ -1382,7 +1383,7 @@ fn append_striped(
 /// What the canvas is drawn with, from the style (`graph.canvas`).
 struct Look {
     background: Paint,
-    /// The colours of that and of the key's bubble: what a line is seen on.
+    /// The colours of that: what a line is seen on.
     grounds: Vec<[f32; 3]>,
     radius: f32,
     border: Option<Border>,
@@ -1495,11 +1496,11 @@ impl Look {
             Some(Value::Paint(p)) => p.clone(),
             _ => Paint::Color(c.surface),
         };
-        let mut grounds = background.samples();
-        grounds.push(over(bubble.background, over(grounds[0], c.bg)));
         Look {
+            grounds: (background.samples().iter())
+                .map(|g| rgb3(over(*g, c.bg)))
+                .collect(),
             background,
-            grounds: grounds.iter().map(|g| rgb3(over(*g, c.bg))).collect(),
             radius: style.number("graph.canvas.radius"),
             border: border(style.get("graph.canvas.border")),
             grid_minor: style.color("graph.canvas.grid_minor"),
