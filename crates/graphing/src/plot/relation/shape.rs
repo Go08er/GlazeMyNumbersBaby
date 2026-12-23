@@ -43,9 +43,12 @@ mod outline;
 mod tests;
 
 use super::search::JOIN;
-use super::{Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Viewport};
+use super::{
+    Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport,
+};
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
+use crate::plot::Point;
 use arcs::{Arcs, Tracer};
 use grid::Grid;
 use outline::Outline;
@@ -102,6 +105,15 @@ impl<'a> Probe<'a> {
             budget,
             costs: condition.field.costs(),
         }
+    }
+
+    /// Whether the condition is proven to hold at a point.
+    fn holds_at(&self, p: Point) -> bool {
+        if !self.budget.has(self.costs.enclosure) {
+            return false;
+        }
+        let v = self.enclose(&Rect::point(p.x, p.y));
+        self.condition.of(&v) == Truth::True
     }
 
     fn value(&self, x: f64, y: f64) -> f64 {
@@ -177,9 +189,9 @@ pub(crate) fn shape(
     if cancel.is_set() {
         return Shape::default();
     }
-    unknown.extend(arcs.unproven.iter().map(|&rect| Unknown {
-        rect,
-        exists: false,
+    unknown.extend(arcs.unproven.iter().map(|u| Unknown {
+        rect: u.cell,
+        exists: u.zero.is_some_and(|p| all.iter().all(|c| c.holds_at(p))),
     }));
     let through = clusters::cross(&all, &unknown, &mut grid, &fill, &mut arcs, scale);
     let mut rest = Outline::default();
