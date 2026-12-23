@@ -636,7 +636,7 @@ impl Op {
             }
             Op::Other(f, a, b) => {
                 let pairs = parts(a) * b.as_ref().map_or(1, parts);
-                (pairs, f.price()[0])
+                (pairs, f.price()[0] + f.factors()[0])
             }
         };
         COVER_WORK + each * times + MERGE_WORK * times.saturating_sub(PARTS)

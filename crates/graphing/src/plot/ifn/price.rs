@@ -13,11 +13,34 @@ type Price = [usize; 2];
 /// What an evaluation costs before its first operation.
 const START: Price = [35, 95];
 
+/// nCr or nPr by Γ.
+const COUNT: Price = [1100, 1500];
+
 impl IntervalFn {
     /// The work of [`IntervalFn::enclose`], and of [`IntervalFn::series`] up
-    /// to the second derivative.
+    /// to the second derivative, but for [`IntervalFn::factors`].
     pub(crate) fn price(&self) -> Price {
         plus(START, self.price_of(&self.expr))
+    }
+
+    /// The rest of that work: nCr and nPr with a constant r multiply its
+    /// factors one by one. A curve's budget leaves it out (charged for them,
+    /// nCr(x, 50) wouldn't be drawn whole in a wide view), and who waits for
+    /// the curve is told of it.
+    pub(crate) fn factors(&self) -> Price {
+        let mut all = [0, 0];
+        self.expr.visit(&mut |e| {
+            if let Expr::Call(Func::NCr | Func::NPr, args) = e
+                && let Some(r) = args.last().and_then(|r| self.constant(r))
+                && (0.0..=SMALL_COUNT).contains(&r)
+                && r.fract() == 0.0
+            {
+                let r = r as usize;
+                let product = [700 + 310 * r, 520 + 950 * r];
+                all = plus(all, [0, 1].map(|n| product[n].saturating_sub(COUNT[n])));
+            }
+        });
+        all
     }
 
     fn price_of(&self, e: &Expr) -> Price {
@@ -34,8 +57,10 @@ impl IntervalFn {
                 (own, &[a, b])
             }
             Expr::Call(f, args) => {
-                let own = function(*f, args.last().and_then(|r| self.constant(r)));
-                return args.iter().map(|a| self.price_of(a)).fold(own, plus);
+                return args
+                    .iter()
+                    .map(|a| self.price_of(a))
+                    .fold(function(*f), plus);
             }
         };
         operands.iter().map(|a| self.price_of(a)).fold(own, plus)
@@ -68,8 +93,7 @@ fn power(exponent: Option<f64>) -> Price {
     }
 }
 
-/// What `f` costs, its last argument's value given if that is constant.
-fn function(f: Func, last: Option<f64>) -> Price {
+fn function(f: Func) -> Price {
     use Func::*;
     match f {
         Min | Max => [60, 150],
@@ -84,12 +108,7 @@ fn function(f: Func, last: Option<f64>) -> Price {
         Mod => [690, 950],
         Root => [2200, 4200],
         Factorial => [400, 500],
-        NCr | NPr => match last.filter(|r| (0.0..=SMALL_COUNT).contains(r) && r.fract() == 0.0) {
-            // Multiplied factor by factor.
-            Some(r) => [700 + 310 * r as usize, 520 + 950 * r as usize],
-            // By Γ.
-            None => [1100, 1500],
-        },
+        NCr | NPr => COUNT,
     }
 }
 
@@ -108,11 +127,16 @@ mod tests {
     #[test]
     fn a_count_costs_what_its_factors_do() {
         for f in ["nCr", "nPr"] {
-            let price = |k: usize| curve(&format!("{f}(x, {k})")).price();
+            let of = |k: usize| curve(&format!("{f}(x, {k})"));
             for n in 0..2 {
-                let (few, many) = (price(20)[n] - price(10)[n], price(60)[n] - price(10)[n]);
+                let factors = |k: usize| of(k).factors()[n];
+                let (few, many) = (factors(20) - factors(10), factors(60) - factors(10));
                 assert!(few > 0 && many == 5 * few, "{f}: {few}, {many}");
+                assert_eq!(of(60).price()[n], of(1).price()[n]);
             }
         }
+        assert_eq!(curve("nCr(10, x) + x!").factors(), [0, 0]);
+        let (two, one) = (curve("2nCr(x, 9) + nCr(x, 9)"), curve("nCr(x, 9)"));
+        assert_eq!(two.factors(), one.factors().map(|work| 2 * work));
     }
 }

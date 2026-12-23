@@ -110,6 +110,10 @@ pub(super) fn point_cost(c: usize) -> usize {
     4 + 4 * c
 }
 
+/// The interval evaluations, as [`IntervalFn::price`] has them.
+const ENCLOSURE: usize = 0;
+const SERIES: usize = 1;
+
 /// What the certified sampler proved about a box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -167,8 +171,10 @@ pub(crate) struct ExplicitSampler<'a> {
     dense_end: Option<f64>,
     /// Costs of a point and an order-0 and order-2 interval evaluation.
     pt_cost: usize,
-    iv0_cost: usize,
-    iv2_cost: usize,
+    /// What an enclosure and a series are charged ([`IntervalFn::price`]),
+    /// and what `cancel` is told of beside it ([`IntervalFn::factors`]).
+    iv_cost: [usize; 2],
+    iv_factors: [usize; 2],
     /// Some detail wasn't resolved: a box over its share of the budget, a
     /// column of more poles than a pixel shows, an undecided point. Not the
     /// pixel beside a removable hole, however the pixels fall: its lowest
@@ -188,7 +194,9 @@ pub(crate) struct ExplicitSampler<'a> {
     opts: PlotOptions,
     /// Work done so far (see [`point_cost`]).
     work: usize,
-    /// The part of it `cancel` has been told of.
+    /// Work `cancel` is told of beside it.
+    uncharged: usize,
+    /// The part of both `cancel` has been told of.
     reported: usize,
     exhausted: bool,
     cancel: Cancel<'a>,
@@ -234,8 +242,8 @@ impl<'a> ExplicitSampler<'a> {
             column_limit: COLUMN_EVALS,
             dense_end: None,
             pt_cost,
-            iv0_cost: 0,
-            iv2_cost: 0,
+            iv_cost: [0; 2],
+            iv_factors: [0; 2],
             partial: false,
             axis,
             t0,
@@ -246,6 +254,7 @@ impl<'a> ExplicitSampler<'a> {
             band_hi: d1 + h,
             opts: *opts,
             work: 0,
+            uncharged: 0,
             reported: 0,
             exhausted: false,
             cancel: Cancel(None),
@@ -258,7 +267,7 @@ impl<'a> ExplicitSampler<'a> {
     pub(crate) fn set_interval(&mut self, iv: Option<&'a IntervalFn>) {
         self.iv = iv;
         if let Some(iv) = iv {
-            [self.iv0_cost, self.iv2_cost] = iv.price();
+            (self.iv_cost, self.iv_factors) = (iv.price(), iv.factors());
         }
     }
 
@@ -288,8 +297,9 @@ impl<'a> ExplicitSampler<'a> {
 
     /// Tells `cancel` of the work since the last time; whether it is set.
     fn stopped(&mut self) -> bool {
-        self.cancel.spend(self.work - self.reported);
-        self.reported = self.work;
+        let work = self.work + self.uncharged;
+        self.cancel.spend(work - self.reported);
+        self.reported = work;
         self.cancel.is_set()
     }
 
@@ -331,14 +341,16 @@ impl<'a> ExplicitSampler<'a> {
         self.break_piece();
     }
 
-    /// Charges `n` work of interval evaluations to the budget; false once it is spent (or the
-    /// caller cancelled), or the box's or the pass's share is.
-    fn charge(&mut self, n: usize) -> bool {
+    /// Charges `n` enclosures or series (`of`) to the budget; false once it
+    /// is spent (or the caller cancelled), or the box's or the pass's share
+    /// is.
+    fn charge(&mut self, n: usize, of: usize) -> bool {
         // (What isn't done costs nothing.)
         if self.exhausted {
             return false;
         }
-        self.work += n;
+        self.work += n * self.iv_cost[of];
+        self.uncharged += n * self.iv_factors[of];
         if self.stopped() || self.work >= self.opts.max_work {
             self.exhausted = true;
         }
@@ -413,7 +425,7 @@ impl<'a> ExplicitSampler<'a> {
                 return;
             }
         }
-        if !self.charge(self.iv0_cost) {
+        if !self.charge(1, ENCLOSURE) {
             if let Some(n) = &mut self.column {
                 // Out of budget inside a column already known to break:
                 // drawn as a dense one.
@@ -495,7 +507,7 @@ impl<'a> ExplicitSampler<'a> {
             out.push((lo, hi, Kind::Steep));
             return;
         }
-        if self.charge(self.iv2_cost) {
+        if self.charge(1, SERIES) {
             let s = iv.series(lo, hi, 2);
             if derivs_valid(&s, 2) {
                 let (_, m2) = s[2].iv.mig_mag();
@@ -525,7 +537,7 @@ impl<'a> ExplicitSampler<'a> {
         }
         let m = 0.5 * (lo + hi);
         let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
-        if narrowest || m <= lo || m >= hi || !self.charge(2 * self.iv0_cost) {
+        if narrowest || m <= lo || m >= hi || !self.charge(2, ENCLOSURE) {
             self.partial = true;
             out.push((lo, hi, Kind::Continuous));
             return;
@@ -568,7 +580,7 @@ impl<'a> ExplicitSampler<'a> {
         let mut spent = 0;
         while let Some((a, b)) = stack.pop() {
             spent += 1;
-            if spent > EXTREME_EVALS || !self.charge(self.iv0_cost) {
+            if spent > EXTREME_EVALS || !self.charge(1, ENCLOSURE) {
                 return None;
             }
             let e = iv.enclose(a, b);
@@ -603,7 +615,7 @@ impl<'a> ExplicitSampler<'a> {
         fhi: f64,
         tol: f64,
     ) -> bool {
-        if !self.charge(2 * self.iv0_cost) {
+        if !self.charge(2, ENCLOSURE) {
             return false;
         }
         let a = iv.enclose(lo, lo);
@@ -623,7 +635,9 @@ impl<'a> ExplicitSampler<'a> {
     /// Draws the classified boxes, in order.
     fn draw(&mut self, iv: &IntervalFn, boxes: &[(f64, f64, Kind)], h: f64) {
         let mut i = 0;
-        while i < boxes.len() {
+        // (A vertex takes a proof: nCr(x, 60) at each of a wide view's is
+        // tens of milliseconds, and may be one curve of many.)
+        while i < boxes.len() && !self.stopped() {
             let (lo, hi, kind) = boxes[i];
             match kind {
                 Kind::Off => {
@@ -840,7 +854,8 @@ impl<'a> ExplicitSampler<'a> {
         if self.cur.last().is_some_and(|&(last, _)| last == t) {
             return;
         }
-        self.work += self.iv0_cost;
+        self.work += self.iv_cost[ENCLOSURE];
+        self.uncharged += self.iv_factors[ENCLOSURE];
         let e = iv.enclose(t, t);
         let tol = self.opts.tolerance_px / self.d_px;
         match super::drawn_value(d, e.lo(), e.hi(), tol, e.dec >= Dec::Def) {
@@ -1224,12 +1239,8 @@ mod tests {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
     }
 
-    /// Once it is stopped a curve isn't drawn: that would take a proof for
-    /// each of its points.
-    #[test]
-    fn a_stopped_curve_takes_no_more_work() {
-        let src = "mod(mod(mod(x^2, 3), 2), 1)";
-        let most = 2_000_000;
+    /// (What a curve's budget is charged, what who waits for it is told of.)
+    fn told(src: &str, most: usize) -> (usize, usize) {
         let meter = crate::plot::Meter::new(Cancel(None), most);
         let eq = crate::Equation::parse(&format!("y = {src}")).unwrap();
         let e = eq.explicit().unwrap().1.clone();
@@ -1240,8 +1251,31 @@ mod tests {
         s.set_interval(Some(&iv));
         s.set_cancel(Cancel(Some(&meter)));
         s.run();
-        let spent = meter.spent();
-        assert!(spent > most && spent < most + most / 10, "{spent}");
+        (s.work, meter.spent())
+    }
+
+    /// Its budget isn't charged for the factors of a count.
+    #[test]
+    fn the_factors_of_a_count_are_told_of() {
+        let (charged, spent) = told("sin(x)", usize::MAX);
+        assert_eq!(charged, spent);
+        let (charged, spent) = told("nCr(x, 60)", usize::MAX);
+        assert!(spent > 4 * charged, "{spent} of {charged}");
+    }
+
+    /// Once it is stopped a curve isn't drawn: that would take a proof for
+    /// each of its points.
+    #[test]
+    fn a_stopped_curve_takes_no_more_work() {
+        for (src, most) in [
+            ("mod(mod(mod(x^2, 3), 2), 1)", 2_000_000),
+            // Stopped before its vertices, and among them.
+            ("nCr(x, 60)", 20_000_000),
+            ("nCr(x, 60)", told("nCr(x, 60)", usize::MAX).1 - 10_000_000),
+        ] {
+            let (_, spent) = told(src, most);
+            assert!(spent > most && spent < most + 5_000_000, "{src}: {spent}");
+        }
     }
 
     /// No stroked segment may cross the visible area vertically by more
@@ -1482,9 +1516,9 @@ mod tests {
                 let mut s = ExplicitSampler::new(&p, Axis::X, &view, &PlotOptions::default());
                 s.set_interval(Some(&iv));
                 s.run();
-                work = s.work;
+                work = s.work + s.uncharged;
             });
-            let [e, s] = iv.price();
+            let [e, s] = [0, 1].map(|n| iv.price()[n] + iv.factors()[n]);
             println!(
                 "{:5} /{point:5} {e:6} /{enclosure:6} {s:6} /{series:6} {work:9} {:4}  {text:.40}",
                 point_cost(p.cost()),
