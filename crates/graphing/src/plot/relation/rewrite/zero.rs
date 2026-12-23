@@ -1,13 +1,12 @@
 //! The rules for e = 0.
 
 use super::poly::{Mono, Poly};
-use super::{Any, Choice, Claim, End, Head, MOST_CHOICES, Rewriter};
-use super::{common_power, none_of, number, truth, zero_at};
+use super::{Any, Choice, Claim, End, Head, MOST_CHOICES, Parity, Rewriter};
+use super::{none_of, number, truth, zero_at};
 use crate::ast::{Constant, Expr, Func};
 use crate::big::Rat;
-use crate::compile::exact_number;
 use crate::functions::TrigUnit;
-use crate::simplify::{add, div, mul, neg, pow_rat, sub};
+use crate::simplify::{add, div, mul, neg, sub};
 
 impl Rewriter<'_> {
     /// e ≠ 0, from the rules for e = 0: none of its alternatives holds.
@@ -80,11 +79,22 @@ impl Rewriter<'_> {
                 Cot => return Some(zero_at(Expr::call1(Cos, u()))),
                 // a − b·⌊a/b⌋ is 0 just where a/b is a whole number.
                 Mod => return Some(self.whole(div(u(), args[1].clone()))),
+                // 0 just where u is, or where u is 1.
+                Cbrt | Sinh | Tanh | Asinh | Atanh | Asin | Atan | Sign => {
+                    return Some(zero_at(u()));
+                }
+                Ln | Log => return Some(zero_at(self.difference(&u(), &number(1)))),
+                LogBase if !Self::varies(&args[0]) => {
+                    return Some(zero_at(self.difference(&args[1], &number(1))));
+                }
                 _ => {}
             }
         }
-        if let Some(l) = self.atom_like(&e) {
-            return Some(zero_at(l));
+        if let Some((a, _, x)) = self.power(&e)
+            && x.parity == Parity::Odd
+        {
+            // (Where it is 1 over a power, F's domain has a ≠ 0.)
+            return Some(zero_at(a));
         }
         let (lo, hi) = self.ends_of_atom(n);
         zero_at_end(lo, hi).or_else(|| self.zero_of_choice(&Poly::atom(n)))
@@ -100,132 +110,17 @@ impl Rewriter<'_> {
     /// A sum = 0, no atom in all its terms.
     pub(super) fn zero_of_sum(&mut self, p: &Poly) -> Option<Any> {
         self.spend(p.len());
-        if let Some(any) = self.zero_by_range(p) {
-            return Some(any);
-        }
-        if let Some(l) = self.sum_like(p) {
-            return Some(zero_at(l));
-        }
-        self.zero_of_pair(p)
+        // One that is never below 0 is 0 only at its least value:
+        // (x − y)², |x| + √y, sin(xy) − 1 the other way up.
+        let (lo, hi) = (self.low(p), self.high(p));
+        zero_at_end(lo, hi)
             .or_else(|| self.pythagoras(p))
             .or_else(|| self.zero_of_step(p))
-            .or_else(|| self.zero_of_squares(p))
-            .or_else(|| self.zero_of_sizes(p))
             .or_else(|| self.zero_of_choice(p))
-            .or_else(|| self.zero_of_root(p))
             .or_else(|| {
                 let p = self.without_poles(p)?;
                 Some(zero_at(self.expr(&p)?))
             })
-            .or_else(|| self.zero_multiplied_out(p))
-    }
-
-    /// A sum that is never below 0 is 0 only at its least value:
-    /// `(x − y)²`, `|x| + √y`, `sin(xy) − 1` the other way up.
-    pub(super) fn zero_by_range(&mut self, p: &Poly) -> Option<Any> {
-        let lo = self.low(p);
-        let hi = self.high(p);
-        zero_at_end(lo, hi)
-    }
-
-    /// Two terms, a = b.
-    pub(super) fn zero_of_pair(&mut self, p: &Poly) -> Option<Any> {
-        let [(m, c), (n, d)] = p.two_terms()?;
-        if m.is_one() || n.is_one() {
-            return None;
-        }
-        self.equal_sizes((m, c), (n, d))
-            .or_else(|| self.equal_functions((m, c), (n, d)))
-    }
-
-    /// c·m + d·n = 0 with m and n both squares, or both products of |·| and
-    /// squares: |M| = r·|N|, so M = ±r·N. Two smooth curves for the one that
-    /// crosses itself, `x² = y²`, or has a corner there, `|y| = x²`.
-    pub(super) fn equal_sizes(
-        &mut self,
-        (m, c): (&Mono, &Rat),
-        (n, d): (&Mono, &Rat),
-    ) -> Option<Any> {
-        let r = d.div(c)?.neg();
-        if r.is_negative() {
-            return None;
-        }
-        let k = common_power(m, n);
-        let (a, b, r) = if k % 2 == 0 {
-            let root = |m: &Mono| Some(Poly::term(Rat::int(1), m.root(k)?));
-            (root(m)?, root(n)?, self.root_of(&r, k)?)
-        } else {
-            (self.signed(m)?, self.signed(n)?, Poly::constant(r))
-        };
-        let b = b.mul(&r, &self.work)?;
-        let (minus, plus) = (a.sub(&b, &self.work)?, a.add(&b, &self.work)?);
-        let (minus, plus) = (self.expr(&minus)?, self.expr(&plus)?);
-        Some(vec![vec![Claim::Zero(minus)], vec![Claim::Zero(plus)]])
-    }
-
-    /// The M with m = |M|, where m is made of |·| and even powers.
-    pub(super) fn signed(&mut self, m: &Mono) -> Option<Poly> {
-        let mut all = Poly::constant(Rat::int(1));
-        for (n, k) in m.factors() {
-            let factor = match &self.atoms[n].e {
-                Expr::Call(Func::Abs, u) => {
-                    let u = u[0].clone();
-                    self.factor(&u, false)?
-                }
-                _ if k % 2 == 0 => Poly::atom(n),
-                _ => return None,
-            };
-            all = all.mul(&factor.powi(k, &self.work)?, &self.work)?;
-        }
-        Some(all)
-    }
-
-    /// r^(1/k), exactly if it is rational.
-    pub(super) fn root_of(&mut self, r: &Rat, k: i32) -> Option<Poly> {
-        self.work.spend_root(r.bits(), k.unsigned_abs())?;
-        if let Some(root) = r.root(k.unsigned_abs()) {
-            return Some(Poly::constant(root));
-        }
-        let e = pow_rat(exact_number(r.clone())?, 1, k.into());
-        Some(self.opaque(&e))
-    }
-
-    /// f(a) = ±f(b).
-    pub(super) fn equal_functions(
-        &mut self,
-        (m, c): (&Mono, &Rat),
-        (n, d): (&Mono, &Rat),
-    ) -> Option<Any> {
-        let (e, g) = (
-            self.atoms[m.single()?].e.clone(),
-            self.atoms[n.single()?].e.clone(),
-        );
-        let same = *c == d.clone().neg();
-        if !same && c != d {
-            return None;
-        }
-        if let (Expr::Call(f, a), Expr::Call(h, b)) = (&e, &g) {
-            // cos A = cos B where A − B or A + B is a number of whole turns:
-            // where the sine of half of it is 0. Two families of smooth
-            // curves that cross, where the difference has saddles.
-            if let (Some(a), Some(b)) = (
-                self.as_cosine(*f, &a[0], false),
-                self.as_cosine(*h, &b[0], !same),
-            ) {
-                let minus = self.half_sine(sub(a.clone(), b.clone()));
-                let plus = self.half_sine(add(a, b));
-                return Some(vec![vec![Claim::Zero(minus)], vec![Claim::Zero(plus)]]);
-            }
-            // tan a − tan b = sin(a − b)/(cos a·cos b); cot likewise.
-            if f == h && matches!(f, Func::Tan | Func::Cot) {
-                let (a, b) = (a[0].clone(), b[0].clone());
-                let u = if same { sub(a, b) } else { add(a, b) };
-                return Some(zero_at(Expr::call1(Func::Sin, self.tidy(u))));
-            }
-        }
-        // f takes no value twice, so f(a) = f(b) only for a = b.
-        let (a, b) = (self.one_to_one(&e)?, self.one_to_one(&g)?);
-        (same && a.kind == b.kind).then(|| zero_at(self.difference(&a.u, &b.u)))
     }
 
     /// The angle whose cosine is sin u or cos u, or (`minus`) its opposite:
@@ -255,14 +150,15 @@ impl Rewriter<'_> {
         let half = div(u, number(2));
         let p = self.read(&half, false);
         let half = p
-            .and_then(|p| self.written(&p, &Mono::one()))
+            .and_then(|p| self.opened_sums(&p))
+            .and_then(|p| self.expr(&p))
             .unwrap_or(half);
         Expr::call1(Func::Sin, half)
     }
 
     /// c·sin² u − c is −c·cos² u, and c·cosh² u − c is c·sinh² u. Taken only
-    /// where no more than two terms are left: `sin²x + cos²y = 1` is then
-    /// `cos²y = cos²x`.
+    /// where no more than one term is left: `sin²x + cos²x = 1` is then
+    /// `0 = 0`.
     pub(super) fn pythagoras(&mut self, p: &Poly) -> Option<Any> {
         let one = Mono::one();
         let c = p.coefficient(&one);
@@ -287,7 +183,7 @@ impl Rewriter<'_> {
             let (_, rest) = p.parted(|n| n == m || n.is_one());
             let square = self.opaque(&other).powi(2, &self.work)?;
             let new = rest.add(&square.scale(&k, &self.work)?, &self.work)?;
-            if new.len() <= 2 {
+            if new.len() <= 1 {
                 return Some(zero_at(self.expr(&new)?));
             }
         }
@@ -311,23 +207,6 @@ impl Rewriter<'_> {
             }
         }
         None
-    }
-
-    /// A quadratic polynomial that is two lines (in its atoms): c·ℓ² = d·k²
-    /// after completing the squares, or a product of two linear ones.
-    pub(super) fn zero_of_squares(&mut self, p: &Poly) -> Option<Any> {
-        let (squares, rest) = p.squares(2, &self.work)?;
-        let lines = match squares.as_slice() {
-            [] => p.linear_factors(&self.work)?,
-            [(c, l), (d, k)] if rest.is_zero() && c.is_negative() != d.is_negative() => {
-                let r = self.root_of(&d.div(c)?.neg(), 2)?;
-                let k = k.mul(&r, &self.work)?;
-                [l.sub(&k, &self.work)?, l.add(&k, &self.work)?]
-            }
-            _ => return None,
-        };
-        let line = |l: &Poly| Some(vec![Claim::Zero(self.expr(l)?)]);
-        lines.iter().map(line).collect()
     }
 
     /// c·max(a, b, …) + r = 0: one of them is −r/c, the others no more
@@ -378,104 +257,9 @@ impl Rewriter<'_> {
         (found.len() <= MOST_CHOICES).then_some(found)
     }
 
-    /// c·√u + r = 0: u is the square of −r/c, and that is no less than 0.
-    /// Taken where the square then goes: `√(x² + y²) = |x|`.
-    pub(super) fn zero_of_root(&mut self, p: &Poly) -> Option<Any> {
-        for (m, c) in p.terms() {
-            let Some(n) = m.single() else { continue };
-            let Expr::Call(Func::Sqrt, u) = &self.atoms[n].e else {
-                continue;
-            };
-            let u = u[0].clone();
-            let (_, rest) = p.parted(|n| n == m);
-            let v = rest.scale(&Rat::int(1).div(c)?, &self.work)?.neg();
-            let (v_out, u) = (self.multiplied_out(&v)?, self.read(&u, true)?);
-            let square = v_out.powi(2, &self.work)?;
-            let square = self.without_squares(square, true)?;
-            let left = u.sub(&square, &self.work)?;
-            // (A long square is enclosed far worse than its root.)
-            if left.len() > u.len() + v_out.len() {
-                continue;
-            }
-            let left = self.expr(&left)?;
-            if self.zero(&left).is_some() || left == number(0) {
-                let above = Claim::bound(self.expr(&v.neg())?, false);
-                return Some(vec![vec![Claim::Zero(left), above]]);
-            }
-        }
-        None
-    }
-
     pub(super) fn multiplied_out(&mut self, p: &Poly) -> Option<Poly> {
         let e = self.expr(p)?;
         self.read(&e, true)
-    }
-
-    /// What shows only with everything multiplied out: an identity, a common
-    /// factor, a square, two lines.
-    pub(super) fn zero_multiplied_out(&mut self, p: &Poly) -> Option<Any> {
-        let d = self.multiplied_out(p)?;
-        if let Some(c) = d.as_constant() {
-            return Some(if c.is_zero() {
-                zero_at(number(0))
-            } else {
-                truth(false)
-            });
-        }
-        if !d.common().is_one() {
-            return Some(zero_at(self.expr(&d)?));
-        }
-        if let Some(any) = self.zero_by_range(&d) {
-            return Some(any);
-        }
-        if let Some(any) = self.zero_of_squares(&d) {
-            return Some(any);
-        }
-        // c·s² = 0 just where s = 0.
-        let root = d.square_root(&self.work)?;
-        Some(zero_at(self.expr(&root)?))
-    }
-
-    /// c₁·|u₁| + c₂·|u₂| + … + r = 0 where that is an identity for one way
-    /// the signs of the u may be, as |x + y| = |x| + |y| is for x and y ≥ 0:
-    /// an alternative for each way, no two with more than a line in common.
-    /// (Of one |·|, [`Rewriter::zero_of_choice`] makes the same.)
-    pub(super) fn zero_of_sizes(&mut self, p: &Poly) -> Option<Any> {
-        let mut sizes = Vec::new();
-        for (m, c) in p.terms() {
-            if let Some(n) = m.single()
-                && let Expr::Call(Func::Abs, u) = &self.atoms[n].e
-            {
-                sizes.push((n, c.clone(), u[0].clone()));
-            }
-        }
-        if !(2..=MOST_CHOICES).contains(&sizes.len()) {
-            return None;
-        }
-        let is_size = |m: &Mono| sizes.iter().any(|(n, ..)| m.single() == Some(*n));
-        let (_, rest) = p.parted(is_size);
-        let mut pieces = vec![(self.multiplied_out(&rest)?, Vec::new())];
-        for (_, c, u) in sizes {
-            let u = self.read(&u, true)?;
-            let mut next = Vec::new();
-            for (sum, signs) in pieces {
-                // |u| is u where −u ≤ 0, and −u where u ≤ 0.
-                for (size, below) in [(u.clone(), u.neg()), (u.neg(), u.clone())] {
-                    let sum = sum.add(&size.scale(&c, &self.work)?, &self.work)?;
-                    let sign = Claim::bound(self.expr(&below)?, false);
-                    next.push((sum, [&signs[..], &[sign]].concat()));
-                }
-            }
-            pieces = next;
-        }
-        if !pieces.iter().any(|(sum, _)| sum.is_zero()) {
-            return None;
-        }
-        let holds = |(sum, _): &(Poly, _)| sum.is_zero() || sum.as_constant().is_none();
-        let all = |(sum, signs): (Poly, Vec<Claim>)| {
-            Some([&[Claim::Zero(self.expr(&sum)?)], &signs[..]].concat())
-        };
-        pieces.into_iter().filter(holds).map(all).collect()
     }
 }
 

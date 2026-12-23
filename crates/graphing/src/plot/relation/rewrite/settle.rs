@@ -8,14 +8,10 @@
 use std::collections::VecDeque;
 
 use super::poly::{Mono, Poly};
-use super::{
-    All, Any, Claim, Head, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign, Split, number,
-};
+use super::{All, Any, Claim, Head, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign};
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
-use crate::compile::{exact_number, fold_literals};
-use crate::interval::Dec;
-use crate::simplify::{mul, neg};
+use crate::simplify::neg;
 
 impl Rewriter<'_> {
     /// `all` and the domain of the relation as typed, without what follows
@@ -28,7 +24,6 @@ impl Rewriter<'_> {
             all.into_iter().partition(|c| matches!(c, Claim::Zero(_)));
         let (mut known, mut kept) = (Vec::new(), All::new());
         for c in zeros {
-            let c = self.without_nonzero(&c, others.iter().chain(domain))?;
             let p = self.form(c.expr())?;
             match self.value(&p, &known) {
                 Some(v) if v.is_zero() => continue,
@@ -53,7 +48,7 @@ impl Rewriter<'_> {
                 // would see two areas that end at each other.
                 kept[n] = Claim::Zero(kept[n].expr().clone());
                 kept.extend(rest.cloned());
-                let all = self.expand(kept, Split::Never)?.pop()?;
+                let all = self.expand(kept, 1)?.pop()?;
                 return self.settle(all, &All::new());
             }
             if self.join(&mut kept, &c) {
@@ -74,38 +69,6 @@ impl Rewriter<'_> {
             }
         }
         Some(kept)
-    }
-
-    /// The product that is 0 in `c` without the factors that aren't, by the
-    /// `others`: xy = 0 where x < 0 is y = 0.
-    fn without_nonzero<'a>(
-        &mut self,
-        c: &Claim,
-        others: impl Iterator<Item = &'a Claim>,
-    ) -> Option<Claim> {
-        let p = self.read(c.expr(), false)?;
-        let Some((m, _)) = p.only_term() else {
-            return Some(c.clone());
-        };
-        let factors: Vec<usize> = m.factors().map(|(n, _)| n).collect();
-        if factors.len() < 2 {
-            return Some(c.clone());
-        }
-        let is_nonzero = |c: &&Claim| {
-            matches!(c, Claim::NonZero(..)) || matches!(c, Claim::Sign(_, s) if s.strict)
-        };
-        let mut gone = Vec::new();
-        for c in others.filter(is_nonzero) {
-            let q = self.form(c.expr())?;
-            gone.extend(
-                factors
-                    .iter()
-                    .filter(|n| self.inside(**n).multiple_of(&q, &self.work).is_some()),
-            );
-        }
-        let left = factors.iter().filter(|n| !gone.contains(n));
-        let left = left.map(|n| self.atoms[*n].e.clone()).reduce(mul);
-        Some(Claim::Zero(left.unwrap_or_else(|| number(1))))
     }
 
     /// a^b where a is known to be 0 is defined just where b > 0.
@@ -130,14 +93,23 @@ impl Rewriter<'_> {
         if let Some(v) = self.value(&p, known) {
             return Some(c.of(&v));
         }
-        let known = match c {
+        let follows = match c {
             Claim::NonZero(..) => self.ruled_out(&p, kept).then_some(true),
             _ => self.sign_known(c, &p, known, kept),
         };
-        if known.is_some() {
-            return known;
+        if follows.is_some() {
+            return follows;
         }
-        match self.step(c)?.as_slice() {
+        // (By what it is there: y − |x + y| ≤ 0 holds where x is 0.)
+        let mut e = c.expr().clone();
+        for q in known {
+            let ways = [Expr::X, Expr::Y].into_iter();
+            let mut told = ways.filter_map(|v| Some((self.told(q, &v)?, v)));
+            if let Some((there, v)) = told.next() {
+                e = e.map(&|n| (*n == v).then(|| there.clone()));
+            }
+        }
+        match self.step(&c.of_expr(e))?.as_slice() {
             [] => Some(false),
             [all] if all.is_empty() => Some(true),
             _ => None,
@@ -152,49 +124,6 @@ impl Rewriter<'_> {
             let at_zero = at_zero.and_then(|k| self.value(&k, std::slice::from_ref(p)));
             at_zero.is_some_and(|v| !k.of(&v))
         }) || self.turned(p, kept)
-            || self.fails_at(p, kept)
-    }
-
-    /// The same for functions, where p = 0 says what number x or y is:
-    /// (eˣ − 1)·y < 0 has no x = 0. (A hole has to stay said, or a line would
-    /// be drawn along it.)
-    fn fails_at(&mut self, p: &Poly, kept: &All) -> bool {
-        // (With both in it, p may be 0 elsewhere too: y·x.)
-        let of_one = self
-            .expr(p)
-            .is_some_and(|e| e.contains_x() != e.contains_y());
-        if !of_one || self.is_hole(p) {
-            return false;
-        }
-        for v in [Expr::X, Expr::Y] {
-            let Some(at) = self.solved(p, &v).filter(|at| !Self::varies(at)) else {
-                continue;
-            };
-            for k in kept {
-                self.spend_copy(k.expr());
-                let there = k.expr().map(&|n| (*n == v).then(|| at.clone()));
-                let there = self.with_numbers(&fold_literals(&there, self.opts));
-                let value = self.read(&there, true).and_then(|p| p.as_constant());
-                if value.is_some_and(|v| !k.of(&v)) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// `e` with each constant in it that is proven to be one double as that
-    /// number: sin(0), e⁰.
-    fn with_numbers(&self, e: &Expr) -> Expr {
-        e.map(&|n| {
-            let is_constant = matches!(n, Expr::Call(..) | Expr::Bin(BinOp::Pow, ..));
-            if !is_constant || Self::varies(n) {
-                return None;
-            }
-            let v = self.enclosed(n);
-            let is_one = !v.is_empty() && v.dec >= Dec::Def && v.lo() == v.hi();
-            is_one.then(|| exact_number(Rat::from_f64(v.lo())?))?
-        })
     }
 
     /// The lines of an alternative of a region that is a product = 0: one
@@ -208,21 +137,14 @@ impl Rewriter<'_> {
         let Some(domain) = self.conditions(product) else {
             return vec![all];
         };
-        let split = Split::Zeros(MOST_ALTERNATIVES);
-        let any = self.expand(all.clone(), split).unwrap_or_default();
+        let any = self.expand(all.clone(), MOST_ALTERNATIVES);
+        let any = any.unwrap_or_default();
         if any.len() < 2 {
             return vec![all];
         }
         let settled = any.into_iter().filter_map(|all| self.settle(all, &domain));
-        let settled: Any = settled.collect();
-        let mut lines = Any::new();
-        for line in settled {
-            // (y·√y³ = 0 is the one line y = 0.)
-            if !lines.iter().any(|l| self.covers(l, &line)) {
-                lines.retain(|l| !self.covers(&line, l));
-                lines.push(line);
-            }
-        }
+        let settled = settled.collect();
+        let lines = self.uncovered(settled);
         // (Areas could lie on each other.)
         let mut is_line = |all: &All| match all.first() {
             Some(Claim::Zero(e)) => !self.may_fill(e),
@@ -396,14 +318,18 @@ impl Rewriter<'_> {
         done
     }
 
-    /// The alternatives of a curve without those that lie in one that is an
-    /// area: `|x| = x` is x ≥ 0, or x = 0, and that would be drawn as its
-    /// edge.
-    pub(super) fn uncovered(&mut self, mut any: Any) -> Any {
-        let is_area = |all: &All| all[0] == Claim::Zero(number(0));
-        let areas: Any = any.iter().filter(|all| is_area(all)).cloned().collect();
-        any.retain(|all| is_area(all) || !areas.iter().any(|area| self.covers(area, all)));
-        any
+    /// The alternatives without those that lie in another: |x| = x is x ≥ 0,
+    /// or x = 0, and that would be drawn as its edge; y·√y³ = 0 is the one
+    /// line y = 0.
+    pub(super) fn uncovered(&mut self, any: Any) -> Any {
+        let mut left = Any::new();
+        for all in any {
+            if !left.iter().any(|other| self.covers(other, &all)) {
+                left.retain(|other| !self.covers(&all, other));
+                left.push(all);
+            }
+        }
+        left
     }
 
     /// Whether all of `area` holds wherever all of `line` does.
@@ -429,18 +355,45 @@ impl Rewriter<'_> {
         pairs.all(|(a, b)| self.apart(a, b))
     }
 
-    /// Whether the two have no more than a line in common: p ≤ 0 in one and
-    /// −p ≤ 0 in the other, for a p that is 0 over no area.
+    /// Whether the two have no more than a line in common, and one that can
+    /// be proven: p ≤ 0 in one and −p ≤ 0 in the other, for a p that is 0
+    /// over no area.
     fn apart(&mut self, a: &All, b: &All) -> bool {
         let is_sign = |c: &&Claim| matches!(c, Claim::Sign(..));
-        a.iter().filter(is_sign).any(|c| {
-            b.iter().filter(is_sign).any(|d| {
-                let forms = self.form(c.expr()).zip(self.form(d.expr()));
-                forms.is_some_and(|(p, q)| {
-                    p.multiple_of(&q, &self.work)
-                        .is_some_and(|k| k.is_negative())
-                }) && !self.may_fill(c.expr())
-            })
+        for c in a.iter().filter(is_sign) {
+            let Some(p) = self.form(c.expr()) else {
+                continue;
+            };
+            let (mut opposite, mut others) = (false, Vec::new());
+            for d in a.iter().chain(b).filter(is_sign) {
+                let q = self.form(d.expr());
+                match q.and_then(|q| p.multiple_of(&q, &self.work)) {
+                    Some(k) => opposite |= k.is_negative(),
+                    None => others.push(d.expr()),
+                }
+            }
+            if opposite && !self.may_fill(c.expr()) && !self.open_along(&others, &p) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether all of `claims` seem to be ≤ 0 somewhere on p = 0, and one of
+    /// them 0: max(x, y) ≤ y is where x = y, and two areas that meet there
+    /// are both open. (Where no point of p = 0 is to be had, it may be.)
+    fn open_along(&self, claims: &[&Expr], p: &Poly) -> bool {
+        let at = [0.375, 1.625, 4.25, -0.375, -1.625, -4.25];
+        let all = |v: &Expr| -> Option<Vec<_>> {
+            let values = claims.iter().map(|e| self.along(e, p, v, &at));
+            values.collect()
+        };
+        let Some(values) = all(&Expr::X).or_else(|| all(&Expr::Y)) else {
+            return true;
+        };
+        (0..at.len()).any(|n| {
+            let here = || values.iter().map(|v| &v[n]);
+            here().all(|v| !v.gt0()) && here().any(|v| !v.ne0())
         })
     }
 
