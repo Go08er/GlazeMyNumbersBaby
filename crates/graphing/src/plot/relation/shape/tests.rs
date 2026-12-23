@@ -1874,7 +1874,7 @@ fn a_curve_goes_up_along_a_pole() {
 #[test]
 fn a_relation_that_is_the_line_of_a_jump_is_not_missing() {
     // With points of it, off the lines' crossings.
-    let relations: [(&str, &[(f64, f64)]); 10] = [
+    let relations: [(&str, &[(f64, f64)]); 16] = [
         ("floor(x) = ceil(x)", &[(1.0, 0.3), (-3.0, 5.3)]),
         ("ceil(x) - floor(x) < 1", &[(1.0, 0.3), (-3.0, 5.3)]),
         ("floor(y) + floor(-y) = 0", &[(0.3, 1.0), (5.3, -3.0)]),
@@ -1886,6 +1886,22 @@ fn a_relation_that_is_the_line_of_a_jump_is_not_missing() {
         ("sqrt(x) + sqrt(x*y) < 3", &[(0.0, -1.3), (0.0, -5.3)]),
         ("x^2 + y^2*sign(x) = 0", &[(0.0, 1.3), (0.0, -5.3)]),
         ("1/(1/x+y) = x + sign(y)", &[(1.3, 0.0), (-5.3, 0.0)]),
+        // (0 at x = 0, and more or less than 0 beside it for all a wide
+        // enclosure says.)
+        ("ceil(sqrt(x)-x) < 1", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("ceil(mod(y,1)-sqrt(y)) = -1", &[(1.3, 1.0), (-5.3, 1.0)]),
+        (
+            "sqrt(2x*sign(y)) <= sqrt(sign(y))",
+            &[(5.3, 0.0), (-5.3, 0.0)],
+        ),
+        (
+            "sqrt(ceil(x)-abs(y)) < sqrt(2-y)",
+            &[(-0.3, 0.0), (-0.7, 0.0)],
+        ),
+        // (The field of the line goes on below it, and another condition
+        // ends there.)
+        ("sqrt(y)/(1+sign(y)) = y", &[(1.3, 0.0), (-5.3, 0.0)]),
+        ("abs(y-x-floor(y)) = x", &[(1.3, 1.0), (5.3, -3.0)]),
     ];
     let mut missing = Vec::new();
     for (text, points) in relations {

@@ -386,7 +386,7 @@ impl<'a> Drawing<'a> {
         let mut conditions = self.any[n].iter().chain(&part.sides);
         let probe = Probe::new(conditions.nth(condition).expect("its trace"), &self.budget);
         let (picture, fill) = (&mut self.picture, &mut part.fill);
-        let tracer = Tracer::new(condition, probe, keep, picture, fill, sides);
+        let tracer = Tracer::new(condition, probe, &self.any[n], keep, picture, fill, sides);
         f(tracer, list, &mut part.arcs);
     }
 

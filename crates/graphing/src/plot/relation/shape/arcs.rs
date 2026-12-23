@@ -45,7 +45,7 @@ use super::outline::{Outline, Ring};
 use super::{Picture, Probe, Scale, Unknown, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
-use crate::plot::relation::{Cancel, Cell, Rect, Want, other};
+use crate::plot::relation::{Cancel, Cell, Condition, Rect, Want, other};
 use crate::plot::{Point, axis_point};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -331,6 +331,8 @@ pub(super) struct Tracer<'a> {
     /// The condition's number.
     condition: usize,
     probe: Probe<'a>,
+    /// All of the relation's own, if it is one of them; else none.
+    all: &'a [Condition],
     want: Want,
     /// Whether its arcs are drawn.
     line: bool,
@@ -358,6 +360,7 @@ impl<'a> Tracer<'a> {
     pub(super) fn new(
         number: usize,
         probe: Probe<'a>,
+        all: &'a [Condition],
         keep: usize,
         picture: &'a mut Picture,
         fill: &'a mut Outline,
@@ -367,6 +370,7 @@ impl<'a> Tracer<'a> {
         Tracer {
             condition: number,
             probe,
+            all: if number < all.len() { all } else { &[] },
             want: probe.condition.want,
             line: probe.condition.line,
             scale: picture.scale,
@@ -1101,7 +1105,9 @@ impl<'a> Tracer<'a> {
 
     /// Whether F ends or jumps at an edge of an arc's cell, or turns back
     /// there, for all that is known: it may be 0 there without a change of
-    /// sign.
+    /// sign. Or whether another condition may stop holding there: the cell on
+    /// the other side, where F does change its sign, then isn't one of the
+    /// relation.
     fn may_be_hidden(&self, arc: &Arc) -> bool {
         let Probe {
             condition,
@@ -1112,8 +1118,14 @@ impl<'a> Tracer<'a> {
             return true;
         }
         budget.spend(costs.gradient);
-        self.probe.enclose(&arc.rect.and_beside()).dec < Dec::Dac
+        let beside = arc.rect.and_beside();
+        let stops = |(k, c): (usize, &Condition)| {
+            budget.spend(c.field.costs().enclosure);
+            k != self.condition && !c.holds_on(&beside)
+        };
+        self.probe.enclose(&beside).dec < Dec::Dac
             || condition.may_turn_beside(&arc.rect, arc.along)
+            || self.all.iter().enumerate().any(stops)
     }
 
     /// Draws the side of an arc's cell that F is 0 all along, if it is.

@@ -682,7 +682,17 @@ impl<'a> Search<'a> {
             None => Found::Is(State::Inside),
             // (Never a [`Want::Defined`]: it is open only where its field
             // isn't defined throughout, and has no slopes there.)
-            Some((n, v, Some(slopes))) => self.look_for_arc(c, (n, &all[n]), v.iv, &slopes),
+            Some((n, v, Some(slopes))) => {
+                let one = &all[n];
+                // (A line would be drawn on the edge.)
+                if !one.line {
+                    self.spend(one.field.costs().enclosure);
+                    if let Some(across) = only_edge(c, &one.field, &slopes.gradient) {
+                        return self.look_at_edge(c, across);
+                    }
+                }
+                self.look_for_arc(c, (n, one), v.iv, &slopes)
+            }
             Some((n, v, None)) if small && alone && told_apart => self.look_for_cut(c, n, &v),
             Some((n, _, None)) if small && alone => self.at_edge(c, n),
             Some(_) => Found::Open(None),
@@ -702,32 +712,24 @@ impl<'a> Search<'a> {
         };
         let field = &self.out.sides[side].field;
         let (v, slopes) = field.enclose_with_slopes(&c.rect(), |_| true);
-        self.spend(slopes.map_or(field.costs().enclosure, |_| field.costs().slopes));
+        let costs = field.costs();
+        self.spend(slopes.map_or(costs.enclosure, |_| costs.slopes));
         let Some(slopes) = slopes else {
             return Found::Open(None);
         };
         // (Strictly monotone, so 0 on a line without width at most: on an
         // edge, if it is nowhere on one side of 0.)
-        let gradient = slopes.gradient;
-        let across = arc_along(c, &gradient).map(other);
-        match across {
-            Some(_) if cut.holds == Holds::OnBothSides || v.hi() <= 0.0 => Found::Is(State::Inside),
-            Some(across) if v.lo() >= 0.0 => {
-                let [in_x, in_y] = gradient.map(|d| is_clear(&d));
-                let rises = match across {
-                    Axis::X => gradient[0].gt0(),
-                    Axis::Y => gradient[1].gt0(),
-                };
-                // (Else 0 on an upper edge, the next cell's own; or, monotone
-                // along the edge too, at a corner: the line goes on in the
-                // cells beside it.)
-                if !rises || (in_x && in_y) {
-                    Found::Outside
-                } else {
-                    self.look_at_edge(c, across)
-                }
-            }
-            _ => self.look_for_side(c, side, v.iv, &slopes),
+        let is_monotone = arc_along(c, &slopes.gradient).is_some();
+        if is_monotone && (cut.holds == Holds::OnBothSides || v.hi() <= 0.0) {
+            return Found::Is(State::Inside);
+        }
+        self.spend(costs.enclosure);
+        match only_edge(c, &self.out.sides[side].field, &slopes.gradient) {
+            Some(across) => self.look_at_edge(c, across),
+            // (0 on an upper edge, the next cell's own; or, monotone in both
+            // variables, at a corner: the line goes on in the cells beside.)
+            None if is_monotone && v.lo() >= 0.0 => Found::Outside,
+            None => self.look_for_side(c, side, v.iv, &slopes),
         }
     }
 
@@ -1207,6 +1209,21 @@ fn arc_along(c: Cell, [dx, dy]: &Gradient) -> Option<Axis> {
         (true, false) => Some(Axis::X),
         (false, false) => None,
     }
+}
+
+/// The variable that a cell's own edge is across, if a field with this
+/// `gradient` is above 0 everywhere but there. (It is least on that edge, which
+/// says so better than the cell does: √x − x is 0 at x = 0. Monotone along the
+/// edge too, it is above 0 there but for a corner.)
+fn only_edge(c: Cell, field: &Field, gradient: &Gradient) -> Option<Axis> {
+    let along = arc_along(c, gradient)?;
+    let (d_along, d_across) = match along {
+        Axis::X => (&gradient[0], &gradient[1]),
+        Axis::Y => (&gradient[1], &gradient[0]),
+    };
+    let [edge, _] = c.rect().sides(along);
+    let is_only = d_across.gt0() && !is_clear(d_along) && field.enclose(&edge).lo() >= 0.0;
+    is_only.then_some(other(along))
 }
 
 /// Whether a slope is clear of 0.
