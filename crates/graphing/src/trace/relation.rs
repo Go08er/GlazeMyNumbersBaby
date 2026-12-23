@@ -16,7 +16,7 @@
 use super::{Candidate, Decimal, TraceValue, exponent_at_least, pow10, ulp, value_text};
 use crate::equation::{Axis, CompiledEquation};
 use crate::interval::{Dec, Interval};
-use crate::plot::{Condition, Field, Point, Rect, Truth, Want};
+use crate::plot::{Condition, Field, Point, Rect, Want};
 use crate::simplify::Q;
 use crate::viewport::Viewport;
 
@@ -150,8 +150,7 @@ fn point_on_line(
     let line = Line::new(&all[k].field, axis, t, n);
     let zero = line.zero_near(u, u_px, n0)?;
     let there = line.rect(zero);
-    let holds = |c: &Condition| c.of(&c.field.enclose(&there)) == Truth::True;
-    let others_hold = all.iter().enumerate().all(|(i, c)| i == k || holds(c));
+    let others_hold = all.iter().enumerate().all(|(i, c)| i == k || c.holds_on(&there));
     let p = line.point(zero.mid());
     let near = distance(vp.to_screen(p.0, p.1), vp.to_screen(q.x, q.y)) <= REACH_PX;
     if !(others_hold && near) {
