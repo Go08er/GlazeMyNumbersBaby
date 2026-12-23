@@ -60,7 +60,7 @@ const MOST_ALTERNATIVES: usize = 16;
 /// past it the relation is left as typed. Counted, not timed, so that every
 /// machine makes the same of it. (What people type takes a few hundred to
 /// a few thousand; each is 0.1 to 0.3 µs.)
-const MOST_WORK: usize = 20_000;
+const MOST_WORK: usize = 25_000;
 
 /// The same for the relation in cases, besides.
 const MOST_WORK_FOR_CASES: usize = 10_000;

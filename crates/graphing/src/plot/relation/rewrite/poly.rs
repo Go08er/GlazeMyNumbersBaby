@@ -38,7 +38,7 @@ impl Work {
     pub(super) fn new(most: usize) -> Work {
         Work {
             left: Cell::new(most),
-            most_at_once: most / 4,
+            most_at_once: most / 5,
             out: Cell::new(false),
         }
     }

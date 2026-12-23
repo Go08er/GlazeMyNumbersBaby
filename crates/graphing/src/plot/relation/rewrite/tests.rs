@@ -570,7 +570,7 @@ fn a_dashed_line_of_two_cases_is_drawn_once() {
 }
 
 /// Looking for cases mustn't take the work that the other rules need: before
-/// there were cases these took 1,200 to 14,100 units, and were rewritten.
+/// there were cases these took 1,200 to 19,400 units, and were rewritten.
 #[test]
 fn cases_leave_work_for_the_other_rules() {
     let left = [
@@ -579,6 +579,9 @@ fn cases_leave_work_for_the_other_rules() {
         "-abs(x+y)+(x^2-4)/((x^2+2x+1)*(1-x))<=y",
         "0<=abs(y-1)*sqrt(x)*(x+y+1)^12<=0",
         "0<=(x+y+1)^64*abs(y-1)<=0<y+9",
+        "(x+0.5)/(x^2+2x+1)+1/(2*y-x)<=x",
+        "((x+y)^60-1)^2=0",
+        "ln(y+1)*e^y/(e^y-1)^2+(e^y-1)^2*x^2*(x^2-2x*y+y^2)<=0",
     ]
     .into_iter()
     .filter(|text| rewritten(text, TrigUnit::Radians).is_none());
