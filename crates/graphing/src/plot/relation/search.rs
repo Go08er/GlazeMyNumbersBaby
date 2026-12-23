@@ -350,7 +350,8 @@ impl<'a> Search<'a> {
         let mut tiles = std::mem::take(&mut self.tiles);
         tiles.extend(level.into_iter().map(Tile::new));
         // One of `every` tiles gets a share: all of them, until no share is
-        // enough for the next step of any.
+        // enough for the next step of any. Then half of them give theirs up,
+        // with what was kept for joining their cells.
         let mut every = 1;
         while every <= tiles.len() as u64 {
             let last = u64::MAX / every;
@@ -365,6 +366,9 @@ impl<'a> Search<'a> {
             });
             if !moved {
                 every *= 2;
+                for t in tiles.iter_mut().filter(|t| t.order > u64::MAX / every) {
+                    self.fold(t);
+                }
             }
         }
         self.tiles = tiles;
@@ -460,16 +464,12 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Leaves what is still open in a tile unknown. Halves of which neither
-    /// is known are one cell again: smaller ones would say no more, and cost
-    /// their joining.
-    fn give_up(&mut self, tile: Tile) {
-        if tile.is_done() {
-            return;
-        }
-        self.out.exhausted = true;
+    /// Makes halves of which neither is known one cell again: as unknown
+    /// cells they would say no more than it, and cost their joining.
+    fn fold(&mut self, tile: &mut Tile) {
+        let waiting = tile.waiting.take().map(|a| a.cell);
         let mut whole: Vec<Cell> = Vec::new();
-        for mut c in tile.open.into_iter().chain(tile.waiting.map(|a| a.cell)) {
+        for mut c in std::mem::take(&mut tile.open).into_iter().chain(waiting) {
             while let Some(both) = whole.last().and_then(|&half| joined(half, c)) {
                 whole.pop();
                 self.held -= 1;
@@ -477,11 +477,16 @@ impl<'a> Search<'a> {
             }
             whole.push(c);
         }
-        let smallest = tile
-            .smallest
-            .into_iter()
-            .chain(tile.to_prove.into_iter().flatten());
-        for c in whole.into_iter().chain(smallest) {
+        tile.open = whole;
+    }
+
+    /// Leaves what is still open in a tile unknown.
+    fn give_up(&mut self, mut tile: Tile) {
+        self.fold(&mut tile);
+        let smallest = tile.smallest.into_iter();
+        let smallest = smallest.chain(tile.to_prove.into_iter().flatten());
+        for c in tile.open.into_iter().chain(smallest) {
+            self.out.exhausted = true;
             self.settle(c, State::Unknown { exists: false });
         }
     }
@@ -1052,7 +1057,7 @@ mod tests {
         let gradient = all[0].field.costs().gradient;
         assert!(budget / 400 < 5 * (gradient + JOIN), "{gradient}");
         let n = arcs.count();
-        assert!(n > 5, "{n}");
+        assert!(n > 20, "{n}");
     }
 
     #[test]
