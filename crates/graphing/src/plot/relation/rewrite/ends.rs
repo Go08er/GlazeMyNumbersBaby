@@ -14,9 +14,9 @@ impl Rewriter<'_> {
     /// The least value of `p`: each term's, added. Taken where each term
     /// takes its own. Or that of a sum of squares and a number.
     pub(super) fn low(&mut self, p: &Poly) -> Option<End> {
-        self.spend_terms(p.len());
+        self.spend(p.len());
         self.low_by_terms(p).or_else(|| {
-            let (squares, rest) = p.squares()?;
+            let (squares, rest) = p.squares(&self.work)?;
             let value = rest.as_constant()?;
             let zero = |(c, l): &(Rat, Poly)| {
                 let above = !c.is_negative();
@@ -113,16 +113,21 @@ impl Rewriter<'_> {
             }
             Sqrt => (End::new(nil(), zero_at(u())), None),
             Sin | Cos => {
+                if let Some((_, ends)) = self.waves.iter().find(|(m, _)| *m == n) {
+                    return ends.clone();
+                }
                 // sin u = 1 where the cosine it is, is: whole turns.
                 let mut at = |minus| {
                     let angle = self.as_cosine(*f, &args[0], minus)?;
                     Some(zero_at(self.half_sine(angle)))
                 };
                 let (low, high) = (at(true), at(false));
-                (
+                let ends = (
                     low.and_then(|at| End::new(one().neg(), at)),
                     high.and_then(|at| End::new(one(), at)),
-                )
+                );
+                self.waves.push((n, ends.clone()));
+                ends
             }
             Cosh => (End::new(one(), zero_at(u())), None),
             Sech => (End::open(nil()), End::new(one(), zero_at(u()))),

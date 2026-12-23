@@ -9,7 +9,7 @@ use crate::plot::{Cancel, PlotOptions, Point, Polyline, total_area, total_length
 use crate::viewport::Viewport;
 
 /// The sliders of every relation here.
-const SLIDERS: [(&str, f64); 3] = [("a", 1.0), ("b", 0.0), ("c", 2.0)];
+const SLIDERS: [(&str, f64); 4] = [("a", 1.0), ("b", 0.0), ("c", 2.0), ("d", 0.1)];
 
 fn opts(unit: TrigUnit) -> CompileOptions<'static> {
     CompileOptions {
@@ -151,11 +151,18 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
     ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
+    // Products of sums stay products.
+    ("y^2=1/(x-1)+1/(x-2)", "-(2*x)+y^2*(x-1)*(x-2)+3 = 0"),
+    (
+        "e^(x+2y)+1/(x^2-4)=x^2-y",
+        "(-x^2+y+e^(x+2*y))*(x^2-4)+1 = 0",
+    ),
     ("x*y-x-y+1=0", "x-1 = 0 or y-1 = 0"),
     // Equal squares, equal functions.
     ("x^2=y^2", "-x+y = 0 or x+y = 0"),
     ("abs(y)=x^2", "-y+x^2 = 0 or y+x^2 = 0"),
     ("x^3=y^3", "x-y = 0"),
+    ("cosh(x)^2-sinh(y)^2=1", "x-y = 0 or x+y = 0"),
     ("e^x=e^(y^2)", "x-y^2 = 0"),
     (
         "sin(x)=sin(y)",
@@ -168,6 +175,22 @@ const REWRITTEN: &[(&str, &str)] = &[
     // Identities, whole and in part.
     ("(x+y)^2=x^2+2x*y+y^2", "[0 = 0]"),
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
+    // tan, cot, sec and csc beside something else.
+    ("tan(x)=y^3+y", "(-y^3-y)*cos(x)+sin(x) = 0"),
+    (
+        "tan(x)+tan(y)=1",
+        "-(cos(x)*cos(y))+cos(x)*sin(y)+cos(y)*sin(x) = 0, [cos(x) != 0], [cos(y) != 0]",
+    ),
+    (
+        "tan(x)*tan(y)=1",
+        "-(cos(x)*cos(y))+sin(x)*sin(y) = 0, [cos(x) != 0], [cos(y) != 0]",
+    ),
+    ("sec(x)+y=0", "cos(x)*y+1 = 0"),
+    (
+        "tan(x)<y^3+y",
+        "(-y^3-y)*cos(x)+sin(x) < 0, [-cos(x) < 0] or \
+         -((-y^3-y)*cos(x)+sin(x)) < 0, [cos(x) < 0]",
+    ),
     // Regions.
     ("(x-y)^2<=0", "x-y = 0"),
     ("(x-y)^2<0", ""),
@@ -186,6 +209,53 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("sqrt(x)*y<0", "y < 0, [-x < 0]"),
     ("ln(x)<ln(y)", "x-y < 0, [-x < 0], [-y < 0]"),
     ("sin(x)<=1", "[0 <= 0]"),
+    ("y*(e^y-1)^2<0", "y < 0"),
+    // No line at a hole.
+    (
+        "(x^2-4)/(x-2)<y",
+        "x-y+2 < 0, [x-2 < 0] or x-y+2 < 0, [-(x-2) < 0]",
+    ),
+    (
+        "(x-1)/(x^2-1)<y",
+        "-(y*(x+1))+1 < 0, [-(x+1) < 0], [x^2-1 < 0] or \
+         -(y*(x+1))+1 < 0, [-(x+1) < 0], [-(x^2-1) < 0] or \
+         -(-(y*(x+1))+1) < 0, [x+1 < 0], [x^2-1 < 0] or \
+         -(-(y*(x+1))+1) < 0, [x+1 < 0], [-(x^2-1) < 0]",
+    ),
+    // Nor at one that nothing divides away: x·|x| is x's sign.
+    (
+        "sin(x)/x<y",
+        "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0] or \
+         -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0]",
+    ),
+    // Its edge where the other condition isn't defined: dashed or none.
+    (
+        "2x-x*y<x*e^y<0.25/x^2",
+        "2*x-x*y-x*e^y < 0, x^3*e^y-0.25 < 0",
+    ),
+    (
+        "2x-x*y<=x*e^y<=0.25/x^2",
+        "2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [x*abs(x) < 0] or \
+         2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [-x*abs(-x) < 0]",
+    ),
+    ("x<0<=1/x^2", "x < 0"),
+    ("x<=0<=1/x^2", "[x < 0]"),
+    ("x<=0<=1+ln(-x)^2", "[x < 0]"),
+    ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
+    ("x*y/x=1", "y-1 = 0, [x != 0]"),
+    (
+        "sin(x)/x*(y-1)=0",
+        "sin(x) = 0, [-x^2 < 0] or y-1 = 0, [x != 0]",
+    ),
+    // Neither above 0 nor below it.
+    ("x*sqrt(x)<=0", "x = 0"),
+    ("0<=(y-x)*sqrt(x-y)", "-(y-x) = 0"),
+    ("(x-1)*sqrt(x-1)*y^2<=0", "x-1 = 0 or y = 0, [-(x-1) < 0]"),
+    (
+        "0<=abs(x)*y<=0",
+        "y = 0 or x = 0, [-y < 0] or x = 0, [y < 0]",
+    ),
+    ("0<=x*y<=0", "x*y = 0"),
     // By the sign of the denominator, and no line at a pole.
     ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
     ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
@@ -202,8 +272,16 @@ const REWRITTEN: &[(&str, &str)] = &[
         "0<x/y<1",
         "-x < 0, [-y < 0], -y+x < 0 or x < 0, [y < 0], -(-y+x) < 0",
     ),
-    // An area, and no line at its edge.
+    // An area, and no line at its edge; two that meet in a line.
     ("abs(x)=x", "[0 = 0], [-(2*x) <= 0]"),
+    (
+        "abs(x+y)=abs(x)+abs(y)",
+        "[0 = 0], [-y <= 0], [-x <= 0], [-x-y <= 0] or [0 = 0], [y <= 0], [x <= 0], [x+y <= 0]",
+    ),
+    (
+        "min(x,y)+max(x,y)=x+y",
+        "[0 = 0], [-x+y <= 0] or [0 = 0], [x-y <= 0]",
+    ),
 ];
 
 /// Relations left as they are typed.
@@ -222,9 +300,7 @@ const TYPED: &[&str] = &[
     "x^0=y",
     "root(x,y)=0",
     "log(x,y)=0",
-    "sqrt(x)^2=y^2/y",
     // Areas that overlap.
-    "min(x,y)+max(x,y)=x+y",
     "(abs(x)-x)*(abs(y)-y)=0",
     "(floor(x)-floor(y))*(abs(x)-x)=0",
 ];
@@ -264,6 +340,9 @@ fn regions_have_their_lines_and_no_others() {
         ("1/(x-y)^2>0", 256.0, 0.0),
         // y = 0, and x = 0 above it.
         ("x^2*y<=0", 128.0, 24.0),
+        // x = 0, where the other condition isn't defined.
+        ("2x-x*y<x*e^y<0.25/x^2", 69.0, 32.1),
+        ("2x-x*y<=x*e^y<=0.25/x^2", 69.0, 16.1),
     ] {
         let (fill, lines) = drawn(text);
         if (fill - area).abs() > 1.5 || (lines - length).abs() > 0.2 {
@@ -337,6 +416,24 @@ fn a_hole_is_no_line_beside_other_factors() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Nor is one that no division takes away, as of sin(x)/x.
+#[test]
+fn a_hole_of_a_function_is_no_line() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("sin(x)/x<y", 16.4),
+        ("sin(x)/x=y^2", 20.8),
+        ("(e^x-1)/x<y", 16.1),
+    ] {
+        let (_, found) = drawn(text);
+        // (The line x = 0 would be 16 more.)
+        if (found - length).abs() > 0.05 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// What holds only on the edge of its domain is a line there, not nothing:
 /// `x·√x ≤ 0` is x = 0. (As typed, the plot says at least that it is
 /// unknown.)
@@ -389,8 +486,7 @@ fn a_relation_without_its_denominators_is_still_enclosed_tightly() {
 }
 
 /// Rewriting runs at every edit and every step of a slider: about 1 ms for
-/// a relation people type (sin²x + cos²y = 1 is the longest of these), 5 ms
-/// for the worst under the limits.
+/// a relation people type, 5 ms for the worst under the limits.
 /// (By the clock, so on a machine with nothing else to do.)
 #[test]
 #[ignore = "timing"]
@@ -426,6 +522,13 @@ fn rewriting_takes_no_time() {
                 .join("/")
         ),
         "(x+y+1)^64=(x-y)^64".into(),
+        "(x+y)^60=1".into(),
+        // (0.1 as a double is a fraction over 2⁵⁵, and its powers are long.)
+        "(d*x+d*y+d)^8<x".into(),
+        "(d*x+d*y+d)^60=1".into(),
+        "(x+d)^64=(y-d)^64".into(),
+        "((d*x+y)^8-d)*((x-d*y)^8-d)=d".into(),
+        format!("{}=d", sum(40, &|n| format!("d/(x+{n}*d*y)"))),
         "(x+y+sin(x)+cos(y))^8=1".into(),
         "((x+y)^8-1)*((x-y)^8-1)=2".into(),
         format!("{}=x", nested(60, &|e| format!("(1+1/{e})"))),
@@ -756,6 +859,12 @@ mod oracle {
             if is_region && holding > 1 && !on_a_line {
                 return Some("two alternatives hold");
             }
+            let is_area = |all: &&All| all[0] == Claim::Zero(number(0)) && self.holds_all(all);
+            let edge = |all: &All| all[1..].iter().any(|c| self.is_zero(c));
+            let areas: Vec<&All> = any.iter().filter(is_area).collect();
+            if !is_region && areas.len() > 1 && !areas.iter().any(|all| edge(all)) {
+                return Some("two areas hold");
+            }
             // An edge is drawn where one claim is 0 and the others hold.
             // There F as typed has to be 0, of one condition at least.
             let edge = |all: &All| {
@@ -854,7 +963,11 @@ mod oracle {
         let typed = typed(text);
         let is_angle = |e: &Expr| matches!(e, Expr::Call(f, _) if f.takes_angle());
         let angles = typed.iter().any(|c| c.expr().any(&is_angle));
-        let all = coordinates(unit, angles);
+        fault_at(text, any, unit, &coordinates(unit, angles))
+    }
+
+    fn fault_at(text: &str, any: &Any, unit: TrigUnit, all: &[Val]) -> Option<String> {
+        let typed = typed(text);
         all.iter().find_map(|x| {
             all.iter().find_map(|y| {
                 let (x, y) = (x.clone(), y.clone());
@@ -893,6 +1006,14 @@ mod oracle {
         // Both sides by the same thing.
         "x*y/y=x",
         "x*y=2x",
+        "1/(x-1)-2/(x^2-1)=y",
+        "(x-1)*y/(x^2-1)=x-1",
+        "x/(x-1)-1/(x-1)=y",
+        "(x^2-1)*y/((x-1)*(y+1))=1",
+        "(x-y)/(x^2-2x*y+y^2)=1",
+        "e^(x+y)+1/(x^2-4)=x^2-y",
+        "y^2=1/(x-1)+1/(x-2)+1/(x-3)",
+        "e^(x*y)=1",
         "x/y=1/y",
         "x/y=y/x",
         "(x-y)*(x+y)=2*(x-y)",
@@ -910,6 +1031,11 @@ mod oracle {
         "abs(x-y)=x-y",
         "abs(abs(x)-abs(y))=0",
         "abs(x)*x=x^2",
+        "abs(x+y)=abs(x)+abs(y)",
+        "abs(x-y)=abs(x)+abs(y)",
+        "abs(x)+abs(y-1)=x+y-1",
+        "abs(x)-abs(y)=x-y",
+        "min(x,y)+max(x,y)=x+y",
         "max(x,y)=x",
         "max(abs(x),abs(y))=0",
         "max(0,x^2+y^2-4)=0",
@@ -954,6 +1080,16 @@ mod oracle {
         "sin(x)^2+cos(y)^2=1",
         "sin(x)^2=sin(y)^2",
         "sec(x)*y=0",
+        "tan(x)=y",
+        "cot(x)=y",
+        "tan(x)+tan(y)=1",
+        "tan(x)*tan(y)=1",
+        "sec(x)+y=0",
+        "csc(x)*y=2",
+        "tan(x)^2=y",
+        "tan(x)=sec(y)",
+        "tan(x)*x=y",
+        "tan(x)-sin(x)=y*tan(x)",
         "asin(x)*acos(y)=0",
         "arcsin(x)=arcsin(y)",
         "arccos(x)+y^2=0",
@@ -961,6 +1097,7 @@ mod oracle {
         // Hyperbolic.
         "cosh(x)=1",
         "cosh(x)+cosh(y)=2",
+        "cosh(x)^2-sinh(y)^2=1",
         "sinh(x)*csch(y)=0",
         "csch(x)=csch(y)",
         "arcosh(x)+abs(y)=0",
@@ -978,6 +1115,23 @@ mod oracle {
         "x!*y=0",
         // Regions.
         "1/x+1/y<1",
+        "(x^2-4)/(x-2)<y",
+        "(x^3-1)/(x-1)<=y",
+        "(x^2-1)*(y-x)/(x-1)<0",
+        "2<(y-x)/(x^2-2x*y+y^2)",
+        "(x-1)/(x^2-1)<y",
+        "1/(x-1)-2/(x^2-1)<=y",
+        "(x^2-4)*ln(x-2)<0",
+        "y^2<1/(x-1)+1/(x-2)+1/(x-3)",
+        "x*sqrt(x)<=0",
+        "x^3*sqrt(x)<=0",
+        "0<=(x^2-1)*sqrt(1-x^2)",
+        "(x-1)*sqrt(x-1)*y^2<=0",
+        "0<=(y-x)*sqrt(x-y)",
+        "0<=abs(x)*y<=0",
+        "0<=x*y<=0",
+        "y*(e^y-1)^2<0",
+        "e^(x*y)<1",
         "1/(x*y)<=1",
         "x/(y^2-1)<1",
         "x/(y*sqrt(x+1))<=0",
@@ -1044,6 +1198,12 @@ mod oracle {
         "1<min(x,y)",
         "max(abs(x),abs(y))<1",
         "max(x^2,y)<=0",
+        "tan(x)<y",
+        "tan(x)<=y",
+        "cot(x)*y<=1",
+        "sec(x)<y",
+        "0<tan(x)*tan(y)",
+        "tan(x)^2<=y",
         "sin(x)<=-1",
         "sin(x)<=1",
         "cosh(x)<=1",
@@ -1068,6 +1228,126 @@ mod oracle {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Relations put together at random from what the rules look for, always
+    /// the same ones.
+    fn random_relation(next: &mut impl FnMut(usize) -> usize) -> String {
+        const FACTORS: [&str; 28] = [
+            "x",
+            "y",
+            "(x-y)",
+            "(x+y)",
+            "(x-1)",
+            "(y+1)",
+            "(x^2-1)",
+            "(x^2-y^2)",
+            "(x*y-1)",
+            "(x^2+y^2)",
+            "(x^2-2x*y+y^2)",
+            "x^2",
+            "y^3",
+            "(x-1)^2",
+            "abs(x)",
+            "abs(x-y)",
+            "sqrt(x)",
+            "sqrt(1-x)",
+            "sqrt(x-y)",
+            "ln(x)",
+            "ln(y+1)",
+            "e^y",
+            "(e^x-1)",
+            "(e^y-1)^2",
+            "max(x,y)",
+            "min(x,1)",
+            "cosh(y)",
+            "x^(-1/3)",
+        ];
+        let product = |next: &mut dyn FnMut(usize) -> usize| {
+            let mut one = || FACTORS[next(FACTORS.len())];
+            let (a, b, c) = (one(), one(), one());
+            match next(7) {
+                0 | 1 => a.to_string(),
+                2 => format!("{a}*{b}"),
+                3 => format!("{a}*{b}*{c}"),
+                4 => format!("{a}/{b}"),
+                5 => format!("{a}*{b}/{c}"),
+                _ => format!("{a}/({b}*{c})"),
+            }
+        };
+        let side = |next: &mut dyn FnMut(usize) -> usize| {
+            let (a, b) = (product(next), product(next));
+            match next(5) {
+                0 | 1 => a,
+                2 => format!("{a}+{b}"),
+                3 => format!("{a}-{b}"),
+                _ => format!("{a}-{}", next(3)),
+            }
+        };
+        let (a, b) = (side(next), side(next));
+        match next(9) {
+            0 | 1 => format!("{a}=0"),
+            2 => format!("{a}={b}"),
+            3 => format!("{a}<0"),
+            4 => format!("{a}<=0"),
+            5 => format!("{a}<{b}"),
+            6 => format!("{a}<={b}"),
+            7 => format!("0<=({a})*{b}"),
+            _ => format!("0<={a}<={b}"),
+        }
+    }
+
+    /// A share of them, `k` of 3.
+    fn random_relations_are_the_same(k: usize) {
+        let few = [
+            (-2, 1),
+            (-1, 1),
+            (-1, 2),
+            (0, 1),
+            (1, 3),
+            (1, 1),
+            (3, 2),
+            (2, 1),
+            (3, 1),
+        ];
+        let points: Vec<Val> = few.iter().map(|q| exact(Rational::from(*q))).collect();
+        let count = std::env::var("RELATIONS").map_or(600, |n| n.parse().expect("a number"));
+        let mut state = 1u64;
+        let mut next = |n: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let texts: Vec<String> = (0..count).map(|_| random_relation(&mut next)).collect();
+        let (mut wrong, mut done) = (Vec::new(), 0);
+        for text in texts.iter().skip(k).step_by(3) {
+            let unit = TrigUnit::Radians;
+            let Some(any) = rewritten(text, unit) else {
+                continue;
+            };
+            done += 1;
+            if let Some(why) = fault_at(text, &any, unit, &points) {
+                wrong.push(format!("{text}: {}: {why}", shown(&any)));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(done * 6 > count, "only {done} were rewritten");
+    }
+
+    #[test]
+    fn random_relations_are_the_same_1() {
+        random_relations_are_the_same(0);
+    }
+
+    #[test]
+    fn random_relations_are_the_same_2() {
+        random_relations_are_the_same(1);
+    }
+
+    #[test]
+    fn random_relations_are_the_same_3() {
+        random_relations_are_the_same(2);
     }
 
     /// Rules that look right. Each must differ from the relation as typed at
