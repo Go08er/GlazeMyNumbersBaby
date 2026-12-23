@@ -121,6 +121,16 @@ impl Rewriter<'_> {
                 let p = self.without_poles(p)?;
                 Some(zero_at(self.expr(&p)?))
             })
+            .or_else(|| {
+                // Both sides the same, or a number apart, once multiplied
+                // out: (x + y)² = x² + 2xy + y².
+                let c = self.multiplied_out(p)?.as_constant()?;
+                Some(if c.is_zero() {
+                    zero_at(number(0))
+                } else {
+                    truth(false)
+                })
+            })
     }
 
     /// The angle whose cosine is sin u or cos u, or (`minus`) its opposite:

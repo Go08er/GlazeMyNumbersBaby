@@ -318,6 +318,30 @@ fn drawn_otherwise(all: &[(&str, f64, f64)]) -> String {
 /// A diagonal of the view.
 const DIAGONAL: f64 = 16.0 * std::f64::consts::SQRT_2;
 
+/// Two sides that are the same multiplied out are the whole view, and two
+/// that are nearly the same are nothing, proven.
+#[test]
+fn sides_the_same_multiplied_out_are_everywhere() {
+    let nearly = "(x+y)^2=x^2+2x*y+y^2+0.001";
+    let same = [
+        "(x+y)^2=x^2+2x*y+y^2",
+        "(x-y)^2=x^2-2x*y+y^2",
+        "(x+y)*(x-y)=x^2-y^2",
+    ];
+    for text in same {
+        let any = rewritten(text, TrigUnit::Radians);
+        assert_eq!(
+            any.as_ref().map(shown).as_deref(),
+            Some("[0 = 0]"),
+            "{text}"
+        );
+    }
+    assert_eq!(rewritten(nearly, TrigUnit::Radians), Some(truth(false)));
+    let plots = same.map(|text| (text, 256.0, 0.0));
+    let wrong = drawn_otherwise(&[&plots[..], &[(nearly, 0.0, 0.0)]].concat());
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// Two areas on both sides of a line, each with another claim that is 0 all
 /// along it, would be drawn over each other there.
 #[test]
