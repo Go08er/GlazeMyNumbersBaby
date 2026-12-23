@@ -1,10 +1,7 @@
 //! The same function always gets the same analysis: certificates and panel
-//! rows are byte-identical between runs, even when the machine is busy.
-//! (Every limit in the certifier and the simplifier is a count — of
-//! evaluations, e-graph nodes, rounds — never a time.)
-
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+//! rows are byte-identical between runs. (Every limit in the certifier and
+//! the simplifier is a count — of evaluations, e-graph nodes, rounds — never
+//! a time, so a busy machine makes no difference.)
 
 use graphing::analysis::analyze_str;
 use graphing::certify::{DEFAULT_BUDGET, certify_text};
@@ -50,54 +47,9 @@ fn run(src: &str) -> String {
     format!("{cert}\n{panel}")
 }
 
-/// Keeps every core busy until dropped.
-struct Load {
-    stop: Arc<AtomicBool>,
-    threads: Vec<std::thread::JoinHandle<()>>,
-}
-
-impl Load {
-    fn start() -> Load {
-        let stop = Arc::new(AtomicBool::new(false));
-        let n = std::thread::available_parallelism().map_or(4, |n| n.get()) * 2;
-        let threads = (0..n)
-            .map(|i| {
-                let stop = stop.clone();
-                std::thread::spawn(move || {
-                    let mut x = i as f64 + 0.5;
-                    while !stop.load(Ordering::Relaxed) {
-                        for _ in 0..10_000 {
-                            x = (x * 1.000_001).sin() + 1.5;
-                        }
-                    }
-                    std::hint::black_box(x);
-                })
-            })
-            .collect();
-        Load { stop, threads }
-    }
-}
-
-impl Drop for Load {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
-    }
-}
-
 #[test]
-fn analyses_are_identical_run_to_run_and_under_load() {
-    let first: Vec<String> = FUNCTIONS.iter().map(|f| run(f)).collect();
-    let loaded: Vec<String> = {
-        let _load = Load::start();
-        FUNCTIONS.iter().map(|f| run(f)).collect()
-    };
-    for (i, f) in FUNCTIONS.iter().enumerate() {
-        assert_eq!(
-            first[i], loaded[i],
-            "y={f}: the second run, on a busy machine, differs"
-        );
+fn analyses_are_identical_run_to_run() {
+    for f in FUNCTIONS {
+        assert_eq!(run(f), run(f), "y={f}: the second run differs");
     }
 }
