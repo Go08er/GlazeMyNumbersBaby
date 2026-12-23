@@ -197,67 +197,50 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-/// The hue of red in OKLab, in degrees, and the red that [`red_shifted`]
-/// looks for: lightness and chroma.
-const RED_HUE: f32 = 27.0;
-const RED: (f32, f32) = (0.6, 0.22);
-/// How far a hue goes toward red, of the whole way. One that is nearer than
-/// `NEAR_RED` degrees goes all of it, and so does a grey.
+/// Red in OKLab: its hue in degrees, its chroma, and its lightness in
+/// fiftieths.
+const RED: (f32, f32, i32) = (27.0, 0.22, 30);
+/// How far a hue goes toward red, of the whole way. (A grey, of a chroma
+/// less than `GREY`, has none: red's.)
 const TOWARD_RED: f32 = 0.8;
-const NEAR_RED: f32 = 45.0;
 const GREY: f32 = 0.03;
 /// The least [`difference`] of a colour and the one it is shifted to.
 pub const SHIFT_DIFFERENCE: (f32, f32) = (17.0, 13.0);
 
 /// `c` shifted toward red, for what is only guessed of a graph in that
-/// colour: of the colours with the shifted hue, the one nearest to red that
-/// looks different enough from `c` to anyone ([`SHIFT_DIFFERENCE`]) and
-/// stands out from all of `grounds` as a line must ([`UI_CONTRAST`]). (If
-/// none does, the one that comes closest to it.)
+/// colour: as light as red, or as near to that as looks different enough
+/// from `c` to anyone ([`SHIFT_DIFFERENCE`]) and stands out from all of
+/// `grounds` as a line must ([`UI_CONTRAST`]). (If nothing does, what comes
+/// closest to it.)
 pub fn red_shifted(c: Rgb, grounds: &[Rgb]) -> Rgb {
     let [_, a, b] = to_oklab(c);
     let hue = b.atan2(a).to_degrees();
-    let way = (RED_HUE - hue + 180.0).rem_euclid(360.0) - 180.0;
-    let hue = if a.hypot(b) < GREY || way.abs() <= NEAR_RED {
-        RED_HUE
-    } else {
-        hue + way * TOWARD_RED
-    };
-    let at = |l: f32, chroma: f32, hue: f32| {
-        let (sin, cos) = hue.to_radians().sin_cos();
-        [l, chroma * cos, chroma * sin]
-    };
-    let red = at(RED.0, RED.1, RED_HUE);
-    let mut best = (-1.0, f32::INFINITY, c);
-    for l in (10..=96).step_by(2).map(|l| l as f32 / 100.0) {
-        // As much chroma as sRGB has there, and red.
-        let (mut lo, mut hi) = (0.0, RED.1);
-        for _ in 0..8 {
-            let mid = (lo + hi) / 2.0;
-            let is_srgb = |v: f32| (-1e-3..=1.001).contains(&v);
-            if oklab_to_linear(at(l, mid, hue)).into_iter().all(is_srgb) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        let lab = at(l, lo, hue);
-        let off = distance(lab, red);
-        if best.0 == 1.0 && off >= best.1 {
-            continue;
-        }
-        let shifted = oklab_to_linear(lab).map(from_linear);
+    let way = (RED.0 - hue + 180.0).rem_euclid(360.0) - 180.0;
+    let toward = if a.hypot(b) < GREY { 1.0 } else { TOWARD_RED };
+    let (sin, cos) = (hue + toward * way).to_radians().sin_cos();
+    let is_srgb = |v: f32| (-1e-3..=1.001).contains(&v);
+    let mut best = (-1.0, c);
+    for l in (0..RED.2).flat_map(|k| [RED.2 + k, RED.2 - k]) {
+        // As much chroma as sRGB has there, up to red's.
+        let rgb = |of: i32| {
+            let chroma = RED.1 * of as f32 / 22.0;
+            oklab_to_linear([l as f32 / 50.0, chroma * cos, chroma * sin])
+        };
+        let of = (0..=22).rev().find(|of| rgb(*of).into_iter().all(is_srgb));
+        let shifted = rgb(of.unwrap_or(0)).map(from_linear);
         let (most, blind) = difference(c, shifted);
         // (A little more than asked for: it is painted in 8 bits.)
         let enough = (worst_contrast(shifted, grounds) / (UI_CONTRAST + 0.05))
             .min(most / (SHIFT_DIFFERENCE.0 + 0.2))
-            .min(blind / (SHIFT_DIFFERENCE.1 + 0.2))
-            .min(1.0);
-        if enough > best.0 || (enough == best.0 && off < best.1) {
-            best = (enough, off, shifted);
+            .min(blind / (SHIFT_DIFFERENCE.1 + 0.2));
+        if enough > best.0 {
+            best = (enough, shifted);
+        }
+        if enough >= 1.0 {
+            break;
         }
     }
-    best.2
+    best.1
 }
 
 /// WCAG relative luminance.
@@ -400,7 +383,7 @@ mod tests {
                     let contrast = contrast(shifted, ground);
                     assert!(contrast >= UI_CONTRAST, "{at}: {contrast}");
                     let [_, a, b] = to_oklab(shifted);
-                    let off_red = (b.atan2(a).to_degrees() - RED_HUE + 180.0).rem_euclid(360.0);
+                    let off_red = (b.atan2(a).to_degrees() - RED.0 + 180.0).rem_euclid(360.0);
                     assert!((off_red - 180.0).abs() < 40.0, "{at}");
                 }
             }

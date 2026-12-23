@@ -193,11 +193,8 @@ fn dashes(plot: &graphing::Plot, style: LineStyle) -> &'static [f32] {
     }
 }
 
-/// The colour of what is a guess of `plot`, whose own is `color`.
-fn guess_color(t: Theme, plot: &graphing::Plot, color: Color) -> Color {
-    if !plot.is_guessed() {
-        return color;
-    }
+/// The colour of what is a guess of a plot whose own is `color`.
+fn guess_color(t: Theme, color: Color) -> Color {
     let [r, g, b, a] = color.0;
     let [sr, sg, sb, _] = t.surface.0;
     let [r, g, b] = appcore::color::red_shifted([r, g, b], &[[sr, sg, sb]]);
@@ -1735,13 +1732,12 @@ impl GraphPage {
                 pb.finish()
             };
             let guess = &ep.plot.guess;
-            let guess_color = guess_color(t, &ep.plot, color);
             if let Some(p) = path(&ep.plot.fill, true) {
                 f.cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
             }
             if let Some(p) = path(&guess.fill, true) {
                 let opacity = mg::FILL_OPACITY * mg::GUESS_FILL;
-                f.cv.fill_path(&p, guess_color.alpha(opacity));
+                f.cv.fill_path(&p, guess_color(t, color).alpha(opacity));
             }
             if let Some(p) = path(session::striped(&ep.plot), true) {
                 let stripes = session::Stripes::of(i, &vp);
@@ -1750,7 +1746,7 @@ impl GraphPage {
             let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
             if let Some(p) = path(&guess.curves, false) {
                 let width = session::guess_width(self.line_width as f32);
-                f.cv.stroke_path(&p, guess_color, width, Some(dash));
+                f.cv.stroke_path(&p, guess_color(t, color), width, Some(dash));
             }
             if let Some(p) = path(&ep.plot.curves, false) {
                 f.cv.stroke_path(&p, color, self.line_width as f32, Some(dash));
@@ -1941,29 +1937,35 @@ impl GraphPage {
             .map(|(known, of)| (known, of, f.layout(known.words(), SMALL)))
             .collect();
         let words = rows.iter().map(|row| row.2.width).fold(0.0, f32::max);
-        let key = session::KeyLayout::new(rows.len(), left_out.ids().len(), words, (r.w, r.h));
-        let [x, y, w, h] = key.bubble;
-        let bubble = Rect::new(r.x + x, r.y + y, w, h);
-        f.surface(bubble, shape::BUBBLE_RADIUS);
-        for (n, (known, of, words)) in rows.iter().enumerate() {
-            let middle = r.y + key.middle(n);
-            for (k, eq) in left_out.ids().enumerate().filter(|(k, _)| of[*k]) {
-                let Some(i) = self.jobs.plots.iter().position(|p| p.id == eq) else {
-                    continue;
-                };
-                let color = colors.iter().find(|c| c.0 == eq).map_or(t.fg, |c| c.1);
-                let (x0, x1) = key.sample(k);
-                let half = mg::KEY_SAMPLE_H / 2.0;
-                let area = Rect::new(r.x + x0, middle - half, x1 - x0, 2.0 * half);
-                self.sample(f, *known, i, color, area);
+        let equations = rows.first().map_or(0, |row| row.1.len());
+        let key = session::KeyLayout::new(rows.len(), equations, words, (r.w, r.h));
+        // (Where there is no room for it, it is still told.)
+        let mut bubble = r;
+        if let Some(key) = key {
+            let [x, y, w, h] = key.bubble;
+            bubble = Rect::new(r.x + x, r.y + y, w, h);
+            f.surface(bubble, shape::BUBBLE_RADIUS);
+            for (n, (known, of, words)) in rows.iter().enumerate() {
+                let middle = r.y + key.middle(n);
+                for (k, eq) in of.iter().enumerate() {
+                    let Some(i) = self.jobs.plots.iter().position(|p| Some(p.id) == *eq) else {
+                        continue;
+                    };
+                    let color = colors.iter().find(|c| Some(c.0) == *eq);
+                    let color = color.map_or(t.fg, |c| c.1);
+                    let (x0, x1) = key.sample(k);
+                    let half = mg::KEY_SAMPLE_H / 2.0;
+                    let area = Rect::new(r.x + x0, middle - half, x1 - x0, 2.0 * half);
+                    self.sample(f, *known, i, color, area);
+                }
+                let row = Rect::new(
+                    r.x + key.words,
+                    middle - mg::KEY_ROW / 2.0,
+                    words.width,
+                    mg::KEY_ROW,
+                );
+                f.draw_line(words, row, Align::Start, t.fg);
             }
-            let row = Rect::new(
-                r.x + key.words,
-                middle - mg::KEY_ROW / 2.0,
-                words.width,
-                mg::KEY_ROW,
-            );
-            f.draw_line(words, row, Align::Start, t.fg);
         }
         // (A Status, as what tells something and takes nothing: it stays
         // while a popup covers the page, whose closing isn't news. Words
@@ -1985,7 +1987,7 @@ impl GraphPage {
         let (color, opacity, width) = match known {
             session::Known::Certain => (color, mg::FILL_OPACITY, width),
             session::Known::Guess => (
-                guess_color(f.t, plot, color),
+                guess_color(f.t, color),
                 mg::FILL_OPACITY * mg::GUESS_FILL,
                 session::guess_width(width),
             ),
@@ -2966,9 +2968,10 @@ mod tests {
     fn the_key_is_live_while_it_is_news() {
         let mut g = GraphPage::for_test(session::from_list("y=x;y=2x"));
         frame_nodes(&mut g);
-        let mut key = |missing: [bool; 2]| {
-            for (p, missing) in g.jobs.plots.iter_mut().zip(missing) {
-                p.plot.has_missing_data = missing;
+        let mut key = |guessed: [bool; 2]| {
+            for (p, guessed) in g.jobs.plots.iter_mut().zip(guessed) {
+                let of = if guessed { &p.plot.curves[..] } else { &[] };
+                p.plot.guess.curves = of.to_vec();
             }
             let nodes = frame_nodes(&mut g);
             let key = nodes.iter().find(|n| n.role == accesskit::Role::Status)?;
@@ -3213,7 +3216,7 @@ mod tests {
         g.replot();
         let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
         let mut plots = job.graph.plot_parallel(&job.vp);
-        plots[0].plot.has_missing_data = true;
+        plots[0].plot.guess.curves = plots[0].plot.curves.clone();
         let (mut toasts, mut focus) = (Vec::new(), None);
         let mut cx = Cx {
             toasts: &mut toasts,
@@ -3243,7 +3246,8 @@ mod tests {
     fn the_key_stays_while_a_popup_is_open() {
         let mut g = GraphPage::for_test(session::from_list("y=x"));
         frame_nodes(&mut g);
-        g.jobs.plots[0].plot.has_missing_data = true;
+        let plot = &mut g.jobs.plots[0].plot;
+        plot.guess.curves = plot.curves.clone();
         assert_eq!(live(&frame_nodes(&mut g)).len(), 1);
         g.popup = Some(Popup::Settings);
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();

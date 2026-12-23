@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
-use graphing::{EquationId, Graph, Viewport};
+use graphing::{EquationId, Graph, Point, Polyline, Viewport};
 
-use crate::graph::Known;
+use crate::graph::{Known, striped};
+use crate::metrics::graph::KEY_EQUATIONS;
 
 /// The plots a graph shows, and the requests that replace them: plotted at
 /// once when that takes little work ([`INLINE_WORK`]), so a light graph
@@ -117,21 +118,45 @@ impl PlotJobs {
         std::mem::take(&mut self.again)
     }
 
-    /// What `view` shows of the plots leaves out ([`Plot::leaves_out`]).
-    ///
-    /// [`Plot::leaves_out`]: graphing::Plot::leaves_out
+    /// The plots of which `view` shows something that isn't proven.
     pub fn left_out(&self, view: &Viewport) -> LeftOut {
-        let plots = self.plots.iter().filter(|p| p.plot.leaves_out(view));
         let left = |EquationPlot { id, plot, .. }: &EquationPlot| {
+            let guess = &plot.guess;
+            let guessed = has_line(&guess.curves, view) || has_area(&guess.fill, view);
+            // (A speck says little.)
+            let too_fine = plot.leaves_out(view) && has_area(striped(plot), view);
+            if !guessed && !too_fine {
+                return None;
+            }
             let (_, text) = self.texts.iter().find(|(of, _)| of == id)?;
             Some(Left {
                 equation: (*id, text.clone()),
-                guessed: plot.is_guessed(),
-                too_fine: !plot.guess.unclear.is_empty(),
+                certain: has_line(&plot.curves, view) || has_area(&plot.fill, view),
+                guessed,
+                too_fine,
             })
         };
-        LeftOut(plots.filter_map(left).collect())
+        LeftOut(self.plots.iter().filter_map(left).collect())
     }
+}
+
+/// Whether `view` shows some of `lines`.
+fn has_line(lines: &[Polyline], view: &Viewport) -> bool {
+    // (A point alone has no window of two.)
+    let mut parts = lines.iter().flat_map(|l| l.windows(l.len().clamp(1, 2)));
+    parts.any(|part| is_in(part, view))
+}
+
+/// Whether `view` shows some of `areas`, or of the boxes around them.
+fn has_area(areas: &[Polyline], view: &Viewport) -> bool {
+    areas.iter().any(|area| is_in(area, view))
+}
+
+fn is_in(points: &[Point], view: &Viewport) -> bool {
+    let across = |of: fn(&Point) -> f64, min: f64, max: f64| {
+        points.iter().any(|p| of(p) >= min) && points.iter().any(|p| of(p) <= max)
+    };
+    across(|p| p.x, view.x_min, view.x_max) && across(|p| p.y, view.y_min, view.y_max)
 }
 
 fn texts(graph: &Graph) -> Texts {
@@ -148,6 +173,7 @@ pub struct LeftOut(Vec<Left>);
 struct Left {
     /// The text as it was typed when it was plotted.
     equation: (EquationId, String),
+    certain: bool,
     guessed: bool,
     too_fine: bool,
 }
@@ -155,7 +181,7 @@ struct Left {
 impl Left {
     fn has(&self, known: Known) -> bool {
         match known {
-            Known::Certain => true,
+            Known::Certain => self.certain,
             Known::Guess => self.guessed,
             Known::TooFine => self.too_fine,
         }
@@ -167,19 +193,27 @@ impl LeftOut {
         self.0.is_empty()
     }
 
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = EquationId> + '_ {
-        self.0.iter().map(|left| left.equation.0)
-    }
-
-    /// The key's rows: what each stands for, and for which of [`ids`] it has
-    /// a sample. Empty if there is none.
-    ///
-    /// [`ids`]: LeftOut::ids
-    pub fn key(&self) -> Vec<(Known, Vec<bool>)> {
-        let rows = [Known::Certain, Known::Guess, Known::TooFine];
-        let row = |known| (known, self.0.iter().map(|left| left.has(known)).collect());
-        let is_needed = |(_, of): &(Known, Vec<bool>)| of.contains(&true);
-        rows.map(row).into_iter().filter(is_needed).collect()
+    /// The key's rows: what each stands for, and the equations it has a
+    /// sample for, each in its own column. Empty if there is none. (Of many
+    /// equations, the first few: what a row says is true of all in it.)
+    pub fn key(&self) -> Vec<(Known, Vec<Option<EquationId>>)> {
+        let mut rows = vec![Known::Certain, Known::Guess, Known::TooFine];
+        let first = |known: &Known| self.0.iter().position(|left| left.has(*known));
+        rows.retain(|known| first(known).is_some());
+        // Each row's first is one of them.
+        let mut columns: Vec<usize> = Vec::new();
+        for n in rows.iter().filter_map(first).chain(0..self.0.len()) {
+            if columns.len() < KEY_EQUATIONS && !columns.contains(&n) {
+                columns.push(n);
+            }
+        }
+        columns.sort_unstable();
+        let row = |known| {
+            let of = columns.iter().map(|&n| &self.0[n]);
+            of.map(|left| left.has(known).then_some(left.equation.0))
+                .collect()
+        };
+        rows.into_iter().map(|known| (known, row(known))).collect()
     }
 
     /// The key as a screen reader says it, which can't tell the equations by
@@ -338,11 +372,11 @@ mod tests {
         let hidden = graph.add_equation("y=2x");
         graph.set_line_enabled(hidden, false);
         let mut jobs = PlotJobs::default();
-        // What a job reports, if all its plots leave something out.
+        // What a job reports, if some of each plot is a guess.
         let missing = |graph: &Graph| {
             let mut plots = graph.plot_parallel(&vp);
             for p in &mut plots {
-                p.plot.has_missing_data = true;
+                p.plot.guess.curves.push(p.plot.curves[0].clone());
             }
             Some(plots)
         };
@@ -351,7 +385,7 @@ mod tests {
         assert_eq!(jobs.left_out(&vp).spoken(), "");
         jobs.finish(job, missing(&graph));
         let first = jobs.left_out(&vp);
-        assert_eq!(first.ids().collect::<Vec<_>>(), [a, b]);
+        assert_eq!(first.key()[1], (Known::Guess, vec![Some(a), Some(b)]));
         let guess = |of: &str| {
             format!(
                 "Partly a best guess: {of}. Some of it is found by sampling, not proven; \
@@ -372,7 +406,7 @@ mod tests {
         assert_eq!(second.spoken(), guess(&format!("{}+x; y=x", heavy())));
         assert!(second.is_news(&first), "the same row, another equation");
 
-        jobs.plots[0].plot.has_missing_data = false;
+        jobs.plots[0].plot.guess.curves.clear();
         let less = jobs.left_out(&vp);
         assert_eq!(less.spoken(), guess("y=x"));
         assert!(less != second && !less.is_news(&second));
@@ -384,44 +418,66 @@ mod tests {
     fn the_key_explains_what_is_shown() {
         let vp = view();
         let mut graph = Graph::new();
-        graph.add_equation("y=x");
-        graph.add_equation("y=2x");
+        let ids: Vec<_> = (1..=12)
+            .map(|k| graph.add_equation(&format!("y={k}x")))
+            .collect();
         let mut jobs = PlotJobs::default();
         assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
         assert_eq!(jobs.left_out(&vp).key(), []);
         let square = |x: f64| {
             let corners = [(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 1.0)];
-            corners.map(|(x, y)| graphing::Point::new(x, y)).to_vec()
+            corners.map(|(x, y)| Point::new(x, y)).to_vec()
         };
+        let row = |known, of: [usize; 1]| (known, of.map(|n| Some(ids[n])).to_vec());
 
-        // Stripes alone: the second can't be drawn there at all.
+        // Stripes alone; and samples find nothing where the first isn't
+        // known, so nothing in the picture is a guess.
         let plot = &mut jobs.plots[1].plot;
         plot.unknown = vec![square(1.0)];
         plot.guess.unclear = plot.unknown.clone();
         plot.guess.work = 1;
-        let left = jobs.left_out(&vp);
-        assert_eq!(
-            left.key(),
-            [(Known::Certain, vec![true]), (Known::TooFine, vec![true])]
-        );
-        let striped = "Too fine to draw, shown as stripes: y=2x.";
-        assert_eq!(left.spoken(), format!("{striped} Zooming in helps."));
-
-        // The first is guessed at, though samples find nothing there.
         jobs.plots[0].plot.unknown = vec![square(3.0)];
         jobs.plots[0].plot.guess.work = 1;
         let left = jobs.left_out(&vp);
         assert_eq!(
             left.key(),
-            [
-                (Known::Certain, vec![true, true]),
-                (Known::Guess, vec![true, false]),
-                (Known::TooFine, vec![false, true]),
-            ]
+            [row(Known::Certain, [1]), row(Known::TooFine, [1])]
         );
+        let striped = "Too fine to draw, shown as stripes: y=2x.";
+        assert_eq!(left.spoken(), format!("{striped} Zooming in helps."));
+
+        // A guess that is out of view isn't in it, one in view is, and
+        // nothing certain is needed for it.
+        jobs.plots[0].plot.guess.curves = vec![square(300.0)];
+        assert_eq!(jobs.left_out(&vp), left);
+        jobs.plots[0].plot.guess.curves = std::mem::take(&mut jobs.plots[0].plot.curves);
+        let left = jobs.left_out(&vp);
+        let (first, second) = (Some(ids[0]), Some(ids[1]));
+        let rows = [
+            (Known::Certain, vec![None, second]),
+            (Known::Guess, vec![first, None]),
+            (Known::TooFine, vec![None, second]),
+        ];
+        assert_eq!(left.key(), rows);
         assert_eq!(
             left.spoken(),
-            format!("Partly a best guess: y=x. {striped} Zooming in helps with both.")
+            format!("Partly a best guess: y=1x. {striped} Zooming in helps with both.")
         );
+
+        // Of many equations it has a few, but each row has a sample.
+        jobs.plots[1].plot.guess.unclear.clear();
+        for p in &mut jobs.plots[1..] {
+            p.plot.guess.curves = p.plot.curves.clone();
+        }
+        let last = &mut jobs.plots[11].plot;
+        last.unknown = vec![square(1.0)];
+        last.guess.unclear = last.unknown.clone();
+        last.guess.work = 1;
+        let key = jobs.left_out(&vp).key();
+        assert_eq!(key.len(), 3);
+        for (known, of) in key {
+            assert_eq!(of.len(), KEY_EQUATIONS);
+            assert!(of.iter().any(Option::is_some), "{known:?}");
+        }
     }
 }

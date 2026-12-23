@@ -385,8 +385,8 @@ pub struct KeyLayout {
 impl KeyLayout {
     /// For so many `rows` and `equations`, `words` being the widest row's
     /// width. The samples get shorter where they would run under the
-    /// toolbar, or out of the canvas.
-    pub fn new(rows: usize, equations: usize, words: f32, canvas: (f32, f32)) -> KeyLayout {
+    /// toolbar, or out of the canvas. None if there is no room for it.
+    pub fn new(rows: usize, equations: usize, words: f32, canvas: (f32, f32)) -> Option<KeyLayout> {
         let height = rows as f32 * mg::KEY_ROW + 2.0 * mg::KEY_PAD_Y;
         let y = canvas.1 - mg::BUBBLE_EDGE - height;
         let toolbar = mg::TOOLBAR_TOP + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP;
@@ -396,13 +396,22 @@ impl KeyLayout {
             0.0
         };
         let room = canvas.0 - beside - 2.0 * mg::BUBBLE_EDGE - mg::BUBBLE_PAD - words;
-        let step = (room / equations.max(1) as f32).clamp(1.0, mg::KEY_SAMPLE + mg::KEY_GAP);
+        let step = (room / equations.max(1) as f32).min(mg::KEY_SAMPLE + mg::KEY_GAP);
         let samples = step * equations as f32;
-        KeyLayout {
-            bubble: [mg::BUBBLE_EDGE, y, samples + words + mg::BUBBLE_PAD, height],
+        let width = samples + words + mg::BUBBLE_PAD;
+        let fits = step > mg::KEY_GAP && width * height <= mg::KEY_COVERS * canvas.0 * canvas.1;
+        fits.then_some(KeyLayout {
+            bubble: [mg::BUBBLE_EDGE, y, width, height],
             step,
             words: mg::BUBBLE_EDGE + mg::BUBBLE_PAD / 2.0 + samples,
-        }
+        })
+    }
+
+    /// The row at a point of the canvas, if it is on the bubble.
+    pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
+        let [left, top, w, h] = self.bubble;
+        let is_on = (left..left + w).contains(&x) && (top..top + h).contains(&y);
+        is_on.then(|| ((y - top - mg::KEY_PAD_Y) / mg::KEY_ROW).max(0.0) as usize)
     }
 
     /// The middle of the `n`th row.
@@ -766,9 +775,9 @@ mod tests {
     #[test]
     fn the_key_stays_on_the_canvas() {
         for canvas in [(800.0, 700.0), (284.0, 300.0), (284.0, 230.0)] {
-            for equations in [1, 2, MAX_EQUATIONS] {
+            for equations in 1..=mg::KEY_EQUATIONS {
                 for rows in 1..=3 {
-                    let key = KeyLayout::new(rows, equations, 104.0, canvas);
+                    let key = KeyLayout::new(rows, equations, 104.0, canvas).unwrap();
                     let at = format!("{rows} rows, {equations} equations on {canvas:?}: {key:?}");
                     let [x, y, w, h] = key.bubble;
                     assert!(x >= 0.0 && y >= 0.0 && y + h <= canvas.1, "{at}");
@@ -781,9 +790,16 @@ mod tests {
                     let (from, to) = key.sample(equations - 1);
                     assert!(from < to && to < key.words, "{at}");
                     assert!(key.words + 104.0 < x + w, "{at}");
+                    assert!(w * h < 0.25 * canvas.0 * canvas.1, "{at}");
+                    let row = |n| key.row_at(x + 1.0, key.middle(n));
+                    assert_eq!(row(rows - 1), Some(rows - 1), "{at}");
+                    assert_eq!(key.row_at(x + w + 1.0, y), None, "{at}");
                 }
             }
         }
+        // It would cover too much, or have no room for samples.
+        assert_eq!(KeyLayout::new(2, 1, 104.0, (180.0, 160.0)), None);
+        assert_eq!(KeyLayout::new(2, 4, 104.0, (160.0, 900.0)), None);
     }
 
     /// The held arrows make up for the ticks a slow frame took, but for a

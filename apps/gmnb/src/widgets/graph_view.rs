@@ -60,6 +60,8 @@ mod imp {
         pub paths: KeptPaths,
         /// The equations of which not all is certain.
         pub left_out: RefCell<LeftOut>,
+        /// The key as last drawn, and what its rows stand for.
+        pub key: RefCell<Option<(KeyLayout, Vec<Known>)>>,
         pub dirty: Cell<bool>,
         pub colors: RefCell<HashMap<EquationId, [f32; 3]>>,
         pub style: RefCell<Option<Rc<Style>>>,
@@ -98,6 +100,7 @@ mod imp {
                 jobs: RefCell::default(),
                 paths: KeptPaths::default(),
                 left_out: RefCell::default(),
+                key: RefCell::default(),
                 dirty: Cell::new(true),
                 colors: RefCell::default(),
                 style: RefCell::default(),
@@ -139,6 +142,7 @@ mod imp {
             self.parent_constructed();
             self.obj().setup_input();
             self.obj().set_focusable(true);
+            self.obj().set_has_tooltip(true);
             // Screenshot/dev hook: trace at a fixed position "x,y".
             if let Some((x, y)) = std::env::var("GMNB_GRAPH_POINTER").ok().and_then(|v| {
                 let (a, b) = v.split_once(',')?;
@@ -194,6 +198,19 @@ mod imp {
 
         fn snapshot(&self, s: &gtk::Snapshot) {
             self.obj().draw(s);
+        }
+
+        /// What a row of the key says beside its words. (Shown beside the
+        /// key, not over it.)
+        fn query_tooltip(&self, x: i32, y: i32, _keyboard: bool, tooltip: &gtk::Tooltip) -> bool {
+            let key = self.key.borrow();
+            let tip = key.as_ref().and_then(|(at, rows)| {
+                let [x0, y0, w, h] = at.bubble.map(|v| v as i32);
+                tooltip.set_tip_area(&gdk::Rectangle::new(x0, y0, w, h));
+                rows.get(at.row_at(x as f32, y as f32)?)?.tip()
+            });
+            tooltip.set_text(tip);
+            tip.is_some()
         }
     }
 }
@@ -960,7 +977,7 @@ impl GraphView {
         let color = self
             .color(p.id)
             .unwrap_or_else(|| rgb3(series[i % series.len()]));
-        let guess = if p.guessed {
+        let guess = if p.guess.fill.is_some() || !p.guess.curve.is_empty() {
             red_shifted(color, &look.grounds)
         } else {
             color
@@ -1056,25 +1073,27 @@ impl GraphView {
     /// The key in the corner of the canvas, while not all it shows is
     /// certain.
     fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
-        let left_out = self.imp().left_out.borrow();
+        self.imp().key.replace(None);
         let bubble = &look.key;
-        let rows = left_out.key().into_iter();
+        let rows = self.imp().left_out.borrow().key().into_iter();
         let rows: Vec<_> = rows
             .map(|(known, of)| (known, of, self.label_layout(known.words(), &bubble.font)))
             .collect();
-        if rows.is_empty() {
+        let Some(equations) = rows.first().map(|row| row.1.len()) else {
             return;
-        }
+        };
         let words = rows.iter().map(|r| layout_width(&r.2)).fold(0.0, f32::max);
         let canvas = (self.width() as f32, self.height() as f32);
-        let key = KeyLayout::new(rows.len(), left_out.ids().len(), words, canvas);
+        let Some(key) = KeyLayout::new(rows.len(), equations, words, canvas) else {
+            return;
+        };
         let [x, y, w, h] = key.bubble;
         bubble.draw(s, &graphene::Rect::new(x, y, w, h));
         let cap = self.cap(&bubble.font);
         for (n, (known, of, words)) in rows.iter().enumerate() {
             let middle = key.middle(n);
-            for (k, id) in left_out.ids().enumerate().filter(|(k, _)| of[*k]) {
-                if let Some((i, p)) = paths.of.iter().enumerate().find(|(_, p)| p.id == id) {
+            for (k, id) in of.iter().enumerate() {
+                if let Some((i, p)) = paths.of.iter().enumerate().find(|(_, p)| Some(p.id) == *id) {
                     let colors = self.plot_colors(style, look, i, p);
                     self.draw_sample(s, look, *known, (i, p), colors, key.sample(k), middle);
                 }
@@ -1082,6 +1101,8 @@ impl GraphView {
             let base = (middle + cap / 2.0).round();
             draw_line(s, words, key.words, base, &rgba(bubble.color));
         }
+        let known = rows.iter().map(|row| row.0).collect();
+        self.imp().key.replace(Some((key, known)));
     }
 
     /// A piece of the `i`th plot as the canvas has it where it is so
@@ -1173,8 +1194,6 @@ struct PlotPaths {
     certain: Part,
     guess: Part,
     striped: Option<gsk::Path>,
-    /// The plot says that some of it is a guess.
-    guessed: bool,
     /// The curve's length, once asked for.
     length: OnceCell<f32>,
     /// The relation's points alone, filled, and the curve's holes.
@@ -1204,7 +1223,6 @@ impl Paths {
             id: *id,
             certain: part(&plot.fill, &plot.curves),
             guess: part(&plot.guess.fill, &plot.guess.curves),
-            guessed: plot.is_guessed(),
             striped: path(vp, striped(plot), true),
             length: OnceCell::new(),
             // A line of one point is a point alone (x² + y² = 0).

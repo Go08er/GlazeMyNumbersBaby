@@ -784,6 +784,10 @@ pub mod graph {
     pub const KEY_SAMPLE: f32 = 24.0;
     pub const KEY_SAMPLE_H: f32 = 12.0;
     pub const KEY_GAP: f32 = 8.0;
+    /// The most equations it has samples of, and how much of the canvas it
+    /// may cover: it is left out of a smaller one.
+    pub const KEY_EQUATIONS: usize = 4;
+    pub const KEY_COVERS: f32 = 0.25;
     /// `graph.toolbar`: its distance from the canvas's right and top,
     /// width, padding left and top (the same below), the button's size
     /// and the step past it.
