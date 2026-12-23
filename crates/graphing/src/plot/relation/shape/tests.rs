@@ -13,10 +13,13 @@ use crate::plot::relation::search::JOIN;
 use crate::plot::relation::{
     Cancel, Cell, Cells, Condition, Field, Rect, Shape, State, Truth, Want, parsed,
 };
-use crate::plot::{Meter, PlotOptions, Point, Polyline, signed_area, total_area, total_length};
+use crate::plot::{
+    Meter, PlotOptions, Point, Polyline, Stop, signed_area, total_area, total_length,
+};
 use crate::viewport::Viewport;
 use std::f64::consts::{PI, SQRT_2};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Pixels per unit.
 const PX: f64 = 50.0;
@@ -784,8 +787,9 @@ fn edges_that_meet_off_the_grid_meet_in_a_point() {
 
 #[test]
 fn a_narrow_pass_is_no_crossing() {
-    // Two branches, this many pixels from the middle at their nearest.
-    for px in [1.0, 1.5, 2.0] {
+    // Two branches, this many pixels from the middle at their nearest. (At
+    // 0.45 the straightest lines through the middle do cross, but bend.)
+    for px in [0.45, 0.5, 1.0, 2.0] {
         let off = (px / PX) * (px / PX);
         let s = picture_of(as_typed(&format!("x^2 - y^2 = {off}")), -4, -8..8).shape;
         assert!(s.curves.len() >= 2, "{px}");
@@ -1275,4 +1279,62 @@ fn two_boundaries_side_by_side_stay_two_lines() {
     let p = proven("1 < x^2 + y^2 < 1.05", &vp);
     let closed = p.curves.iter().filter(|l| is_closed(l)).count();
     assert_eq!((p.curves.len(), closed), (2, 2));
+}
+
+// ------------------------------------------------------- cancelling
+
+/// Counts the questions of a plot, and those since work was last done.
+#[derive(Default)]
+struct Asked {
+    /// Which question is the first to be answered with yes, if any.
+    stop_at: Option<usize>,
+    questions: AtomicUsize,
+    since_work: AtomicUsize,
+}
+
+impl Stop for Asked {
+    fn is_set(&self) -> bool {
+        self.since_work.fetch_add(1, Ordering::Relaxed);
+        let n = self.questions.fetch_add(1, Ordering::Relaxed);
+        self.stop_at.is_some_and(|at| n >= at)
+    }
+
+    fn spend(&self, _work: usize) {
+        self.since_work.store(0, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_cancelled_shape_stops_at_every_stage() {
+    let p = picture_with("sin(4x)*sin(4y) < 0.1", SMALLEST, -8..8);
+    let draw = |stop_at: Option<usize>| {
+        let asked = Asked {
+            stop_at,
+            ..Asked::default()
+        };
+        let opts = PlotOptions::default();
+        let cancel = Cancel(Some(&asked));
+        let s = shape(
+            &p.all,
+            &p.cells,
+            &viewport(&p.x),
+            &opts,
+            usize::MAX,
+            &cancel,
+        );
+        let (all, last) = (asked.questions.into_inner(), asked.since_work.into_inner());
+        (s, all, last)
+    };
+    let (s, all, last) = draw(None);
+    assert!(!s.curves.is_empty() && !s.fill.is_empty());
+    // Joining the cells evaluates nothing, and asks all the same.
+    let steps = p.cells.cells.len() / 64;
+    assert!(steps > 200 && last >= steps, "{last} questions, {steps}");
+    for part in 0..=40 {
+        let at = (all - 1) * part / 40;
+        let (s, asked, _) = draw(Some(at));
+        assert!(s.curves.is_empty() && s.fill.is_empty() && s.unknown.is_empty());
+        // (One question more for each stage left, at most.)
+        assert!(asked <= at + 16, "{asked} questions, set at {at} of {all}");
+    }
 }

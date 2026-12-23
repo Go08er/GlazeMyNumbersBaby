@@ -18,6 +18,8 @@
 
 use super::grid::Grid;
 use super::groups::Groups;
+use super::{sort_by, stop_at};
+use crate::plot::relation::Cancel;
 use crate::plot::{Point, Polyline};
 
 const NONE: u32 = u32::MAX;
@@ -83,13 +85,16 @@ impl Outline {
         touched
     }
 
-    /// The merged polygons.
-    pub(super) fn polygons(mut self, grid: &Grid) -> Vec<Polyline> {
-        let mut twin = self.join(grid);
-        self.take_out_dead_ends(&mut twin);
+    /// The merged polygons. (Of a cancelled plot they may be anything.)
+    pub(super) fn polygons(mut self, grid: &Grid, cancel: &Cancel<'_>) -> Vec<Polyline> {
+        let mut twin = self.join(grid, cancel);
+        self.take_out_dead_ends(&mut twin, cancel);
         let mut out = Vec::new();
         for start in 0..self.sides.len() as u32 {
-            let polygon = self.walk(start, grid);
+            if stop_at(start as usize, cancel) {
+                break;
+            }
+            let polygon = self.walk(start, grid, cancel);
             if polygon.len() >= 3 {
                 out.push(polygon);
             }
@@ -100,8 +105,8 @@ impl Outline {
 
     /// Makes one ring of any two that run along each other. Returns for
     /// each side the one that runs along it still, in the same ring.
-    fn join(&mut self, grid: &Grid) -> Vec<u32> {
-        self.on_edges.sort_unstable();
+    fn join(&mut self, grid: &Grid, cancel: &Cancel<'_>) -> Vec<u32> {
+        sort_by(&mut self.on_edges, &Ord::cmp, cancel);
         let pairs: Vec<[u32; 2]> = self
             .on_edges
             .windows(2)
@@ -114,7 +119,10 @@ impl Outline {
         // always horizontal, and a rasterizer that goes line by line never
         // sees that.
         for vertical in [true, false] {
-            for &[s, t] in &pairs {
+            for (k, &[s, t]) in pairs.iter().enumerate() {
+                if stop_at(k, cancel) {
+                    return Vec::new();
+                }
                 let (a, b) = (self.sides[s as usize], self.sides[t as usize]);
                 if (grid.at(a.from).x == grid.at(b.from).x) != vertical {
                     continue;
@@ -147,8 +155,11 @@ impl Outline {
 
     /// Takes out the pairs that lead to no hole: at their end the ring
     /// turns straight back.
-    fn take_out_dead_ends(&mut self, twin: &mut [u32]) {
+    fn take_out_dead_ends(&mut self, twin: &mut [u32], cancel: &Cancel<'_>) {
         for start in 0..twin.len() as u32 {
+            if stop_at(start as usize, cancel) {
+                return;
+            }
             let mut s = start;
             loop {
                 let (side, t) = (self.sides[s as usize], twin[s as usize]);
@@ -166,10 +177,14 @@ impl Outline {
 
     /// The ring with the side `start`, as a polygon without the points in
     /// the middle of its straight edges. Empty if it was walked before.
-    fn walk(&mut self, start: u32, grid: &Grid) -> Polyline {
+    fn walk(&mut self, start: u32, grid: &Grid, cancel: &Cancel<'_>) -> Polyline {
         let mut out = Polyline::new();
         let mut s = start;
+        let mut steps = 1..;
         while self.sides[s as usize].next != NONE {
+            if steps.next().is_some_and(|k| stop_at(k, cancel)) {
+                break;
+            }
             let side = &mut self.sides[s as usize];
             s = std::mem::replace(&mut side.next, NONE);
             push(&mut out, grid.at(side.from));

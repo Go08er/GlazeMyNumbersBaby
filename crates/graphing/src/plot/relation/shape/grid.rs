@@ -1,8 +1,9 @@
 //! The points of a picture: the corners of its cells first, then those
 //! found on their edges and inside them.
 
+use super::sort_by;
 use crate::plot::Point;
-use crate::plot::relation::Rect;
+use crate::plot::relation::{Cancel, Rect};
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -35,12 +36,13 @@ fn row_order(a: &Point, b: &Point) -> Ordering {
 }
 
 impl Grid {
-    pub(super) fn new(cells: impl Iterator<Item = Rect>) -> Grid {
+    pub(super) fn new(cells: impl Iterator<Item = Rect>, cancel: &Cancel<'_>) -> Grid {
         let mut points: Vec<Point> = cells.flat_map(|r| corners(&r)).collect();
-        points.sort_unstable_by(column_order);
+        sort_by(&mut points, &column_order, cancel);
         points.dedup();
         let mut by_row: Vec<u32> = (0..points.len() as u32).collect();
-        by_row.sort_unstable_by(|&a, &b| row_order(&points[a as usize], &points[b as usize]));
+        let order = |&a: &u32, &b: &u32| row_order(&points[a as usize], &points[b as usize]);
+        sort_by(&mut by_row, &order, cancel);
         Grid {
             corners: points.len(),
             points,

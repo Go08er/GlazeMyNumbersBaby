@@ -37,7 +37,7 @@
 use super::grid::Grid;
 use super::lines::Piece;
 use super::outline::Outline;
-use super::{Probe, Scale};
+use super::{Probe, Scale, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
 use crate::plot::relation::{Cancel, Rect, Want};
@@ -301,7 +301,10 @@ impl<'a> Tracer<'a> {
         cancel: &Cancel<'_>,
     ) {
         let mut arcs = Vec::new();
-        for &(cell, along, gradient) in cells {
+        for (k, &(cell, along, gradient)) in cells.iter().enumerate() {
+            if stop_at(k, cancel) {
+                return;
+            }
             match self.arc(cell, along, gradient) {
                 Some(arc) => arcs.push(arc),
                 None => out.unproven.push(Unproven { cell, zero: None }),
@@ -342,7 +345,7 @@ impl<'a> Tracer<'a> {
             }
         }
         if self.want != Want::Negative {
-            self.find_missing(&drawn, &edges, first, out);
+            self.find_missing(&drawn, &edges, first, out, cancel);
         }
         out.exhausted |= self.exhausted;
         out.edges.extend(edges);
@@ -356,11 +359,12 @@ impl<'a> Tracer<'a> {
         self.looks = LOOKS;
     }
 
-    /// Counts a look; false where there is nothing left for it.
+    /// Counts a look; false where there is nothing left for it, or no more
+    /// use.
     fn may_look(&mut self) -> bool {
         let paid = self.probe.budget.left.get() >= self.stop + self.look;
         self.exhausted |= !paid;
-        let more = self.looks > 0 && paid;
+        let more = self.looks > 0 && paid && !self.probe.budget.cancel.is_set();
         self.looks = self.looks.saturating_sub(1);
         more
     }
@@ -402,7 +406,8 @@ impl<'a> Tracer<'a> {
             }
         }
         // (What either of its two cells knows of an edge holds for both.)
-        edges.sort_unstable_by_key(|e| e.ends);
+        let order = |a: &Edge, b: &Edge| a.ends.cmp(&b.ends);
+        sort_by(&mut edges, &order, &self.probe.budget.cancel);
         edges.dedup_by(|e, kept| {
             let same = e.ends == kept.ends;
             if same {
@@ -829,12 +834,16 @@ impl<'a> Tracer<'a> {
         edges: &[Edge],
         first: usize,
         out: &mut Arcs,
+        cancel: &Cancel<'_>,
     ) {
         let seen = self.seen(edges, &out.pieces[first..]);
         let missing = |&id: &u32| self.known(id).is_some_and(|s| s.zero) && !seen[id as usize];
         let mut ring = Vec::new();
         let mut points = Vec::new();
-        for (cell, pieces) in drawn {
+        for (k, (cell, pieces)) in drawn.iter().enumerate() {
+            if stop_at(k, cancel) {
+                return;
+            }
             self.grid.around(cell, &mut ring);
             let corner = ring.iter().copied().find(missing);
             let mut ways = ring.iter().zip(ring.iter().cycle().skip(1));

@@ -53,6 +53,7 @@ use arcs::{Arcs, Tracer};
 use grid::Grid;
 use outline::Outline;
 use std::cell;
+use std::cmp::Ordering;
 
 /// A view's pixels in graph units, and how near a curve is to be drawn.
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +75,29 @@ impl Scale {
             Axis::Y => self.y_per_px,
         }
     }
+}
+
+/// Whether to stop, asked at every 64th of many small steps: that is within
+/// a millisecond, and the steps cost more than the questions.
+fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
+    step.is_multiple_of(64) && cancel.is_set()
+}
+
+/// Sorts `v`, asking on the way whether to stop, which leaves it half
+/// sorted. (A long sort takes many milliseconds. Split in two like this, and
+/// each half again, no part of it does.)
+fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> Ordering, cancel: &Cancel<'_>) {
+    const AT_ONCE: usize = 1024;
+    if cancel.is_set() {
+        return;
+    }
+    if v.len() <= AT_ONCE {
+        v.sort_unstable_by(order);
+        return;
+    }
+    let (low, _, high) = v.select_nth_unstable_by(v.len() / 2, order);
+    sort_by(low, order, cancel);
+    sort_by(high, order, cancel);
 }
 
 /// The work a shape may still do.
@@ -161,11 +185,14 @@ pub(crate) fn shape(
         tolerance_px: opts.tolerance_px,
     };
     let cells = &cells.cells;
-    let mut grid = Grid::new(cells.iter().map(|(c, _)| c.rect()));
+    let mut grid = Grid::new(cells.iter().map(|(c, _)| c.rect()), cancel);
     let mut fill = Outline::default();
     let mut unknown = Vec::new();
     let mut corners = Vec::new();
-    for (c, state) in cells {
+    for (k, (c, state)) in cells.iter().enumerate() {
+        if stop_at(k, cancel) {
+            return Shape::default();
+        }
         let rect = c.rect();
         match *state {
             State::Inside => {
@@ -200,19 +227,28 @@ pub(crate) fn shape(
     }));
     let through = clusters::cross(&all, &unknown, &mut grid, &fill, &mut arcs, scale);
     let mut rest = Outline::default();
-    for (u, _) in unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d) {
+    let left = unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d);
+    for (k, (u, _)) in left.enumerate() {
+        if stop_at(k, cancel) {
+            return Shape::default();
+        }
         grid.around(&u.rect, &mut corners);
         rest.add_cell(&corners);
     }
-    let mut curves = lines::join(&grid, &arcs.pieces);
+    let mut curves = lines::join(&grid, &arcs.pieces, cancel);
     curves.extend(through.dots);
     curves.shrink_to_fit();
-    Shape {
+    let shape = Shape {
         curves,
-        fill: fill.polygons(&grid),
-        unknown: rest.polygons(&grid),
+        fill: fill.polygons(&grid, cancel),
+        unknown: rest.polygons(&grid, cancel),
         exhausted: arcs.exhausted,
+    };
+    // (Cancelled, any of these may have been left half done.)
+    if cancel.is_set() {
+        return Shape::default();
     }
+    shape
 }
 
 /// The cells of arcs of condition `n`, with the axis along each and the

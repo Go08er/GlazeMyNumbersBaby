@@ -21,10 +21,10 @@ use super::grid::Grid;
 use super::groups::Groups;
 use super::lines::Piece;
 use super::outline::Outline;
-use super::{Probe, Rect, Scale, Unknown};
+use super::{Probe, Rect, Scale, Unknown, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, Interval};
-use crate::plot::relation::Want;
+use crate::plot::relation::{Cancel, Want};
 use crate::plot::{Point, Polyline};
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -69,7 +69,8 @@ pub(super) fn cross(
     scale: Scale,
 ) -> Through {
     let mut groups = Groups::new(unknown.len());
-    let at_corner = group_touching(unknown, grid, &mut groups);
+    let cancel = &all[0].budget.cancel;
+    let at_corner = group_touching(unknown, grid, &mut groups, cancel);
     let ends = loose_ends(grid, arcs, &at_corner, &mut groups);
     let filled = fill.touched(grid.corners());
     let mut beside_fill = vec![false; unknown.len()];
@@ -90,6 +91,9 @@ pub(super) fn cross(
         dots: Vec::new(),
     };
     for group in members.chunk_by(|a, b| a.0 == b.0) {
+        if cancel.is_set() {
+            break;
+        }
         let name = group[0].0;
         let cells = || group.iter().map(move |&(_, k)| &unknown[k as usize]);
         let bounds = hull(cells().map(|u| &u.rect));
@@ -125,10 +129,18 @@ pub(super) fn cross(
 
 /// Puts the cells that touch, be it at a corner, into one group. Returns
 /// one of the cells at each corner.
-fn group_touching(unknown: &[Unknown], grid: &Grid, groups: &mut Groups) -> Vec<u32> {
+fn group_touching(
+    unknown: &[Unknown],
+    grid: &Grid,
+    groups: &mut Groups,
+    cancel: &Cancel<'_>,
+) -> Vec<u32> {
     let mut at_corner = vec![NONE; grid.corners()];
     let mut ring = Vec::new();
     for (k, u) in (0..).zip(unknown) {
+        if stop_at(k as usize, cancel) {
+            break;
+        }
         grid.around(&u.rect, &mut ring);
         for &id in &ring {
             let here = &mut at_corner[id as usize];
