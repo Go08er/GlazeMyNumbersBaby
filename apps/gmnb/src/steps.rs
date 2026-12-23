@@ -30,7 +30,10 @@
 //! - `press:<css class>`: the first button with that class in the window
 //!   or its dialog pressed (activated, as a key on it would: Settings'
 //!   `wc-reload-theme`, `wc-open-themes`, `wc-restore-themes`), after a
-//!   line `GMNB_STEPS: pressed <class> (<the button's classes>)`;
+//!   line `GMNB_STEPS: pressed <class> (<the button's classes>)`, once it
+//!   is on screen and sensitive (however late that is: GTK ignores the
+//!   activation of a button not on screen yet), or, if it isn't in 20 s, a
+//!   line `GMNB_STEPS: no button with class <class> to press in 20 s`;
 //! - `switch:<css class>:on` (or `:off`): the first switch row with that
 //!   class in the window or its dialog set so, as a click sets it
 //!   (e.g. `wc-option-toggle`), then a line `GMNB_STEPS: switched`
@@ -199,7 +202,8 @@ enum Step {
     Settings,
     Close,
     PressReopen(String),
-    Press(String),
+    /// The button's class, and until when it is waited for.
+    Press(String, Option<std::time::Instant>),
     Switch(String, bool),
     Choose(String),
     Themes,
@@ -330,7 +334,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "activate" => Step::Activate(arg.trim().parse().ok()?),
                 "wait" => Step::Wait(arg.trim().parse().ok()?),
                 "theme" => Step::Theme(arg.trim().to_string()),
-                "press" => Step::Press(arg.trim().to_string()),
+                "press" => Step::Press(arg.trim().to_string(), None),
                 "pressreopen" => Step::PressReopen(arg.trim().to_string()),
                 "switch" => {
                     let (class, on) = arg.split_once(':')?;
@@ -717,11 +721,13 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             crate::prefs::show(&win);
             eprintln!("GMNB_STEPS: pressed {class}, and reopened");
         }
-        Step::Press(class) => {
+        Step::Press(class, until) => {
+            let until =
+                until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(20));
             let found = widgets(&win.widget().upcast())
                 .into_iter()
                 .find(|w| w.is::<gtk::Button>() && w.has_css_class(&class));
-            match found {
+            match found.filter(|w| w.is_mapped() && w.is_sensitive()) {
                 Some(button) => {
                     // Its classes, GTK's own among them (a labelled
                     // button's `text-button`, which gives it its padding).
@@ -730,7 +736,15 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     eprintln!("GMNB_STEPS: pressed {class} ({})", classes.join(" "));
                     button.activate();
                 }
-                None => eprintln!("GMNB_STEPS: no button with class {class}"),
+                None if std::time::Instant::now() >= until => {
+                    eprintln!("GMNB_STEPS: no button with class {class} to press in 20 s");
+                }
+                None => {
+                    steps
+                        .borrow_mut()
+                        .push_front(Step::Press(class, Some(until)));
+                    pause = 100;
+                }
             }
         }
         Step::Switch(class, on) => {
