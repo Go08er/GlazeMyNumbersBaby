@@ -11,9 +11,6 @@ graphing checks (the MPFR oracles and the CPU bit-identity check) are
 which runs only when they could come out otherwise: on a push to `main` or
 a pull request that changes `crates/graphing`, `crates/crmath`,
 `Cargo.toml`, `Cargo.lock`, `flake.nix`, `flake.lock` or that workflow.
-[`.github/workflows/saved-sessions.yml`](../.github/workflows/saved-sessions.yml)
-runs all of the random saved sessions (below) in the same way, when what
-saves, loads or migrates them changes.
 
 ## The workspace tests
 
@@ -33,10 +30,7 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
   `reference/calculator`.
 - A calculator restored from what it saved must show the same and go on
   the same way. `calcvm`'s `restore_fuzz` tries that on random sessions,
-  always the same ones. An everyday run has a quarter of them: 24, and 8
-  that mostly use memory. With `RESTORE_FUZZ_ALL=1` it runs all 96 and 32.
-  [`tools/gates.sh`](../tools/gates.sh) sets it, fails if any didn't run,
-  and prints that all of them were restored.
+  always the same ones: 24, and 8 that mostly use memory.
 - Some tests are `#[ignore]`d, and neither this command nor CI runs them:
   - long ones, or ones that need the network (a live currency fetch, long
     fuzz and sweep runs). `crossfuzz`'s short run is one of the graphing

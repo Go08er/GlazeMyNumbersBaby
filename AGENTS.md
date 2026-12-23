@@ -49,5 +49,5 @@ What `docs/directions.md` means for the code:
 - Run the gates before you hand back: `tools/gates.sh` runs them all, and
   `tools/gates.sh --release v0.4.2` adds the release's own checks.
   [docs/testing.md](docs/testing.md) has each by hand, the private headless
-  Weston the app tests need, the checks that run only when graphing or what
-  saves a session changes, and the `#[ignore]`d tests.
+  Weston the app tests need, the checks that run only when graphing
+  changes, and the `#[ignore]`d tests.
