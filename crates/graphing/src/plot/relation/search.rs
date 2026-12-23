@@ -331,6 +331,10 @@ impl<'a> Search<'a> {
             }
             let mut next = Vec::new();
             for c in std::mem::take(&mut self.level) {
+                if self.cancel.is_set() {
+                    next.push(c);
+                    continue;
+                }
                 match self.look(c) {
                     Found::Outside => self.held -= 1,
                     Found::Is(s) => self.settle(c, s),
@@ -385,6 +389,9 @@ impl<'a> Search<'a> {
             if !moved {
                 every *= 2;
                 for t in tiles.iter_mut().filter(|t| t.order > u64::MAX / every) {
+                    if self.cancel.is_set() {
+                        break;
+                    }
                     self.fold(t);
                 }
             }
@@ -889,7 +896,7 @@ mod tests {
     use crate::compile::CompileOptions;
     use crate::equation::Equation;
     use crate::plot::{Meter, relation::shape, total_length};
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn vp(x: (f64, f64), y: (f64, f64)) -> Viewport {
         Viewport::new(x.0, x.1, y.0, y.1, 800.0, 800.0)
@@ -1106,6 +1113,37 @@ mod tests {
                     assert!(listed, "{text} on {budget}: {c:?}, {state:?}");
                 }
             }
+        }
+    }
+
+    /// Asked between any two cells, it stops within one look at a cell.
+    #[test]
+    fn a_search_asks_after_every_cell_whether_to_stop() {
+        #[derive(Default)]
+        struct Asked {
+            since: AtomicUsize,
+            most: AtomicUsize,
+        }
+        impl crate::plot::Stop for Asked {
+            fn is_set(&self) -> bool {
+                let since = self.since.swap(0, Ordering::Relaxed);
+                self.most.fetch_max(since, Ordering::Relaxed);
+                false
+            }
+            fn spend(&self, work: usize) {
+                self.since.fetch_add(work, Ordering::Relaxed);
+            }
+        }
+        let view = Viewport::default_for_size(1280.0, 800.0);
+        for text in ["sin(x*y) = 0.5", "mod(mod(mod(x*y, 3), 2), 1) < 0.5"] {
+            let all = conditions(text);
+            let asked = Asked::default();
+            let opts = options(20_000_000);
+            let mut s = Search::new(&all, &view, &opts, &Cancel(Some(&asked)));
+            s.go_on(20_000_000);
+            let look = s.look_cost() + JOIN;
+            let most = asked.most.load(Ordering::Relaxed);
+            assert!(most <= 2 * look, "{text}: {most}, a look is {look}");
         }
     }
 
