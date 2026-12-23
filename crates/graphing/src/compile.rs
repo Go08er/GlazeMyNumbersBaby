@@ -1893,6 +1893,23 @@ fn fold(e: &Expr, opts: &CompileOptions<'_>) -> Fold {
     }
 }
 
+/// The number that stands for `r` exactly ([`Lit::Folded`] where no double
+/// is it), under a sign if it is below 0; `None` beyond the doubles.
+pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
+    let v = r.to_f64(crate::big::Round::Nearest);
+    if !v.is_finite() || (v == 0.0 && !r.is_zero()) {
+        return None;
+    }
+    let r = r.abs();
+    let lit = if Rat::from_f64(v.abs()).is_some_and(|d| d == r) {
+        Lit::Exact
+    } else {
+        Lit::Folded(crate::ast::Folded(std::sync::Arc::new(r)))
+    };
+    let n = Expr::Num(v.abs(), lit);
+    Some(if v < 0.0 { Expr::Neg(Box::new(n)) } else { n })
+}
+
 /// For interval evaluation of a typed expression: `e` with each largest
 /// x- and y-free subtree that [`fold`]s (sliders at their values) written
 /// as one number that stands for the exact value folded ([`Lit::Folded`]:
@@ -1908,19 +1925,11 @@ pub(crate) fn fold_literals(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
             e,
             Expr::Num(..) | Expr::X | Expr::Y | Expr::Var(_) | Expr::Const(_)
         ) && !e.any(&|n| matches!(n, Expr::X | Expr::Y));
-        if candidate && let Fold::Value(r, _) = fold(e, opts) {
-            let v = r.to_f64(crate::big::Round::Nearest);
-            if v.is_finite() && (v != 0.0 || r.is_zero()) {
-                let neg = v < 0.0;
-                let r = r.abs();
-                let lit = if Rat::from_f64(v.abs()).is_some_and(|d| d == r) {
-                    Lit::Exact
-                } else {
-                    Lit::Folded(crate::ast::Folded(std::sync::Arc::new(r)))
-                };
-                let n = Expr::Num(v.abs(), lit);
-                return if neg { Expr::Neg(Box::new(n)) } else { n };
-            }
+        if candidate
+            && let Fold::Value(r, _) = fold(e, opts)
+            && let Some(n) = exact_number(r)
+        {
+            return n;
         }
         // A function of an exact value that rounds onto a number the
         // function turns on, as the program computes it: from the value's
