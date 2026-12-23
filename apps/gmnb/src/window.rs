@@ -722,9 +722,7 @@ impl Window {
         // Screenshots don't touch saved state unless explicitly asked to read it.
         let ephemeral = ephemeral();
         let store = Rc::new(if ephemeral {
-            let store = Store::ephemeral();
-            store.data.borrow_mut().migrate();
-            store
+            Store::ephemeral()
         } else {
             crate::settings::load_store()
         });

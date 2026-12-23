@@ -2,7 +2,7 @@
 //! §12.15): the crash marker's round trip, and two themes that each freeze
 //! GMNB once; Settings and About opened while a theme compiles run no
 //! theme's file, the marker naming the theme compiling all along; and GMNB
-//! 0.3's settings file, with a built-in theme 0.3 wrote, upgraded at start.
+//! 0.4's settings file, with a built-in theme 0.4 wrote, upgraded at start.
 //! And a theme loads under a language that writes decimals with a comma.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
@@ -413,36 +413,33 @@ fn about_opened_while_a_theme_compiles_runs_no_themes_file() {
     assert_eq!(names, BTreeSet::from(["slow".to_string()]), "{err}");
 }
 
-// ---- The upgrade from 0.3 ------------------------------------------------------
+// ---- The upgrade from 0.4 ------------------------------------------------------
 
-/// A built-in Swirls in 0.3's shape (crates/gmnb-theme/tests/contract.rs
-/// says why it isn't 0.3's bytes).
-const SWIRLS_0_3: BuiltIn = BuiltIn {
+/// A built-in Swirls in 0.4.0's shape (as crates/gmnb-theme/tests/contract.rs
+/// has it).
+const SWIRLS_0_4_0: BuiltIn = BuiltIn {
     id: "swirls",
     retired: false,
-    source: Some(
-        "local paint = gmnb.ramp({ colors = { '#ff0000', '#0000ff' } })\n\
-         return { api = 1, name = 'Swirls' }\n",
-    ),
+    source: Some("return { api = 1, name = 'Swirls' }\n"),
     files: &[(
         "credits/ColorMix.txt",
-        include_bytes!("../../../crates/gmnb-theme/tests/data/swirls-0.3-ColorMix.txt"),
+        include_bytes!("../themes/swirls/credits/ColorMix.txt"),
     )],
 };
 
-/// GMNB 0.3's settings file (`data/settings-written-by-0.3.json`, Swirls
-/// chosen), with the Swirls 0.3 wrote still as it wrote it and recorded:
+/// GMNB 0.4's settings file (`data/settings-written-by-0.4.2.json`, Swirls
+/// chosen), with the Swirls 0.4.0 wrote still as it wrote it and recorded:
 /// GMNB starts with its last Swirls in its place, though it no longer comes
-/// with it, and shows it; it writes the themes it does come with and that
-/// had no folder, and saves the file's settings as they were but for that
-/// record.
+/// with it, and shows it, and saves the file's settings as they were but for
+/// that record and 0.2's palette. (The other themes, recorded there with no
+/// folder, were deleted: they stay so.)
 #[test]
-fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
+fn settings_and_a_built_in_theme_from_0_4_are_upgraded_at_start() {
     let display = display_or_skip!();
-    let profile = Profile::new("from-0.3");
-    let then = install::install(&profile.themes(), &[SWIRLS_0_3], &Record::new());
+    let profile = Profile::new("from-0.4");
+    let then = install::install(&profile.themes(), &[SWIRLS_0_4_0], &Record::new());
     assert_eq!(then.written, ["swirls"]);
-    let text = include_str!("data/settings-written-by-0.3.json");
+    let text = include_str!("data/settings-written-by-0.4.2.json");
     let mut settings: serde_json::Value = serde_json::from_str(text).unwrap();
     settings["built_in_themes"]["swirls"] = then.record["swirls"].clone().into();
     let path = profile.path("config/gmnb/settings.json");
@@ -463,21 +460,17 @@ fn settings_and_a_built_in_theme_from_0_3_are_upgraded_at_start() {
 
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     settings["built_in_themes"]["swirls"] = install::digest(swirls).into();
-    // (Aurora and Sprinkles, recorded there with no folder, were deleted.)
-    for new in BUILT_IN
-        .iter()
-        .filter(|b| ["dapple", "glaze"].contains(&b.id))
-    {
-        settings["built_in_themes"][new.id] = install::digest(new).into();
+    for old in [
+        "palette",
+        "custom_primary",
+        "custom_secondary",
+        "animated_background",
+    ] {
+        settings.as_object_mut().unwrap().remove(old);
     }
-    // (`pages` is what the pages hold as GMNB ends, saved from the live
-    // pages: settings.rs's own test holds it to what 0.3 wrote.)
-    for (key, value) in settings.as_object().unwrap() {
-        if key != "pages" {
-            assert_eq!(saved.get(key), Some(value), "{key}");
-        }
-    }
-    assert!(!profile.path("config/gmnb/settings.json.bad").exists());
+    assert_eq!(saved, settings);
+    let folder = |sub: &str| std::fs::read_dir(profile.path(sub)).unwrap().count();
+    assert_eq!((folder("config/gmnb"), folder("data/gmnb/themes")), (1, 1));
 }
 
 /// Swirls chosen, and no folder of it nor a record: the themes folder can't
