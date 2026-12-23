@@ -256,6 +256,7 @@ const REWRITTEN: &[(&str, &str)] = &[
         "y = 0 or x = 0, [-y < 0] or x = 0, [y < 0]",
     ),
     ("0<=x*y<=0", "x = 0 or y = 0"),
+    ("0<=x*y<=0<=x", "x = 0 or y = 0, [-x <= 0]"),
     ("sqrt(x)*sqrt(y)<=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
     (
         "(e^x-1)*y/x^2<0",
@@ -271,6 +272,10 @@ const REWRITTEN: &[(&str, &str)] = &[
         "0<=x*abs(y)<=0",
         "x = 0 or y = 0, [-x < 0] or y = 0, [x < 0]",
     ),
+    (
+        "sin(x)/sin(-x)=y",
+        "-(sin(-x)*y)+sin(x) = 0, [-sin(-x)^2 < 0]",
+    ),
     ("(e^x-1)*y<0<1/x^2", "(e^x-1)*y < 0"),
     ("sin(x)<0<1/x^2", "sin(x) < 0"),
     (
@@ -284,6 +289,10 @@ const REWRITTEN: &[(&str, &str)] = &[
     (
         "(sqrt(x+1)-1)/y<0<1/x^2",
         "sqrt(x+1)-1 < 0, [-y < 0], [-(x+1) <= 0] or -(sqrt(x+1)-1) < 0, [y < 0], [-(x+1) <= 0]",
+    ),
+    (
+        "sin(x*y)<1",
+        "sin(-(0.5*x*y)+0.25*π) < 0 or [-sin(-(0.5*x*y)+0.25*π) < 0]",
     ),
     // By the sign of the denominator, and no line at a pole.
     ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
@@ -329,6 +338,7 @@ const TYPED: &[&str] = &[
     "x^0=y",
     "root(x,y)=0",
     "log(x,y)=0",
+    "3-2*max(x,1)<0",
     // Areas that overlap.
     "(abs(x)-x)*(abs(y)-y)=0",
     "(floor(x)-floor(y))*(abs(x)-x)=0",
@@ -1217,6 +1227,7 @@ mod oracle {
         "csc(x)*y=2",
         "tan(x)^2=y",
         "tan(x)=sec(y)",
+        "sin(x)/sin(-x)=y",
         "tan(x)*x=y",
         "tan(x)-sin(x)=y*tan(x)",
         "asin(x)*acos(y)=0",
@@ -1259,6 +1270,7 @@ mod oracle {
         "0<=(y-x)*sqrt(x-y)",
         "0<=abs(x)*y<=0",
         "0<=x*y<=0",
+        "0<=x*y<=0<=x",
         "sqrt(x)*sqrt(y)<=0",
         "sqrt(x)*abs(y)<=0",
         "sqrt(x-y)*sqrt(y)<=0",
@@ -1270,6 +1282,7 @@ mod oracle {
         "sin(x)<0<1/x^2",
         "(sqrt(x+1)-1)/y<0<1/x^2",
         "(e^x-1)*y<=0<1/x^2",
+        "sin(x*y)<1",
         "y*(e^y-1)^2<0",
         "e^(x*y)<1",
         "1/(x*y)<=1",
