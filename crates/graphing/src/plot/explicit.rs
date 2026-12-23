@@ -32,7 +32,10 @@
 //! more than the tolerance from the curve. No vertex lies outside f's
 //! enclosure at its point (with the literals' exact decimals): a point
 //! value outside it is moved into it where the enclosure is within the
-//! tolerance, else the curve breaks there (`push_vertex`).
+//! tolerance, else the curve breaks there (`push_vertex`). Beside a break
+//! rounding may leave nothing of the value ((eˣ−1)/x at 10⁻¹⁷): the curve
+//! goes on level there from where it is known (`Kind::Unsure`), and a
+//! hole's circle is where it is known on both sides.
 //!
 //! A continuous box the budget leaves unrefined is still joined (it's
 //! proven continuous), through point samples a seed spacing apart; a box
@@ -65,6 +68,10 @@ pub(crate) const FLOOR_PX: f64 = 1e-5;
 /// Most interval evaluations spent finding one sub-pixel box's extreme
 /// values (each way).
 const EXTREME_EVALS: usize = 96;
+
+/// Most times a box at most a pixel wide is halved for its shape, where
+/// [`IntervalFn::close_series`] is in use.
+const CLOSE_HALVINGS: usize = 3;
 
 /// Most points per pixel a smooth box may ask for before it is split to
 /// get a tighter curvature bound.
@@ -142,6 +149,20 @@ enum Kind {
     /// locates: a stroke down the column through its sampled values, not
     /// joined to either side.
     Dense,
+    /// Beside a break, where rounding leaves nothing of f's value: drawn
+    /// level with the nearest one known.
+    Unsure(f64),
+}
+
+impl Kind {
+    /// Whether f is proven defined, and continuous where it is seen.
+    fn is_defined(self) -> bool {
+        !self.is_break() && !matches!(self, Kind::Unresolved | Kind::Dense)
+    }
+
+    fn is_break(self) -> bool {
+        matches!(self, Kind::Gap | Kind::Undefined)
+    }
 }
 
 /// A jump between neighbouring leaf samples larger than this (pixels) is
@@ -154,6 +175,8 @@ pub(crate) struct ExplicitSampler<'a> {
     /// Proven holes `(t, d)`: f undefined at t, the curve meeting itself
     /// across it at d.
     holes: Vec<(f64, f64)>,
+    /// The [`Kind::Unsure`] boxes `(from, to, d)`.
+    unsure: Vec<(f64, f64, f64)>,
     /// The work past which the box being classified is left unresolved
     /// (its first box's share of the budget).
     chunk_limit: usize,
@@ -175,6 +198,12 @@ pub(crate) struct ExplicitSampler<'a> {
     /// and what `cancel` is told of beside it ([`IntervalFn::factors`]).
     iv_cost: [usize; 2],
     iv_factors: [usize; 2],
+    /// Whether a column is known by [`IntervalFn::close_series`] alone, and
+    /// whether one may be ([`IntervalFn::has_loose_sum`]).
+    close: bool,
+    may_be_close: bool,
+    /// How often the box being shaped was halved below a pixel.
+    halved: usize,
     /// Some detail wasn't resolved: a box over its share of the budget, a
     /// column of more poles than a pixel shows, an undecided point.
     partial: bool,
@@ -231,6 +260,7 @@ impl<'a> ExplicitSampler<'a> {
             f,
             iv: None,
             holes: Vec::new(),
+            unsure: Vec::new(),
             chunk_limit: usize::MAX,
             pass_limit: usize::MAX,
             fallback_work: 0,
@@ -240,6 +270,9 @@ impl<'a> ExplicitSampler<'a> {
             pt_cost,
             iv_cost: [0; 2],
             iv_factors: [0; 2],
+            close: false,
+            may_be_close: false,
+            halved: 0,
             partial: false,
             axis,
             t0,
@@ -264,6 +297,7 @@ impl<'a> ExplicitSampler<'a> {
         self.iv = iv;
         if let Some(iv) = iv {
             (self.iv_cost, self.iv_factors) = (iv.price(), iv.factors());
+            self.may_be_close = iv.has_loose_sum();
         }
     }
 
@@ -377,33 +411,83 @@ impl<'a> ExplicitSampler<'a> {
         };
         self.pass_limit = (self.opts.max_work as f64 * STRUCTURE_SHARE) as usize;
         let mut firsts: Vec<Vec<(f64, f64, Kind)>> = Vec::with_capacity(chunks);
+        // Those whose share ran out, and what it was.
+        let mut short = Vec::new();
         let mut t = lo;
         while t < hi {
             let e = (t + chunk).min(hi);
             let e = if e <= t { hi } else { e };
             self.chunk_limit = share(self.pass_limit, self.work, firsts.len(), 1);
+            let had = self.chunk_limit - self.work;
             let mut first = Vec::new();
             self.structure(iv, t, e, &mut first);
+            if self.may_be_close && self.is_spent() {
+                short.push((firsts.len(), (t, e), had));
+            }
             firsts.push(first);
             t = e;
         }
-        self.pass_limit = usize::MAX;
-        let mut boxes: Vec<(f64, f64, Kind)> = Vec::new();
-        for (k, first) in firsts.into_iter().enumerate() {
-            self.chunk_limit = share(self.opts.max_work, self.work, k, CHUNK_SHARE);
-            for (a, b, kind) in first {
-                match kind {
-                    Kind::Proven(flo, fhi) => self.shape(iv, a, b, flo, fhi, &mut boxes),
-                    _ => boxes.push((a, b, kind)),
-                }
+        // They have what the others left: closer sums take more.
+        for (n, &(k, (a, b), had)) in short.iter().enumerate() {
+            let left = self.pass_limit.saturating_sub(self.work) / (short.len() - n);
+            if left > had && !self.exhausted {
+                self.chunk_limit = self.work + left;
+                self.dense_end = None;
+                firsts[k].clear();
+                self.structure(iv, a, b, &mut firsts[k]);
             }
         }
+        self.pass_limit = usize::MAX;
+        self.find_unsure(iv, &firsts.concat());
+        for first in &mut firsts {
+            *first = self.without_unsure(first);
+        }
+        let mut shapes = Vec::with_capacity(chunks);
+        // Those whose share ran out, and what it was.
+        let mut short = Vec::new();
+        for (k, first) in firsts.iter().enumerate() {
+            self.chunk_limit = share(self.opts.max_work, self.work, k, CHUNK_SHARE);
+            let had = self.chunk_limit - self.work;
+            shapes.push(self.shapes(iv, first));
+            if self.is_spent() {
+                short.push((k, had));
+            }
+        }
+        // They have what the others left: in a wide view a share isn't
+        // enough for the sides of a hole.
+        for (n, &(k, had)) in short.iter().enumerate() {
+            let left = self.opts.max_work.saturating_sub(self.work) / (short.len() - n);
+            if left > had && !self.exhausted {
+                self.chunk_limit = self.work + left;
+                shapes[k] = self.shapes(iv, &firsts[k]);
+            }
+        }
+        self.partial |= shapes.iter().any(|(_, partial)| *partial);
+        let boxes: Vec<_> = shapes.into_iter().flat_map(|(boxes, _)| boxes).collect();
         self.chunk_limit = usize::MAX;
         // (Cancelled, no one looks at the drawing, and with a proof for each
         // of its points it takes longer than all before it may have.)
         if !self.cancel.is_set() {
             self.draw(iv, &boxes, h);
         }
+    }
+
+    /// Second pass, of one first box: its parts with their shapes, and
+    /// whether one isn't resolved.
+    fn shapes(
+        &mut self,
+        iv: &IntervalFn,
+        first: &[(f64, f64, Kind)],
+    ) -> (Vec<(f64, f64, Kind)>, bool) {
+        let before = std::mem::take(&mut self.partial);
+        let mut out = Vec::new();
+        for &(a, b, kind) in first {
+            match kind {
+                Kind::Proven(flo, fhi) => self.shape(iv, a, b, flo, fhi, &mut out),
+                _ => out.push((a, b, kind)),
+            }
+        }
+        (out, std::mem::replace(&mut self.partial, before))
     }
 
     /// The narrowest box worth splitting around t (in t units).
@@ -431,7 +515,17 @@ impl<'a> ExplicitSampler<'a> {
             out.push((lo, hi, Kind::Unresolved));
             return;
         }
-        let f0 = iv.enclose(lo, hi);
+        let mut f0 = iv.enclose(lo, hi);
+        // (A run of dense columns doesn't pay for it.)
+        if self.close
+            && self.column.is_some()
+            && self.column_limit == COLUMN_EVALS
+            && f0.dec < Dec::Dac
+            && !f0.is_empty()
+            && self.charge(1, SERIES)
+        {
+            f0 = iv.close_series(lo, hi, 0)[0];
+        }
         if f0.is_empty() {
             out.push((lo, hi, Kind::Undefined));
             return;
@@ -444,7 +538,7 @@ impl<'a> ExplicitSampler<'a> {
             // Not proven continuous (or defined) throughout.
             let m = 0.5 * (lo + hi);
             let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
-            if narrowest || m <= lo || m >= hi {
+            if narrowest || m <= lo || m >= hi || self.is_lost(iv, lo, hi) {
                 out.push((lo, hi, Kind::Gap));
             } else if self.column.is_none() && (hi - lo) * self.t_px <= 1.0 {
                 // A column: its breaks are located within COLUMN_EVALS
@@ -453,20 +547,21 @@ impl<'a> ExplicitSampler<'a> {
                 // a domain used to leave the short allowance to the next
                 // unresolved column however far off, which made a stroke
                 // of the curve's start at the domain's other end).
-                let mark = out.len();
-                self.column = Some(0);
                 self.column_limit = if self.dense_end == Some(lo) {
                     DENSE_RUN_EVALS
                 } else {
                     COLUMN_EVALS
                 };
-                self.structure(iv, lo, m, out);
-                self.structure(iv, m, hi, out);
-                let n = self.column.take().unwrap_or(0);
-                let dense = n > self.column_limit;
+                let mut dense = self.is_dense(iv, (lo, m, hi), out);
+                // Term by term, too many boxes beside a root of x² − 5x + 6
+                // hold it: again, by closer sums.
+                if dense && self.may_be_close && !self.close && self.column_limit == COLUMN_EVALS {
+                    self.close = true;
+                    dense = self.is_dense(iv, (lo, m, hi), out);
+                    self.close = !dense;
+                }
                 self.dense_end = dense.then_some(hi);
                 if dense {
-                    out.truncate(mark);
                     out.push((lo, hi, Kind::Dense));
                 }
             } else {
@@ -476,6 +571,39 @@ impl<'a> ExplicitSampler<'a> {
             return;
         }
         out.push((lo, hi, Kind::Proven(f0.lo(), f0.hi())));
+    }
+
+    /// Structures the column [lo, hi], halved at m: whether it has more
+    /// breaks than [`Self::column_limit`] locates (`out` is then as it was).
+    fn is_dense(
+        &mut self,
+        iv: &IntervalFn,
+        (lo, m, hi): (f64, f64, f64),
+        out: &mut Vec<(f64, f64, Kind)>,
+    ) -> bool {
+        let mark = out.len();
+        self.column = Some(0);
+        self.structure(iv, lo, m, out);
+        self.structure(iv, m, hi, out);
+        let dense = self.column.take().is_some_and(|n| n > self.column_limit);
+        if dense {
+            out.truncate(mark);
+        }
+        dense
+    }
+
+    /// Whether rounding leaves too little of f on [lo, hi], narrower than a
+    /// hole may be, for splitting it to help: beside 3 x² − 6x + 9 is known
+    /// to about 10⁻¹⁵, so not told from 0 within some 10⁻⁸ of it.
+    fn is_lost(&mut self, iv: &IntervalFn, lo: f64, hi: f64) -> bool {
+        let w = hi - lo;
+        self.close
+            && w * self.t_px <= 0.25 * HOLE_RUN_PX
+            && self.charge(2, ENCLOSURE)
+            && [lo + 0.25 * w, hi - 0.25 * w].into_iter().all(|t| {
+                let e = iv.enclose(t, t);
+                !e.is_empty() && e.dec < Dec::Dac
+            })
     }
 
     /// Second pass: how to draw [lo, hi], on which f is continuous with
@@ -504,7 +632,16 @@ impl<'a> ExplicitSampler<'a> {
             return;
         }
         if self.charge(1, SERIES) {
-            let s = iv.series(lo, hi, 2);
+            // (A half's whole had no other than the close one.)
+            let halved = self.halved > 0;
+            let mut s = match halved {
+                true => iv.close_series(lo, hi, 2),
+                false => iv.series(lo, hi, 2),
+            };
+            let may_be_closer = self.close && !halved && width_px <= 1.0;
+            if may_be_closer && !derivs_valid(&s, 2) && self.charge(1, SERIES) {
+                s = iv.close_series(lo, hi, 2);
+            }
             if derivs_valid(&s, 2) {
                 let (_, m2) = s[2].iv.mig_mag();
                 let d2 = 2.0 * m2;
@@ -519,7 +656,12 @@ impl<'a> ExplicitSampler<'a> {
                 }
             }
         }
-        if width_px <= 1.0 {
+        let m = 0.5 * (lo + hi);
+        let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs())) || m <= lo || m >= hi;
+        // (By its close series a box beside a hole or a pole is smooth once
+        // it is a few times narrower than its distance from it.)
+        let halve = self.close && self.halved < CLOSE_HALVINGS && !narrowest;
+        if width_px <= 1.0 && !halve {
             let hi_pt = self.extreme(iv, lo, hi, tol_d, 1.0);
             let lo_pt = self.extreme(iv, lo, hi, tol_d, -1.0);
             match (lo_pt, hi_pt) {
@@ -531,16 +673,20 @@ impl<'a> ExplicitSampler<'a> {
             }
             return;
         }
-        let m = 0.5 * (lo + hi);
-        let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
-        if narrowest || m <= lo || m >= hi || !self.charge(2, ENCLOSURE) {
+        let below = width_px <= 1.0;
+        let of = if below { SERIES } else { ENCLOSURE };
+        if narrowest || !self.charge(2, of) {
             self.partial = true;
             out.push((lo, hi, Kind::Continuous));
             return;
         }
+        self.halved += usize::from(below);
         for (a, b) in [(lo, m), (m, hi)] {
             // Each half is continuous too; its own enclosure is tighter.
-            let e = iv.enclose(a, b);
+            let e = match below {
+                true => iv.close_series(a, b, 0)[0],
+                false => iv.enclose(a, b),
+            };
             let (elo, ehi) = (e.lo().max(flo), e.hi().min(fhi));
             if e.is_empty() || elo > ehi {
                 self.shape(iv, a, b, flo, fhi, out);
@@ -548,6 +694,7 @@ impl<'a> ExplicitSampler<'a> {
                 self.shape(iv, a, b, elo, ehi, out);
             }
         }
+        self.halved -= usize::from(below);
     }
 
     /// The point of [lo, hi] where `sign`·f is largest, to within `tol`:
@@ -578,7 +725,7 @@ impl<'a> ExplicitSampler<'a> {
         let mut spent = 0;
         while let Some((a, b)) = stack.pop() {
             spent += 1;
-            if spent > EXTREME_EVALS {
+            if spent > EXTREME_EVALS >> self.halved {
                 break;
             }
             if !self.charge(1, ENCLOSURE) {
@@ -633,6 +780,77 @@ impl<'a> ExplicitSampler<'a> {
         band(flo) >= band(a.lo().min(b.lo())) - tol && band(fhi) <= band(a.hi().max(b.hi())) + tol
     }
 
+    /// Finds [`Self::unsure`]: at 10⁻¹⁷ (eˣ−1)/x computes to 0.
+    fn find_unsure(&mut self, iv: &IntervalFn, boxes: &[(f64, f64, Kind)]) {
+        let px = 1.0 / self.t_px;
+        for i in 1..boxes.len() {
+            let t = boxes[i].0;
+            let (left, right) = boxes.split_at(i);
+            // As far as f is defined, about a pixel at most.
+            let near = |b: &&(f64, f64, Kind)| b.2.is_defined() && b.0 < t + px && b.1 > t - px;
+            let end = match (left[i - 1].2.is_break(), right[0].2.is_break()) {
+                (false, true) => left.iter().rev().take_while(near).last().map(|b| b.0),
+                (true, false) => right.iter().take_while(near).last().map(|b| b.1),
+                _ => None,
+            };
+            if let Some(end) = end
+                && let Some((s, d)) = self.known_beside(iv, t, end)
+            {
+                self.unsure.push((s.min(t), s.max(t), d));
+            }
+        }
+    }
+
+    /// Where f isn't known at `t` to the tolerance, a point about as near
+    /// as there is within a pixel towards `end` where it is, and its value:
+    /// if that may be f's at `t` too (ln|x−1.1|'s a pixel from 1.1 can't).
+    fn known_beside(&mut self, iv: &IntervalFn, t: f64, end: f64) -> Option<(f64, f64)> {
+        let tol = self.opts.tolerance_px / self.d_px;
+        let at = iv.enclose(t, t);
+        let (mut s, mut e, mut off) = (t, at, self.floor_at(t));
+        loop {
+            self.work += self.iv_cost[ENCLOSURE];
+            self.uncharged += self.iv_factors[ENCLOSURE];
+            let unseen = e.lo() > self.band_hi || e.hi() < self.band_lo;
+            if !e.is_empty() && (unseen || e.hi() - e.lo() <= tol) {
+                let d = super::drawn_value(self.f.eval(s, 0.0), e.lo(), e.hi(), tol, true)?;
+                let may_be = at.lo() - tol <= d && d <= at.hi() + tol;
+                return (s != t && may_be).then(|| (s, self.off_value_of(d)));
+            }
+            if off > (end - t).abs().min(1.0 / self.t_px) {
+                return None;
+            }
+            s = t + off.copysign(end - t);
+            e = iv.enclose(s, s);
+            off *= 4.0;
+        }
+    }
+
+    /// The parts of a first box with those of [`Self::unsure`] cut off.
+    fn without_unsure(&self, first: &[(f64, f64, Kind)]) -> Vec<(f64, f64, Kind)> {
+        let mut out = Vec::with_capacity(first.len());
+        for &(mut lo, mut hi, kind) in first {
+            let mut after = None;
+            for &(from, to, d) in &self.unsure {
+                if !kind.is_defined() || to <= lo || from >= hi {
+                    continue;
+                }
+                if from <= lo {
+                    out.push((lo, to.min(hi), Kind::Unsure(d)));
+                    lo = to.min(hi);
+                } else {
+                    after = Some((from, hi, Kind::Unsure(d)));
+                    hi = from;
+                }
+            }
+            if lo < hi {
+                out.push((lo, hi, kind));
+            }
+            out.extend(after);
+        }
+        out
+    }
+
     /// Draws the classified boxes, in order.
     fn draw(&mut self, iv: &IntervalFn, boxes: &[(f64, f64, Kind)], h: f64) {
         let mut i = 0;
@@ -642,11 +860,18 @@ impl<'a> ExplicitSampler<'a> {
             let (lo, hi, kind) = boxes[i];
             match kind {
                 Kind::Off => {
+                    // (An end not known is no loss: all of it is unseen.)
                     self.work += 2 * self.pt_cost;
+                    let partial = self.partial;
                     for t in [lo, hi] {
                         let d = self.f.eval(t, 0.0);
                         self.push_vertex(iv, t, d);
                     }
+                    self.partial = partial;
+                }
+                Kind::Unsure(d) => {
+                    self.push(lo, d);
+                    self.push(hi, d);
                 }
                 Kind::Dense => {
                     self.partial = true;
@@ -722,27 +947,14 @@ impl<'a> ExplicitSampler<'a> {
                     // inside.
                     let mut j = i;
                     let mut undefined = kind == Kind::Undefined;
-                    while j + 1 < boxes.len()
-                        && matches!(boxes[j + 1].2, Kind::Gap | Kind::Undefined)
-                    {
+                    while j + 1 < boxes.len() && boxes[j + 1].2.is_break() {
                         j += 1;
                         undefined |= boxes[j].2 == Kind::Undefined;
                     }
                     let (g0, g1) = (lo, boxes[j].1);
                     let before = self.cur.last().copied();
                     self.break_piece();
-                    let defined = |k: usize| {
-                        boxes.get(k).is_some_and(|b| {
-                            matches!(
-                                b.2,
-                                Kind::Smooth(_)
-                                    | Kind::Steep
-                                    | Kind::Peak(..)
-                                    | Kind::Continuous
-                                    | Kind::Off
-                            )
-                        })
-                    };
+                    let defined = |k: usize| boxes.get(k).is_some_and(|b| b.2.is_defined());
                     let narrow = g1 - g0
                         <= (HOLE_RUN_PX / self.t_px).max(16.0 * ulp(g0.abs().max(g1.abs())));
                     if !undefined
@@ -752,7 +964,7 @@ impl<'a> ExplicitSampler<'a> {
                         && defined(j + 1)
                         && before.is_some_and(|(bt, _)| bt == g0)
                         && let Some(p) = undefined_inside(iv, g0, g1)
-                        && let Some(v) = self.removable(iv, p, (p - g0).max(g1 - p))
+                        && let Some(v) = self.removable(iv, p, self.known_from(g0, g1, p))
                     {
                         self.holes.push((p, v));
                     }
@@ -782,6 +994,12 @@ impl<'a> ExplicitSampler<'a> {
         self.break_piece();
     }
 
+    /// How far from `p`, in the break [g0, g1], f is known on both sides.
+    fn known_from(&self, g0: f64, g1: f64, p: f64) -> f64 {
+        let beside = self.unsure.iter().filter(|u| u.1 == g0 || u.0 == g1);
+        beside.fold((p - g0).max(g1 - p), |r, u| r.max(p - u.0).max(u.1 - p))
+    }
+
     /// A value beyond the band made finite (an overflow, `sinh(10²⁰x)`):
     /// the stroke is clipped and fills clamp to the band.
     fn off_value_of(&self, d: f64) -> f64 {
@@ -799,8 +1017,9 @@ impl<'a> ExplicitSampler<'a> {
     /// unproven boxes reaching `r` either side of it), or None: f at p ± r
     /// must meet within the tolerance, and eight doubles either side of p
     /// may still be within the tolerance of their mean `v` and not much
-    /// further from it than at p ± r. So a pole that outgrows the
-    /// tolerance only that close in (`x!` at −13 at the default view:
+    /// further from it than at p ± r, or than f is known there (v is no
+    /// closer to the limit). So a pole that outgrows the tolerance only
+    /// that close in (`x!` at −13 at the default view:
     /// ±0.0005 a hundred-thousandth of a pixel away, ±10⁴ eight doubles
     /// away), or at least grows towards p (`x!` at −20: 10⁻¹¹, then
     /// 10⁻⁴), is no hole; nor is a factorial's pole where doubles see no
@@ -828,7 +1047,8 @@ impl<'a> ExplicitSampler<'a> {
                 (e.lo() - v).max(v - e.hi()).max(0.0)
             }
         };
-        let far = dist(p - r).max(dist(p + r));
+        let known = |t: f64| iv.enclose(t, t).iv.width();
+        let far = 2.0 * dist(p - r).max(dist(p + r)) + known(p - r).max(known(p + r));
         let (mut a, mut b) = (p, p);
         for _ in 0..8 {
             a = a.next_down();
@@ -836,7 +1056,7 @@ impl<'a> ExplicitSampler<'a> {
         }
         ([a, b].into_iter().all(|near| {
             let d = dist(near);
-            d <= tol && d <= 2.0 * far + 4.0 * ulp(v)
+            d <= tol && d <= far + 4.0 * ulp(v)
         }) && sides_converge(iv, p, r))
         .then_some(v)
     }

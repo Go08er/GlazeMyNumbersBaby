@@ -40,6 +40,10 @@ pub struct Ctx<'a> {
     /// nothing for such a constant (review 19); the certifier's claims
     /// are replayed without it.
     pub steady_constants: bool,
+    /// Each outermost sum is enclosed by Taylor's theorem as well
+    /// (`close_sum`). For the plotter, near a pole or a hole; the
+    /// certifier's claims are replayed without it.
+    pub close_sums: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -49,6 +53,7 @@ impl<'a> Ctx<'a> {
             y: DecInterval::unknown(),
             pole_probe: false,
             steady_constants: false,
+            close_sums: false,
         }
     }
 }
@@ -682,9 +687,38 @@ fn defined_throughout(v: &DecInterval) -> bool {
     !v.is_empty() && v.dec >= Dec::Def
 }
 
+/// The series of `e`, a sum, over the box `x`, its value enclosed by its
+/// terms and by Taylor's theorem as well: e(m) + e′(m)·h + e″(box)/2·h²,
+/// m the box's middle and h = box − m. Term by term, x² − 5x + 6 holds 0
+/// on a box up to 9 of its widths from 2; so, only next to 2. `None` where
+/// e isn't shown twice differentiable on the box.
+fn close_sum(e: &Expr, x: &DecInterval, n: usize, ctx: &Ctx<'_>) -> Option<Series> {
+    let ctx = Ctx {
+        close_sums: false,
+        ..*ctx
+    };
+    let mut s = taylor(e, x.iv, n.max(2), &ctx);
+    if !derivs_valid(&s, 2) {
+        return None;
+    }
+    let m = x.iv.mid();
+    let at = taylor(e, Interval::point(m), 1, &ctx);
+    let h = elem::sub(x, &DecInterval::point(m));
+    let slope = elem::add(&at[1], &elem::mul(&h, &s[2]));
+    s[0] = s[0].refine(&elem::add(&at[0], &elem::mul(&h, &slope)));
+    s.truncate(n + 1);
+    Some(s)
+}
+
 fn ev(e: &Expr, x: &Series, n: usize, ctx: &Ctx<'_>) -> Series {
     let unit = ctx.opts.trig_unit;
     match e {
+        Expr::Bin(BinOp::Add | BinOp::Sub, ..)
+            if ctx.close_sums
+                && let Some(s) = close_sum(e, &x[0], n, ctx) =>
+        {
+            s
+        }
         Expr::Num(v, lit) => konst(DecInterval::new(lit.enclose(*v)), n),
         Expr::Const(Constant::Pi) => konst(DecInterval::new(elem::pi()), n),
         Expr::Const(Constant::E) => konst(DecInterval::new(elem::e()), n),

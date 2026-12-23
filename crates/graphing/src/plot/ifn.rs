@@ -77,6 +77,29 @@ impl IntervalFn {
         self.with_ctx(|ctx| enclose(&self.expr, Interval::new(lo, hi), ctx))
     }
 
+    /// [`IntervalFn::series`], closer where a sum holds x more than once
+    /// ([`Ctx::close_sums`]).
+    pub(crate) fn close_series(&self, lo: f64, hi: f64, n: usize) -> Series {
+        self.with_ctx(|ctx| {
+            let mut ctx = *ctx;
+            ctx.close_sums = true;
+            taylor(&self.expr, Interval::new(lo, hi), n, &ctx)
+        })
+    }
+
+    /// Whether a sum in f holds x more than once.
+    pub(crate) fn has_loose_sum(&self) -> bool {
+        let mut any = false;
+        self.expr.visit(&mut |e| {
+            if let Expr::Bin(BinOp::Add | BinOp::Sub, ..) = e {
+                let mut n = 0;
+                e.visit(&mut |x| n += usize::from(matches!(x, Expr::X)));
+                any |= n > 1;
+            }
+        });
+        any
+    }
+
     /// f as one operation on operands already enclosed, x and y standing
     /// for them.
     pub(crate) fn apply(&self, x: &DecInterval, y: &DecInterval) -> DecInterval {
