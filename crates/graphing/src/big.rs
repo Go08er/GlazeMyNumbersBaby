@@ -13,6 +13,20 @@ use crate::wide::Wide;
 /// truncated. (10^±4900 fit; the doubles end near 2^±1075.)
 pub(crate) const MAX_BITS: u64 = 1 << 14;
 
+#[cfg(test)]
+thread_local! {
+    /// The limbs worked through so far, for tests of what work costs: a
+    /// count is the same on every machine, however busy.
+    pub(crate) static LIMBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts them, in tests.
+#[inline]
+fn worked(_limbs: usize) {
+    #[cfg(test)]
+    LIMBS.set(LIMBS.get() + _limbs);
+}
+
 /// A natural number: little-endian 32-bit limbs, no high zero limb.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Nat(Vec<u32>);
@@ -87,6 +101,7 @@ impl Nat {
             return Nat::zero();
         }
         let (limbs, bits) = ((k / 32) as usize, (k % 32) as u32);
+        worked(limbs + self.0.len());
         let mut out = vec![0u32; limbs];
         if bits == 0 {
             out.extend_from_slice(&self.0);
@@ -109,6 +124,7 @@ impl Nat {
         } else {
             (o, self)
         };
+        worked(a.0.len());
         let mut out = Vec::with_capacity(a.0.len() + 1);
         let mut carry = 0u64;
         for (i, &l) in a.0.iter().enumerate() {
@@ -125,6 +141,7 @@ impl Nat {
     /// self − o, for self ≥ o.
     pub(crate) fn sub(&self, o: &Nat) -> Nat {
         debug_assert!(*self >= *o);
+        worked(self.0.len());
         let mut out = Vec::with_capacity(self.0.len());
         let mut borrow = 0i64;
         for (i, &l) in self.0.iter().enumerate() {
@@ -145,6 +162,7 @@ impl Nat {
         if self.is_zero() || o.is_zero() {
             return Nat::zero();
         }
+        worked(self.0.len() * o.0.len());
         let mut out = vec![0u32; self.0.len() + o.0.len()];
         for (i, &a) in self.0.iter().enumerate() {
             let mut carry = 0u64;
@@ -168,6 +186,13 @@ impl Nat {
 
     /// The k-th root (k ≥ 1), if it is whole: its bits found from the top.
     pub(crate) fn root(&self, k: u32) -> Option<Nat> {
+        if self.is_zero() || self.bits() == 1 {
+            return Some(self.clone());
+        }
+        // (2ᵏ is the least there is, and a power of 2 in it is a k-th one.)
+        if self.bits() <= u64::from(k) || !self.trailing_zeros().is_multiple_of(u64::from(k)) {
+            return None;
+        }
         let power = |r: &Nat| (1..k).fold(r.clone(), |p, _| p.mul(r));
         let mut r = Nat::zero();
         for b in (0..=self.bits() / u64::from(k)).rev() {
@@ -217,6 +242,7 @@ impl Nat {
             return Nat::zero();
         }
         let src = &self.0[limbs..];
+        worked(src.len());
         let mut out = Vec::with_capacity(src.len());
         for (i, &l) in src.iter().enumerate() {
             let hi = if bits == 0 {
@@ -683,6 +709,96 @@ impl Rat {
         self.add(&o.clone().neg())
     }
 
+    /// The bits of its numerator or its denominator, whichever is longer.
+    pub(crate) fn bits(&self) -> u64 {
+        self.n.bits().max(self.d.bits())
+    }
+
+    /// Its denominator as it is written.
+    pub(crate) fn denominator(&self) -> &Nat {
+        &self.d
+    }
+
+    /// Its numerator, a whole number.
+    pub(crate) fn numerator(&self) -> Rat {
+        Rat {
+            neg: self.neg,
+            ..Rat::nat(self.n.clone())
+        }
+    }
+
+    /// The same value written over its denominator times `k` (not 0).
+    pub(crate) fn over_multiple(&self, k: &Nat) -> Option<Rat> {
+        let (neg, n, d) = (self.neg, self.n.mul(k), self.d.mul(k));
+        capped(Rat { neg, n, d })
+    }
+
+    /// self/`by`, a whole number but 0: over the denominator of self, if it
+    /// can be.
+    pub(crate) fn by_whole(&self, by: &Rat) -> Option<Rat> {
+        let (n, rest) = self.n.div_rem(&by.n);
+        if !rest.is_zero() {
+            return self.div(by);
+        }
+        let (neg, d) = (self.neg != by.neg, self.d.clone());
+        Some(Rat { neg, n, d })
+    }
+
+    /// The product of the numerators.
+    pub(crate) fn numerators_cross(&self, o: &Rat) -> Rat {
+        let neg = self.neg != o.neg;
+        Rat {
+            neg,
+            ..Rat::nat(self.n.mul(&o.n))
+        }
+    }
+
+    /// The same value in lowest terms.
+    pub(crate) fn reduced(&self) -> Rat {
+        let by = self.n.gcd(&self.d);
+        let over = |n: &Nat| n.div_rem(&by).0;
+        Rat {
+            neg: self.neg,
+            n: over(&self.n),
+            d: over(&self.d),
+        }
+    }
+
+    /// How often 2 divides both its numerator and its denominator. (Of 0:
+    /// as often as its denominator.)
+    pub(crate) fn twos(&self) -> u64 {
+        let d = self.d.trailing_zeros();
+        if self.is_zero() {
+            return d;
+        }
+        d.min(self.n.trailing_zeros())
+    }
+
+    /// The same value, both divided by 2ᵏ, which divides them. (What a
+    /// double makes long is powers of 2, and this is no more than a shift.)
+    pub(crate) fn without_twos(&self, k: u64) -> Rat {
+        Rat {
+            neg: self.neg,
+            n: self.n.shr(k),
+            d: self.d.shr(k),
+        }
+    }
+
+    /// The sum of two with the same denominator, which it keeps. (Of
+    /// [`Rat::add`] it would be the square.)
+    pub(crate) fn add_alike(&self, o: &Rat) -> Option<Rat> {
+        debug_assert!(self.d == o.d);
+        let (neg, n) = if self.neg == o.neg {
+            (self.neg, self.n.add(&o.n))
+        } else if self.n >= o.n {
+            (self.neg, self.n.sub(&o.n))
+        } else {
+            (o.neg, o.n.sub(&self.n))
+        };
+        let d = self.d.clone();
+        capped(Rat { neg, n, d })
+    }
+
     pub(crate) fn mul(&self, o: &Rat) -> Option<Rat> {
         if self.n.bits() + o.n.bits() > MAX_BITS + 64 || self.d.bits() + o.d.bits() > MAX_BITS + 64
         {
@@ -750,19 +866,13 @@ impl Rat {
         if self.is_negative() || k == 0 {
             return None;
         }
-        // n/d = n·dᵏ⁻¹/dᵏ, whose root is rational just when the whole
-        // number n·dᵏ⁻¹ has a whole one.
-        let mut n = self.n.clone();
-        for _ in 1..k {
-            n = n.mul(&self.d);
-            if n.bits() > MAX_BITS {
-                return None;
-            }
-        }
+        // In lowest terms n and d have no factor in common, so n/d is a
+        // k-th power just when both are.
+        let r = self.reduced();
         Some(Rat {
             neg: false,
-            n: n.root(k)?,
-            d: self.d.clone(),
+            n: r.n.root(k)?,
+            d: r.d.root(k)?,
         })
     }
 

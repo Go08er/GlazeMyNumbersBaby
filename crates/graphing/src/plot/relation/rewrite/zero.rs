@@ -34,6 +34,9 @@ impl Rewriter<'_> {
                 false => Some(truth(false)),
             };
         }
+        if let Some(e) = self.cancelled(e, &p) {
+            return Some(zero_at(e));
+        }
         let m = p.common();
         if m.is_one() {
             return self.zero_of_sum(&p);
@@ -53,7 +56,7 @@ impl Rewriter<'_> {
             .map(|(n, _)| vec![Claim::Zero(self.atoms[n].e.clone())])
             .collect();
         if constant.is_none() {
-            any.push(vec![Claim::Zero(self.shortest(&rest)?)]);
+            any.push(vec![Claim::Zero(self.written(&rest, &m.negative())?)]);
         }
         Some(any)
     }
@@ -96,7 +99,7 @@ impl Rewriter<'_> {
 
     /// A sum = 0, no atom in all its terms.
     pub(super) fn zero_of_sum(&mut self, p: &Poly) -> Option<Any> {
-        self.spend_terms(p.len());
+        self.spend(p.len());
         if let Some(any) = self.zero_by_range(p) {
             return Some(any);
         }
@@ -107,8 +110,13 @@ impl Rewriter<'_> {
             .or_else(|| self.pythagoras(p))
             .or_else(|| self.zero_of_step(p))
             .or_else(|| self.zero_of_squares(p))
+            .or_else(|| self.zero_of_sizes(p))
             .or_else(|| self.zero_of_choice(p))
             .or_else(|| self.zero_of_root(p))
+            .or_else(|| {
+                let p = self.without_poles(p)?;
+                Some(zero_at(self.expr(&p)?))
+            })
             .or_else(|| self.zero_multiplied_out(p))
     }
 
@@ -149,8 +157,9 @@ impl Rewriter<'_> {
         } else {
             (self.signed(m)?, self.signed(n)?, Poly::constant(r))
         };
-        let b = b.mul(&r)?;
-        let (minus, plus) = (self.expr(&a.sub(&b)?)?, self.expr(&a.add(&b)?)?);
+        let b = b.mul(&r, &self.work)?;
+        let (minus, plus) = (a.sub(&b, &self.work)?, a.add(&b, &self.work)?);
+        let (minus, plus) = (self.expr(&minus)?, self.expr(&plus)?);
         Some(vec![vec![Claim::Zero(minus)], vec![Claim::Zero(plus)]])
     }
 
@@ -166,13 +175,14 @@ impl Rewriter<'_> {
                 _ if k % 2 == 0 => Poly::atom(n),
                 _ => return None,
             };
-            all = all.mul(&factor.powi(k)?)?;
+            all = all.mul(&factor.powi(k, &self.work)?, &self.work)?;
         }
         Some(all)
     }
 
     /// r^(1/k), exactly if it is rational.
     pub(super) fn root_of(&mut self, r: &Rat, k: i32) -> Option<Poly> {
+        self.work.spend_root(r.bits(), k.unsigned_abs())?;
         if let Some(root) = r.root(k.unsigned_abs()) {
             return Some(Poly::constant(root));
         }
@@ -244,7 +254,9 @@ impl Rewriter<'_> {
     pub(super) fn half_sine(&mut self, u: Expr) -> Expr {
         let half = div(u, number(2));
         let p = self.read(&half, false);
-        let half = p.and_then(|p| self.shortest(&p)).unwrap_or(half);
+        let half = p
+            .and_then(|p| self.written(&p, &Mono::one()))
+            .unwrap_or(half);
         Expr::call1(Func::Sin, half)
     }
 
@@ -272,9 +284,9 @@ impl Rewriter<'_> {
             }
             let other = Expr::call1(other, u[0].clone());
             let k = if sign < 0 { k.clone().neg() } else { k.clone() };
-            let gone = p.sub(&Poly::term(p.coefficient(m), m.clone()))?;
-            let gone = gone.sub(&Poly::constant(c.clone()))?;
-            let new = gone.add(&self.opaque(&other).powi(2)?.scale(&k)?)?;
+            let (_, rest) = p.parted(|n| n == m || n.is_one());
+            let square = self.opaque(&other).powi(2, &self.work)?;
+            let new = rest.add(&square.scale(&k, &self.work)?, &self.work)?;
             if new.len() <= 2 {
                 return Some(zero_at(self.expr(&new)?));
             }
@@ -290,9 +302,10 @@ impl Rewriter<'_> {
                 continue;
             };
             let u = u[0].clone();
-            let rest = p.sub(&Poly::term(c.clone(), m.clone()))?;
+            let (_, rest) = p.parted(|n| n == m);
             let rest = self.multiplied_out(&rest)?;
-            let sum = rest.add(&self.read(&u, true)?.scale(c)?)?;
+            let steps = self.read(&u, true)?.scale(c, &self.work)?;
+            let sum = rest.add(&steps, &self.work)?;
             if sum.is_zero() {
                 return Some(self.whole(u));
             }
@@ -303,13 +316,13 @@ impl Rewriter<'_> {
     /// A quadratic polynomial that is two lines (in its atoms): c·ℓ² = d·k²
     /// after completing the squares, or a product of two linear ones.
     pub(super) fn zero_of_squares(&mut self, p: &Poly) -> Option<Any> {
-        let (squares, rest) = p.squares()?;
+        let (squares, rest) = p.squares(2, &self.work)?;
         let lines = match squares.as_slice() {
-            [] => p.linear_factors()?,
+            [] => p.linear_factors(&self.work)?,
             [(c, l), (d, k)] if rest.is_zero() && c.is_negative() != d.is_negative() => {
                 let r = self.root_of(&d.div(c)?.neg(), 2)?;
-                let k = k.mul(&r)?;
-                [l.sub(&k)?, l.add(&k)?]
+                let k = k.mul(&r, &self.work)?;
+                [l.sub(&k, &self.work)?, l.add(&k, &self.work)?]
             }
             _ => return None,
         };
@@ -356,10 +369,9 @@ impl Rewriter<'_> {
                 Expr::Call(Func::Min, args) => (false, args.clone()),
                 _ => continue,
             };
-            self.spend_terms(p.len() * (1 + args.len()));
-            let rest = p.sub(&Poly::term(c.clone(), m.clone()))?;
-            let rest = rest.scale(&Rat::int(1).div(c)?)?;
-            let offer = |a: &Expr| self.read(a, false)?.add(&rest);
+            let (_, rest) = p.parted(|n| n == m);
+            let rest = rest.scale(&Rat::int(1).div(c)?, &self.work)?;
+            let offer = |a: &Expr| self.read(a, false)?.add(&rest, &self.work);
             let offers = args.iter().map(offer).collect::<Option<_>>()?;
             found.push((c.clone(), Choice { greatest, offers }));
         }
@@ -375,11 +387,16 @@ impl Rewriter<'_> {
                 continue;
             };
             let u = u[0].clone();
-            let rest = p.sub(&Poly::term(c.clone(), m.clone()))?;
-            let v = rest.scale(&Rat::int(1).div(c)?)?.neg();
-            let square = self.multiplied_out(&v)?.powi(2)?;
+            let (_, rest) = p.parted(|n| n == m);
+            let v = rest.scale(&Rat::int(1).div(c)?, &self.work)?.neg();
+            let (v_out, u) = (self.multiplied_out(&v)?, self.read(&u, true)?);
+            let square = v_out.powi(2, &self.work)?;
             let square = self.without_squares(square, true)?;
-            let left = self.read(&u, true)?.sub(&square)?;
+            let left = u.sub(&square, &self.work)?;
+            // (A long square is enclosed far worse than its root.)
+            if left.len() > u.len() + v_out.len() {
+                continue;
+            }
             let left = self.expr(&left)?;
             if self.zero(&left).is_some() || left == number(0) {
                 let above = Claim::bound(self.expr(&v.neg())?, false);
@@ -394,11 +411,10 @@ impl Rewriter<'_> {
         self.read(&e, true)
     }
 
-    /// What shows only with everything multiplied out: an identity, a factor
-    /// that isn't 0 where F is defined (`(x² − y²)/(x − y) = 1`), a square,
-    /// two lines.
+    /// What shows only with everything multiplied out: an identity, a common
+    /// factor, a square, two lines.
     pub(super) fn zero_multiplied_out(&mut self, p: &Poly) -> Option<Any> {
-        let mut d = self.multiplied_out(p)?;
+        let d = self.multiplied_out(p)?;
         if let Some(c) = d.as_constant() {
             return Some(if c.is_zero() {
                 zero_at(number(0))
@@ -406,15 +422,7 @@ impl Rewriter<'_> {
                 truth(false)
             });
         }
-        let mut divided = false;
-        self.spend_terms(d.len() * self.nonzero.iter().map(Poly::len).sum::<usize>());
-        for q in &self.nonzero {
-            while let Some(less) = d.divided(q) {
-                d = less;
-                divided = true;
-            }
-        }
-        if divided || !d.common().is_one() {
+        if !d.common().is_one() {
             return Some(zero_at(self.expr(&d)?));
         }
         if let Some(any) = self.zero_by_range(&d) {
@@ -424,9 +432,50 @@ impl Rewriter<'_> {
             return Some(any);
         }
         // c·s² = 0 just where s = 0.
-        self.spend_terms(d.len() * d.len());
-        let root = d.square_root()?;
+        let root = d.square_root(&self.work)?;
         Some(zero_at(self.expr(&root)?))
+    }
+
+    /// c₁·|u₁| + c₂·|u₂| + … + r = 0 where that is an identity for one way
+    /// the signs of the u may be, as |x + y| = |x| + |y| is for x and y ≥ 0:
+    /// an alternative for each way, no two with more than a line in common.
+    /// (Of one |·|, [`Rewriter::zero_of_choice`] makes the same.)
+    pub(super) fn zero_of_sizes(&mut self, p: &Poly) -> Option<Any> {
+        let mut sizes = Vec::new();
+        for (m, c) in p.terms() {
+            if let Some(n) = m.single()
+                && let Expr::Call(Func::Abs, u) = &self.atoms[n].e
+            {
+                sizes.push((n, c.clone(), u[0].clone()));
+            }
+        }
+        if !(2..=MOST_CHOICES).contains(&sizes.len()) {
+            return None;
+        }
+        let is_size = |m: &Mono| sizes.iter().any(|(n, ..)| m.single() == Some(*n));
+        let (_, rest) = p.parted(is_size);
+        let mut pieces = vec![(self.multiplied_out(&rest)?, Vec::new())];
+        for (_, c, u) in sizes {
+            let u = self.read(&u, true)?;
+            let mut next = Vec::new();
+            for (sum, signs) in pieces {
+                // |u| is u where −u ≤ 0, and −u where u ≤ 0.
+                for (size, below) in [(u.clone(), u.neg()), (u.neg(), u.clone())] {
+                    let sum = sum.add(&size.scale(&c, &self.work)?, &self.work)?;
+                    let sign = Claim::bound(self.expr(&below)?, false);
+                    next.push((sum, [&signs[..], &[sign]].concat()));
+                }
+            }
+            pieces = next;
+        }
+        if !pieces.iter().any(|(sum, _)| sum.is_zero()) {
+            return None;
+        }
+        let holds = |(sum, _): &(Poly, _)| sum.is_zero() || sum.as_constant().is_none();
+        let all = |(sum, signs): (Poly, Vec<Claim>)| {
+            Some([&[Claim::Zero(self.expr(&sum)?)], &signs[..]].concat())
+        };
+        pieces.into_iter().filter(holds).map(all).collect()
     }
 }
 

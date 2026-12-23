@@ -3,13 +3,14 @@
 //! its areas apart and its edge drawn only where F as typed is 0.
 
 use super::*;
+use crate::big::{LIMBS, MAX_BITS};
 use crate::functions::TrigUnit;
 use crate::parser::parse_expression;
 use crate::plot::{Cancel, PlotOptions, Point, Polyline, total_area, total_length};
 use crate::viewport::Viewport;
 
 /// The sliders of every relation here.
-const SLIDERS: [(&str, f64); 3] = [("a", 1.0), ("b", 0.0), ("c", 2.0)];
+const SLIDERS: [(&str, f64); 4] = [("a", 1.0), ("b", 0.0), ("c", 2.0), ("d", 0.1)];
 
 fn opts(unit: TrigUnit) -> CompileOptions<'static> {
     CompileOptions {
@@ -17,6 +18,19 @@ fn opts(unit: TrigUnit) -> CompileOptions<'static> {
         variables: &SLIDERS,
     }
 }
+
+/// The most work for a relation people type.
+const MOST_EVERYDAY: usize = 5_000;
+
+/// The most limbs of long numbers for a unit of work, and the most at once
+/// before a count notices: a product of the longest two.
+const LIMBS_A_UNIT: usize = 400;
+const LIMBS_AT_ONCE: usize = (MAX_BITS as usize / 32).pow(2);
+
+/// The most µs for a unit of work, twice what [`Work`] says, and for
+/// reading a relation and a product of the longest numbers.
+const US_A_UNIT: f64 = 0.6;
+const US_AT_ONCE: f64 = 500.0;
 
 /// `text` as the claims it makes: one `=`, or a chain of `<` and `<=`.
 fn typed(text: &str) -> All {
@@ -151,11 +165,18 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
     ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
+    // Products of sums stay products.
+    ("y^2=1/(x-1)+1/(x-2)", "-(2*x)+y^2*(x-1)*(x-2)+3 = 0"),
+    (
+        "e^(x+2y)+1/(x^2-4)=x^2-y",
+        "(-x^2+y+e^(x+2*y))*(x^2-4)+1 = 0",
+    ),
     ("x*y-x-y+1=0", "x-1 = 0 or y-1 = 0"),
     // Equal squares, equal functions.
     ("x^2=y^2", "-x+y = 0 or x+y = 0"),
     ("abs(y)=x^2", "-y+x^2 = 0 or y+x^2 = 0"),
     ("x^3=y^3", "x-y = 0"),
+    ("cosh(x)^2-sinh(y)^2=1", "x-y = 0 or x+y = 0"),
     ("e^x=e^(y^2)", "x-y^2 = 0"),
     (
         "sin(x)=sin(y)",
@@ -168,6 +189,22 @@ const REWRITTEN: &[(&str, &str)] = &[
     // Identities, whole and in part.
     ("(x+y)^2=x^2+2x*y+y^2", "[0 = 0]"),
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
+    // tan, cot, sec and csc beside something else.
+    ("tan(x)=y^3+y", "(-y^3-y)*cos(x)+sin(x) = 0"),
+    (
+        "tan(x)+tan(y)=1",
+        "-(cos(x)*cos(y))+cos(x)*sin(y)+cos(y)*sin(x) = 0, [cos(x) != 0], [cos(y) != 0]",
+    ),
+    (
+        "tan(x)*tan(y)=1",
+        "-(cos(x)*cos(y))+sin(x)*sin(y) = 0, [cos(x) != 0], [cos(y) != 0]",
+    ),
+    ("sec(x)+y=0", "cos(x)*y+1 = 0"),
+    (
+        "tan(x)<y^3+y",
+        "(-y^3-y)*cos(x)+sin(x) < 0, [-cos(x) < 0] or \
+         -((-y^3-y)*cos(x)+sin(x)) < 0, [cos(x) < 0]",
+    ),
     // Regions.
     ("(x-y)^2<=0", "x-y = 0"),
     ("(x-y)^2<0", ""),
@@ -186,6 +223,91 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("sqrt(x)*y<0", "y < 0, [-x < 0]"),
     ("ln(x)<ln(y)", "x-y < 0, [-x < 0], [-y < 0]"),
     ("sin(x)<=1", "[0 <= 0]"),
+    ("y*(e^y-1)^2<0", "y < 0"),
+    // No line at a hole.
+    (
+        "(x^2-4)/(x-2)<y",
+        "x-y+2 < 0, [x-2 < 0] or x-y+2 < 0, [-(x-2) < 0]",
+    ),
+    (
+        "(x-1)/(x^2-1)<y",
+        "-(y*(x+1))+1 < 0, [-(x+1) < 0], [x^2-1 < 0] or \
+         -(y*(x+1))+1 < 0, [-(x+1) < 0], [-(x^2-1) < 0] or \
+         -(-(y*(x+1))+1) < 0, [x+1 < 0], [x^2-1 < 0] or \
+         -(-(y*(x+1))+1) < 0, [x+1 < 0], [-(x^2-1) < 0]",
+    ),
+    // Nor at one that nothing divides away: x·|x| is x's sign.
+    (
+        "sin(x)/x<y",
+        "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0] or \
+         -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0]",
+    ),
+    // Its edge where the other condition isn't defined: dashed or none.
+    (
+        "2x-x*y<x*e^y<0.25/x^2",
+        "2*x-x*y-x*e^y < 0, x^3*e^y-0.25 < 0",
+    ),
+    (
+        "2x-x*y<=x*e^y<=0.25/x^2",
+        "2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [x*abs(x) < 0] or \
+         2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [-x*abs(-x) < 0]",
+    ),
+    ("x<0<=1/x^2", "x < 0"),
+    ("x<=0<=1/x^2", "[x < 0]"),
+    ("x<=0<=1+ln(-x)^2", "[x < 0]"),
+    ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
+    ("x*y/x=1", "y-1 = 0, [x != 0]"),
+    (
+        "sin(x)/x*(y-1)=0",
+        "sin(x) = 0, [-x^2 < 0] or y-1 = 0, [x != 0]",
+    ),
+    // Neither above 0 nor below it.
+    ("x*sqrt(x)<=0", "x = 0"),
+    ("0<=(y-x)*sqrt(x-y)", "-(y-x) = 0"),
+    ("(x-1)*sqrt(x-1)*y^2<=0", "x-1 = 0 or y = 0, [-(x-1) < 0]"),
+    (
+        "0<=abs(x)*y<=0",
+        "y = 0 or x = 0, [-y < 0] or x = 0, [y < 0]",
+    ),
+    ("0<=x*y<=0", "x = 0 or y = 0"),
+    ("0<=x*y<=0<=x", "x = 0 or y = 0, [-x <= 0]"),
+    ("sqrt(x)*sqrt(y)<=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
+    (
+        "(e^x-1)*y/x^2<0",
+        "(e^x-1)*y < 0, [x*abs(x) < 0] or (e^x-1)*y < 0, [-x*abs(-x) < 0]",
+    ),
+    (
+        "(e^x-1)*y/x^2<0<y+9",
+        "(e^x-1)*y < 0, -(y+9) < 0, [x*abs(x) < 0] or (e^x-1)*y < 0, -(y+9) < 0, [-x*abs(-x) < 0]",
+    ),
+    ("x*(x^2+y^2)*sqrt(x)<=0", "x = 0 or x^2+y^2 = 0, [-x < 0]"),
+    ("sqrt(x)*abs(y)<=0", "x = 0 or y = 0, [-x <= 0]"),
+    (
+        "0<=x*abs(y)<=0",
+        "x = 0 or y = 0, [-x < 0] or y = 0, [x < 0]",
+    ),
+    (
+        "sin(x)/sin(-x)=y",
+        "-(sin(-x)*y)+sin(x) = 0, [-sin(-x)^2 < 0]",
+    ),
+    ("(e^x-1)*y<0<1/x^2", "(e^x-1)*y < 0"),
+    ("sin(x)<0<1/x^2", "sin(x) < 0"),
+    (
+        "(e^x-1)*y<=0<1/x^2",
+        "(e^x-1)*y <= 0, [x*abs(x) < 0] or (e^x-1)*y <= 0, [-x*abs(-x) < 0]",
+    ),
+    (
+        "sin(x)/x<y<1/x^2",
+        "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0], x^2*y-1 < 0 or -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0], x^2*y-1 < 0",
+    ),
+    (
+        "(sqrt(x+1)-1)/y<0<1/x^2",
+        "sqrt(x+1)-1 < 0, [-y < 0], [-(x+1) <= 0] or -(sqrt(x+1)-1) < 0, [y < 0], [-(x+1) <= 0]",
+    ),
+    (
+        "sin(x*y)<1",
+        "sin(-(0.5*x*y)+0.25*π) < 0 or [-sin(-(0.5*x*y)+0.25*π) < 0]",
+    ),
     // By the sign of the denominator, and no line at a pole.
     ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
     ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
@@ -202,8 +324,16 @@ const REWRITTEN: &[(&str, &str)] = &[
         "0<x/y<1",
         "-x < 0, [-y < 0], -y+x < 0 or x < 0, [y < 0], -(-y+x) < 0",
     ),
-    // An area, and no line at its edge.
+    // An area, and no line at its edge; two that meet in a line.
     ("abs(x)=x", "[0 = 0], [-(2*x) <= 0]"),
+    (
+        "abs(x+y)=abs(x)+abs(y)",
+        "[0 = 0], [-y <= 0], [-x <= 0], [-x-y <= 0] or [0 = 0], [y <= 0], [x <= 0], [x+y <= 0]",
+    ),
+    (
+        "min(x,y)+max(x,y)=x+y",
+        "[0 = 0], [-x+y <= 0] or [0 = 0], [x-y <= 0]",
+    ),
 ];
 
 /// Relations left as they are typed.
@@ -222,9 +352,8 @@ const TYPED: &[&str] = &[
     "x^0=y",
     "root(x,y)=0",
     "log(x,y)=0",
-    "sqrt(x)^2=y^2/y",
+    "3-2*max(x,1)<0",
     // Areas that overlap.
-    "min(x,y)+max(x,y)=x+y",
     "(abs(x)-x)*(abs(y)-y)=0",
     "(floor(x)-floor(y))*(abs(x)-x)=0",
 ];
@@ -264,6 +393,9 @@ fn regions_have_their_lines_and_no_others() {
         ("1/(x-y)^2>0", 256.0, 0.0),
         // y = 0, and x = 0 above it.
         ("x^2*y<=0", 128.0, 24.0),
+        // x = 0, where the other condition isn't defined.
+        ("2x-x*y<x*e^y<0.25/x^2", 69.0, 32.1),
+        ("2x-x*y<=x*e^y<=0.25/x^2", 69.0, 16.1),
     ] {
         let (fill, lines) = drawn(text);
         if (fill - area).abs() > 1.5 || (lines - length).abs() > 0.2 {
@@ -314,18 +446,171 @@ fn touching_zeros_are_drawn() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Rewriting runs at every edit and every step of a slider: about 1 ms for
-/// a relation people type (sin²x + cos²y = 1 is the longest of these), 5 ms
-/// for the worst under the limits.
-/// (By the clock, so on a machine with nothing else to do.)
+/// A hole in the domain is no line, whatever else the numerator is 0 at:
+/// `(x² − 4)/(x − 2) < y` has the line y = x + 2 and nothing at x = 2, where
+/// what it is rewritten to, `x² − xy + 2y − 4 < 0`, is 0 too.
 #[test]
-#[ignore = "timing"]
-fn rewriting_takes_no_time() {
+fn a_hole_is_no_line_beside_other_factors() {
+    let mut wrong = Vec::new();
+    let diagonal = 2.0 * std::f64::consts::SQRT_2;
+    for (text, length) in [
+        ("(x^2-4)/(x-2)<y", 7.0 * diagonal),
+        ("(x^3-1)/(x-1)>y", 15.94),
+        ("(x^2-1)*y/(x-1)>0", 32.0),
+        ("(x^2-1)*(y-x)/(x-1)<0", 16.0 + 8.0 * diagonal),
+        ("(x^2-y^2)/(x-y)>1", 7.5 * diagonal),
+        ("(y-x)/(x^2-2x*y+y^2)>2", 7.75 * diagonal),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Nor is one that no division takes away, as of sin(x)/x.
+#[test]
+fn a_hole_of_a_function_is_no_line() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("sin(x)/x<y", 16.4),
+        ("sin(x)/x=y^2", 20.8),
+        ("(e^x-1)/x<y", 16.1),
+    ] {
+        let (_, found) = drawn(text);
+        // (The line x = 0 would be 16 more.)
+        if (found - length).abs() > 0.05 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What holds only on the edge of its domain is a line there, not nothing:
+/// `x·√x ≤ 0` is x = 0. (As typed, the plot says at least that it is
+/// unknown.)
+#[test]
+fn a_region_that_is_an_edge_of_its_domain_is_a_line() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("x*sqrt(x)<=0", 16.0),
+        ("(y-x)*sqrt(x-y)>=0", 16.0 * std::f64::consts::SQRT_2),
+        ("(x-1)*sqrt(x-1)*y^2<=0", 23.0),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A product that is never below 0 is ≤ 0 on the lines of its factors, as
+/// it is = 0 there: `√x·√y ≤ 0` is two half lines. (As typed they are
+/// drawn; as one product = 0, neither is.)
+#[test]
+fn a_product_that_is_not_above_zero_is_the_lines_of_its_factors() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("sqrt(x)*sqrt(y)<=0", 16.0),
+        ("sqrt(x)*abs(y)<=0", 24.0),
+        ("y*sqrt(y)^3<=0", 16.0),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Where another condition isn't defined, the line of `< 0` stays (ruling
+/// 42), for a function as for a polynomial: x = 0 is no hole of (eˣ − 1)·y.
+#[test]
+fn a_strict_edge_stays_where_another_condition_is_not_defined() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("x*y<0<1/x^2", 32.0),
+        ("(e^x-1)*y<0<1/x^2", 32.0),
+        ("(e^x-1)*(y-1)/(y+1)<0<1/x^2", 32.0),
+        ("(sqrt(x+1)-1)/y<0<1/x^2", 16.0),
+        ("sin(x)<0<1/x^2", 80.0),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A slider at 0.1 gets the rules that 0.1 typed in gets: its number is
+/// longer, but the work for an ordinary quotient isn't past the limit.
+#[test]
+fn a_decimal_slider_is_rewritten_as_its_number_is() {
+    let mut wrong = Vec::new();
+    for text in [
+        "(x^2+1)/(x-d)<y",
+        "(x^2-d)/(x-1)<y",
+        "(x^2+d*x+1)/(x-1)<y",
+        "(x^2-y^2)/(x-d*y)<1",
+        "(x-d)*(y-d)/(x-y)=x",
+        "x/(x-d)+y/(y-d)<1",
+        "(x+y)/(x^2+y^2-d)<1",
+    ] {
+        let typed_in = text.replace('d', "0.1");
+        assert!(
+            rewritten(&typed_in, TrigUnit::Radians).is_some(),
+            "{typed_in}"
+        );
+        if rewritten(text, TrigUnit::Radians).is_none() {
+            wrong.push(text);
+        }
+    }
+    assert!(wrong.is_empty(), "as typed: {}", wrong.join(", "));
+}
+
+/// Without its denominators a relation is enclosed about as well as with
+/// them: far from the curve an ordinary cell is proven outside. (Multiplied
+/// out, `x⁴y² − 10x³y² + 35x²y² − …`, it isn't, and at ±10 the whole curve
+/// is lost in what is unknown; in factors it is.)
+#[test]
+fn a_relation_without_its_denominators_is_still_enclosed_tightly() {
+    use super::super::{Cell, Truth};
+    // [2.375, 2.5] × [5, 5.125]: y² is 25 there, the fractions' sum below 6.
+    let (i, j, kx, ky) = (19, 40, -3, -3);
+    let cell = Cell { i, j, kx, ky }.rect();
+    let mut wrong = Vec::new();
+    for text in [
+        "y^2=1/(x-1)+1/(x-2)+1/(x-3)",
+        "y^2=1/(x-1)+1/(x-2)+1/(x-3)+1/(x-4)",
+        "y^2=x/((x-1)*(x-2)*(x-3))",
+        "y^2=1/((x-1)*(x-2)*(x-3)*(x-4))",
+    ] {
+        let outside = |all: &Vec<Condition>| {
+            let mut parts = Vec::new();
+            all.iter().any(|c| c.on(&cell, &mut parts) == Truth::False)
+        };
+        if !super::super::parsed(text).any.iter().all(outside) {
+            let any = rewritten(text, TrigUnit::Radians);
+            wrong.push(format!(
+                "{text}: {}",
+                any.map_or("as typed".into(), |a| shown(&a))
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Relations made to cost as much as they can: long, deep, of high powers,
+/// and of a decimal slider's long number.
+fn costly() -> Vec<String> {
     let sum =
         |n: usize, term: &dyn Fn(usize) -> String| (0..n).map(term).collect::<Vec<_>>().join("+");
     let nested =
         |n: usize, wrap: &dyn Fn(String) -> String| (0..n).fold("y".to_string(), |e, _| wrap(e));
-    let long = [
+    let mut all = vec![
         format!("{}=0", sum(60, &|n| format!("{n}x^{n}*y"))),
         format!("{}=0", sum(40, &|n| format!("1/(x+{n}y)"))),
         format!("{}=1", sum(40, &|n| format!("sin({n}x+y)^2"))),
@@ -352,6 +637,13 @@ fn rewriting_takes_no_time() {
                 .join("/")
         ),
         "(x+y+1)^64=(x-y)^64".into(),
+        "(x+y)^60=1".into(),
+        // (0.1 as a double is a fraction over 2⁵⁵, and its powers are long.)
+        "(d*x+d*y+d)^8<x".into(),
+        "(d*x+d*y+d)^60=1".into(),
+        "(x+d)^64=(y-d)^64".into(),
+        "((d*x+y)^8-d)*((x-d*y)^8-d)=d".into(),
+        format!("{}=d", sum(40, &|n| format!("d/(x+{n}*d*y)"))),
         "(x+y+sin(x)+cos(y))^8=1".into(),
         "((x+y)^8-1)*((x-y)^8-1)=2".into(),
         format!("{}=x", nested(60, &|e| format!("(1+1/{e})"))),
@@ -364,24 +656,86 @@ fn rewriting_takes_no_time() {
         format!("{}<1", ["x/y"; 12].join("<")),
         "0<(x*(x-1)*(x-2)*(y-3)*y*(y-1)*(y-2))^2".into(),
     ];
+    // (The root of a number is work too, and the more the higher it is: its
+    // bits are found one by one, by a power of the whole number at each.)
+    let roots = [
+        "x^64=d*y^64",
+        "x^16=d^5*y^16",
+        "x^64=d^2*y^64",
+        "(x/d)^8=(y/3)^8",
+        "tan(x)^63<=d",
+        "x^63=d^12*y^63",
+        "((d+c)*x)^63=d^12*y^63",
+        "(x/d)^64=(-3)*(y/c)^64",
+        "e^(d^5*x)^32=c*tan(d^5*x)^32",
+        // (Sums over a high power of 2, as a slider's double is.)
+        "(d*x)^63<y",
+        "((d+c)^3*x)^63=y^63",
+        "((d+c)^4*x)^63<y",
+    ];
+    all.extend(roots.map(String::from));
+    all
+}
+
+/// The relations people type, and the costly ones: each with whether it is
+/// one of these.
+fn all_costs() -> impl Iterator<Item = (String, bool)> {
     let everyday = REWRITTEN.iter().map(|(text, _)| text).chain(TYPED);
-    let everyday = everyday.map(|text| (text.to_string(), 1.5));
+    let everyday = everyday.map(|text| (text.to_string(), false));
+    everyday.chain(costly().into_iter().map(|text| (text, true)))
+}
+
+/// The work counted for `text`, and the limbs of long numbers gone through.
+fn counted(text: &str) -> (usize, usize) {
+    poly::SPENT.set(0);
+    LIMBS.set(0);
+    let _ = rewritten(text, TrigUnit::Radians);
+    (poly::SPENT.get(), LIMBS.get())
+}
+
+/// Rewriting runs at every edit and every step of a slider: a relation
+/// people type stays far below the most work, the worst within it. And what
+/// long numbers cost is in the count: work that isn't has many limbs and
+/// few units. (All counted, so the same on every machine. The time of a unit
+/// is the next test's.)
+#[test]
+fn rewriting_counts_its_work() {
+    let mut wrong = Vec::new();
+    for (text, costly) in all_costs() {
+        let (work, limbs) = counted(&text);
+        let most = if costly { MOST_WORK } else { MOST_EVERYDAY };
+        let short: String = text.chars().take(50).collect();
+        println!("{work:6} units, {limbs:8} limbs  {short}");
+        if work > most {
+            wrong.push(format!("{work} units, not {most}: {short}"));
+        }
+        if limbs > LIMBS_AT_ONCE + work * LIMBS_A_UNIT {
+            wrong.push(format!("{limbs} limbs in {work} units: {short}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A unit of counted work takes no longer than [`Work`] says, so the limit
+/// on the units is one on the time.
+/// (By the clock, so on a machine with nothing else to do.)
+#[test]
+#[ignore = "timing"]
+fn a_unit_of_work_takes_no_longer_than_it_says() {
     let mut slow = Vec::new();
-    for (text, most) in everyday.chain(long.map(|text| (text, 5.0))) {
+    for (text, _) in all_costs() {
+        let (work, _) = counted(&text);
         // The least of a few: what else runs only adds to it.
         let once = |_| {
             let start = std::time::Instant::now();
-            // (Compiled too, as they are at every step.)
-            for all in rewritten(&text, TrigUnit::Radians).unwrap_or_default() {
-                lower(&all, &opts(TrigUnit::Radians));
-            }
-            start.elapsed().as_secs_f64() * 1000.0
+            let _ = rewritten(&text, TrigUnit::Radians);
+            start.elapsed().as_secs_f64() * 1e6
         };
-        let ms = (0..5).map(once).fold(f64::INFINITY, f64::min);
+        let us = (0..20).map(once).fold(f64::INFINITY, f64::min);
         let short: String = text.chars().take(50).collect();
-        println!("{ms:9.3} ms  {short}");
-        if ms > most {
-            slow.push(format!("{ms:.1} ms: {short}"));
+        println!("{us:9.1} us, {work:6} units  {short}");
+        if us > US_AT_ONCE + work as f64 * US_A_UNIT {
+            slow.push(format!("{us:.0} us for {work} units: {short}"));
         }
     }
     assert!(slow.is_empty(), "{}", slow.join("\n"));
@@ -682,6 +1036,12 @@ mod oracle {
             if is_region && holding > 1 && !on_a_line {
                 return Some("two alternatives hold");
             }
+            let is_area = |all: &&All| all[0] == Claim::Zero(number(0)) && self.holds_all(all);
+            let edge = |all: &All| all[1..].iter().any(|c| self.is_zero(c));
+            let areas: Vec<&All> = any.iter().filter(is_area).collect();
+            if !is_region && areas.len() > 1 && !areas.iter().any(|all| edge(all)) {
+                return Some("two areas hold");
+            }
             // An edge is drawn where one claim is 0 and the others hold.
             // There F as typed has to be 0, of one condition at least.
             let edge = |all: &All| {
@@ -690,9 +1050,17 @@ mod oracle {
                     c.has_line() && self.is_zero(c) && others.all(|(_, c)| self.holds(c))
                 })
             };
-            let edges = any.iter().filter(|all| edge(all)).count();
-            let has_edge = edges > 0;
-            if is_region && edges > 1 {
+            let edges: Vec<&All> = any.iter().filter(|all| edge(all)).collect();
+            let has_edge = !edges.is_empty();
+            // (Two lines alone, x = 0 and y = 0, may cross.)
+            let cross = |(n, a): (usize, &&All)| match &a[0] {
+                Claim::Zero(e) => edges[..n].iter().all(|b| match &b[0] {
+                    Claim::Zero(o) => e != o && *e != crate::simplify::neg(o.clone()),
+                    _ => false,
+                }),
+                _ => n == 0,
+            };
+            if is_region && !edges.iter().enumerate().all(cross) {
                 return Some("a line drawn twice");
             }
             if has_edge && !typed.iter().any(|c| self.is_zero(c)) {
@@ -780,7 +1148,11 @@ mod oracle {
         let typed = typed(text);
         let is_angle = |e: &Expr| matches!(e, Expr::Call(f, _) if f.takes_angle());
         let angles = typed.iter().any(|c| c.expr().any(&is_angle));
-        let all = coordinates(unit, angles);
+        fault_at(text, any, unit, &coordinates(unit, angles))
+    }
+
+    fn fault_at(text: &str, any: &Any, unit: TrigUnit, all: &[Val]) -> Option<String> {
+        let typed = typed(text);
         all.iter().find_map(|x| {
             all.iter().find_map(|y| {
                 let (x, y) = (x.clone(), y.clone());
@@ -819,6 +1191,14 @@ mod oracle {
         // Both sides by the same thing.
         "x*y/y=x",
         "x*y=2x",
+        "1/(x-1)-2/(x^2-1)=y",
+        "(x-1)*y/(x^2-1)=x-1",
+        "x/(x-1)-1/(x-1)=y",
+        "(x^2-1)*y/((x-1)*(y+1))=1",
+        "(x-y)/(x^2-2x*y+y^2)=1",
+        "e^(x+y)+1/(x^2-4)=x^2-y",
+        "y^2=1/(x-1)+1/(x-2)+1/(x-3)",
+        "e^(x*y)=1",
         "x/y=1/y",
         "x/y=y/x",
         "(x-y)*(x+y)=2*(x-y)",
@@ -836,6 +1216,11 @@ mod oracle {
         "abs(x-y)=x-y",
         "abs(abs(x)-abs(y))=0",
         "abs(x)*x=x^2",
+        "abs(x+y)=abs(x)+abs(y)",
+        "abs(x-y)=abs(x)+abs(y)",
+        "abs(x)+abs(y-1)=x+y-1",
+        "abs(x)-abs(y)=x-y",
+        "min(x,y)+max(x,y)=x+y",
         "max(x,y)=x",
         "max(abs(x),abs(y))=0",
         "max(0,x^2+y^2-4)=0",
@@ -880,6 +1265,17 @@ mod oracle {
         "sin(x)^2+cos(y)^2=1",
         "sin(x)^2=sin(y)^2",
         "sec(x)*y=0",
+        "tan(x)=y",
+        "cot(x)=y",
+        "tan(x)+tan(y)=1",
+        "tan(x)*tan(y)=1",
+        "sec(x)+y=0",
+        "csc(x)*y=2",
+        "tan(x)^2=y",
+        "tan(x)=sec(y)",
+        "sin(x)/sin(-x)=y",
+        "tan(x)*x=y",
+        "tan(x)-sin(x)=y*tan(x)",
         "asin(x)*acos(y)=0",
         "arcsin(x)=arcsin(y)",
         "arccos(x)+y^2=0",
@@ -887,6 +1283,7 @@ mod oracle {
         // Hyperbolic.
         "cosh(x)=1",
         "cosh(x)+cosh(y)=2",
+        "cosh(x)^2-sinh(y)^2=1",
         "sinh(x)*csch(y)=0",
         "csch(x)=csch(y)",
         "arcosh(x)+abs(y)=0",
@@ -904,6 +1301,36 @@ mod oracle {
         "x!*y=0",
         // Regions.
         "1/x+1/y<1",
+        "(x^2-4)/(x-2)<y",
+        "(x^3-1)/(x-1)<=y",
+        "(x^2-1)*(y-x)/(x-1)<0",
+        "2<(y-x)/(x^2-2x*y+y^2)",
+        "(x-1)/(x^2-1)<y",
+        "1/(x-1)-2/(x^2-1)<=y",
+        "(x^2-4)*ln(x-2)<0",
+        "y^2<1/(x-1)+1/(x-2)+1/(x-3)",
+        "x*sqrt(x)<=0",
+        "x^3*sqrt(x)<=0",
+        "0<=(x^2-1)*sqrt(1-x^2)",
+        "(x-1)*sqrt(x-1)*y^2<=0",
+        "0<=(y-x)*sqrt(x-y)",
+        "0<=abs(x)*y<=0",
+        "0<=x*y<=0",
+        "0<=x*y<=0<=x",
+        "sqrt(x)*sqrt(y)<=0",
+        "sqrt(x)*abs(y)<=0",
+        "sqrt(x-y)*sqrt(y)<=0",
+        "y*sqrt(y)^3<=0",
+        "x*(x^2+y^2)*sqrt(x)<=0",
+        "0<=x*abs(y)<=0",
+        "0<=x*abs(y)*ln(x+1)<=0",
+        "(e^x-1)*y<0<1/x^2",
+        "sin(x)<0<1/x^2",
+        "(sqrt(x+1)-1)/y<0<1/x^2",
+        "(e^x-1)*y<=0<1/x^2",
+        "sin(x*y)<1",
+        "y*(e^y-1)^2<0",
+        "e^(x*y)<1",
         "1/(x*y)<=1",
         "x/(y^2-1)<1",
         "x/(y*sqrt(x+1))<=0",
@@ -970,6 +1397,12 @@ mod oracle {
         "1<min(x,y)",
         "max(abs(x),abs(y))<1",
         "max(x^2,y)<=0",
+        "tan(x)<y",
+        "tan(x)<=y",
+        "cot(x)*y<=1",
+        "sec(x)<y",
+        "0<tan(x)*tan(y)",
+        "tan(x)^2<=y",
         "sin(x)<=-1",
         "sin(x)<=1",
         "cosh(x)<=1",
@@ -994,6 +1427,126 @@ mod oracle {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Relations put together at random from what the rules look for, always
+    /// the same ones.
+    fn random_relation(next: &mut impl FnMut(usize) -> usize) -> String {
+        const FACTORS: [&str; 28] = [
+            "x",
+            "y",
+            "(x-y)",
+            "(x+y)",
+            "(x-1)",
+            "(y+1)",
+            "(x^2-1)",
+            "(x^2-y^2)",
+            "(x*y-1)",
+            "(x^2+y^2)",
+            "(x^2-2x*y+y^2)",
+            "x^2",
+            "y^3",
+            "(x-1)^2",
+            "abs(x)",
+            "abs(x-y)",
+            "sqrt(x)",
+            "sqrt(1-x)",
+            "sqrt(x-y)",
+            "ln(x)",
+            "ln(y+1)",
+            "e^y",
+            "(e^x-1)",
+            "(e^y-1)^2",
+            "max(x,y)",
+            "min(x,1)",
+            "cosh(y)",
+            "x^(-1/3)",
+        ];
+        let product = |next: &mut dyn FnMut(usize) -> usize| {
+            let mut one = || FACTORS[next(FACTORS.len())];
+            let (a, b, c) = (one(), one(), one());
+            match next(7) {
+                0 | 1 => a.to_string(),
+                2 => format!("{a}*{b}"),
+                3 => format!("{a}*{b}*{c}"),
+                4 => format!("{a}/{b}"),
+                5 => format!("{a}*{b}/{c}"),
+                _ => format!("{a}/({b}*{c})"),
+            }
+        };
+        let side = |next: &mut dyn FnMut(usize) -> usize| {
+            let (a, b) = (product(next), product(next));
+            match next(5) {
+                0 | 1 => a,
+                2 => format!("{a}+{b}"),
+                3 => format!("{a}-{b}"),
+                _ => format!("{a}-{}", next(3)),
+            }
+        };
+        let (a, b) = (side(next), side(next));
+        match next(9) {
+            0 | 1 => format!("{a}=0"),
+            2 => format!("{a}={b}"),
+            3 => format!("{a}<0"),
+            4 => format!("{a}<=0"),
+            5 => format!("{a}<{b}"),
+            6 => format!("{a}<={b}"),
+            7 => format!("0<=({a})*{b}"),
+            _ => format!("0<={a}<={b}"),
+        }
+    }
+
+    /// A share of them, `k` of 3.
+    fn random_relations_are_the_same(k: usize) {
+        let few = [
+            (-2, 1),
+            (-1, 1),
+            (-1, 2),
+            (0, 1),
+            (1, 3),
+            (1, 1),
+            (3, 2),
+            (2, 1),
+            (3, 1),
+        ];
+        let points: Vec<Val> = few.iter().map(|q| exact(Rational::from(*q))).collect();
+        let count = std::env::var("RELATIONS").map_or(600, |n| n.parse().expect("a number"));
+        let mut state = 1u64;
+        let mut next = |n: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % n
+        };
+        let texts: Vec<String> = (0..count).map(|_| random_relation(&mut next)).collect();
+        let (mut wrong, mut done) = (Vec::new(), 0);
+        for text in texts.iter().skip(k).step_by(3) {
+            let unit = TrigUnit::Radians;
+            let Some(any) = rewritten(text, unit) else {
+                continue;
+            };
+            done += 1;
+            if let Some(why) = fault_at(text, &any, unit, &points) {
+                wrong.push(format!("{text}: {}: {why}", shown(&any)));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(done * 6 > count, "only {done} were rewritten");
+    }
+
+    #[test]
+    fn random_relations_are_the_same_1() {
+        random_relations_are_the_same(0);
+    }
+
+    #[test]
+    fn random_relations_are_the_same_2() {
+        random_relations_are_the_same(1);
+    }
+
+    #[test]
+    fn random_relations_are_the_same_3() {
+        random_relations_are_the_same(2);
     }
 
     /// Rules that look right. Each must differ from the relation as typed at
