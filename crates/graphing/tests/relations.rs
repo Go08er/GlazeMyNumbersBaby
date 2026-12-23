@@ -269,6 +269,8 @@ fn the_judge_notices_every_planted_fault() {
         let bad = spoil.of(&good, &vp).expect("something to spoil");
         let r = Drawing::new(&bad, &vp).judge(&Disc);
         assert!(r.has(spoil.breaks()), "{spoil:?}: {}", r.summary());
+        let only = r.faults.iter().all(|f| f.kind == Kind::Hole);
+        assert!(only || spoil != Spoil::Notch, "{}", r.summary());
     }
 }
 

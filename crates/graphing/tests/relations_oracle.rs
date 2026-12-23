@@ -118,7 +118,9 @@ fn faults_planted_in_proven_plots_are_noticed() {
                 continue;
             };
             let r = Drawing::new(&bad, &vp).judge(&truth);
-            let missed = !r.has(spoil.breaks());
+            // (The notch is there for rule 6: no other may see it.)
+            let others = r.faults.iter().any(|f| f.kind != spoil.breaks());
+            let missed = !r.has(spoil.breaks()) || spoil == Spoil::Notch && others;
             planted.push((
                 spoil,
                 missed.then(|| format!("{}: {spoil:?}: {}", c.text, r.summary())),
