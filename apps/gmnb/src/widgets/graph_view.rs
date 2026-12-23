@@ -1094,7 +1094,7 @@ struct PlotPaths {
 impl Paths {
     fn new(plots: &[EquationPlot], vp: &Viewport, line_width: f64) -> Paths {
         let dot = graphing::graph::trace_point_radius(line_width) as f32;
-        let of = plots.iter().map(|EquationPlot { id, plot }| PlotPaths {
+        let of = plots.iter().map(|EquationPlot { id, plot, .. }| PlotPaths {
             id: *id,
             fill: path(vp, &plot.fill, true),
             unknown: path(vp, &plot.unknown, true),

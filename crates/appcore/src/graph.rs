@@ -7,7 +7,6 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use std::time::{Duration, Instant};
 
 use graphing::equation::LineStyle;
-use graphing::plot::total_area;
 use graphing::trace;
 use graphing::variable::Variable;
 use graphing::{Plot, Viewport};
@@ -316,16 +315,24 @@ impl Stripes {
     }
 }
 
-/// The share of the view that can be unknown without a word: at 1920x1080 a
-/// patch 64 pixels across. Specks along a curve stay below it.
-const UNNOTICED_SHARE: f64 = 0.002;
+/// How far across an unknown area can be, in pixels, without a word: a
+/// speck where a curve crosses itself is striped like any other.
+const UNNOTICED_PX: f64 = 4.0;
 
-/// Whether `plot`, of `view`, leaves enough of its equation out to say so
-/// ([`not_all_drawn`]): its work budget ran out, or some of the equation is
-/// finer than the pixels.
+/// Whether `plot`, as `view` shows it, leaves enough of its equation out to
+/// say so ([`not_all_drawn`]): its work budget ran out, or an area of it
+/// large enough to be seen is unknown (it is finer than the pixels there).
 pub fn leaves_out(plot: &Plot, view: &Viewport) -> bool {
-    let share = total_area(&plot.unknown) / (view.x_span() * view.y_span());
-    plot.has_missing_data || share > UNNOTICED_SHARE
+    let across = |area: &graphing::Polyline| {
+        let (mut from, mut to) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+        for p in area {
+            let (x, y) = view.to_screen(p.x, p.y);
+            from = (from.0.min(x), from.1.min(y));
+            to = (to.0.max(x), to.1.max(y));
+        }
+        (to.0 - from.0).max(to.1 - from.1)
+    };
+    plot.has_missing_data || plot.unknown.iter().any(|a| across(a) > UNNOTICED_PX)
 }
 
 /// What the note on the graph says when an equation isn't drawn in full.
@@ -639,10 +646,7 @@ mod tests {
 
     /// How far across its stripes a point is from the nearest one's middle.
     fn off_stripe(s: &Stripes, (x, y): (f64, f64)) -> f64 {
-        let (dx, dy) = (
-            f64::from(s.to.0 - s.from.0),
-            f64::from(s.to.1 - s.from.1),
-        );
+        let (dx, dy) = (f64::from(s.to.0 - s.from.0), f64::from(s.to.1 - s.from.1));
         let period = dx.hypot(dy);
         let along = (x - f64::from(s.from.0)) * dx + (y - f64::from(s.from.1)) * dy;
         ((along / period).rem_euclid(period) - period / 2.0).abs()
@@ -684,15 +688,21 @@ mod tests {
         let view = Viewport::new(0.0, 100.0, 0.0, 100.0, 1000.0, 1000.0);
         let square = |side: f64| {
             let at = graphing::Point::new;
-            vec![at(5.0, 5.0), at(5.0 + side, 5.0), at(5.0 + side, 5.0 + side), at(5.0, 5.0 + side)]
+            vec![
+                at(5.0, 5.0),
+                at(5.0 + side, 5.0),
+                at(5.0 + side, 5.0 + side),
+                at(5.0, 5.0 + side),
+            ]
         };
         let unknown = |side| Plot {
             unknown: vec![square(side)],
             ..Plot::default()
         };
         assert!(!leaves_out(&Plot::default(), &view));
-        assert!(!leaves_out(&unknown(0.05), &view));
-        assert!(leaves_out(&unknown(10.0), &view));
+        // A unit is 10 pixels.
+        assert!(!leaves_out(&unknown(0.39), &view));
+        assert!(leaves_out(&unknown(0.41), &view));
         let spent = Plot {
             has_missing_data: true,
             ..Plot::default()

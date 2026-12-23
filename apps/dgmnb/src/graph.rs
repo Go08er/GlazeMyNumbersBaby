@@ -1975,7 +1975,10 @@ impl GraphPage {
             f.cv.circle(x, inner.cy(), mg::NOTE_DOT_RADIUS, color);
         }
         f.draw_line(&line, inner, Align::End, t.fg);
-        let texts: Vec<&str> = left_out.iter().filter_map(|e| self.graph.text(*e)).collect();
+        let texts: Vec<&str> = left_out
+            .iter()
+            .filter_map(|e| self.graph.text(*e))
+            .collect();
         let spoken = session::not_all_drawn(&texts);
         if let Some(n) = f.node(id("not-all-drawn"), accesskit::Role::Label, &spoken, bubble) {
             n.live = true;
@@ -2908,7 +2911,11 @@ mod tests {
             let (from, y) = vp.to_screen(x0, -5.3);
             let (to, _) = vp.to_screen(x1, -5.3);
             (from as u32..to as u32)
-                .map(|x| pm.pixel(c.x as u32 + x, c.y as u32 + y as u32).unwrap().red())
+                .map(|x| {
+                    pm.pixel(c.x as u32 + x, c.y as u32 + y as u32)
+                        .unwrap()
+                        .red()
+                })
                 .collect()
         };
         let surface = crate::theme::Theme::new(false, None).surface.rgb3()[0];
@@ -2920,7 +2927,9 @@ mod tests {
         // (But for a grid line.)
         assert!(spread(&reds(2.1, 2.9)) < 40, "the filled region is even");
 
-        let note = nodes.iter().find(|n| n.label.starts_with(session::NOT_ALL_DRAWN));
+        let note = nodes
+            .iter()
+            .find(|n| n.label.starts_with(session::NOT_ALL_DRAWN));
         let note = note.expect("the note");
         assert!(note.live && note.label.ends_with("y=x"), "{}", note.label);
     }
