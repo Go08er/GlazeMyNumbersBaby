@@ -37,7 +37,13 @@ impl Rewriter<'_> {
             return Some(vec![all]);
         }
         let d = self.multiplied_out(&p)?;
-        self.sign_by_range(&d, s)
+        self.sign_by_range(&d, s).or_else(|| {
+            // c·s², written out: x⁴ + y⁴ − 2x²y².
+            let root = d.square_root(&self.work)?;
+            let (_, c) = d.terms().next_back()?;
+            let square = self.as_factor(&root)?.powi(2, &self.work)?;
+            self.sign_by_range(&square.scale(c, &self.work)?, s)
+        })
     }
 
     /// `e` read, a number times a sum as that sum.

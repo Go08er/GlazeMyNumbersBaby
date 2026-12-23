@@ -100,7 +100,7 @@ impl Rewriter<'_> {
     }
 
     /// `q` as a factor, one term.
-    fn as_factor(&mut self, q: &Poly) -> Option<Poly> {
+    pub(super) fn as_factor(&mut self, q: &Poly) -> Option<Poly> {
         let e = self.expr(q)?;
         self.factor(&e, false)
     }

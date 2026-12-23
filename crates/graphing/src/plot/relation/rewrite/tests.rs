@@ -334,6 +334,10 @@ const REWRITTEN: &[(&str, &str)] = &[
         "min(x,y)+max(x,y)=x+y",
         "[0 = 0], [-x+y <= 0] or [0 = 0], [x-y <= 0]",
     ),
+    // A square written out.
+    ("x^4+y^4<=2x^2*y^2", "-x+y = 0 or x+y = 0"),
+    ("x^4+y^4-2x^2*y^2<0", ""),
+    ("2x^2*y<x^4+y^2", "x^2-y < 0 or [-(x^2-y) < 0]"),
 ];
 
 /// Relations left as they are typed.
@@ -391,6 +395,7 @@ fn regions_have_their_lines_and_no_others() {
         ("(x-y)^2>0", 256.0, diagonal),
         ("(x^2+y^2-1)^2>0", 256.0, circle),
         ("1/(x-y)^2>0", 256.0, 0.0),
+        ("x^4+y^4<=2x^2*y^2", 0.0, 2.0 * diagonal),
         // y = 0, and x = 0 above it.
         ("x^2*y<=0", 128.0, 24.0),
         // x = 0, where the other condition isn't defined.
