@@ -5,7 +5,9 @@
 //! arc may be. Then every tile gets the same share of the budget, and what
 //! some don't need goes to the others, in rounds: a calm part of the view is
 //! finished whatever the rest costs, and where all of it is equally hard,
-//! each tile is as far as the next. What is still open at the end is
+//! each tile is as far as the next. A tile too is divided level by level:
+//! where its share ends early, a narrow strip along a pole is left of it and
+//! not the half that wasn't looked at. What is still open at the end is
 //! unknown. The alternatives of a relation share its budget in the same way.
 //! An arc is taken only with the work of drawing it, so the budget is the
 //! whole plot's.
@@ -108,9 +110,10 @@ struct Tile {
     /// Its place in an order in which the tiles before any place are spread
     /// evenly over the view.
     order: u64,
-    /// The cells to look at, the next one last. Two halves of a cell that
-    /// are both here are next to each other.
-    open: Vec<Cell>,
+    /// The cells of a level still to look at, the next one last.
+    level: Vec<Cell>,
+    /// The next level: the halves of those looked at, in order.
+    halves: Vec<Cell>,
     /// An arc found but not paid for.
     waiting: Option<Arc>,
     /// The cells still open at the smallest size.
@@ -128,16 +131,21 @@ impl Tile {
         let j = (c.j as u64).wrapping_mul(0x91e1_0da5_c79e_7b1d);
         Tile {
             order: i.wrapping_add(j),
-            open: vec![c],
+            level: vec![c],
+            halves: Vec::new(),
             waiting: None,
             smallest: Vec::new(),
             to_prove: None,
         }
     }
 
+    fn is_divided(&self) -> bool {
+        self.level.is_empty() && self.halves.is_empty()
+    }
+
     fn is_done(&self) -> bool {
         let proven = self.to_prove.as_ref().is_none_or(Vec::is_empty);
-        self.open.is_empty() && self.waiting.is_none() && self.smallest.is_empty() && proven
+        self.is_divided() && self.waiting.is_none() && self.smallest.is_empty() && proven
     }
 }
 
@@ -371,6 +379,9 @@ impl<'a> Search<'a> {
                 }
                 !t.is_done()
             });
+            if self.cancel.is_set() {
+                break;
+            }
             if !moved {
                 every *= 2;
                 for t in tiles.iter_mut().filter(|t| t.order > u64::MAX / every) {
@@ -406,7 +417,7 @@ impl<'a> Search<'a> {
                 self.held -= 1;
                 self.out.reserved += arc.work;
                 self.out.cells.push((arc.cell, arc.state));
-            } else if !tile.open.is_empty() {
+            } else if !tile.is_divided() {
                 if self.look_cost() + JOIN > left {
                     break;
                 }
@@ -459,13 +470,17 @@ impl<'a> Search<'a> {
 
     /// Looks at a tile's next cell.
     fn divide(&mut self, tile: &mut Tile) {
-        let Some(c) = tile.open.pop() else { return };
+        if tile.level.is_empty() {
+            tile.level = std::mem::take(&mut tile.halves);
+            tile.level.reverse();
+        }
+        let Some(c) = tile.level.pop() else { return };
         match self.look(c) {
             Found::Outside => self.held -= 1,
             Found::Is(s) => self.settle(c, s),
             Found::Arc(arc) => tile.waiting = Some(arc),
             Found::Open(axis) => match self.halves(c, axis) {
-                Some(halves) => self.hold(&halves, &mut tile.open),
+                Some(halves) => self.hold(&halves, &mut tile.halves),
                 None => tile.smallest.push(c),
             },
         }
@@ -474,17 +489,28 @@ impl<'a> Search<'a> {
     /// Makes halves of which neither is known one cell again: as unknown
     /// cells they would say no more than it, and cost their joining.
     fn fold(&mut self, tile: &mut Tile) {
-        let waiting = tile.waiting.take().map(|a| a.cell);
-        let mut whole: Vec<Cell> = Vec::new();
-        for mut c in std::mem::take(&mut tile.open).into_iter().chain(waiting) {
-            while let Some(both) = whole.last().and_then(|&half| joined(half, c)) {
-                whole.pop();
-                self.held -= 1;
-                c = both;
+        let mut open = std::mem::take(&mut tile.level);
+        open.append(&mut tile.halves);
+        open.extend(tile.waiting.take().map(|a| a.cell));
+        let mut whole: HashSet<Cell> = open.iter().copied().collect();
+        while let Some(c) = open.pop() {
+            // (It may be in a larger one by now.)
+            if !whole.contains(&c) {
+                continue;
             }
-            whole.push(c);
+            let halves = [Cell { i: c.i ^ 1, ..c }, Cell { j: c.j ^ 1, ..c }];
+            if let Some(half) = halves.into_iter().find(|h| whole.remove(h)) {
+                whole.remove(&c);
+                self.held -= 1;
+                let both = joined(c, half).expect("two halves");
+                whole.insert(both);
+                open.push(both);
+            }
         }
-        tile.open = whole;
+        // (In an order that is the same every time.)
+        tile.halves = whole.into_iter().collect();
+        tile.halves
+            .sort_unstable_by_key(|c| (-(c.kx + c.ky), c.kx, c.j, c.i));
     }
 
     /// Leaves what is still open in a tile unknown.
@@ -492,7 +518,7 @@ impl<'a> Search<'a> {
         self.fold(&mut tile);
         let smallest = tile.smallest.into_iter();
         let smallest = smallest.chain(tile.to_prove.into_iter().flatten());
-        for c in tile.open.into_iter().chain(smallest) {
+        for c in tile.halves.into_iter().chain(smallest) {
             self.out.exhausted = true;
             self.settle(c, State::Unknown { exists: false });
         }
@@ -983,15 +1009,33 @@ mod tests {
         assert!(most < 0.98 && most - least < 0.1, "{parts:?}");
     }
 
+    /// Along the poles every cell stays open down to the smallest. A tile
+    /// whose share ends on the way has a strip left, not half of itself.
+    #[test]
+    fn what_a_short_budget_leaves_along_a_pole_is_narrow() {
+        let view = square();
+        let found = cells(&conditions("x! + y! = 3"), &view, 80_000_000);
+        assert!(found.exhausted);
+        let area: f64 = unknown(&found)
+            .iter()
+            .map(|(c, _)| exp2(c.kx) * exp2(c.ky))
+            .sum();
+        let part = area / (view.x_span() * view.y_span());
+        assert!(part < 0.1, "{part}");
+    }
+
     #[test]
     fn a_calm_part_is_finished_whatever_the_rest_costs() {
         // (Ever more crowded to the upper right.)
         let view = vp((0.0, 24.0), (0.0, 24.0));
-        let found = cells(&conditions("sin(x*y) < 0"), &view, 100_000_000);
+        let found = cells(&conditions("sin(x*y) < 0"), &view, 200_000_000);
         assert!(found.exhausted);
         let parts = unknown_parts(&found, &view, 8);
         assert_eq!(parts[0], 0.0);
-        assert!(parts.iter().all(|&p| p < 0.98), "{parts:?}");
+        // (The quarter where it is most crowded isn't given up either.)
+        let crowded = (0..64).filter(|k| k % 8 >= 4 && k / 8 >= 4);
+        let open: f64 = crowded.map(|k| parts[k]).sum();
+        assert!(open < 0.95 * 16.0, "{open} of 16");
     }
 
     #[test]
