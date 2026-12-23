@@ -1007,7 +1007,7 @@ impl GraphView {
             s.append_fill(holes, gsk::FillRule::Winding, &gdk::RGBA::WHITE);
             s.pop();
         }
-        if let Some(curve) = &p.curve {
+        if !p.curve.is_empty() {
             let line_style = match imp.graph.borrow().as_ref() {
                 Some(g) => g.borrow().line_style(p.id),
                 None => LineStyle::default(),
@@ -1023,10 +1023,10 @@ impl GraphView {
             // A theme's glow: a blurred, wider copy under the line.
             if let Some((blur, times, opacity)) = look.glow {
                 s.push_blur(f64::from(blur));
-                s.append_stroke(curve, &stroke(width * times, dash), &rgba3(color, opacity));
+                p.stroke(s, width * times, dash, color, opacity);
                 s.pop();
             }
-            s.append_stroke(curve, &stroke(width, dash), &rgba3(color, 1.0));
+            p.stroke(s, width, dash, color, 1.0);
         }
         if let Some(points) = &p.points {
             s.append_fill(points, gsk::FillRule::Winding, &rgba3(color, drawn));
@@ -1081,7 +1081,9 @@ struct PlotPaths {
     id: EquationId,
     fill: Option<gsk::Path>,
     unknown: Option<gsk::Path>,
-    curve: Option<gsk::Path>,
+    /// The curve's lines in [`groups`], and how far along its line each
+    /// starts: 0 but for the later parts of a line that was divided.
+    curve: Vec<(gsk::Path, f32)>,
     /// The curve's length, once asked for.
     length: OnceCell<f32>,
     /// The relation's points alone, filled, and the curve's holes.
@@ -1098,7 +1100,7 @@ impl Paths {
             id: *id,
             fill: path(vp, &plot.fill, true),
             unknown: path(vp, &plot.unknown, true),
-            curve: path(vp, &plot.curves, false),
+            curve: curve(vp, &plot.curves),
             length: OnceCell::new(),
             // A line of one point is a point alone (x² + y² = 0).
             points: circles(
@@ -1119,17 +1121,93 @@ impl Paths {
 
 impl PlotPaths {
     fn length(&self) -> f32 {
-        let measure = |c| gsk::PathMeasure::new(c).length();
         *self
             .length
-            .get_or_init(|| self.curve.as_ref().map_or(0.0, measure))
+            .get_or_init(|| self.curve.iter().map(|(path, _)| length(path)).sum())
+    }
+
+    /// Strokes the curve, as see-through where its groups meet as elsewhere.
+    fn stroke(&self, s: &gtk::Snapshot, width: f32, dash: &[f32], color: [f32; 3], opacity: f32) {
+        let as_one = opacity < 1.0 && self.curve.len() > 1;
+        if as_one {
+            s.push_opacity(f64::from(opacity));
+        }
+        let color = rgba3(color, if as_one { 1.0 } else { opacity });
+        for (path, start) in &self.curve {
+            let stroke = stroke(width, dash);
+            stroke.set_dash_offset(*start);
+            s.append_stroke(path, &stroke, &color);
+        }
+        if as_one {
+            s.pop();
+        }
     }
 }
 
-/// `lines` on the canvas of `vp`, as one path.
-fn path(vp: &Viewport, lines: &[Polyline], closed: bool) -> Option<gsk::Path> {
-    let b = gsk::PathBuilder::new();
+fn length(path: &gsk::Path) -> f32 {
+    gsk::PathMeasure::new(path).length()
+}
+
+/// A curve's `lines` on the canvas of `vp`, as [`PlotPaths::curve`] has them.
+fn curve(vp: &Viewport, lines: &[Polyline]) -> Vec<(gsk::Path, f32)> {
+    let mut curve: Vec<(gsk::Path, f32)> = Vec::new();
+    for Group { lines, goes_on } in groups(lines) {
+        let start = match curve.last() {
+            Some((before, start)) if goes_on => start + length(before),
+            _ => 0.0,
+        };
+        curve.extend(path(vp, &lines, false).map(|path| (path, start)));
+    }
+    curve
+}
+
+/// The points a group of a curve's lines has at most.
+const GROUP_POINTS: usize = 1000;
+
+/// Lines of a curve that are stroked as one path.
+#[derive(Debug, PartialEq)]
+struct Group<'a> {
+    lines: Vec<&'a [graphing::Point]>,
+    /// It is a line's next part, from the point where the group before ends.
+    goes_on: bool,
+}
+
+/// A curve's lines in groups: cairo takes far longer over one path of them
+/// all (`y = sin(50x)`, `sin(x² + y²) = cos(xy)`). A line that is too long
+/// for one is divided, and its parts are groups of their own: dashes begin
+/// anew at each line, and go on only from part to part.
+fn groups(lines: &[Polyline]) -> Vec<Group<'_>> {
+    let mut groups: Vec<Group> = Vec::new();
+    // What the last group has room for.
+    let mut room = 0;
+    // (One of a single point is drawn as a dot.)
     for line in lines.iter().filter(|l| l.len() > 1) {
+        if line.len() <= room {
+            room -= line.len();
+            groups.last_mut().unwrap().lines.push(line);
+            continue;
+        }
+        let (mut rest, mut goes_on) = (&line[..], false);
+        while rest.len() > GROUP_POINTS {
+            let lines = vec![&rest[..GROUP_POINTS]];
+            groups.push(Group { lines, goes_on });
+            (rest, goes_on) = (&rest[GROUP_POINTS - 1..], true);
+        }
+        room = if goes_on {
+            0
+        } else {
+            GROUP_POINTS - rest.len()
+        };
+        let lines = vec![rest];
+        groups.push(Group { lines, goes_on });
+    }
+    groups
+}
+
+/// `lines` on the canvas of `vp`, as one path.
+fn path(vp: &Viewport, lines: &[impl AsRef<[graphing::Point]>], closed: bool) -> Option<gsk::Path> {
+    let b = gsk::PathBuilder::new();
+    for line in lines.iter().map(AsRef::as_ref).filter(|l| l.len() > 1) {
         for (k, p) in line.iter().enumerate() {
             let (x, y) = vp.to_screen(p.x, p.y);
             if k == 0 {
@@ -1541,6 +1619,51 @@ mod tests {
     fn heavy() -> String {
         let terms: Vec<String> = (1..=30).map(|k| format!("sin({k}x)")).collect();
         format!("y={}", terms.join("+"))
+    }
+
+    /// Every line is in the groups, in order and with no point missing; one
+    /// too long for a group goes on from the point where a part of it ends.
+    #[test]
+    fn a_curve_in_groups_is_all_its_lines() {
+        let most = GROUP_POINTS;
+        let of = |lengths: &[usize]| -> Vec<(Vec<usize>, bool)> {
+            let point = |k| graphing::Point {
+                x: k as f64,
+                y: 0.0,
+            };
+            let lines: Vec<Polyline> = lengths
+                .iter()
+                .map(|n| (0..*n).map(point).collect())
+                .collect();
+            let groups = groups(&lines);
+            let mut again: Vec<Polyline> = Vec::new();
+            for g in &groups {
+                let mut parts = g.lines.iter();
+                if g.goes_on {
+                    let (line, part) = (again.last_mut().unwrap(), parts.next().unwrap());
+                    assert_eq!(line.last(), part.first());
+                    line.extend(&part[1..]);
+                }
+                again.extend(parts.map(|l| l.to_vec()));
+            }
+            assert_eq!(again, lines);
+            let lengths = |g: &Group| g.lines.iter().map(|l| l.len()).collect();
+            groups.iter().map(|g| (lengths(g), g.goes_on)).collect()
+        };
+        assert!(of(&[]).is_empty());
+        assert_eq!(of(&[5, 2, most - 7]), [(vec![5, 2, most - 7], false)]);
+        assert!(groups(&[vec![], vec![graphing::Point { x: 0.0, y: 0.0 }]]).is_empty());
+        assert_eq!(
+            of(&[5, most - 4, 3, 2 * most, 7, 8]),
+            [
+                (vec![5], false),
+                (vec![most - 4, 3], false),
+                (vec![most], false),
+                (vec![most], true),
+                (vec![2], true),
+                (vec![7, 8], false),
+            ]
+        );
     }
 
     fn geometry(plots: &[EquationPlot]) -> Vec<(EquationId, &Plot)> {
