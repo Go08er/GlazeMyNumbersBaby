@@ -1036,6 +1036,34 @@ mod tests {
         }
     }
 
+    /// A budget that runs out may only make cells larger and unknown: every
+    /// cell of the full search is in one of those listed.
+    #[test]
+    fn what_is_given_up_is_unknown_and_never_missing() {
+        for text in ["x^2 + y^2 = 25", "x*y = 0", "x^2 = y^2", "x^2 + y^2 < 25"] {
+            let all = conditions(text);
+            let full = cells(&all, &square(), 100_000_000);
+            assert!(!full.exhausted);
+            for n in 0..80 {
+                let budget = (20_000.0 * 1.1_f64.powi(n)) as usize;
+                let found: HashSet<Cell> = cells(&all, &square(), budget)
+                    .cells
+                    .iter()
+                    .map(|(c, _)| *c)
+                    .collect();
+                let sizes: HashSet<Size> = found.iter().map(|c| (c.kx, c.ky)).collect();
+                for &(c, state) in &full.cells {
+                    let listed = sizes.iter().any(|&(kx, ky)| {
+                        let (i, j) = (kx - c.kx, ky - c.ky);
+                        let (i, j) = (c.i >> i.max(0), c.j >> j.max(0));
+                        kx >= c.kx && ky >= c.ky && found.contains(&Cell { i, j, kx, ky })
+                    });
+                    assert!(listed, "{text} on {budget}: {c:?}, {state:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_order_of_the_alternatives_changes_nothing() {
         let any = [
