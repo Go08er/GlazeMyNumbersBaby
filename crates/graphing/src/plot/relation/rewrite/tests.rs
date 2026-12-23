@@ -668,6 +668,10 @@ fn costly() -> Vec<String> {
         "((d+c)*x)^63=d^12*y^63",
         "(x/d)^64=(-3)*(y/c)^64",
         "e^(d^5*x)^32=c*tan(d^5*x)^32",
+        // (Sums over a high power of 2, as a slider's double is.)
+        "(d*x)^63<y",
+        "((d+c)^3*x)^63=y^63",
+        "((d+c)^4*x)^63<y",
     ];
     all.extend(roots.map(String::from));
     all
