@@ -20,7 +20,6 @@ pub(crate) struct Costs {
     /// (With the enclosure it is made of.)
     pub(crate) gradient: usize,
     /// (With the gradient.)
-    #[allow(dead_code, reason = "for the search and the arcs, which don't ask yet")]
     pub(crate) slopes: usize,
 }
 

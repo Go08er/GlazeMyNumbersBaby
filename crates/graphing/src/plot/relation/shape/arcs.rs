@@ -303,7 +303,7 @@ impl<'a> Tracer<'a> {
             keep,
             // (Two zeros and what tells of them, on the halves of an edge.)
             look: 2
-                * ((GUESSES + 2) * costs.value + (HALVINGS + 4) * costs.enclosure + costs.gradient),
+                * ((GUESSES + 2) * costs.value + (HALVINGS + 4) * costs.enclosure + costs.slopes),
             exhausted: false,
             touched: false,
             grid,

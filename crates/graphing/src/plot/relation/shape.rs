@@ -158,7 +158,8 @@ impl<'a> Probe<'a> {
     }
 
     fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.slopes(r).map(|s| s.gradient)
+        self.budget.spend(self.costs.gradient);
+        self.condition.field.gradient(r)
     }
 
     fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
@@ -174,7 +175,7 @@ impl<'a> Probe<'a> {
     ) -> (DecInterval, Option<FieldSlopes>) {
         let (v, slopes) = self.condition.field.enclose_with_slopes(r, &wanted);
         self.budget.spend(if wanted(&v) {
-            self.costs.gradient
+            self.costs.slopes
         } else {
             self.costs.enclosure
         });
