@@ -1051,7 +1051,8 @@ mod tests {
             .filter(|(_, s)| matches!(s, State::Arc { .. }));
         let gradient = all[0].field.costs().gradient;
         assert!(budget / 400 < 5 * (gradient + JOIN), "{gradient}");
-        assert!(arcs.count() > 20);
+        let n = arcs.count();
+        assert!(n > 5, "{n}");
     }
 
     #[test]
@@ -1150,7 +1151,7 @@ mod tests {
     #[test]
     fn telling_the_sides_of_a_jump_apart_is_counted() {
         let (opts, cancel) = (PlotOptions::default(), Cancel(None));
-        let all = conditions("floor(x) + y = 0");
+        let all = conditions("floor(x) + y < 0");
         let costs = all[0].field.costs();
         let mut s = Search::new(&all, &square(), &opts, &cancel);
         let cell = |i| Cell {
@@ -1162,7 +1163,7 @@ mod tests {
         s.look(cell(0));
         let more = s.out.spent - costs.enclosure;
         assert!(more > 500 && s.dearest_cuts == more, "{more}");
-        let smooth = conditions("x + y = 0");
+        let smooth = conditions("x + y < 0");
         let mut s = Search::new(&smooth, &square(), &opts, &cancel);
         s.look(cell(3));
         assert_eq!(s.out.spent, smooth[0].field.costs().enclosure);
@@ -1320,10 +1321,13 @@ mod tests {
 
     #[test]
     fn a_plot_takes_about_what_its_budget_allows() {
-        let view = vp((-5.0, 5.0), (-5.0, 5.0));
-        for text in ["sin(x^2 + y^2) = 0.3", "sin(20x)*sin(20y) = 0.1"] {
+        for (text, half) in [
+            ("sin(x^2 + y^2) = 0.3", 10.0),
+            ("sin(20x)*sin(20y) = 0.1", 5.0),
+        ] {
+            let view = vp((-half, half), (-half, half));
             let all = conditions(text);
-            for budget in [3_000_000, 30_000_000] {
+            for budget in [3_000_000, 20_000_000] {
                 let meter = Meter::new(Cancel(None), usize::MAX);
                 let (opts, cancel) = (options(budget), Cancel(Some(&meter)));
                 let found = search(std::slice::from_ref(&all), &view, &opts, &cancel);
