@@ -7,7 +7,7 @@
 //! division: `x + 2 < y`.
 
 use super::poly::{Mono, Poly};
-use super::{Any, Claim, Head, Rewriter, number};
+use super::{Any, Claim, Head, Rewriter, Rewritten, number};
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
 use crate::compile::fold_literals;
@@ -140,10 +140,15 @@ impl Rewriter<'_> {
     /// its edge ([`super::super::Truth::True`]), and the line would be an arc
     /// on that edge. Of x·|x| > 0, the same, that isn't proven there, so the
     /// cells beside the hole are unknown, a pixel wide.
+    ///
+    /// The line of `< 0` goes only at a hole of its own condition. Where it
+    /// is another that isn't defined, it is an edge of the region, dashed.
     pub(super) fn guard_holes(&mut self, any: &mut Any) {
         for all in any {
             let lines = all.iter().filter(|c| c.has_line());
-            let lines: Vec<Expr> = lines.map(|c| c.expr().clone()).collect();
+            let is_strict = |c: &Claim| matches!(c, Claim::Sign(_, s) if s.strict);
+            let lines: Vec<(Expr, bool)> =
+                lines.map(|c| (c.expr().clone(), is_strict(c))).collect();
             for c in all.iter_mut() {
                 let beside = match c {
                     Claim::NonZero(e, false) => neg(pow_rat(e.clone(), 2, 1)),
@@ -154,8 +159,41 @@ impl Rewriter<'_> {
                 };
                 let edges = self.edges(c.expr());
                 let mut pairs = lines.iter().flat_map(|e| edges.iter().map(move |q| (e, q)));
-                if pairs.any(|(e, q)| self.is_zero_along(e, q)) {
+                if pairs.any(|((e, strict), q)| {
+                    (!strict || self.is_hole(q)) && self.is_zero_along(e, q)
+                }) {
                     *c = Claim::bound(beside, true);
+                }
+            }
+        }
+    }
+
+    /// Whether a condition may have a hole of its own where `q` is 0.
+    pub(super) fn is_hole(&self, q: &Poly) -> bool {
+        let same = |h: &Poly| q.multiple_of(h, &self.work).is_some();
+        self.holes.as_ref().is_none_or(|all| all.iter().any(same))
+    }
+
+    /// Notes where a condition of a region isn't defined though what it is
+    /// rewritten to is 0 there.
+    pub(super) fn note_holes(&mut self, new: &Rewritten) {
+        if self.holes.is_none() {
+            return;
+        }
+        let all = || new.any.iter().flatten();
+        let lines: Vec<&Expr> = all().filter(|c| c.has_line()).map(Claim::expr).collect();
+        for c in all().chain(&new.domain) {
+            let leaves_out = match c {
+                Claim::NonZero(_, line) => !line,
+                Claim::Sign(_, s) => s.strict && !s.line,
+                _ => false,
+            };
+            if !leaves_out {
+                continue;
+            }
+            for q in self.edges(c.expr()) {
+                if !self.is_hole(&q) && lines.iter().any(|e| self.is_zero_along(e, &q)) {
+                    self.holes.get_or_insert_default().push(q);
                 }
             }
         }
@@ -215,7 +253,7 @@ impl Rewriter<'_> {
     }
 
     /// The `v` for which `d` is 0, where that is a·v + b.
-    fn solved(&self, d: &Poly, v: &Expr) -> Option<Expr> {
+    pub(super) fn solved(&self, d: &Poly, v: &Expr) -> Option<Expr> {
         let n = self.atoms.iter().position(|a| a.e == *v)?;
         let (with, without) = d.parted(|m| m.exponent(n) == 1);
         let a = self.expr(&with.over(&Mono::atom(n)))?;

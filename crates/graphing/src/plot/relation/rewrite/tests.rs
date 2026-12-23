@@ -256,6 +256,28 @@ const REWRITTEN: &[(&str, &str)] = &[
         "y = 0 or x = 0, [-y < 0] or x = 0, [y < 0]",
     ),
     ("0<=x*y<=0", "x*y = 0"),
+    (
+        "(e^x-1)*y/x^2<0",
+        "(e^x-1)*y < 0, [x*abs(x) < 0] or (e^x-1)*y < 0, [-x*abs(-x) < 0]",
+    ),
+    (
+        "(e^x-1)*y/x^2<0<y+9",
+        "(e^x-1)*y < 0, -(y+9) < 0, [x*abs(x) < 0] or (e^x-1)*y < 0, -(y+9) < 0, [-x*abs(-x) < 0]",
+    ),
+    ("(e^x-1)*y<0<1/x^2", "(e^x-1)*y < 0"),
+    ("sin(x)<0<1/x^2", "sin(x) < 0"),
+    (
+        "(e^x-1)*y<=0<1/x^2",
+        "(e^x-1)*y <= 0, [x*abs(x) < 0] or (e^x-1)*y <= 0, [-x*abs(-x) < 0]",
+    ),
+    (
+        "sin(x)/x<y<1/x^2",
+        "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0], x^2*y-1 < 0 or -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0], x^2*y-1 < 0",
+    ),
+    (
+        "(sqrt(x+1)-1)/y<0<1/x^2",
+        "sqrt(x+1)-1 < 0, [-y < 0], [-(x+1) <= 0] or -(sqrt(x+1)-1) < 0, [y < 0], [-(x+1) <= 0]",
+    ),
     // By the sign of the denominator, and no line at a pole.
     ("x/y<0", "x < 0, [-y < 0] or -x < 0, [y < 0]"),
     ("x/y<=0", "x <= 0, [-y < 0] or -x <= 0, [y < 0]"),
@@ -482,6 +504,7 @@ fn a_strict_edge_stays_where_another_condition_is_not_defined() {
         ("(e^x-1)*y<0<1/x^2", 32.0),
         ("(e^x-1)*(y-1)/(y+1)<0<1/x^2", 32.0),
         ("(sqrt(x+1)-1)/y<0<1/x^2", 16.0),
+        ("sin(x)<0<1/x^2", 80.0),
     ] {
         let (_, found) = drawn(text);
         if (found - length).abs() > 0.02 * length {
@@ -964,9 +987,17 @@ mod oracle {
                     c.has_line() && self.is_zero(c) && others.all(|(_, c)| self.holds(c))
                 })
             };
-            let edges = any.iter().filter(|all| edge(all)).count();
-            let has_edge = edges > 0;
-            if is_region && edges > 1 {
+            let edges: Vec<&All> = any.iter().filter(|all| edge(all)).collect();
+            let has_edge = !edges.is_empty();
+            // (Two lines alone, x = 0 and y = 0, may cross.)
+            let cross = |(n, a): (usize, &&All)| match &a[0] {
+                Claim::Zero(e) => edges[..n].iter().all(|b| match &b[0] {
+                    Claim::Zero(o) => e != o && *e != crate::simplify::neg(o.clone()),
+                    _ => false,
+                }),
+                _ => n == 0,
+            };
+            if is_region && !edges.iter().enumerate().all(cross) {
                 return Some("a line drawn twice");
             }
             if has_edge && !typed.iter().any(|c| self.is_zero(c)) {
@@ -1221,6 +1252,10 @@ mod oracle {
         "0<=(y-x)*sqrt(x-y)",
         "0<=abs(x)*y<=0",
         "0<=x*y<=0",
+        "(e^x-1)*y<0<1/x^2",
+        "sin(x)<0<1/x^2",
+        "(sqrt(x+1)-1)/y<0<1/x^2",
+        "(e^x-1)*y<=0<1/x^2",
         "y*(e^y-1)^2<0",
         "e^(x*y)<1",
         "1/(x*y)<=1",

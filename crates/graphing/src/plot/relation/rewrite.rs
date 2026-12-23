@@ -122,10 +122,12 @@ fn region_claims(
     let mut r = Rewriter::new(opts);
     let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
     let mut helped = false;
+    r.holes = (conditions.len() > 1).then(Vec::new);
     for c in conditions {
         // (None left: a condition before never holds.)
         let most = MOST_ALTERNATIVES / any.len().max(1);
         if let Some(new) = r.condition(c, most) {
+            r.note_holes(&new);
             any = both(&any, &new.any)?;
             domain.extend(new.domain);
             helped |= new.helped;
@@ -392,6 +394,10 @@ struct Rewriter<'a> {
     atoms: Vec<Atom>,
     /// What isn't 0 wherever F is defined (for a region, its condition).
     nonzero: Vec<Poly>,
+    /// What is 0 where one condition of several has a hole and would get a
+    /// line along it ([`Rewriter::guard_holes`]). `None` of a single one:
+    /// every hole is its own.
+    holes: Option<Vec<Poly>>,
     /// The ends of each sine and cosine asked for so far, by its atom: where
     /// they are taken is long to work out, and every rule asks.
     waves: Vec<(usize, Ends)>,
@@ -405,6 +411,7 @@ impl<'a> Rewriter<'a> {
             opts,
             atoms: Vec::new(),
             nonzero: Vec::new(),
+            holes: None,
             waves: Vec::new(),
             depth: 0,
             work: Work::new(MOST_WORK),

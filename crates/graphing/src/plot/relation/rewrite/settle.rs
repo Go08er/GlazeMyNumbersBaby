@@ -13,6 +13,8 @@ use super::{
 };
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
+use crate::compile::{exact_number, fold_literals};
+use crate::interval::Dec;
 use crate::simplify::{mul, neg};
 
 impl Rewriter<'_> {
@@ -150,6 +152,49 @@ impl Rewriter<'_> {
             let at_zero = at_zero.and_then(|k| self.value(&k, std::slice::from_ref(p)));
             at_zero.is_some_and(|v| !k.of(&v))
         }) || self.turned(p, kept)
+            || self.fails_at(p, kept)
+    }
+
+    /// The same for functions, where p = 0 says what number x or y is:
+    /// (eˣ − 1)·y < 0 has no x = 0. (A hole has to stay said, or a line would
+    /// be drawn along it.)
+    fn fails_at(&mut self, p: &Poly, kept: &All) -> bool {
+        // (With both in it, p may be 0 elsewhere too: y·x.)
+        let of_one = self
+            .expr(p)
+            .is_some_and(|e| e.contains_x() != e.contains_y());
+        if !of_one || self.is_hole(p) {
+            return false;
+        }
+        for v in [Expr::X, Expr::Y] {
+            let Some(at) = self.solved(p, &v).filter(|at| !Self::varies(at)) else {
+                continue;
+            };
+            for k in kept {
+                self.spend_copy(k.expr());
+                let there = k.expr().map(&|n| (*n == v).then(|| at.clone()));
+                let there = self.with_numbers(&fold_literals(&there, self.opts));
+                let value = self.read(&there, true).and_then(|p| p.as_constant());
+                if value.is_some_and(|v| !k.of(&v)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `e` with each constant in it that is proven to be one double as that
+    /// number: sin(0), e⁰.
+    fn with_numbers(&self, e: &Expr) -> Expr {
+        e.map(&|n| {
+            let is_constant = matches!(n, Expr::Call(..) | Expr::Bin(BinOp::Pow, ..));
+            if !is_constant || Self::varies(n) {
+                return None;
+            }
+            let v = self.enclosed(n);
+            let is_one = !v.is_empty() && v.dec >= Dec::Def && v.lo() == v.hi();
+            is_one.then(|| exact_number(Rat::from_f64(v.lo())?))?
+        })
     }
 
     /// The same for sin u or cos u as p: where it is 0 the other is 1 or −1,
