@@ -1867,3 +1867,94 @@ fn a_curve_goes_up_along_a_pole() {
         }
     }
 }
+
+/// Where a relation holds only on the line of a jump, or of the end of a
+/// domain, and on neither side of it, no fill ends there: the line is drawn or
+/// unknown, never just missing.
+#[test]
+fn a_relation_that_is_the_line_of_a_jump_is_not_missing() {
+    // With points of it, off the lines' crossings.
+    let relations: [(&str, &[(f64, f64)]); 10] = [
+        ("floor(x) = ceil(x)", &[(1.0, 0.3), (-3.0, 5.3)]),
+        ("ceil(x) - floor(x) < 1", &[(1.0, 0.3), (-3.0, 5.3)]),
+        ("floor(y) + floor(-y) = 0", &[(0.3, 1.0), (5.3, -3.0)]),
+        ("abs(sign(x)) < 1", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("sign(x) = sign(-x)", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("sqrt(1-x) + sqrt(x-1) < 1", &[(1.0, 1.3), (1.0, -5.3)]),
+        // (x = 0 is all of it below y = 0.)
+        ("sqrt(x*y) < sqrt(x) + 3", &[(0.0, -1.3), (0.0, -5.3)]),
+        ("sqrt(x) + sqrt(x*y) < 3", &[(0.0, -1.3), (0.0, -5.3)]),
+        ("x^2 + y^2*sign(x) = 0", &[(0.0, 1.3), (0.0, -5.3)]),
+        ("1/(1/x+y) = x + sign(y)", &[(1.3, 0.0), (-5.3, 0.0)]),
+    ];
+    let mut missing = Vec::new();
+    for (text, points) in relations {
+        let p = whole(text);
+        for &(x, y) in points {
+            let q = Point::new(x, y);
+            let is_drawn = distance(&p.curves, q) < 1.0;
+            // (On either side of it: it may be the edge of an unknown area.)
+            let beside = [(-0.002, 0.0), (0.002, 0.0), (0.0, -0.002), (0.0, 0.002)];
+            let mut beside = beside.iter().map(|(dx, dy)| Point::new(x + dx, y + dy));
+            if !is_drawn && !beside.any(|q| winding(&p.unknown, q) == 1) {
+                missing.push(format!("{text} at {x}, {y}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+/// The longer and the shorter side of an area, in pixels.
+fn sides_of(area: &Polyline) -> (f64, f64) {
+    let extent = |of: fn(&Point) -> f64| {
+        let all = area.iter().map(of);
+        PX * (all.clone().fold(f64::MIN, f64::max) - all.fold(f64::MAX, f64::min))
+    };
+    let (x, y) = (extent(|p| p.x), extent(|p| p.y));
+    (x.max(y), x.min(y))
+}
+
+/// An unknown area is one that can be seen, or a speck: a strip many pixels
+/// long and without any width would have the apps say that something is
+/// missing, and nobody see what; and what is in it would be missing.
+#[test]
+fn what_is_unknown_beside_a_jump_can_be_seen_or_is_a_speck() {
+    let mut strips = Vec::new();
+    for text in [
+        "floor(x)*y = 1",
+        "sign(x)*y = 1",
+        "y^2 = mod(x,1)",
+        "x^2 + floor(y)^2 < 25",
+        "x^y = y^x",
+        // (All of it is on x = 0, between y = −0.7 and 0.7.)
+        "abs(sign(x)) + y^2 <= 0.5",
+    ] {
+        let p = whole(text);
+        let all = p.unknown.iter().map(sides_of);
+        if let Some((long, wide)) = all.clone().find(|(long, wide)| *long > 4.0 && *wide < 0.01) {
+            strips.push(format!("{text}: {long} by {wide:e} px"));
+        }
+    }
+    assert!(strips.is_empty(), "{strips:#?}");
+}
+
+/// Its argument less the point it jumps at is 0 all along the line y = 0, but
+/// an enclosure of it there is wide: x is in it twice.
+#[test]
+fn a_jump_along_a_grid_line_leaves_no_strip_unknown() {
+    let mut left = Vec::new();
+    for text in [
+        "floor((x+y)/x) = 1",
+        "floor(x/(x-y)) = 1",
+        "sqrt(1 - x/(x+y)) < 2",
+        "sqrt((x+y)/x - 1) < 1",
+        "mod(x+y,x) < 1",
+    ] {
+        let p = whole(text);
+        let part = total_area(&p.unknown) / (16.0 * 16.0);
+        if part > 0.02 {
+            left.push(format!("{text}: {:.1} % is unknown", 100.0 * part));
+        }
+    }
+    assert!(left.is_empty(), "{left:#?}");
+}
