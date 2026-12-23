@@ -692,11 +692,6 @@ fn theme_config(
     if dev_dir.is_some() {
         theme = DEV_ID.to_string();
     }
-    // Kept for the old scripts: Aurora in that palette.
-    if let Some(palette) = env("GMNB_PALETTE") {
-        theme = crate::settings::AURORA.to_string();
-        run_options.push(("palette".to_string(), palette));
-    }
     if let Some(id) = crate::THEME_ARG
         .get()
         .cloned()

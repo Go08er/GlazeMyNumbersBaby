@@ -79,8 +79,8 @@ pub struct Config {
     /// The settings, whose `theme_options` are what is saved of each
     /// theme's options: the one source of them (17-D3).
     pub store: Rc<crate::settings::Store>,
-    /// Options for this run only (`GMNB_THEME_OPTIONS`, `GMNB_PALETTE`):
-    /// option id and its value as text.
+    /// Options for this run only (`GMNB_THEME_OPTIONS`): option id and its
+    /// value as text.
     pub run_options: Vec<(String, String)>,
     pub opacity: f32,
     /// "Use the desktop's accent colour".
