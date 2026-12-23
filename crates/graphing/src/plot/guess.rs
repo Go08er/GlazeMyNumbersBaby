@@ -517,6 +517,34 @@ mod tests {
         }
     }
 
+    /// A line through an unknown area is guessed at if that is large enough to
+    /// be seen, and left as it is if not.
+    #[test]
+    fn what_is_too_small_to_be_seen_has_no_guess() {
+        let eq = compiled("x^2+y^2=25");
+        for (side, seen) in [(0.0625, false), (0.25, true)] {
+            let (x, y) = (3.0 + side, 4.0 - side);
+            let area = vec![at(3.0, y), at(x, y), at(x, 4.0), at(3.0, 4.0)];
+            let found = nothing_known(&eq, &[area]);
+            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            assert_eq!(guess.is_empty(), !seen, "{side}");
+        }
+    }
+
+    /// The first look at a plot is at a few points of each block of samples,
+    /// and a pattern in step with the blocks looks like nothing to it. (Here
+    /// the blocks are half a unit wide, the lines an eighth apart.)
+    #[test]
+    fn a_pattern_in_step_with_the_blocks_is_seen() {
+        for text in ["sin(8*pi*x+1)=0", "sin(8*pi*x+1)<0"] {
+            let eq = compiled(text);
+            let found = nothing_known(&eq, &[whole()]);
+            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            let is = crate::plot::total_length(&guess.curves);
+            assert!((is - 2048.0).abs() < 1.0, "{text}: {is}");
+        }
+    }
+
     /// Stops at the `at`th question.
     struct StopsAt {
         at: usize,

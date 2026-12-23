@@ -213,6 +213,7 @@ struct Coarse<'a> {
     j0: i64,
     nbx_u: usize,
     nby_u: usize,
+    /// (Within an area these are not asked for: all of it is refined.)
     corners: Vec<f64>,
     centres: Vec<f64>,
     marked: Vec<bool>,
@@ -226,7 +227,6 @@ fn coarse_pass<'a>(
     vp: &Viewport,
     b: i64,
     cell_px: f64,
-    want_fill: bool,
     within: Option<&'a Area>,
     cancel: &Cancel<'_>,
 ) -> Option<Coarse<'a>> {
@@ -249,6 +249,25 @@ fn coarse_pass<'a>(
         return None;
     }
     let (nbx_u, nby_u) = (nbx as usize, nby as usize);
+
+    if within.is_some() {
+        // A proof couldn't decide what is in there, so five points of a block
+        // can't: a pattern in step with the blocks is the same at all of them.
+        let blocks = (0..nby).flat_map(|by| (0..nbx).map(move |bx| (bx, by)));
+        let marked = blocks
+            .map(|(bx, by)| lat.touches(i0 + bx * b, j0 + by * b, b))
+            .collect();
+        return Some(Coarse {
+            lat,
+            i0,
+            j0,
+            nbx_u,
+            nby_u,
+            corners: Vec::new(),
+            centres: Vec::new(),
+            marked,
+        });
+    }
 
     // Coarse corner values, row-major (nbx+1) × (nby+1).
     let cw = nbx_u + 1;
@@ -327,14 +346,6 @@ fn coarse_pass<'a>(
             }
         }
     }
-    if within.is_some() {
-        for (k, m) in marked.iter_mut().enumerate() {
-            let (i, j) = (i0 + (k % nbx_u) as i64 * b, j0 + (k / nbx_u) as i64 * b);
-            // (A block that is filled, but not all of it in the area, is
-            // done cell by cell.)
-            *m = lat.touches(i, j, b) && (*m || want_fill && !lat.covers(i, j, b));
-        }
-    }
     Some(Coarse {
         lat,
         i0,
@@ -366,7 +377,7 @@ pub(crate) fn contour(
     // the whole fine lattice; past the budget, a coarser lattice is used.
     let point_cost = costs(f.cost()).0;
     let coarse = loop {
-        let Some(c) = coarse_pass(f, vp, b, cell_px, want_fill, within, cancel) else {
+        let Some(c) = coarse_pass(f, vp, b, cell_px, within, cancel) else {
             return ContourResult {
                 missing: true,
                 ..ContourResult::default()
@@ -407,13 +418,12 @@ pub(crate) fn contour(
     let mut unclear: Vec<Polyline> = Vec::new();
 
     // Unmarked blocks that are entirely inside: merged horizontal runs.
-    if want_fill {
+    if want_fill && within.is_none() {
         for by in 0..nby_u {
             let mut run_start: Option<usize> = None;
             for bx in 0..=nbx_u {
                 let full = bx < nbx_u
                     && !marked[by * nbx_u + bx]
-                    && lat.covers(i0 + bx as i64 * b, j0 + by as i64 * b, b)
                     && block_vals(bx, by).iter().all(|&v| inside(v));
                 match (full, run_start) {
                     (true, None) => run_start = Some(bx),
