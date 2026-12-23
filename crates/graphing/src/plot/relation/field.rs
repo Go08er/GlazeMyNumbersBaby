@@ -5,6 +5,7 @@ use super::tape::{FieldSlopes, Tape};
 use super::{Rect, Truth};
 use crate::ast::Expr;
 use crate::compile::{CompileOptions, Program, fold_literals};
+use crate::equation::Axis;
 use crate::error::EquationError;
 use crate::interval::{Dec, DecInterval, Interval, elem};
 use crate::plot::IntervalFn;
@@ -175,6 +176,13 @@ impl Field {
         let cuts = self.cuts.as_ref();
         let cut = cuts.and_then(|c| c.deciding(r, whole, truth, &mut work));
         (cut, work)
+    }
+
+    /// Whether it seems to jump, to have a pole or to end all along an edge of
+    /// `r` across this variable, as `x!` does at x = −1.
+    pub(crate) fn seems_to_jump_beside(&self, r: &Rect, across: Axis) -> bool {
+        let cuts = self.cuts.as_ref();
+        cuts.is_some_and(|c| c.seem_on_edge(r, across))
     }
 
     /// A field that is 0 on the line of `cut`, one of this one's, and below 0

@@ -17,7 +17,10 @@
 //!
 //! Beside a jump, a pole or the end of a domain no field is continuous, and
 //! no arc of one is found. If the jump itself is the boundary, the cell has
-//! an arc of its line ([`Cells::sides`]).
+//! an arc of its line ([`Cells::sides`]). If it lies along a grid line, as
+//! the poles of `x!` do, cells there are halved across it alone, however
+//! narrow they become: a curve that goes up along the pole is an arc in
+//! each but the last, which is too narrow to be seen.
 //!
 //! An arc is taken only with the work of drawing it, so the budget is the
 //! whole plot's.
@@ -73,6 +76,10 @@ const DEEPER: i32 = 3;
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
 
+/// How many times more a cell is halved beside an edge where a field jumps
+/// or has a pole. (`x!` is 10! within a 3,628,800th of a pole.)
+const THIN: i32 = 32;
+
 /// The slopes of a field in x and in y ([`Field::gradient`]).
 type Gradient = [Interval; 2];
 
@@ -86,6 +93,9 @@ enum Found {
     Arc(Arc),
     /// Undecided; the variable to divide it in, if one is better.
     Open(Option<Axis>),
+    /// Undecided for what is at an edge of it, across this variable: the
+    /// half beside that edge is to be as thin as it takes.
+    AtEdge(Axis),
 }
 
 #[derive(Clone, Copy)]
@@ -373,7 +383,7 @@ impl<'a> Search<'a> {
                 match self.look(c) {
                     Found::Outside => self.held -= 1,
                     Found::Is(s) => self.settle(c, s),
-                    Found::Arc(_) => unreachable!("larger than an arc"),
+                    Found::Arc(_) | Found::AtEdge(_) => unreachable!("larger than an arc"),
                     Found::Open(axis) => {
                         let halves = self.halves(c, axis).expect("larger than the smallest");
                         self.hold(&halves, &mut next);
@@ -572,10 +582,16 @@ impl<'a> Search<'a> {
             Found::Outside => self.held -= 1,
             Found::Is(s) => self.settle(c, s),
             Found::Arc(arc) => tile.waiting = Some(arc),
-            Found::Open(axis) => match self.halves(c, axis) {
-                Some(halves) => self.hold(&halves, &mut tile.halves),
-                None => tile.smallest.push(c),
-            },
+            Found::Open(axis) => self.halve(c, self.halves(c, axis), tile),
+            Found::AtEdge(axis) => self.halve(c, self.thin_halves(c, axis), tile),
+        }
+    }
+
+    /// Goes on with the halves of a cell held until now, if it has any more.
+    fn halve(&mut self, c: Cell, halves: Option<[Cell; 2]>, tile: &mut Tile) {
+        match halves {
+            Some(halves) => self.hold(&halves, &mut tile.halves),
+            None => tile.smallest.push(c),
         }
     }
 
@@ -655,6 +671,7 @@ impl<'a> Search<'a> {
             // isn't defined throughout, and has no slopes there.)
             Some((n, v, Some(slopes))) => self.look_for_arc(c, (n, &all[n]), v.iv, &slopes),
             Some((n, v, None)) if small && alone && told_apart => self.look_for_cut(c, n, &v),
+            Some((n, _, None)) if small && alone => self.at_edge(c, n),
             Some(_) => Found::Open(None),
         }
     }
@@ -668,7 +685,7 @@ impl<'a> Search<'a> {
         self.dearest_cuts = self.dearest_cuts.max(3 * work);
         let side = cut.and_then(|cut| Some((cut, self.side(condition, cut)?)));
         let Some((cut, side)) = side else {
-            return Found::Open(None);
+            return self.at_edge(c, condition);
         };
         let field = &self.out.sides[side].field;
         let (v, slopes) = field.enclose_with_slopes(&c.rect(), |_| true);
@@ -726,6 +743,21 @@ impl<'a> Search<'a> {
             self.spend(work + cond.field.costs().enclosure);
             truth == Truth::True
         })
+    }
+
+    /// A cell to be divided beside one of its edges, if the condition's field
+    /// is continuous but for that edge.
+    fn at_edge(&mut self, c: Cell, condition: usize) -> Found {
+        let (field, r) = (&self.all[condition].field, c.rect());
+        for across in [Axis::X, Axis::Y] {
+            if field.seems_to_jump_beside(&r, across) {
+                self.spend(field.costs().enclosure);
+                if field.enclose(&r.without_ends(across)).dec >= Dec::Dac {
+                    return Found::AtEdge(across);
+                }
+            }
+        }
+        Found::Open(None)
     }
 
     /// Looks at a cell in which only `one` is open, the condition of this
@@ -824,6 +856,17 @@ impl<'a> Search<'a> {
             _ if over_x <= 0 && over_y <= 0 => None,
             _ if over_x >= over_y => Some(c.split_x()),
             _ => Some(c.split_y()),
+        }
+    }
+
+    /// The halves of a cell in `axis`, however small, down to [`THIN`].
+    fn thin_halves(&self, c: Cell, axis: Axis) -> Option<[Cell; 2]> {
+        // (The halves' numbers are to be exact as doubles.)
+        let has_room = |n: i64| n.unsigned_abs() < 1 << 51;
+        match axis {
+            Axis::X if c.kx > self.floor.0 - THIN && has_room(c.i) => Some(c.split_x()),
+            Axis::Y if c.ky > self.floor.1 - THIN && has_room(c.j) => Some(c.split_y()),
+            _ => None,
         }
     }
 
@@ -1490,6 +1533,18 @@ mod tests {
                 assert!(k < found.sides.len());
             }
         }
+    }
+
+    /// The cells beside the poles of `x!` become as narrow as the curve needs
+    /// there, not as short: one look at each height is enough.
+    #[test]
+    fn a_cell_beside_a_pole_is_divided_across_it() {
+        let found = cells(&conditions("y^2 = x!"), &square(), 100_000_000);
+        assert!(!found.exhausted);
+        let is_slim = |(c, _): &(Cell, State)| c.kx < -12 && c.ky >= -3;
+        assert!(found.cells.iter().any(is_slim));
+        // (With cells as short as they are narrow it was five times as much.)
+        assert!(found.spent < 60_000_000, "{}", found.spent);
     }
 
     #[test]

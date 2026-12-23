@@ -1746,3 +1746,30 @@ fn a_fill_goes_up_to_a_jump_a_pole_and_the_end_of_a_domain() {
         }
     }
 }
+
+/// A curve is drawn up along the poles of `x!` to the edge of the view.
+#[test]
+fn a_curve_goes_up_along_a_pole() {
+    let factorial = condition("x! < y", false).field;
+    let p = whole("y^2 = x!");
+    let unknown = total_area(&p.unknown) * PX * PX;
+    assert!(unknown < 0.1 && !p.has_missing_data, "{unknown}");
+    // On the right of −1, −3 and −5, x! falls from ∞ to less than 4.
+    for pole in [-1.0, -3.0, -5.0] {
+        for y in (8..32).map(|k| 0.25 * f64::from(k)) {
+            let (mut lo, mut hi) = (pole, pole + 0.4);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if factorial.value(mid, y * y) > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            for y in [y, -y] {
+                let far = distance(&p.curves, Point::new(hi, y));
+                assert!(far < 0.25, "{far} px at {hi}, {y}");
+            }
+        }
+    }
+}

@@ -106,6 +106,25 @@ impl Rect {
         }
     }
 
+    /// The rectangle without its ends in one variable, and next to nothing
+    /// more.
+    pub(crate) fn without_ends(&self, across: Axis) -> Rect {
+        let within = |v: Interval| {
+            let less = v.width() / 1024.0;
+            Interval::new(v.lo() + less, v.hi() - less)
+        };
+        match across {
+            Axis::X => Rect {
+                x: within(self.x),
+                ..*self
+            },
+            Axis::Y => Rect {
+                y: within(self.y),
+                ..*self
+            },
+        }
+    }
+
     /// The same with next to nothing more: a field that isn't continuous on
     /// it, but is on the rectangle itself, ends or jumps at an edge.
     pub(crate) fn and_beside(&self) -> Rect {

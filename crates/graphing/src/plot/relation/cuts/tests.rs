@@ -521,6 +521,25 @@ fn the_cut_that_decides_tells_where_a_condition_holds() {
     }
 }
 
+#[test]
+fn an_edge_on_a_jump_or_a_pole_is_found() {
+    for (text, x, across_x, across_y) in [
+        ("x!=y^2", (-1.0, -0.5), true, false),
+        ("x!=y^2", (-1.5, -1.0), true, false),
+        ("x!=y^2", (-0.9, -0.6), false, false),
+        ("floor(3x-1)=y", (1.0, 1.25), true, false),
+        ("tan(pi*x)=y^2", (0.5, 0.75), true, false),
+        ("tan(x)=y^2", (1.5, 1.625), false, false),
+        ("(x+y)!=2", (-1.0, -0.5), false, false),
+        ("y!=x", (-1.25, -1.1), false, true),
+    ] {
+        let field = condition(text, true).field;
+        let r = rect(x, (-1.0, 0.0));
+        let found = [Axis::X, Axis::Y].map(|a| field.seems_to_jump_beside(&r, a));
+        assert_eq!(found, [across_x, across_y], "{text} at {x:?}");
+    }
+}
+
 /// Where two lines meet, or F's sign isn't known on one side, none does.
 #[test]
 fn no_cut_decides_where_another_or_a_zero_is() {

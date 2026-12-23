@@ -810,6 +810,22 @@ impl Cuts {
         }
     }
 
+    /// Whether an edge of `r` across this variable seems to lie on one, by its
+    /// argument in floating point: a guess, worth a proof.
+    pub(super) fn seem_on_edge(&self, r: &Rect, across: Axis) -> bool {
+        let corners = [(r.x.lo(), r.y.lo()), (r.x.hi(), r.y.hi())];
+        self.sites.iter().any(|site| {
+            let slope = self.nodes[site.arg].slope;
+            let is_across = slope.is_some_and(|s| s.variable == across);
+            let is_on_point = |&(x, y): &(f64, f64)| {
+                let at = site.field.as_ref().map(|f| f.value(x, y));
+                let index = at.map_or(f64::NAN, |v| site.lattice.index(v));
+                (index - index.round()).abs() < 1e-6
+            };
+            is_across && corners.iter().any(is_on_point)
+        })
+    }
+
     /// The cut that alone decides on `r` whether a condition holds, if one
     /// does: `truth` says it for F's values on a part. `whole` as for
     /// [`Cuts::parts_and_work`]. Adds its work to `work`.
