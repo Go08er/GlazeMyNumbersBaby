@@ -224,6 +224,14 @@ struct Site {
 }
 
 impl Site {
+    /// The work of cutting one part.
+    fn work(&self) -> usize {
+        match self.lattice {
+            Lattice::Halves => SITE_WORK,
+            Lattice::Quarters(_) => TURN_WORK,
+        }
+    }
+
     /// The cuts of an argument with the values `v`, each as the first
     /// position after it, in order.
     fn cuts(&self, v: Interval) -> Vec<i64> {
@@ -596,11 +604,24 @@ enum Op {
 }
 
 /// The work of a cover, of each part or pair of parts an operation is done
-/// on, of a part to be merged since there are too many, and of cutting one.
+/// on, of a part to be merged since there are too many, and of cutting one
+/// at halves or at quarter turns.
 const COVER_WORK: usize = 100;
 const PART_WORK: usize = 100;
 const MERGE_WORK: usize = 300;
 const SITE_WORK: usize = 300;
+const TURN_WORK: usize = 1000;
+
+/// The work of `f` on a part. A function with poles takes up to three
+/// evaluations ([`beside_poles`]), two of them at the doubles next to a
+/// pole, where they are dearest.
+fn cut_work(f: Func) -> usize {
+    match f {
+        Func::Floor | Func::Ceil | Func::Round => PART_WORK,
+        Func::Factorial => 700,
+        _ => 1700,
+    }
+}
 
 impl Op {
     /// What it costs on the covers of the nodes before it.
@@ -608,7 +629,8 @@ impl Op {
         let parts = |n: &usize| done[*n].parts.len();
         let (times, each) = match self {
             Op::X | Op::Y | Op::Const(..) => (0, PART_WORK),
-            Op::Neg(a) | Op::Sign(a) | Op::Cut(_, a, _) | Op::Kept(a, ..) => (parts(a), PART_WORK),
+            Op::Neg(a) | Op::Sign(a) | Op::Kept(a, ..) => (parts(a), PART_WORK),
+            Op::Cut(f, a, _) => (parts(a), cut_work(*f)),
             Op::Add(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Remainder(a, b) => {
                 (parts(a) * parts(b), PART_WORK)
             }
@@ -775,7 +797,7 @@ impl Cuts {
             };
             for (k, site) in self.sites.iter().enumerate() {
                 if site.arg == i {
-                    *work += SITE_WORK * c.parts.len();
+                    *work += site.work() * c.parts.len();
                     c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)));
                 }
             }

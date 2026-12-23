@@ -631,6 +631,24 @@ fn a_wide_step_has_few_parts() {
 
 /// Each level of nesting costs once. Lowered twice, a subterm would take
 /// 2³⁰ times as long at 30 levels, and this wouldn't end.
+/// (Beside a pole a function is evaluated on its part and at both ends.)
+#[test]
+fn the_sides_of_a_pole_cost_their_evaluations() {
+    let costs = |text: &str| {
+        let f = condition(text, true).field;
+        let r = rect((1.5, 1.6), (0.0, 0.1));
+        let whole = f.enclose(&r);
+        (
+            f.parts_of(&r, &whole, true, &mut Vec::new()).1,
+            f.costs().enclosure,
+        )
+    };
+    let (pole, once) = costs("tan(x) = y");
+    assert!(pole > 10 * once, "{pole}, {once}");
+    let (step, once) = costs("floor(x/1.55) = y");
+    assert!(step > once && step < pole / 3, "{step}, {once}");
+}
+
 #[test]
 fn nesting_costs_once() {
     for (open, close) in [("(1+", ")^(-1)"), ("root(1+", ",-3)"), ("csch(", ")")] {
