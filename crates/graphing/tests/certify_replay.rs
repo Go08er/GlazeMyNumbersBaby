@@ -1067,22 +1067,19 @@ fn written_slope_evidence_replays() {
     assert_eq!(rejected(&v), None);
 }
 
-#[test]
-fn replay_catches_planted_errors() {
+/// Each plant made in its true certificate (which must replay, asked once
+/// for each) and refused: those that weren't.
+fn missed(plants: impl Iterator<Item = PlantIn>) -> Vec<String> {
     let mut missed = Vec::new();
-    let mut cache: BTreeMap<(&str, String), serde_json::Value> = BTreeMap::new();
-    let plants = PLANTS
-        .iter()
-        .map(|&(src, what, plant)| (TrigUnit::Radians, src, what, plant))
-        .chain(PLANTS_IN.iter().copied());
+    let mut bases: BTreeMap<(&str, String), serde_json::Value> = BTreeMap::new();
     for (unit, src, what, plant) in plants {
-        let base = cache
-            .entry((src, format!("{unit:?}")))
-            .or_insert_with(|| certificate_in(src, None, unit))
-            .clone();
-        if let Some(why) = rejected(&base) {
-            panic!("{src} [{unit:?}]: the true certificate is rejected: {why}");
-        }
+        let base = bases.entry((src, format!("{unit:?}"))).or_insert_with(|| {
+            let base = certificate_in(src, None, unit);
+            if let Some(why) = rejected(&base) {
+                panic!("{src} [{unit:?}]: the true certificate is rejected: {why}");
+            }
+            base
+        });
         let mut v = base.clone();
         plant(&mut v);
         match rejected(&v) {
@@ -1090,6 +1087,19 @@ fn replay_catches_planted_errors() {
             None => missed.push(format!("{src} [{unit:?}]: {what}")),
         }
     }
+    missed
+}
+
+/// `plants` in radians.
+fn in_radians(plants: &'static [Plant]) -> impl Iterator<Item = PlantIn> {
+    plants
+        .iter()
+        .map(|&(src, what, plant)| (TrigUnit::Radians, src, what, plant))
+}
+
+#[test]
+fn replay_catches_planted_errors() {
+    let missed = missed(in_radians(PLANTS).chain(PLANTS_IN.iter().copied()));
     assert!(missed.is_empty(), "planted errors not caught: {missed:#?}");
 }
 
@@ -2493,23 +2503,7 @@ const LISTINGS: &[Plant] = &[
 
 #[test]
 fn listings_that_miss_the_true_value_are_refused() {
-    let mut missed = Vec::new();
-    let mut cache: BTreeMap<&str, serde_json::Value> = BTreeMap::new();
-    for &(src, what, plant) in LISTINGS {
-        let base = cache.entry(src).or_insert_with(|| certificate(src)).clone();
-        if let Some(why) = rejected(&base) {
-            panic!("{src}: the true certificate is rejected: {why}");
-        }
-        let mut v = base.clone();
-        plant(&mut v);
-        match rejected(&v) {
-            Some(why) => println!("{src}: {what}: caught ({why})"),
-            None => {
-                println!("{src}: {what}: MISSED");
-                missed.push(format!("{src}: {what}"));
-            }
-        }
-    }
+    let missed = missed(in_radians(LISTINGS));
     assert!(missed.is_empty(), "listings not refused: {missed:#?}");
 }
 
@@ -3061,23 +3055,7 @@ fn samples_that_place_nothing_bear_nothing_out() {
 
 #[test]
 fn the_false_versions_of_what_the_third_pass_let_through_are_refused() {
-    let mut missed = Vec::new();
-    let mut cache: BTreeMap<&str, serde_json::Value> = BTreeMap::new();
-    for &(src, what, plant) in FOUND {
-        let base = cache.entry(src).or_insert_with(|| certificate(src)).clone();
-        if let Some(why) = rejected(&base) {
-            panic!("{src}: the true certificate is rejected: {why}");
-        }
-        let mut v = base.clone();
-        plant(&mut v);
-        match rejected(&v) {
-            Some(why) => println!("{src}: {what}: caught ({why})"),
-            None => {
-                println!("{src}: {what}: MISSED");
-                missed.push(format!("{src}: {what}"));
-            }
-        }
-    }
+    let missed = missed(in_radians(FOUND));
     assert!(missed.is_empty(), "not refused: {missed:#?}");
     // What is refuted is proved false: the root's value at a negative
     // radicand, a crossing with one sign at both ends, a made-up period.
