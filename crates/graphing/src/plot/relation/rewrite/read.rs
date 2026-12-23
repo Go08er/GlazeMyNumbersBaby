@@ -29,10 +29,7 @@ impl Rewriter<'_> {
     /// that is a factor, or is under a power, stays one atom, as typed: that
     /// keeps `(x + y)·(x − y)` a product, and enclosures as tight as typed.
     pub(super) fn read(&mut self, e: &Expr, deep: bool) -> Option<Poly> {
-        if self.exhausted() {
-            return None;
-        }
-        self.spend(1);
+        self.work.spend(1)?;
         if let Some(r) = self.rational(e) {
             return Some(Poly::constant(r));
         }
@@ -41,28 +38,24 @@ impl Rewriter<'_> {
             Expr::Degrees(a) if self.opts.trig_unit == TrigUnit::Degrees => self.read(a, deep),
             Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
                 let (p, q) = (self.read(a, deep)?, self.read(b, deep)?);
-                self.spend_terms(p.len() + q.len());
                 if *op == BinOp::Add {
-                    p.add(&q)
+                    p.add(&q, &self.work)
                 } else {
-                    p.sub(&q)
+                    p.sub(&q, &self.work)
                 }
             }
             Expr::Bin(BinOp::Mul, a, b) => {
                 let (p, q) = (self.factor(a, deep)?, self.factor(b, deep)?);
-                self.spend_terms(p.len() * q.len());
-                let p = p.mul(&q)?;
+                let p = p.mul(&q, &self.work)?;
                 self.without_squares(p, deep)
             }
             Expr::Bin(BinOp::Div, a, b) => {
-                let under = self.deeper(|r| r.factor(b, false))?.powi(-1)?;
-                self.factor(a, deep)?.mul(&under)
+                let under = self.deeper(|r| r.factor(b, false))?.powi(-1, &self.work)?;
+                self.factor(a, deep)?.mul(&under, &self.work)
             }
             Expr::Bin(BinOp::Pow, a, k) => match self.whole_power(k) {
                 Some(k) => {
-                    let p = self.factor(a, deep && k > 0)?;
-                    let p = p.powi(k)?;
-                    self.spend_terms(p.len() * p.len());
+                    let p = self.factor(a, deep && k > 0)?.powi(k, &self.work)?;
                     self.without_squares(p, deep)
                 }
                 None => Some(self.opaque(e)),
@@ -73,22 +66,28 @@ impl Rewriter<'_> {
 
     /// |u|² is u², and (√u)² is u where √u is defined.
     pub(super) fn without_squares(&mut self, p: Poly, deep: bool) -> Option<Poly> {
+        let within = |n: usize, k: i32| match &self.atoms[n].e {
+            Expr::Call(Func::Abs, u) if k > 1 => Some((u[0].clone(), k / 2 * 2)),
+            Expr::Call(Func::Sqrt, u) if k > 1 => Some((u[0].clone(), k / 2)),
+            _ => None,
+        };
+        let squares = |(n, k): (usize, i32)| Some((n, k, within(n, k)?));
+        let found: Vec<_> = p
+            .terms()
+            .map(|(m, _)| m.factors().filter_map(squares).collect::<Vec<_>>())
+            .collect();
+        if found.iter().all(Vec::is_empty) {
+            return Some(p);
+        }
         let mut sum = Poly::zero();
-        for (m, c) in p.terms() {
-            let mut t = Poly::constant(c.clone());
-            for (n, k) in m.factors() {
-                let (u, each) = match &self.atoms[n].e {
-                    Expr::Call(Func::Abs, u) if k > 1 => (u[0].clone(), 2),
-                    Expr::Call(Func::Sqrt, u) if k > 1 => (u[0].clone(), 1),
-                    _ => {
-                        t = t.mul(&Poly::atom(n).powi(k)?)?;
-                        continue;
-                    }
-                };
-                let squares = self.factor(&u, deep)?.powi(k / 2 * each)?;
-                t = t.mul(&squares)?.mul(&Poly::atom(n).powi(k % 2)?)?;
+        for ((m, c), found) in p.terms().zip(found) {
+            let mut t = Poly::term(c.clone(), m.clone());
+            for (n, k, (u, power)) in found {
+                let square = self.factor(&u, deep)?.powi(power, &self.work)?;
+                let less = Poly::term(Rat::int(1), Mono::atom(n).pow(k % 2 - k));
+                t = t.mul(&less, &self.work)?.mul(&square, &self.work)?;
             }
-            sum = sum.add(&t)?;
+            sum = sum.add(&t, &self.work)?;
         }
         Some(sum)
     }
@@ -112,16 +111,73 @@ impl Rewriter<'_> {
         if d.len() <= 1 {
             return Some(d);
         }
-        self.spend_terms(d.len());
+        // (x² − 2xy + y² is a square, and never below 0.)
+        if let Some(root) = d.square_root(&self.work) {
+            let (_, c) = d.terms().next_back()?;
+            let e = self.expr(&root)?;
+            let square = self.factor(&e, false)?.powi(2, &self.work)?;
+            return square.scale(c, &self.work);
+        }
+        self.spend(d.len());
         // (y − x is −1 times the atom x − y.)
         for (n, a) in self.atoms.iter().enumerate() {
             if a.head == Head::Sum
-                && let Some(k) = d.multiple_of(&a.args[0])
+                && let Some(k) = d.multiple_of(&a.args[0], &self.work)
             {
                 return Some(Poly::term(k, Mono::atom(n)));
             }
         }
         Some(self.atom(e, Head::Sum, vec![d]))
+    }
+
+    /// `p` with each tan, cot, sec and csc in it as a quotient of sine and
+    /// cosine, where one stands beside something else: brought to the other
+    /// side, their denominators leave no pole. `None` if there is none.
+    pub(super) fn without_poles(&mut self, p: &Poly) -> Option<Poly> {
+        if p.only_term().is_some_and(|(m, _)| m.factors().count() == 1) {
+            return None;
+        }
+        let mut sum = Poly::zero();
+        let mut found = false;
+        for (m, c) in p.terms() {
+            let mut t = Poly::term(c.clone(), m.clone());
+            for (n, k) in m.factors() {
+                let Expr::Call(f, u) = self.atoms[n].e.clone() else {
+                    continue;
+                };
+                let (over, under) = match f {
+                    Func::Tan => (Some(Func::Sin), Func::Cos),
+                    Func::Cot => (Some(Func::Cos), Func::Sin),
+                    Func::Sec => (None, Func::Cos),
+                    Func::Csc => (None, Func::Sin),
+                    _ => continue,
+                };
+                found = true;
+                let mut of = |f, k| {
+                    let atom = self.opaque(&Expr::Call(f, u.clone()));
+                    atom.powi(k, &self.work)
+                };
+                let under = of(under, -k)?;
+                let over = over.map_or(Some(Poly::constant(Rat::int(1))), |f| of(f, k))?;
+                let quotient = over.mul(&under, &self.work)?;
+                let gone = Poly::term(Rat::int(1), Mono::atom(n).pow(-k));
+                t = t.mul(&gone, &self.work)?.mul(&quotient, &self.work)?;
+            }
+            sum = sum.add(&t, &self.work)?;
+        }
+        found.then_some(sum)
+    }
+
+    /// `e` multiplied out, or in factors where that is too long, to tell
+    /// whether two expressions are one, or a number times each other. None
+    /// of them may be missed: the relation is given up if there is no such
+    /// form.
+    pub(super) fn form(&mut self, e: &Expr) -> Option<Poly> {
+        let p = self.read(e, true).or_else(|| self.read(e, false));
+        if p.is_none() {
+            self.work.give_up();
+        }
+        p
     }
 
     pub(super) fn opaque(&mut self, e: &Expr) -> Poly {
@@ -171,7 +227,12 @@ impl Rewriter<'_> {
 
     /// `p` written out, from its first term down.
     pub(super) fn expr(&self, p: &Poly) -> Option<Expr> {
-        let mut sum = None;
+        Some(self.expr_after(None, p)?.unwrap_or_else(|| number(0)))
+    }
+
+    /// The same, added to what is written before it.
+    pub(super) fn expr_after(&self, before: Option<Expr>, p: &Poly) -> Option<Option<Expr>> {
+        let mut sum = before;
         for (m, c) in p.terms().rev() {
             let t = self.term(c.clone().abs(), m)?;
             sum = Some(match (sum, c.is_negative()) {
@@ -181,10 +242,11 @@ impl Rewriter<'_> {
                 (Some(s), true) => sub(s, t),
             });
         }
-        Some(sum.unwrap_or_else(|| number(0)))
+        Some(sum)
     }
 
     pub(super) fn term(&self, c: Rat, m: &Mono) -> Option<Expr> {
+        self.spend(c.bits() as usize / 16);
         let (mut over, mut under) = (exact_number(c)?, number(1));
         for (n, k) in m.factors() {
             self.spend_copy(&self.atoms[n].e);
@@ -196,26 +258,6 @@ impl Rewriter<'_> {
             }
         }
         Some(div(over, under))
-    }
-
-    /// `p` written out, or multiplied out where that names no more atoms:
-    /// `2(x − y) − (x − 1)` is `x − 2y + 1`. An enclosure is the tighter
-    /// the fewer times x and y are in it. (With as many, too: a sum
-    /// kept whole is written as it came, terms that cancel included.)
-    pub(super) fn shortest(&mut self, p: &Poly) -> Option<Expr> {
-        self.spend_terms(p.len());
-        let out = self.multiplied_out(p);
-        let shorter = |out: &Poly| self.names(out) <= self.names(p);
-        self.expr(out.as_ref().filter(|out| shorter(out)).unwrap_or(p))
-    }
-
-    /// How many atoms `p` names, those in its sums counted too.
-    fn names(&self, p: &Poly) -> usize {
-        let of_atom = |(n, _): (usize, i32)| match &self.atoms[n] {
-            a if a.head == Head::Sum => a.args[0].len(),
-            _ => 1,
-        };
-        p.terms().flat_map(|(m, _)| m.factors()).map(of_atom).sum()
     }
 
     /// `e` with its like terms taken together.

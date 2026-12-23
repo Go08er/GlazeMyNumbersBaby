@@ -115,6 +115,8 @@ impl Rewriter<'_> {
 
     /// The conditions for `e` to be defined, rewritten. `None`: nowhere.
     pub(super) fn conditions(&mut self, e: &Expr) -> Option<All> {
+        // (It must not prove itself.)
+        self.nonzero.clear();
         let mut all = Vec::new();
         self.domain(e, &mut all);
         self.expand(all, Split::Never)?.pop()
@@ -141,20 +143,27 @@ impl Rewriter<'_> {
     /// Whether the domain says that `e` isn't 0.
     pub(super) fn is_nonzero(&mut self, e: &Expr) -> bool {
         let p = self.read(e, true);
-        p.is_some_and(|p| self.nonzero.iter().any(|q| p.multiple_of(q).is_some()))
+        p.is_some_and(|p| {
+            self.nonzero
+                .iter()
+                .any(|q| p.multiple_of(q, &self.work).is_some())
+        })
     }
 
     /// Takes the line from `c` where its 0 is the edge of the domain, or a
-    /// hole in it: `(x² − 1)/(x − 1) < 0` has none at x = 1.
-    pub(super) fn without_edge(&mut self, c: &mut Claim, domain: &All) {
-        let Some(p) = self.read(c.expr(), true) else {
-            return;
-        };
-        let edges = domain.iter().filter(|d| !matches!(d, Claim::Defined(_)));
-        let mut edges = edges.filter_map(|d| self.read(d.expr(), true));
-        let at_edge = edges.any(|q| p.multiple_of(&q).is_some());
-        if let Claim::Sign(_, Sign { line, .. }) | Claim::NonZero(_, line) = c {
-            *line &= !at_edge;
+    /// pole: `x·√x < 0` has none at x = 0. (A hole beside other factors is
+    /// [`Rewriter::cancelled`].)
+    pub(super) fn without_edge(&mut self, c: &mut Claim, domain: &All) -> Option<()> {
+        if domain.is_empty() {
+            return Some(());
         }
+        let p = self.form(c.expr())?;
+        for d in domain.iter().filter(|d| !matches!(d, Claim::Defined(_))) {
+            let at_edge = p.multiple_of(&self.form(d.expr())?, &self.work).is_some();
+            if let Claim::Sign(_, Sign { line, .. }) | Claim::NonZero(_, line) = c {
+                *line &= !at_edge;
+            }
+        }
+        Some(())
     }
 }

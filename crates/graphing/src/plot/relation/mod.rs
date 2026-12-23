@@ -265,9 +265,9 @@ impl Condition {
 ///
 /// A curve has one alternative as typed, and more once it is rewritten
 /// (`(x² + y² − 1)·(y − x) = 0`: the circle, and the line); its first
-/// condition is the curve's `= 0`. Filled areas must not overlap: at most
-/// one alternative of a curve is an area (as `|x| = x` is), and those of a
-/// region have no more than lines in common.
+/// condition is the curve's `= 0`. Filled areas must not overlap: the
+/// alternatives of a curve that are areas (as `|x| = x` is), and all those
+/// of a region, have no more than lines in common.
 #[derive(Clone, Debug)]
 pub struct RelationFn {
     pub(crate) any: Vec<Vec<Condition>>,
