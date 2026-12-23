@@ -32,8 +32,10 @@
 //! has it: the point would be missing. The cell is unknown then.
 //!
 //! **The budget.** Each edge and each arc has an even share of what is left
-//! when its turn comes, looked after before every step. So a hard one runs
-//! out alone, and those that come after it still have theirs.
+//! when its turn comes, or one look where that is more. It begins no look
+//! once that is used, so a hard one runs out alone. And none begins where
+//! the budget doesn't pay for all that a look can cost, which is ten times
+//! what most take.
 
 use super::grid::Grid;
 use super::lines::Piece;
@@ -380,7 +382,8 @@ impl<'a> Tracer<'a> {
     /// Counts a look; false where there is nothing left for it, or no more
     /// use.
     fn may_look(&mut self) -> bool {
-        let paid = self.probe.budget.left.get() >= self.stop + self.look;
+        let left = self.probe.budget.left.get();
+        let paid = left > self.stop && left >= self.keep + self.look;
         self.exhausted |= !paid;
         let more = self.looks > 0 && paid && !self.probe.budget.cancel.is_set();
         self.looks = self.looks.saturating_sub(1);

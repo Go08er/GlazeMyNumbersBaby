@@ -11,7 +11,7 @@
 //! whole plot's.
 
 use super::tape::FieldSlopes;
-use super::{Cancel, Cell, Cells, Condition, Field, PlotOptions};
+use super::{Cancel, Cell, Cells, Condition, Costs, Field, PlotOptions};
 use super::{Rect, State, Truth, Viewport, Want, exp2, log2_floor};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
@@ -34,10 +34,6 @@ const TILES_PART: usize = 4;
 /// cells. `x·y = sin(1/x)` is a graph over x in cells of any size, and near
 /// x = 0 one of this many pixels would hold hundreds of its swings.
 const BEND_PX: f64 = 32.0;
-
-/// The work of drawing one piece of an arc, in evaluations with slopes.
-/// (Measured: 1.3 to 3.6 where slopes are bounded, on twenty relations.)
-const PIECE_SLOPES: usize = 4;
 
 /// The work of joining a cell that is no arc to its neighbours, for the
 /// outline of an area (2 to 4 µs).
@@ -173,6 +169,18 @@ struct Search<'a> {
 fn cost(all: &[Condition]) -> usize {
     let each = all.iter().map(|c| c.field.costs().enclosure);
     each.sum::<usize>().max(1)
+}
+
+/// The work of drawing an arc in so many `chords`: about the most of the
+/// averages measured on seventeen relations, which were 0.5 to 1 of it.
+///
+/// The cell is joined to its neighbours. With them it shares the sides of
+/// its corners and the zeros on its edges. Each chord takes the curve's
+/// slopes, and each point between two of them is a zero to find.
+fn arc_work(costs: Costs, chords: usize) -> usize {
+    let edges = 5 * costs.enclosure + 8 * costs.value;
+    let point = costs.enclosure + 6 * costs.value;
+    JOIN + edges + chords * costs.slopes + chords.saturating_sub(1) * point
 }
 
 /// The cells of each alternative of a relation. They share the budget.
@@ -542,7 +550,7 @@ impl<'a> Search<'a> {
                     along,
                     gradient,
                 },
-                work: JOIN + self.pieces(bend) * PIECE_SLOPES * field.costs().slopes,
+                work: arc_work(field.costs(), self.chords(bend)),
             });
         }
         // Shorter arcs bend less.
@@ -574,8 +582,9 @@ impl<'a> Search<'a> {
     }
 
     /// About how many chords an arc needs: half as long, it is four times as
-    /// near its chord. (The most for one of any bend, in a smallest cell.)
-    fn pieces(&self, bend: f64) -> usize {
+    /// near its chord. (The most for one of any bend, in a smallest cell: no
+    /// chord has to be proven there, but its edges take as much.)
+    fn chords(&self, bend: f64) -> usize {
         (bend.min(BEND_PX) / self.tolerance).sqrt().ceil().max(1.0) as usize
     }
 
@@ -859,7 +868,7 @@ mod tests {
     use super::*;
     use crate::compile::CompileOptions;
     use crate::equation::Equation;
-    use crate::plot::{Meter, relation::shape};
+    use crate::plot::{Meter, relation::shape, total_length};
     use std::sync::atomic::AtomicBool;
 
     fn vp(x: (f64, f64), y: (f64, f64)) -> Viewport {
@@ -1345,6 +1354,33 @@ mod tests {
                     "{text} on {budget}: {spent}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn what_is_kept_back_for_the_arcs_draws_them_all() {
+        for text in [
+            "x^2 + y^2 = 25",
+            "sin(x) + cos(y) = 0.5",
+            "sin(x*y) = 0.5",
+            "sin(x^2 + y^2) = 0.3",
+        ] {
+            let (all, view) = (conditions(text), vp((0.5, 4.5), (0.5, 4.5)));
+            let opts = options(100_000_000);
+            let found = cells(&all, &view, opts.relation_max_work);
+            assert!(!found.exhausted, "{text}");
+            let draw = |most: usize| {
+                let meter = Meter::new(Cancel(None), usize::MAX);
+                let cancel = Cancel(Some(&meter));
+                let shape = shape::shape(&all, &found, &view, &opts, most, &cancel);
+                (meter.spent(), total_length(&shape.curves))
+            };
+            let (work, whole) = draw(usize::MAX);
+            let kept = found.reserved;
+            assert!(work <= kept, "{text}: {work} of {kept}");
+            // (An arc that takes far more than most may be left out.)
+            let (_, drawn) = draw(kept);
+            assert!(drawn > 0.99 * whole, "{text}: {drawn} of {whole}");
         }
     }
 
