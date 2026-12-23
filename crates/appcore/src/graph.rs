@@ -331,10 +331,10 @@ pub fn striped(plot: &Plot) -> &[Polyline] {
     }
 }
 
-/// The width and the dashes of a line that is a guess, by those of one that
-/// is certain.
-pub fn guess_line(width: f32, dash: &[f32]) -> (f32, &[f32]) {
-    (width * mg::GUESS_WIDTH, dash)
+/// How wide a line is where it is a guess, by its width where it is certain:
+/// thinner, which tells the two apart without colours.
+pub fn guess_width(width: f32) -> f32 {
+    (width * mg::GUESS_WIDTH).max(mg::GUESS_WIDTH_LEAST)
 }
 
 /// How the parts of a graph are to be taken: what the rows of its key
@@ -399,12 +399,7 @@ impl KeyLayout {
         let step = (room / equations.max(1) as f32).clamp(1.0, mg::KEY_SAMPLE + mg::KEY_GAP);
         let samples = step * equations as f32;
         KeyLayout {
-            bubble: [
-                mg::BUBBLE_EDGE,
-                y,
-                samples + words + mg::BUBBLE_PAD,
-                height,
-            ],
+            bubble: [mg::BUBBLE_EDGE, y, samples + words + mg::BUBBLE_PAD, height],
             step,
             words: mg::BUBBLE_EDGE + mg::BUBBLE_PAD / 2.0 + samples,
         }
@@ -418,7 +413,10 @@ impl KeyLayout {
     /// From where to where the `n`th equation's samples go.
     pub fn sample(&self, n: usize) -> (f32, f32) {
         let from = mg::BUBBLE_EDGE + mg::BUBBLE_PAD / 2.0 + n as f32 * self.step;
-        (from, from + self.step * mg::KEY_SAMPLE / (mg::KEY_SAMPLE + mg::KEY_GAP))
+        (
+            from,
+            from + self.step * mg::KEY_SAMPLE / (mg::KEY_SAMPLE + mg::KEY_GAP),
+        )
     }
 }
 
@@ -753,6 +751,31 @@ mod tests {
         for n in [2, 4] {
             let off = off_stripe(&Stripes::of(n, &view), on_first);
             assert!(off > f64::from(mg::UNKNOWN_STRIPE), "{n}: {off}");
+        }
+    }
+
+    /// The key stays on the canvas and off the toolbar, however many
+    /// equations it is about, in the least window too.
+    #[test]
+    fn the_key_stays_on_the_canvas() {
+        for canvas in [(800.0, 700.0), (284.0, 300.0), (284.0, 230.0)] {
+            for equations in [1, 2, MAX_EQUATIONS] {
+                for rows in 1..=3 {
+                    let key = KeyLayout::new(rows, equations, 104.0, canvas);
+                    let at = format!("{rows} rows, {equations} equations on {canvas:?}: {key:?}");
+                    let [x, y, w, h] = key.bubble;
+                    assert!(x >= 0.0 && y >= 0.0 && y + h <= canvas.1, "{at}");
+                    let below = mg::TOOLBAR_TOP
+                        + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP
+                        + 2.0 * mg::TOOLBAR_PAD_Y;
+                    let right = if y < below { mg::TOOLBAR_RIGHT } else { 0.0 };
+                    assert!(x + w <= canvas.0 - right, "{at}");
+                    assert!(key.middle(rows - 1) < y + h, "{at}");
+                    let (from, to) = key.sample(equations - 1);
+                    assert!(from < to && to < key.words, "{at}");
+                    assert!(key.words + 104.0 < x + w, "{at}");
+                }
+            }
         }
     }
 

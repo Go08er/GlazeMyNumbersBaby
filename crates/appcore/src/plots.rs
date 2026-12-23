@@ -38,6 +38,22 @@ pub struct PlotJobs {
 
 type Texts = Vec<(EquationId, String)>;
 
+/// The plots of `graph` as a worker makes them ([`Plan::Worker`]), or `None`
+/// if it is cancelled.
+pub fn plot(graph: &Graph, vp: &Viewport, cancel: &AtomicBool) -> Option<Vec<EquationPlot>> {
+    let plots = graph.plot_parallel_cancellable(vp, cancel)?;
+    Some(merged(plots, vp))
+}
+
+/// As they are shown: a guess with what is near it, or it would be many
+/// small blocks among what is certain.
+fn merged(mut plots: Vec<EquationPlot>, vp: &Viewport) -> Vec<EquationPlot> {
+    for p in &mut plots {
+        p.plot.merge_guess(vp);
+    }
+    plots
+}
+
 struct Job {
     number: u64,
     cancel: Arc<AtomicBool>,
@@ -48,7 +64,7 @@ struct Job {
 pub enum Plan {
     /// Plotted: [`PlotJobs::plots`] are the new ones.
     Shown,
-    /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
+    /// Plot on a worker ([`plot`]), polling the flag, then [`PlotJobs::finish`] with
     /// this job's number.
     Worker(u64, Arc<AtomicBool>),
     /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
@@ -79,7 +95,7 @@ impl PlotJobs {
         if !self.too_long {
             if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
                 self.again = false;
-                self.plots = plots;
+                self.plots = merged(plots, vp);
                 self.texts = texts(graph);
                 return Plan::Shown;
             }
@@ -192,8 +208,8 @@ impl LeftOut {
         };
         let (guess, too_fine) = (of(Known::Guess), of(Known::TooFine));
         let guess = (!guess.is_empty()).then(|| format!("Partly a best guess: {guess}."));
-        let too_fine =
-            (!too_fine.is_empty()).then(|| format!("Too fine to draw, shown as stripes: {too_fine}."));
+        let too_fine = (!too_fine.is_empty())
+            .then(|| format!("Too fine to draw, shown as stripes: {too_fine}."));
         match (guess, too_fine) {
             (Some(guess), Some(too_fine)) => {
                 format!("{guess} {too_fine} Zooming in helps with both.")
@@ -376,5 +392,52 @@ mod tests {
         let less = jobs.left_out(&vp);
         assert_eq!(less.spoken(), guess("y=x"));
         assert!(less != second && !less.is_news(&second));
+    }
+
+    /// The key has a row for each thing in the picture that it explains, and
+    /// in each a sample for the equations it is true of; and it says the same.
+    #[test]
+    fn the_key_explains_what_is_shown() {
+        let vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("y=x");
+        graph.add_equation("y=2x");
+        let mut jobs = PlotJobs::default();
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        assert_eq!(jobs.left_out(&vp).key(), []);
+        let square = |x: f64| {
+            let corners = [(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 1.0)];
+            corners.map(|(x, y)| graphing::Point::new(x, y)).to_vec()
+        };
+
+        // Stripes alone: the second can't be drawn there at all.
+        let plot = &mut jobs.plots[1].plot;
+        plot.unknown = vec![square(1.0)];
+        plot.guess.unclear = plot.unknown.clone();
+        plot.guess.work = 1;
+        let left = jobs.left_out(&vp);
+        assert_eq!(
+            left.key(),
+            [(Known::Certain, vec![true]), (Known::TooFine, vec![true])]
+        );
+        let striped = "Too fine to draw, shown as stripes: y=2x.";
+        assert_eq!(left.spoken(), format!("{striped} Zooming in helps."));
+
+        // The first is guessed at, though samples find nothing there.
+        jobs.plots[0].plot.unknown = vec![square(3.0)];
+        jobs.plots[0].plot.guess.work = 1;
+        let left = jobs.left_out(&vp);
+        assert_eq!(
+            left.key(),
+            [
+                (Known::Certain, vec![true, true]),
+                (Known::Guess, vec![true, false]),
+                (Known::TooFine, vec![false, true]),
+            ]
+        );
+        assert_eq!(
+            left.spoken(),
+            format!("Partly a best guess: y=x. {striped} Zooming in helps with both.")
+        );
     }
 }

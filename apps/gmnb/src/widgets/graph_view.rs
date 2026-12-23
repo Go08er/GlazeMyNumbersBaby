@@ -31,11 +31,11 @@ use std::collections::BTreeMap;
 
 use appcore::color::{over, red_shifted};
 use appcore::graph::{
-    KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, guess_line, striped, trace_cursor,
+    KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, guess_width, striped, trace_cursor,
     trace_ticks,
 };
 use appcore::metrics::graph as mg;
-use appcore::plots::{LeftOut, Plan, PlotJobs};
+use appcore::plots::{self, LeftOut, Plan, PlotJobs};
 use gmnb_theme::Style;
 use gmnb_theme::types::{
     Border, Fill, Font, GradientKind, Paint, Rgba, Shadow, TRANSPARENT, Text, Value, alpha,
@@ -671,8 +671,7 @@ impl GraphView {
                 let weak = self.downgrade();
                 glib::spawn_future_local(async move {
                     let plots =
-                        gio::spawn_blocking(move || graph.plot_parallel_cancellable(&vp, &cancel))
-                            .await;
+                        gio::spawn_blocking(move || plots::plot(&graph, &vp, &cancel)).await;
                     let Some(this) = weak.upgrade() else { return };
                     let imp = this.imp();
                     if imp.jobs.borrow_mut().finish(job, plots.ok().flatten()) {
@@ -977,7 +976,14 @@ impl GraphView {
 
     /// The plots: each one's filled region, what isn't known of it, and its
     /// curve on top.
-    fn draw_plots(&self, s: &gtk::Snapshot, style: &Style, look: &Look, vp: &Viewport, paths: &Paths) {
+    fn draw_plots(
+        &self,
+        s: &gtk::Snapshot,
+        style: &Style,
+        look: &Look,
+        vp: &Viewport,
+        paths: &Paths,
+    ) {
         for (i, p) in paths.of.iter().enumerate() {
             let [color, guess] = self.plot_colors(style, look, i, p);
             let drawn = self.drawn_in(p.id);
@@ -1021,9 +1027,9 @@ impl GraphView {
         } else {
             dashes(p.dashed, self.line_style(p.id))
         };
-        for (part, color, (width, dash)) in [
-            (&p.guess, guess, guess_line(width, dash)),
-            (&p.certain, color, (width, dash)),
+        for (part, color, width) in [
+            (&p.guess, guess, guess_width(width)),
+            (&p.certain, color, width),
         ] {
             if part.curve.is_empty() {
                 continue;
@@ -1092,16 +1098,14 @@ impl GraphView {
     ) {
         let top = middle - mg::KEY_SAMPLE_H / 2.0;
         let area = graphene::Rect::new(x0, top, x1 - x0, mg::KEY_SAMPLE_H);
-        let line = (
-            self.imp().line_width.get() as f32,
-            dashes(p.dashed, self.line_style(p.id)),
-        );
-        let (color, opacity, (width, dash)) = match known {
-            Known::Certain => (color, look.fill_opacity, line),
+        let width = self.imp().line_width.get() as f32;
+        let dash = dashes(p.dashed, self.line_style(p.id));
+        let (color, opacity, width) = match known {
+            Known::Certain => (color, look.fill_opacity, width),
             Known::Guess => (
                 guess,
                 look.fill_opacity * mg::GUESS_FILL,
-                guess_line(line.0, line.1),
+                guess_width(width),
             ),
             Known::TooFine => {
                 let b = gsk::PathBuilder::new();

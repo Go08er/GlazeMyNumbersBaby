@@ -11,7 +11,7 @@ use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::GRAPH_PAD;
 use appcore::metrics::{graph as mg, shape, text as txt};
-use appcore::plots::{LeftOut, Plan, PlotJobs};
+use appcore::plots::{self, LeftOut, Plan, PlotJobs};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -25,6 +25,7 @@ use crate::app::{Cx, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::{Color, Rect};
 use crate::menu::Item;
+use crate::theme::Theme;
 use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
 
 pub const WIDE: f32 = mg::WIDE;
@@ -103,7 +104,7 @@ pub struct GraphPage {
     manual: bool,
     /// The plots shown, and the requests and worker job that replace them.
     jobs: PlotJobs,
-    /// What the note named when last drawn, and whether that was news.
+    /// What the key was about when last drawn, and whether that was news.
     noted: (LeftOut, bool),
     dirty: bool,
     /// Tests: worker jobs are held here, to be reported back by hand.
@@ -193,7 +194,7 @@ fn dashes(plot: &graphing::Plot, style: LineStyle) -> &'static [f32] {
 }
 
 /// The colour of what is a guess of `plot`, whose own is `color`.
-fn guess_color(t: &Theme, plot: &graphing::Plot, color: Color) -> Color {
+fn guess_color(t: Theme, plot: &graphing::Plot, color: Color) -> Color {
     if !plot.is_guessed() {
         return color;
     }
@@ -1157,7 +1158,7 @@ impl GraphPage {
             std::thread::Builder::new()
                 .name("plot".into())
                 .spawn(move || {
-                    let plots = graph.plot_parallel_cancellable(&vp, &cancel);
+                    let plots = plots::plot(&graph, &vp, &cancel);
                     let _ = proxy.send_event(UserEvent::Plot(seq, plots));
                 })
                 .is_ok()
@@ -1748,7 +1749,7 @@ impl GraphPage {
             }
             let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
             if let Some(p) = path(&guess.curves, false) {
-                let (width, dash) = session::guess_line(self.line_width as f32, dash);
+                let width = session::guess_width(self.line_width as f32);
                 f.cv.stroke_path(&p, guess_color, width, Some(dash));
             }
             if let Some(p) = path(&ep.plot.curves, false) {
@@ -1956,7 +1957,12 @@ impl GraphPage {
                 let area = Rect::new(r.x + x0, middle - half, x1 - x0, 2.0 * half);
                 self.sample(f, *known, i, color, area);
             }
-            let row = Rect::new(r.x + key.words, middle - mg::KEY_ROW / 2.0, words.width, mg::KEY_ROW);
+            let row = Rect::new(
+                r.x + key.words,
+                middle - mg::KEY_ROW / 2.0,
+                words.width,
+                mg::KEY_ROW,
+            );
             f.draw_line(words, row, Align::Start, t.fg);
         }
         // (A Status, as what tells something and takes nothing: it stays
@@ -1974,13 +1980,14 @@ impl GraphPage {
     /// has it where it is so `known`.
     fn sample(&self, f: &mut Frame, known: session::Known, i: usize, color: Color, area: Rect) {
         let EquationPlot { id, plot, .. } = &self.jobs.plots[i];
-        let line = (self.line_width as f32, dashes(plot, self.graph.line_style(*id)));
-        let (color, opacity, (width, dash)) = match known {
-            session::Known::Certain => (color, mg::FILL_OPACITY, line),
+        let width = self.line_width as f32;
+        let dash = dashes(plot, self.graph.line_style(*id));
+        let (color, opacity, width) = match known {
+            session::Known::Certain => (color, mg::FILL_OPACITY, width),
             session::Known::Guess => (
                 guess_color(f.t, plot, color),
                 mg::FILL_OPACITY * mg::GUESS_FILL,
-                session::guess_line(line.0, line.1),
+                session::guess_width(width),
             ),
             session::Known::TooFine => {
                 let side = tiny_skia::Rect::from_xywh(area.x, area.y, area.w, area.h);
@@ -2922,6 +2929,8 @@ mod tests {
         plot.curves.clear();
         plot.fill = vec![square(1.0, 5.0)];
         plot.unknown = vec![square(-5.0, -1.0)];
+        plot.guess.unclear = plot.unknown.clone();
+        plot.guess.work = 1;
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
         let nodes = draw_into(&mut g, &mut pm);
         let (vp, c) = (g.vp.unwrap(), g.canvas);
@@ -2946,37 +2955,33 @@ mod tests {
         // (But for a grid line.)
         assert!(spread(&reds(2.1, 2.9)) < 40, "the filled region is even");
 
-        let note = nodes
-            .iter()
-            .find(|n| n.label.starts_with(session::NOT_ALL_DRAWN));
-        let note = note.expect("the note");
-        assert!(note.live && note.label.ends_with("y=x"), "{}", note.label);
+        let words = "Too fine to draw, shown as stripes: y=x. Zooming in helps.";
+        assert_eq!(live(&nodes), [words]);
     }
 
-    /// The note is read out when it names another equation, and not when one
+    /// The key is read out when it names another equation, and not when one
     /// leaves it.
     #[test]
-    fn the_note_is_live_while_it_is_news() {
+    fn the_key_is_live_while_it_is_news() {
         let mut g = GraphPage::for_test(session::from_list("y=x;y=2x"));
         frame_nodes(&mut g);
-        let mut note = |missing: [bool; 2]| {
+        let mut key = |missing: [bool; 2]| {
             for (p, missing) in g.jobs.plots.iter_mut().zip(missing) {
                 p.plot.has_missing_data = missing;
             }
             let nodes = frame_nodes(&mut g);
-            let mut notes = nodes
-                .iter()
-                .filter(|n| n.label.starts_with(session::NOT_ALL_DRAWN));
-            notes.next().map(|n| (n.label.clone(), n.live))
+            let key = nodes.iter().find(|n| n.role == accesskit::Role::Status)?;
+            let of = key.label.strip_prefix("Partly a best guess: ")?;
+            Some((of.split_once('.')?.0.to_owned(), key.live))
         };
-        let words = |of: &str, live| Some((format!("{}: {of}", session::NOT_ALL_DRAWN), live));
-        assert_eq!(note([true, true]), words("y=x; y=2x", true));
-        assert_eq!(note([true, true]), words("y=x; y=2x", true));
-        assert_eq!(note([false, true]), words("y=2x", false));
-        assert_eq!(note([false, true]), words("y=2x", false));
-        assert_eq!(note([true, true]), words("y=x; y=2x", true));
-        assert_eq!(note([false, false]), None);
-        assert_eq!(note([false, true]), words("y=2x", true));
+        let words = |of: &str, live| Some((of.to_owned(), live));
+        assert_eq!(key([true, true]), words("y=x; y=2x", true));
+        assert_eq!(key([true, true]), words("y=x; y=2x", true));
+        assert_eq!(key([false, true]), words("y=2x", false));
+        assert_eq!(key([false, true]), words("y=2x", false));
+        assert_eq!(key([true, true]), words("y=x; y=2x", true));
+        assert_eq!(key([false, false]), None);
+        assert_eq!(key([false, true]), words("y=2x", true));
     }
 
     /// R4-M-04: function analysis results (labels only, nothing focusable)
@@ -3202,7 +3207,7 @@ mod tests {
     /// has no reason to change at each key, nor to name a text that hasn't
     /// been plotted.
     #[test]
-    fn the_note_is_not_said_again_at_each_key_typed() {
+    fn the_key_is_not_said_again_at_each_key_typed() {
         let (mut g, _) = heavy_page();
         g.replot();
         let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
@@ -3234,7 +3239,7 @@ mod tests {
     /// live ones of the role Status (`Frame::take_nodes`); a live node that
     /// comes back is announced again (accesskit_atspi_common's `add_node`).
     #[test]
-    fn the_note_stays_while_a_popup_is_open() {
+    fn the_key_stays_while_a_popup_is_open() {
         let mut g = GraphPage::for_test(session::from_list("y=x"));
         frame_nodes(&mut g);
         g.jobs.plots[0].plot.has_missing_data = true;

@@ -22,6 +22,7 @@ mod explicit;
 mod guess;
 mod ifn;
 mod implicit;
+mod merge;
 mod relation;
 
 use crate::equation::{Axis, CompiledEquation, CompiledForm, EquationKind};
@@ -184,10 +185,15 @@ impl Plot {
     /// a region there, or that there is none. (False if they can't tell in
     /// any of it, [`Guess::unclear`].)
     pub fn is_guessed(&self) -> bool {
+        if !self.guess.curves.is_empty() || !self.guess.fill.is_empty() {
+            return true;
+        }
+        if self.unknown.is_empty() {
+            return self.has_missing_data;
+        }
         let area = |of: &[Polyline]| of.iter().map(|a| signed_area(a)).sum::<f64>().abs();
         let (unknown, unclear) = (area(&self.unknown), area(&self.guess.unclear));
-        let shown = !self.guess.curves.is_empty() || !self.guess.fill.is_empty();
-        shown || unknown - unclear > 1e-6 * unknown || (self.has_missing_data && unknown == 0.0)
+        unknown - unclear > 1e-6 * unknown
     }
 
     /// Total number of curve points (diagnostics).

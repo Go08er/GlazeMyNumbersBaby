@@ -242,6 +242,10 @@ pub fn red_shifted(c: Rgb, grounds: &[Rgb]) -> Rgb {
             }
         }
         let lab = at(l, lo, hue);
+        let off = distance(lab, red);
+        if best.0 == 1.0 && off >= best.1 {
+            continue;
+        }
         let shifted = oklab_to_linear(lab).map(from_linear);
         let (most, blind) = difference(c, shifted);
         // (A little more than asked for: it is painted in 8 bits.)
@@ -249,7 +253,6 @@ pub fn red_shifted(c: Rgb, grounds: &[Rgb]) -> Rgb {
             .min(most / (SHIFT_DIFFERENCE.0 + 0.2))
             .min(blind / (SHIFT_DIFFERENCE.1 + 0.2))
             .min(1.0);
-        let off = distance(lab, red);
         if enough > best.0 || (enough == best.0 && off < best.1) {
             best = (enough, off, shifted);
         }
@@ -375,6 +378,38 @@ mod tests {
     fn contrast_matches_wcag_reference_values() {
         assert!((contrast(WHITE, BLACK) - 21.0).abs() < 0.01);
         assert!((contrast(hex(0x767676), WHITE) - 4.54).abs() < 0.02);
+    }
+
+    /// Whatever accent the desktop has, a guess in any of the six colours
+    /// that follow from it is told from what is certain, with and without
+    /// colour blindness, is seen on the canvas, and is nearer to red.
+    #[test]
+    fn a_shifted_colour_is_told_from_its_own() {
+        use crate::palette::Palette;
+        for dark in [false, true] {
+            for hue in (0..360).step_by(5) {
+                let palette = Palette::new(dark, Some(from_hsl(hue as f32, 0.7, 0.5)));
+                let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
+                let ground = rgb(palette.surface);
+                for c in palette.series.map(rgb) {
+                    let shifted = to_u8(red_shifted(c, &[ground])).map(|v| f32::from(v) / 255.0);
+                    let at = format!("{} to {}", to_hex(c), to_hex(shifted));
+                    let (most, blind) = difference(c, shifted);
+                    assert!(most >= SHIFT_DIFFERENCE.0, "{at}: {most}");
+                    assert!(blind >= SHIFT_DIFFERENCE.1, "{at}: {blind}");
+                    let contrast = contrast(shifted, ground);
+                    assert!(contrast >= UI_CONTRAST, "{at}: {contrast}");
+                    let [_, a, b] = to_oklab(shifted);
+                    let off_red = (b.atan2(a).to_degrees() - RED_HUE + 180.0).rem_euclid(360.0);
+                    assert!((off_red - 180.0).abs() < 40.0, "{at}");
+                }
+            }
+        }
+        // Greys, and grounds on which no colour is different enough.
+        let shifted = red_shifted(hex(0x2c313a), &[WHITE]);
+        assert!(difference(hex(0x2c313a), shifted).0 >= SHIFT_DIFFERENCE.0);
+        let shifted = red_shifted(hex(0xff0000), &[WHITE, BLACK, hex(0x777777)]);
+        assert!(shifted.iter().all(|v| (0.0..=1.0).contains(v)));
     }
 
     #[test]
