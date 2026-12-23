@@ -5,7 +5,6 @@ use super::cuts::Cuts;
 use super::tape::{FieldSlopes, Tape};
 use crate::ast::Expr;
 use crate::compile::{CompileOptions, Program, fold_literals};
-use crate::equation::Axis;
 use crate::error::EquationError;
 use crate::interval::{Dec, DecInterval, Interval, elem};
 use crate::plot::IntervalFn;
@@ -241,6 +240,7 @@ pub struct Probed {
 
 #[cfg(feature = "mpfr-oracle")]
 pub fn probe(f: &Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> Probed {
+    use crate::equation::Axis;
     let field = Field::new(f, opts).expect("it compiles");
     let r = Rect { x, y };
     let (enclosure, slopes) = field.enclose_with_slopes(&r, |_| true);
@@ -257,6 +257,7 @@ pub fn probe(f: &Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> P
 mod tests {
     use super::super::parsed;
     use super::*;
+    use crate::equation::Axis;
 
     fn field(text: &str) -> Field {
         parsed(text).any[0][0].field.clone()
