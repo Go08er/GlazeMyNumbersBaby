@@ -1150,7 +1150,7 @@ fn the_focus_lands_where_windows_calculators_does() {
     let err = lists_after(
         &display,
         "standard",
-        "focused;keys:{ctrl+h};wait:500;keys:{esc};wait:500;focused;\
+        "landed;focused;keys:{ctrl+h};wait:500;keys:{esc};wait:500;focused;\
          keys:5{ctrl+m};clicktip:Memory;wait:500;keys:{esc};wait:500;focused;\
          keys:1/0=;focused;\
          settings;wait:800;focused;close;wait:800;focused;\

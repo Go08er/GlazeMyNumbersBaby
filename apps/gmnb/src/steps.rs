@@ -22,6 +22,8 @@
 //! - `laidout`: a pause until the window is laid out at the size last asked
 //!   for (`size:`, which does this itself, or keep on top's start and end),
 //!   however late the compositor is;
+//! - `landed`: a pause until something has the focus, however late the
+//!   window is laid out;
 //! - `theme:<id>`: that theme chosen for the run, as `--theme` chooses it
 //!   (`base`: the base look): the saved choice is left as it is;
 //! - `settings`: Settings opened, as its menu item opens it; `close`: the
@@ -198,6 +200,7 @@ enum Step {
     Activate(u32),
     Wait(u64),
     LaidOut,
+    Landed,
     Theme(String),
     Settings,
     Close,
@@ -290,6 +293,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "bits" => return Some(Step::Bits),
                 "sheet" => return Some(Step::Sheet),
                 "laidout" => return Some(Step::LaidOut),
+                "landed" => return Some(Step::Landed),
                 "tappanel" => return Some(Step::TapPanel),
                 "opencalendar" => return Some(Step::OpenCalendar),
                 "calendar" => return Some(Step::Calendar),
@@ -616,6 +620,11 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             let w = win.widget();
             if w.default_size() != (w.width(), w.height()) {
                 steps.borrow_mut().push_front(Step::LaidOut);
+            }
+        }
+        Step::Landed => {
+            if gtk::prelude::GtkWindowExt::focus(&win.widget()).is_none() {
+                steps.borrow_mut().push_front(Step::Landed);
             }
         }
         Step::OpenCalendar | Step::Calendar => {
