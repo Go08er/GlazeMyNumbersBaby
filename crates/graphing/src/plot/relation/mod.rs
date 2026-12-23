@@ -16,11 +16,14 @@
 //! within the tolerance of its boundary (or on a line without width, itself
 //! a boundary: `1/x² > 0` is filled across x = 0); nothing of the relation
 //! is outside what is drawn; and what is neither proven nor ruled out is
-//! reported as unknown, never drawn as if it were known.
+//! reported as unknown, never drawn as if it were known. Nothing is ever
+//! neither filled, nor outside, nor unknown, and nothing is two of them: a
+//! relation has one set of areas, whatever alternatives it is made of.
 //!
 //! One exception: where lines cross, meet or turn too sharply for the
-//! smallest cells, a line is drawn through a group of unknown cells a few
-//! pixels across, and those cells aren't reported. It is proven that a
+//! smallest cells, lines are drawn through a group of unknown cells a few
+//! pixels across, what is between them is filled where the group's edge is
+//! proven inside, and those cells aren't reported. It is proven that a
 //! boundary enters and leaves there; not by which way, nor that nothing
 //! smaller is there.
 //!
@@ -417,8 +420,7 @@ pub(crate) struct Plotting<'a> {
 /// only then is it known what that takes.
 enum Stage<'a> {
     Search(search::Searches<'a>),
-    /// Each alternative.
-    Draw(Vec<shape::Drawing<'a>>),
+    Draw(Box<shape::Drawing<'a>>),
     Done,
 }
 
@@ -453,8 +455,8 @@ impl<'a> Plotting<'a> {
             }
         }
         self.go_on_drawing(budget);
-        if let Stage::Draw(all) = &self.stage
-            && all.iter().all(shape::Drawing::is_done)
+        if let Stage::Draw(d) = &self.stage
+            && d.is_done()
         {
             self.end();
         }
@@ -466,7 +468,7 @@ impl<'a> Plotting<'a> {
         self.spent
             + match &self.stage {
                 Stage::Search(s) => s.used(),
-                Stage::Draw(all) => all.iter().map(shape::Drawing::spent).sum(),
+                Stage::Draw(d) => d.spent(),
                 Stage::Done => 0,
             }
     }
@@ -506,49 +508,26 @@ impl<'a> Plotting<'a> {
         let found = s.cells();
         self.spent += found.iter().map(|c| c.spent).sum::<usize>();
         self.out.has_missing_data |= found.iter().any(|c| c.exhausted);
-        let each = self.any.iter().zip(&found);
-        let draw = |(all, cells): (&'a Vec<Condition>, &Cells)| {
-            shape::Drawing::new(all, cells, self.vp, self.opts, &self.cancel)
-        };
-        self.stage = Stage::Draw(each.map(draw).collect());
+        let drawing = shape::Drawing::new(self.any, found, self.vp, self.opts, &self.cancel);
+        self.stage = Stage::Draw(Box::new(drawing));
     }
 
-    /// Goes on drawing, if it is at that. Each alternative gets an equal
-    /// part, and those it wasn't enough for share what the others left.
+    /// Goes on drawing, if it is at that.
     fn go_on_drawing(&mut self, budget: usize) {
-        let mut before = usize::MAX;
-        loop {
-            let left = budget.saturating_sub(self.used());
-            let Stage::Draw(all) = &mut self.stage else {
-                return;
-            };
-            let unfinished = all.iter().filter(|d| !d.is_done()).count();
-            if unfinished == 0 || unfinished == before {
-                // (Lines through unknown cells take some work too.)
-                let part = left / all.len().max(1);
-                all.iter_mut().for_each(|d| d.go_on(d.spent() + part));
-                return;
-            }
-            before = unfinished;
-            for d in all.iter_mut().filter(|d| !d.is_done()) {
-                d.go_on(d.spent() + left / unfinished);
-            }
+        if let Stage::Draw(d) = &mut self.stage {
+            d.go_on(budget.saturating_sub(self.spent));
         }
     }
 
     /// Ends the drawing, if it is at that.
     fn end(&mut self) {
-        let Stage::Draw(all) = std::mem::replace(&mut self.stage, Stage::Done) else {
+        let Stage::Draw(mut d) = std::mem::replace(&mut self.stage, Stage::Done) else {
             return;
         };
-        for mut d in all {
-            let s = d.finish();
-            self.spent += d.spent();
-            self.out.curves.extend(s.curves);
-            self.out.fill.extend(s.fill);
-            self.out.unknown.extend(s.unknown);
-            self.out.has_missing_data |= s.exhausted;
-        }
+        let s = d.finish();
+        self.spent += d.spent();
+        (self.out.curves, self.out.fill, self.out.unknown) = (s.curves, s.fill, s.unknown);
+        self.out.has_missing_data |= s.exhausted;
     }
 }
 

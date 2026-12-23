@@ -1582,7 +1582,8 @@ mod tests {
                 let (opts, cancel) = (options(budget), Cancel(Some(&meter)));
                 let found = search(std::slice::from_ref(&all), &view, &opts, &cancel);
                 assert!(found[0].exhausted, "{text} on {budget}");
-                shape::shape(&all, &found[0], &view, &opts, usize::MAX, &cancel);
+                let any = std::slice::from_ref(&all);
+                shape::shape(any, found, &view, &opts, usize::MAX, &cancel);
                 let (least, most) = (budget / 2, budget + budget / 4);
                 let spent = meter.spent();
                 assert!(
@@ -1608,7 +1609,14 @@ mod tests {
             let draw = |most: usize| {
                 let meter = Meter::new(Cancel(None), usize::MAX);
                 let cancel = Cancel(Some(&meter));
-                let shape = shape::shape(&all, &found, &view, &opts, most, &cancel);
+                let shape = shape::shape(
+                    std::slice::from_ref(&all),
+                    vec![found.clone()],
+                    &view,
+                    &opts,
+                    most,
+                    &cancel,
+                );
                 (meter.spent(), total_length(&shape.curves))
             };
             let (work, whole) = draw(usize::MAX);
@@ -1725,7 +1733,14 @@ mod tests {
             let search_ms = ms(start);
             let meter = Meter::new(Cancel(None), usize::MAX);
             let start = std::time::Instant::now();
-            shape::shape(&all, &found, &vp, &opts, usize::MAX, &Cancel(Some(&meter)));
+            shape::shape(
+                std::slice::from_ref(&all),
+                vec![found.clone()],
+                &vp,
+                &opts,
+                usize::MAX,
+                &Cancel(Some(&meter)),
+            );
             let shape_ms = ms(start);
             let count =
                 |wanted: fn(&State) -> bool| found.cells.iter().filter(|(_, s)| wanted(s)).count();

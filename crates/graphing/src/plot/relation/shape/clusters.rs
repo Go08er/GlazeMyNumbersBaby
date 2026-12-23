@@ -6,13 +6,17 @@
 //! where every field is continuous, inside and outside alternate round the
 //! group and a boundary parts them, so what enters it also leaves it. Which
 //! end belongs to which isn't proven. Those of one condition are joined, the
-//! straightest line first, and two lines cross only where both go straight
-//! on: else the group stays unknown.
+//! straightest line first. A line that only runs beside the others goes
+//! straight on; those that cross, turn or end here go to one point, if that
+//! is where they are headed: else the group stays unknown.
 //!
-//! Where the edges of two conditions meet, a line goes to the point where
-//! both fields are 0, and on along the other edge if that is drawn too. A
-//! curve can also end in a group without leaving it, where another of its
-//! conditions stops holding: at the edge of its domain.
+//! What is filled round the group is filled up to those lines or that point,
+//! so no part of it is left out.
+//!
+//! Where the edges of two conditions meet, a line goes to that point and on
+//! along the other edge, if that is drawn too. A curve can also end in a
+//! group without leaving it, where another of its conditions stops holding:
+//! at the edge of its domain.
 //!
 //! At a step or a pole a field isn't continuous, and nothing is joined.
 
@@ -20,31 +24,42 @@ use super::arcs::Arcs;
 use super::grid::Grid;
 use super::groups::Groups;
 use super::lines::Piece;
-use super::outline::Outline;
-use super::{Probe, Rect, Scale, Unknown, stop_at};
+use super::outline::{Outline, Ring};
+use super::{Part, Picture, Probe, Rect, Scale, Unknown, length, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, Interval};
 use crate::plot::relation::{Cancel, Want};
 use crate::plot::{Point, Polyline};
-use std::cmp::Ordering;
 use std::ops::Range;
 
 /// Largest size of a group a line runs through (pixels).
 pub(crate) const ACROSS_PX: f64 = 4.0;
 
-/// Steps of Newton's method to where two edges meet. (Over so few pixels
-/// two are enough, and one where they are straight.)
-const STEPS: usize = 4;
+/// How far from the point where they meet lines may be headed, in parts of
+/// the tolerance.
+const MISS: f64 = 0.5;
+
+/// How far a line may be from going straight on for it to be surely one, in
+/// parts of the tolerance.
+const SURE: f64 = 0.125;
+
+/// How far a cell of a group may be from the lines led through it, in parts of
+/// the tolerance: farther off there may be a part of the relation that none
+/// of them is about.
+const BESIDE: f64 = 2.0;
+
+/// Largest size of a group in which a single line may turn anywhere, however
+/// it is headed, in parts of the tolerance.
+const TINY: f64 = 4.0;
+
+/// Steps of the search for where a line turns back, and how far the first of
+/// them goes (pixels). It looks so many times as far to either side as the
+/// line's own two sides are from its middle.
+const TURN: usize = 16;
+const ASIDE: f64 = 8.0;
+const FIRST_STEP_PX: f64 = 1.0 / 16.0;
 
 const NONE: u32 = u32::MAX;
-
-/// What was drawn over unknown cells.
-pub(super) struct Through {
-    /// For each unknown cell, whether a line or a dot stands for it.
-    pub drawn: Vec<bool>,
-    /// Isolated points, a line of one point each.
-    pub dots: Vec<Polyline>,
-}
 
 /// The point where a boundary ends at a group.
 #[derive(Clone, Copy)]
@@ -56,75 +71,542 @@ struct End {
     at: Point,
     /// The point of its line before it.
     from: Point,
+    /// The other end of its piece of the line.
+    other: u32,
+    /// The axis along the edge it is on, beyond which the group is.
+    edge: Axis,
 }
 
-/// Leads the curves through the small groups of `unknown` cells, with a
-/// piece more in `arcs` for each line, and finds the isolated points.
-pub(super) fn cross(
-    all: &[Probe],
-    unknown: &[Unknown],
-    grid: &mut Grid,
-    fill: &Outline,
-    arcs: &mut Arcs,
-    scale: Scale,
-) -> Through {
-    let mut groups = Groups::new(unknown.len());
+/// Leads the curves through the small groups of unknown cells of an
+/// alternative, with a piece more for each line, and fills what is inside
+/// between them. Those cells aren't unknown any more. Returns the isolated
+/// points, a line of one point each.
+pub(super) fn cross(all: &[Probe], part: &mut Part, picture: &mut Picture) -> Vec<Polyline> {
     let cancel = &all[0].budget.cancel;
-    let at_corner = group_touching(unknown, grid, &mut groups, cancel);
-    let ends = loose_ends(grid, arcs, &at_corner, &mut groups, cancel);
-    let filled = fill.touched(grid.corners());
-    let mut beside_fill = vec![false; unknown.len()];
-    for (&cell, _) in at_corner
-        .iter()
-        .zip(&filled)
-        .filter(|(c, f)| **c != NONE && **f)
-    {
-        beside_fill[groups.of(cell) as usize] = true;
-    }
+    let unknown = std::mem::take(&mut part.unknown);
+    let mut groups = Groups::new(unknown.len());
+    let at_corner = group_touching(&unknown, &picture.grid, &mut groups, cancel);
+    let ends = loose_ends(&picture.grid, &part.arcs, &at_corner, &mut groups, cancel);
     let mut members: Vec<(u32, u32)> = (0..unknown.len() as u32)
         .map(|k| (groups.of(k), k))
         .collect();
     members.sort_unstable();
+    part.fill.sort(cancel);
 
-    let mut out = Through {
-        drawn: vec![false; unknown.len()],
-        dots: Vec::new(),
+    let mut dots = Vec::new();
+    let mut pen = Pen {
+        grid: &mut picture.grid,
+        pieces: Vec::new(),
+        rings: Vec::new(),
     };
+    let mut left = vec![true; unknown.len()];
+    let fills = all[0].condition.want != Want::Zero;
     for group in members.chunk_by(|a, b| a.0 == b.0) {
         if cancel.is_set() {
             break;
         }
-        let name = group[0].0;
-        let cells = || group.iter().map(move |&(_, k)| &unknown[k as usize]);
-        let bounds = hull(cells().map(|u| &u.rect));
-        if !is_small(&bounds, scale) {
-            continue;
-        }
-        let from = ends.partition_point(|e| e.group < name);
-        let to = ends.partition_point(|e| e.group <= name);
-        let ends = &ends[from..to];
-        let drawn = if ends.is_empty() {
-            let dot = (!beside_fill[name as usize])
-                .then(|| isolated(cells()))
-                .flatten();
-            out.dots.extend(dot.map(|p| vec![p]));
-            dot.is_some()
-        } else {
-            let each: usize = all.iter().map(|p| p.costs.enclosure).sum();
-            let meetings: usize = all
-                .iter()
-                .map(|p| p.costs.gradient + (STEPS + 4) * p.costs.value)
-                .sum();
-            let work = group.len() * each + ends.len() * all.len() * meetings;
-            all[0].budget.has(work)
-                && continuous(all, cells())
-                && lead_through(all, ends, &bounds, grid, scale, &mut arcs.pieces)
+        let from = ends.partition_point(|e| e.group < group[0].0);
+        let to = ends.partition_point(|e| e.group <= group[0].0);
+        let cells: Vec<&Unknown> = group.iter().map(|&(_, k)| &unknown[k as usize]).collect();
+        let g = Group {
+            all,
+            scale: picture.scale,
+            ends: &ends[from..to],
+            bounds: hull(cells.iter().copied()),
+            arcs: &part.arcs,
+            fill: &part.fill,
+            cells,
         };
-        for &(_, k) in group {
-            out.drawn[k as usize] = drawn;
+        if g.draw(&mut pen, &mut dots) {
+            for &(_, k) in group {
+                left[k as usize] = false;
+                // (What is filled of it now isn't unknown, whatever another
+                // alternative leaves open there.)
+                let cell = unknown[k as usize].cell;
+                if fills && picture.shared.contains(&cell) {
+                    picture.halves.insert(cell, Vec::new());
+                }
+            }
         }
     }
-    out
+    let Pen { pieces, rings, .. } = pen;
+    rings.iter().for_each(|ring| part.fill.add(ring));
+    part.arcs.pieces.extend(pieces);
+    part.unknown = unknown;
+    let mut left = left.into_iter();
+    part.unknown.retain(|_| left.next() == Some(true));
+    dots
+}
+
+/// What is drawn in groups.
+struct Pen<'a> {
+    grid: &'a mut Grid,
+    pieces: Vec<Piece>,
+    /// To be filled.
+    rings: Vec<Ring>,
+}
+
+impl Pen<'_> {
+    fn point(&mut self, p: Point) -> u32 {
+        self.grid.add(p);
+        self.grid.end() - 1
+    }
+
+    /// Fills the polygons that closed `sides` make. (Where more than one goes
+    /// on from a point it doesn't matter which is taken: they wind round the
+    /// same places.)
+    fn fill(&mut self, mut sides: Vec<Side>) {
+        while let Some((from, mut at, on_edge)) = sides.pop() {
+            let mut ring = vec![(from, on_edge)];
+            while at != from {
+                let Some(k) = sides.iter().position(|s| s.0 == at) else {
+                    unreachable!("closed sides go on from every point");
+                };
+                let (a, b, on_edge) = sides.swap_remove(k);
+                ring.push((a, on_edge));
+                at = b;
+            }
+            self.rings.push(ring);
+        }
+    }
+}
+
+/// How a line goes on at its end.
+#[derive(Clone, Copy)]
+struct Way {
+    at: Point,
+    /// In pixels, of length 1.
+    to: (f64, f64),
+    /// Whether F grows to the left of it.
+    grows_left: bool,
+}
+
+/// What two ends that may be one line's are to each other.
+#[derive(Clone, Copy)]
+struct Link {
+    ends: [usize; 2],
+    /// How far a line between them is from going straight on at either
+    /// (pixels): each end's distance from the other's line. If it has to
+    /// turn back, as at a tip, it is how far they are apart.
+    bend: f64,
+    is_straight: bool,
+    /// It is almost straight, and F grows to the same side of it all along:
+    /// it isn't the other side of a tip that happens to be beside it.
+    is_sure: bool,
+}
+
+/// Unknown cells that touch, and the boundaries that end at them.
+struct Group<'a> {
+    all: &'a [Probe<'a>],
+    scale: Scale,
+    cells: Vec<&'a Unknown>,
+    bounds: Rect,
+    ends: &'a [End],
+    arcs: &'a Arcs,
+    fill: &'a Outline,
+}
+
+/// Which ends are one line's, by their numbers.
+struct Lines {
+    /// Those that go straight on and cross no other.
+    past: Vec<[usize; 2]>,
+    /// Those that cross another or turn.
+    meet: Vec<[usize; 2]>,
+    /// The ends of those that end here.
+    left: Vec<usize>,
+}
+
+impl Lines {
+    /// The ends of those that don't just go straight on.
+    fn meeting(&self) -> impl Iterator<Item = usize> {
+        self.meet.iter().flatten().chain(&self.left).copied()
+    }
+}
+
+impl Group<'_> {
+    /// Draws what is in the group. False where that isn't clear.
+    fn draw(&self, pen: &mut Pen, dots: &mut Vec<Polyline>) -> bool {
+        let fills = self.all[0].condition.want != Want::Zero;
+        if !is_within(&self.bounds, ACROSS_PX, self.scale) {
+            return false;
+        }
+        let sides = self.sides();
+        if self.ends.is_empty() {
+            let dot = sides.is_empty().then(|| self.isolated()).flatten();
+            dots.extend(dot.map(|p| vec![p]));
+            return dot.is_some();
+        }
+        let each: usize = self.all.iter().map(|p| p.costs.enclosure).sum();
+        let values = |e: &End| (4 + 2 * TURN) * self.all[e.condition].costs.value;
+        let ways: usize = self.ends.iter().map(values).sum();
+        if !self.all[0].budget.has(self.cells.len() * each + ways) || !self.is_continuous() {
+            return false;
+        }
+        let ways: Vec<Way> = self.ends.iter().map(|e| self.way(e)).collect();
+        let mut lines = self.pair_up(&ways);
+        if !(fills || lines.left.is_empty() || self.all.len() > 1) {
+            return false;
+        }
+        if lines.meeting().next().is_none() {
+            if self.lead(&lines, None, &sides, pen) {
+                return true;
+            }
+            // (There is more to it: what is filled doesn't end at them.)
+            lines.meet.append(&mut lines.past);
+        }
+        let ways: Vec<Way> = lines.meeting().map(|k| ways[k]).collect();
+        let mut place = self.meeting(&ways);
+        let single = lines.meet.len() == 1 && lines.left.is_empty();
+        if !(single && self.is_tiny() || self.all_lead_to(place, &ways)) {
+            return false;
+        }
+        if single {
+            let probe = &self.all[self.ends[lines.meet[0][0]].condition];
+            place = self.turn(probe, ways[0], ways[1]).unwrap_or(place);
+        }
+        self.lead(&lines, Some(place), &sides, pen)
+    }
+
+    /// Leads the lines through, those that meet by way of `place`, and fills
+    /// what is between them and the filled `sides` of the group. False, and
+    /// nothing is drawn, where that would need such a place and has none, or
+    /// where some of the group isn't near any of them.
+    fn lead(&self, lines: &Lines, place: Option<Point>, sides: &[Side], pen: &mut Pen) -> bool {
+        let mut ring = sides.to_vec();
+        for &[a, b] in &lines.past {
+            let (a, b) = (self.ends[a].id, self.ends[b].id);
+            // (From where the way round the group leaves the fill.)
+            let is_edge = |a, b| sides.iter().any(|s| s.1 == a) && sides.iter().any(|s| s.0 == b);
+            if is_edge(a, b) {
+                ring.push((a, b, false));
+            } else if is_edge(b, a) {
+                ring.push((b, a, false));
+            }
+        }
+        let open: Vec<(u32, bool)> = open_ends(&ring).collect();
+        if place.is_none() && !open.is_empty() || !self.is_beside(lines, place) {
+            return false;
+        }
+        if let Some(place) = place {
+            self.lead_to(place, lines, pen);
+            let id = pen.point(place);
+            let spoke = |(end, leaves)| if leaves { (end, id) } else { (id, end) };
+            ring.extend(open.into_iter().map(spoke).map(|(a, b)| (a, b, false)));
+        }
+        for &[a, b] in &lines.past {
+            let piece = self.piece(&self.ends[a], self.ends[b].id, 0..0);
+            pen.pieces.push(piece);
+        }
+        pen.fill(ring);
+        true
+    }
+
+    /// Whether every cell is near one of the lines.
+    fn is_beside(&self, lines: &Lines, place: Option<Point>) -> bool {
+        let at = |k: usize| self.ends[k].at;
+        let past = lines.past.iter().map(|&[a, b]| [at(a), at(b)]);
+        let to_place = lines.meeting().filter_map(|k| Some([at(k), place?]));
+        let all: Vec<[Point; 2]> = past.chain(to_place).collect();
+        let half = self.scale.size(&self.cells[0].cell.rect()) / 2.0;
+        let most = BESIDE * self.scale.tolerance_px + half;
+        self.cells.iter().all(|u| {
+            let p = middle(&u.cell.rect());
+            all.iter().any(|line| self.scale.distance(p, *line) <= most)
+        })
+    }
+
+    /// Leads the lines that meet to one point, and from there on.
+    fn lead_to(&self, place: Point, lines: &Lines, pen: &mut Pen) {
+        // (One for each line, so that no more than two pieces end at any.)
+        for &[a, b] in &lines.meet {
+            let id = pen.point(place);
+            let piece = self.piece(&self.ends[a], self.ends[b].id, id..id + 1);
+            pen.pieces.push(piece);
+        }
+        for two in lines.left.chunks(2) {
+            let id = pen.point(place);
+            let pieces = two.iter().map(|&k| self.piece(&self.ends[k], id, 0..0));
+            pen.pieces.extend(pieces);
+        }
+    }
+
+    fn piece(&self, from: &End, to: u32, inner: Range<u32>) -> Piece {
+        let drawn = self.all[from.condition].condition.line;
+        let ends = [from.id, to];
+        Piece { ends, inner, drawn }
+    }
+
+    /// The stretches of the group's edge that are filled on the other side,
+    /// each from its start to its end on the way round the group.
+    fn sides(&self) -> Vec<Side> {
+        let mut out = Vec::new();
+        for u in &self.cells {
+            let next = u.ring.iter().cycle().skip(1);
+            for (&a, &b) in u.ring.iter().zip(next) {
+                let mut from = a;
+                let zeros = self.arcs.zeros_between(a, b, self.all.len());
+                for to in zeros.into_iter().chain([b]) {
+                    if self.fill.has_side(from, to) {
+                        out.push((from, to, true));
+                    }
+                    from = to;
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether every field is defined and continuous on each of the cells.
+    fn is_continuous(&self) -> bool {
+        let is = |u: &&Unknown| {
+            let r = u.cell.rect();
+            self.all.iter().all(|p| p.enclose(&r).dec >= Dec::Dac)
+        };
+        self.cells.iter().all(is)
+    }
+
+    /// Where to draw the point that is proven to be in one of the cells: amid
+    /// those said to have one. `None` if none is.
+    fn isolated(&self) -> Option<Point> {
+        let mut having = self.cells.iter().copied().filter(|u| u.exists).peekable();
+        having.peek()?;
+        Some(middle(&hull(having)))
+    }
+
+    /// The point the lines meet in: nearest to all of them, carried straight
+    /// on. Where they run side by side to a tip, any point along them is as
+    /// near; so the middle of the cell farthest from every end counts a
+    /// little there. (A guess: it is proven that they meet, and in here.)
+    fn meeting(&self, ways: &[Way]) -> Point {
+        const LITTLE: f64 = 1.0 / 64.0;
+        let far = self.farthest();
+        // (The least squares of the distances, from `far`, in pixels.)
+        let ([mut a, mut b, mut c], [mut u, mut v]) = ([0.0; 3], [0.0; 2]);
+        for Way { at, to: (x, y), .. } in ways.iter().filter(|w| w.to.0.is_finite()) {
+            let (dx, dy) = self.scale.between(far, *at);
+            let off = x * dy - y * dx;
+            (a, b, c) = (a + y * y, b - x * y, c + x * x);
+            (u, v) = (u - y * off, v + x * off);
+        }
+        if a * c - b * b < LITTLE {
+            (a, c) = (a + LITTLE, c + LITTLE);
+        }
+        let det = a * c - b * b;
+        let (dx, dy) = ((c * u - b * v) / det, (a * v - b * u) / det);
+        let within = |v: f64, of: Interval| v.clamp(of.lo(), of.hi());
+        Point::new(
+            within(far.x + dx * self.scale.x_per_px, self.bounds.x),
+            within(far.y + dy * self.scale.y_per_px, self.bounds.y),
+        )
+    }
+
+    /// Where a single line turns back, given how it enters at either end. F
+    /// has one sign between its two sides: how far on it does is found by
+    /// doubling a step and then halving. (A guess, by F's values; `None` if
+    /// they don't tell.)
+    fn turn(&self, probe: &Probe, a: Way, b: Way) -> Option<Point> {
+        let dot = |a: (f64, f64), b: (f64, f64)| a.0 * b.0 + a.1 * b.1;
+        // The end that is behind, carried on until it is level.
+        let on = (a.to.0 + b.to.0, a.to.1 + b.to.1);
+        let ahead = dot(self.scale.between(a.at, b.at), on) / dot(a.to, on);
+        let a = self.scale.step(a.at, a.to, ahead.max(0.0));
+        let b = self.scale.step(b.at, b.to, (-ahead).max(0.0));
+        let start = between(a, b, 0.5);
+        let sign = probe.value(start.x, start.y).signum();
+        // Whether F still has that sign across the way at `p`, and where:
+        // there or, as the way is only roughly known, at the top of the
+        // parabola through three values.
+        let across = |p: Point| {
+            let at = |s: f64| Point::new(p.x + s * (b.x - start.x), p.y + s * (b.y - start.y));
+            let value = |p: Point| sign * probe.value(p.x, p.y);
+            let [low, here, high] = [-1.0, 0.0, 1.0].map(|s| value(at(s)));
+            let (slope, curve) = (0.5 * (high - low), 0.5 * (high + low) - here);
+            let top = -slope / (2.0 * curve);
+            let is_near = curve < 0.0 && top.abs() <= ASIDE;
+            let top = if is_near { at(top) } else { p };
+            if is_near && value(top) > 0.0 {
+                (true, top)
+            } else {
+                (here > 0.0, if here > 0.0 { p } else { top })
+            }
+        };
+        let mut near = start;
+        let mut far = self.scale.step(start, on, FIRST_STEP_PX);
+        let mut is_past = false;
+        for _ in 0..TURN {
+            let next = if is_past {
+                between(near, far, 0.5)
+            } else {
+                far
+            };
+            let (is_between, top) = across(next);
+            if !is_between {
+                (far, is_past) = (top, true);
+            } else if is_past {
+                near = top;
+            } else {
+                (near, far) = (top, between(start, top, 2.0));
+            }
+        }
+        (is_past && self.bounds.meets(&Rect::point(far.x, far.y))).then_some(far)
+    }
+
+    /// Whether the group is so small that it doesn't matter where in it a
+    /// line turns.
+    fn is_tiny(&self) -> bool {
+        is_within(&self.bounds, TINY * self.scale.tolerance_px, self.scale)
+    }
+
+    /// Whether the lines, carried straight on, come so near to `place` that
+    /// they may well meet there: there may be more in the group than one
+    /// point where they do.
+    fn all_lead_to(&self, place: Point, ways: &[Way]) -> bool {
+        let tolerance = self.scale.tolerance_px;
+        let misses = |w: &Way| {
+            let ((dx, dy), (x, y)) = (self.scale.between(w.at, place), w.to);
+            (x * dy - y * dx).abs() > MISS * tolerance
+        };
+        !ways.iter().any(misses)
+    }
+
+    /// The middle of the cell that is farthest from any end.
+    fn farthest(&self) -> Point {
+        let far = |p: Point| {
+            let to = |e: &End| {
+                let (x, y) = self.scale.between(e.at, p);
+                x * x + y * y
+            };
+            self.ends.iter().map(to).fold(f64::INFINITY, f64::min)
+        };
+        let places = self.cells.iter().map(|u| middle(&u.cell.rect()));
+        places
+            .max_by(|a, b| far(*a).total_cmp(&far(*b)))
+            .expect("a group has cells")
+    }
+
+    /// The way a line goes on at its end into the group, in pixels: along the
+    /// level of F, whose slope is taken from its values around the point. (A
+    /// guess, but a better one than the line's last chord, which may be
+    /// shorter than its points are off, and only tells forward from back:
+    /// on, across the edge.)
+    fn way(&self, end: &End) -> Way {
+        let End { at, from, edge, .. } = *end;
+        let probe = &self.all[end.condition];
+        // (Within one of the smallest cells: the next corner may be near.)
+        let r = self.cells[0].cell.rect();
+        let (hx, hy) = (r.x.width() / 4.0, r.y.width() / 4.0);
+        let rise = |hx: f64, hy: f64| {
+            probe.value(at.x + hx, at.y + hy) - probe.value(at.x - hx, at.y - hy)
+        };
+        let x = -rise(0.0, hy) * (self.scale.y_per_px / hy);
+        let y = rise(hx, 0.0) * (self.scale.x_per_px / hx);
+        let (u, v) = if from == at {
+            self.scale.between(at, middle(&self.bounds))
+        } else {
+            self.scale.between(from, at)
+        };
+        let forward = match edge {
+            Axis::X => y * v,
+            Axis::Y => x * u,
+        };
+        // (F grows to the right of (x, y).)
+        let length = length(x, y).copysign(forward);
+        Way {
+            at,
+            to: (x / length, y / length),
+            grows_left: forward < 0.0,
+        }
+    }
+
+    /// The ends that are one line's, and those left alone. Of each condition
+    /// those are taken together first that are surely one line's, and then
+    /// those between which a line is the straightest.
+    fn pair_up(&self, ways: &[Way]) -> Lines {
+        let mut links: Vec<Link> = Vec::new();
+        let mut free = vec![true; ways.len()];
+        let mut first = 0;
+        for ends in self.ends.chunk_by(|a, b| a.condition == b.condition) {
+            let here = first..first + ends.len();
+            first = here.end;
+            let mut may_be: Vec<Link> = here
+                .clone()
+                .flat_map(|j| (here.start..j).map(move |i| [i, j]))
+                .map(|ends| self.link(ends, ways))
+                .collect();
+            may_be.sort_by(|a, b| {
+                (b.is_sure.cmp(&a.is_sure))
+                    .then(a.bend.total_cmp(&b.bend))
+                    .then(a.ends.cmp(&b.ends))
+            });
+            for link in may_be {
+                if link.ends.iter().all(|&k| free[k]) {
+                    link.ends.iter().for_each(|&k| free[k] = false);
+                    links.push(link);
+                }
+            }
+        }
+        let crosses = |a: &Link| {
+            let ends = |l: &Link| l.ends.map(|k| self.ends[k].at);
+            let others = links.iter().filter(|b| b.ends != a.ends);
+            others
+                .into_iter()
+                .any(|b| cross_over(ends(a), ends(b), self.scale))
+        };
+        let (past, meet): (Vec<Link>, Vec<Link>) =
+            links.iter().partition(|a| a.is_straight && !crosses(a));
+        let ends = |of: Vec<Link>| of.into_iter().map(|l| l.ends).collect();
+        Lines {
+            past: ends(past),
+            meet: ends(meet),
+            left: (0..ways.len()).filter(|&k| free[k]).collect(),
+        }
+    }
+
+    fn link(&self, ends: [usize; 2], ways: &[Way]) -> Link {
+        let [a, b] = ends.map(|k| ways[k]);
+        let (x, y) = self.scale.between(a.at, b.at);
+        let tolerance = self.scale.tolerance_px;
+        let along = |(x, y): (f64, f64), w: Way| w.to.0 * x + w.to.1 * y;
+        // (Where they are as good as one point, the way between says nothing.)
+        let is_other = self.ends[ends[0]].other == self.ends[ends[1]].id;
+        let goes_on = if length(x, y) <= SURE * tolerance && !is_other {
+            along(a.to, b) < 0.0
+        } else {
+            along((x, y), a) > 0.0 && along((x, y), b) < 0.0
+        };
+        let off = |w: Way| (w.to.0 * y - w.to.1 * x).abs();
+        let bend = if goes_on {
+            off(a).max(off(b))
+        } else {
+            length(x, y)
+        };
+        Link {
+            ends,
+            bend,
+            is_straight: goes_on && bend <= tolerance,
+            is_sure: goes_on && bend <= SURE * tolerance && a.grows_left != b.grows_left,
+        }
+    }
+}
+
+/// A side of a polygon, from one point to another, and whether it is on an
+/// edge of a cell.
+type Side = (u32, u32, bool);
+
+/// The points where more of `sides` end than begin (true), or fewer.
+fn open_ends(sides: &[Side]) -> impl Iterator<Item = (u32, bool)> {
+    let mut ends: Vec<(u32, bool)> = sides
+        .iter()
+        .flat_map(|&(a, b, _)| [(a, false), (b, true)])
+        .collect();
+    ends.sort_unstable();
+    let mut out = Vec::new();
+    for at in ends.chunk_by(|a, b| a.0 == b.0) {
+        let leaving = at.iter().filter(|e| e.1).count();
+        let (n, m) = (leaving, at.len() - leaving);
+        out.extend(std::iter::repeat_n((at[0].0, n > m), n.abs_diff(m)));
+    }
+    out.into_iter()
 }
 
 /// Puts the cells that touch, be it at a corner, into one group. Returns
@@ -152,25 +634,6 @@ fn group_touching(
     at_corner
 }
 
-/// The way a line goes on at its end into the group, in pixels: along the
-/// level of F, whose slope is taken from its values around the point. (A
-/// guess, but a better one than the line's last chord, which may be shorter
-/// than its points are off, and only tells forward from back.)
-fn way(probe: &Probe, end: &End, bounds: &Rect, scale: Scale) -> (f64, f64) {
-    let End { at, from, .. } = *end;
-    let (hx, hy) = (scale.x_per_px / 16.0, scale.y_per_px / 16.0);
-    let rise =
-        |hx: f64, hy: f64| probe.value(at.x + hx, at.y + hy) - probe.value(at.x - hx, at.y - hy);
-    let (x, y) = (-rise(0.0, hy), rise(hx, 0.0));
-    let (u, v) = if from == at {
-        scale.between(at, middle(bounds))
-    } else {
-        scale.between(from, at)
-    };
-    let length = x.hypot(y).copysign(x * u + y * v);
-    (x / length, y / length)
-}
-
 /// The points where a boundary ends at a group of unknown cells, by group.
 fn loose_ends(
     grid: &Grid,
@@ -180,16 +643,17 @@ fn loose_ends(
     cancel: &Cancel<'_>,
 ) -> Vec<End> {
     let mut pieces_at = vec![0u8; grid.end() as usize];
-    let mut before: Vec<u32> = (0..grid.end()).collect();
+    let mut before: Vec<(u32, u32)> = (0..grid.end()).map(|id| (id, id)).collect();
     for (k, p) in arcs.pieces.iter().enumerate() {
         if stop_at(k, cancel) {
             break;
         }
         let next = p.inner.clone().next().unwrap_or(p.ends[1]);
         let last = p.inner.clone().last().unwrap_or(p.ends[0]);
-        for (id, from) in p.ends.into_iter().zip([next, last]) {
+        let [a, b] = p.ends;
+        for (id, from, other) in [(a, next, b), (b, last, a)] {
             pieces_at[id as usize] += 1;
-            before[id as usize] = from;
+            before[id as usize] = (from, other);
         }
     }
     let mut out = Vec::new();
@@ -202,202 +666,45 @@ fn loose_ends(
             continue;
         }
         let group = groups.of(a);
+        let (p, q) = (grid.at(e.ends.0), grid.at(e.ends.1));
+        let edge = if p.y == q.y { Axis::X } else { Axis::Y };
         let loose = e.zeros.clone().filter(|&id| pieces_at[id as usize] == 1);
         out.extend(loose.map(|id| End {
             group,
             condition: e.condition,
             id,
             at: grid.at(id),
-            from: grid.at(before[id as usize]),
+            from: grid.at(before[id as usize].0),
+            other: before[id as usize].1,
+            edge,
         }));
     }
     out.sort_unstable_by_key(|e| (e.group, e.condition, e.id));
     out
 }
 
-fn hull<'a>(rects: impl Iterator<Item = &'a Rect>) -> Rect {
-    let none = Rect {
-        x: Interval::EMPTY,
-        y: Interval::EMPTY,
-    };
-    rects.fold(none, |a, b| Rect {
-        x: a.x.hull(b.x),
-        y: a.y.hull(b.y),
-    })
+fn hull<'a>(cells: impl Iterator<Item = &'a Unknown>) -> Rect {
+    cells.fold(Rect::NONE, |r, u| r.hull(u.cell.rect()))
 }
 
-fn is_small(r: &Rect, scale: Scale) -> bool {
-    r.x.width() <= ACROSS_PX * scale.per_px(Axis::X)
-        && r.y.width() <= ACROSS_PX * scale.per_px(Axis::Y)
-}
-
-/// Whether every field is defined and continuous on each of the cells.
-fn continuous<'a>(all: &[Probe], mut cells: impl Iterator<Item = &'a Unknown>) -> bool {
-    cells.all(|u| all.iter().all(|p| p.enclose(&u.rect).dec >= Dec::Dac))
-}
-
-/// Where to draw the point that is proven to be in one of the cells: in all
-/// of those said to have one, if they have a point in common (their shared
-/// corner), else amid them. `None` if no cell is said to have one.
-fn isolated<'a>(cells: impl Iterator<Item = &'a Unknown>) -> Option<Point> {
-    let having: Vec<&Rect> = cells.filter(|u| u.exists).map(|u| &u.rect).collect();
-    let common = having.iter().copied().copied().reduce(|a, b| Rect {
-        x: a.x.intersect(b.x),
-        y: a.y.intersect(b.y),
-    })?;
-    let place = if common.x.is_empty() || common.y.is_empty() {
-        hull(having.into_iter())
-    } else {
-        common
-    };
-    Some(middle(&place))
-}
-
-/// Leads the boundaries that end round a group through it, with a piece for
-/// each that is drawn. False where one goes missing, or it isn't clear which
-/// way they go.
-fn lead_through(
-    all: &[Probe],
-    ends: &[End],
-    bounds: &Rect,
-    grid: &mut Grid,
-    scale: Scale,
-    pieces: &mut Vec<Piece>,
-) -> bool {
-    let is_drawn = |e: &End| all[e.condition].condition.line;
-    let mut lead = |ends: [u32; 2], inner: Range<u32>| {
-        let drawn = true;
-        pieces.push(Piece { ends, inner, drawn });
-    };
-    let Some((pairs, left)) = pair_up(all, ends, bounds, scale) else {
-        return false;
-    };
-    // The edges of two conditions end where they meet: a curve's line where
-    // its domain does, a region's line where it goes on along the other.
-    let mut corners = Vec::new();
-    if all[0].condition.want == Want::Zero {
-        for e in left.iter().filter(|e| is_drawn(e)) {
-            let others = (0..all.len()).filter(|&n| n != e.condition);
-            let place = others.filter_map(|n| meeting([&all[e.condition], &all[n]], bounds));
-            corners.push((place.min_by(nearer(e.at, scale)), vec![*e]));
-        }
-    } else if let [a, b] = left[..] {
-        let place = meeting([&all[a.condition], &all[b.condition]], bounds);
-        corners.push((place, left));
-    } else if !left.is_empty() {
-        return false;
-    }
-    if corners.iter().any(|(place, _)| place.is_none()) {
-        return false;
-    }
-    for [a, b] in pairs.iter().filter(|[a, _]| is_drawn(a)) {
-        lead([a.id, b.id], 0..0);
-    }
-    for (place, ends) in corners {
-        let id = grid.end();
-        place.into_iter().for_each(|p| grid.add(p));
-        let drawn: Vec<u32> = ends.iter().filter(|e| is_drawn(e)).map(|e| e.id).collect();
-        match drawn[..] {
-            [a, b] => lead([a, b], id..id + 1),
-            [a] => lead([a, id], 0..0),
-            _ => {}
-        }
-    }
-    true
-}
-
-/// The ends that are one line's, and those left alone. Of each condition
-/// those are taken together first between which a line is the straightest.
-/// `None` if two lines cross without going straight on: two boundaries that
-/// run side by side never meet.
-fn pair_up(
-    all: &[Probe],
-    ends: &[End],
-    bounds: &Rect,
-    scale: Scale,
-) -> Option<(Vec<[End; 2]>, Vec<End>)> {
-    let (mut pairs, mut left) = (Vec::new(), Vec::new());
-    for ends in ends.chunk_by(|a, b| a.condition == b.condition) {
-        let ways: Vec<_> = ends
-            .iter()
-            .map(|e| (e.at, way(&all[e.condition], e, bounds, scale)))
-            .collect();
-        let mut lines: Vec<(f64, usize, usize)> = (0..ends.len())
-            .flat_map(|j| (0..j).map(move |i| (i, j)))
-            .map(|(i, j)| (bend(ways[i], ways[j], scale), i, j))
-            .collect();
-        lines.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-        let mut free = vec![true; ends.len()];
-        for (bend, i, j) in lines {
-            if free[i] && free[j] {
-                (free[i], free[j]) = (false, false);
-                pairs.push((bend, [ends[i], ends[j]]));
-            }
-        }
-        left.extend(ends.iter().zip(&free).filter(|(_, f)| **f).map(|(e, _)| *e));
-    }
-    let clear = (0..pairs.len()).all(|j| {
-        (0..j).all(|i| {
-            let ((bend, one), (other_bend, other)) = (&pairs[i], &pairs[j]);
-            bend.max(*other_bend) <= scale.tolerance_px || !cross_over(one, other, scale)
-        })
-    });
-    clear.then(|| (pairs.into_iter().map(|p| p.1).collect(), left))
-}
-
-/// How far a line from `a` to `b` is from going straight on at either
-/// (pixels): each end's distance from the other's line.
-fn bend(a: (Point, (f64, f64)), b: (Point, (f64, f64)), scale: Scale) -> f64 {
-    let off = |(from, (ux, uy)): (Point, (f64, f64)), (to, _)| {
-        let (vx, vy) = scale.between(from, to);
-        if ux * vx + uy * vy > 0.0 {
-            (ux * vy - uy * vx).abs()
-        } else {
-            vx.hypot(vy)
-        }
-    };
-    off(a, b).max(off(b, a))
+fn is_within(r: &Rect, px: f64, scale: Scale) -> bool {
+    r.x.width() <= px * scale.per_px(Axis::X) && r.y.width() <= px * scale.per_px(Axis::Y)
 }
 
 /// Whether the straight lines between two pairs of ends cross.
-fn cross_over([a, b]: &[End; 2], [c, d]: &[End; 2], scale: Scale) -> bool {
-    let side = |p: &End, q: &End, r: &End| {
-        let ((ux, uy), (vx, vy)) = (scale.between(p.at, q.at), scale.between(p.at, r.at));
+fn cross_over([a, b]: [Point; 2], [c, d]: [Point; 2], scale: Scale) -> bool {
+    let side = |p: Point, q: Point, r: Point| {
+        let ((ux, uy), (vx, vy)) = (scale.between(p, q), scale.between(p, r));
         ux * vy - uy * vx
     };
     side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
 }
 
-/// An order of points by how near they are to `to`.
-fn nearer(to: Point, scale: Scale) -> impl Fn(&Point, &Point) -> Ordering {
-    let far = move |p: &Point| {
-        let (x, y) = scale.between(to, *p);
-        x * x + y * y
-    };
-    move |a, b| far(a).total_cmp(&far(b))
+/// The point so many times as far from `a` as `b` is, on the way there.
+fn between(a: Point, b: Point, t: f64) -> Point {
+    Point::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
 }
 
 fn middle(r: &Rect) -> Point {
     Point::new(r.x.mid(), r.y.mid())
-}
-
-/// Where in `bounds` the fields of both conditions are 0, by Newton's
-/// method from the middle. `None` unless their slopes prove that there is one
-/// such point at most: 1 and 1.05 are two levels of x² + y², which never
-/// meet. That there is one is a guess, and it is in the group anyway.
-fn meeting([f, g]: [&Probe; 2], bounds: &Rect) -> Option<Point> {
-    let ([fx, fy], [gx, gy]) = (f.gradient(bounds)?, g.gradient(bounds)?);
-    if (fx * gy - fy * gx).contains_zero() {
-        return None;
-    }
-    let [fx, fy, gx, gy] = [fx, fy, gx, gy].map(Interval::mid);
-    let det = fx * gy - fy * gx;
-    let mut p = middle(bounds);
-    for _ in 0..STEPS {
-        let (f, g) = (f.value(p.x, p.y), g.value(p.x, p.y));
-        p.x -= (f * gy - fy * g) / det;
-        p.y -= (fx * g - f * gx) / det;
-    }
-    let near = bounds.and_beside();
-    (near.x.contains(p.x) && near.y.contains(p.y)).then_some(p)
 }

@@ -6,10 +6,16 @@
 //! 2. [`arcs`]: where a condition's field is 0 on those stretches, each
 //!    found once for both sides; and the pieces of curve in a cell, which
 //!    run from one such point to another.
-//! 3. [`clusters`]: the few unknown cells at a crossing or a cusp, which a
-//!    line runs through; and isolated points.
+//! 3. [`clusters`]: the few unknown cells at a crossing or a cusp, which
+//!    lines run through, with what is filled between them; and isolated
+//!    points.
 //! 4. [`lines`]: the pieces, joined end to end.
 //! 5. [`outline`]: neighbouring areas, merged.
+//!
+//! Before the first, [`overlaps`] makes the cells of a relation's
+//! alternatives one set: where they lie over each other they are cut alike,
+//! and what one of them proves inside is inside. Each alternative then has
+//! its own arcs and lines, and all have the same areas.
 //!
 //! What is promised of `curves`:
 //!
@@ -28,7 +34,9 @@
 //!   budget ran out for.
 //!
 //! `fill` is what is proven inside, up to the lines, which are its edges
-//! point for point. The unknown cells a line runs through aren't filled.
+//! point for point; and in a group of unknown cells that lines run through,
+//! what is between them and the stretches of the group's edge where it is
+//! proven inside. `unknown` is only what isn't filled.
 //!
 //! The arcs of a condition without a line ([`Condition::line`]) are found
 //! and joined like any other, since the fill ends at them and lines that
@@ -40,23 +48,25 @@ mod grid;
 mod groups;
 mod lines;
 mod outline;
+mod overlaps;
 #[cfg(test)]
 mod tests;
 
 use super::search::JOIN;
 use super::tape::FieldSlopes;
 use super::{
-    Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport,
+    Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport, Want,
 };
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
-use crate::plot::Point;
+use crate::plot::{Point, Polyline};
 use arcs::{Arcs, Trace, Tracer};
 pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
-use outline::Outline;
+use outline::{Outline, Ring};
 use std::cell;
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 /// A view's pixels in graph units, and how near a curve is to be drawn.
 #[derive(Clone, Copy, Debug)]
@@ -72,12 +82,45 @@ impl Scale {
         ((b.x - a.x) / self.x_per_px, (b.y - a.y) / self.y_per_px)
     }
 
+    /// The longer side of a rectangle, in pixels.
+    fn size(self, r: &Rect) -> f64 {
+        (r.x.width() / self.x_per_px).max(r.y.width() / self.y_per_px)
+    }
+
+    /// How far a point is from the straight line between two, in pixels.
+    fn distance(self, p: Point, [a, b]: [Point; 2]) -> f64 {
+        let ((x, y), (u, v)) = (self.between(a, b), self.between(a, p));
+        // (Where it is nearest. That is 0/0 where `a` is `b`.)
+        let part = ((x * u + y * v) / (x * x + y * y)).clamp(0.0, 1.0);
+        let part = if part.is_nan() { 0.0 } else { part };
+        length(u - part * x, v - part * y)
+    }
+
+    /// So many times `way`, which is in pixels, on from a point.
+    fn step(self, from: Point, way: (f64, f64), times: f64) -> Point {
+        Point::new(
+            from.x + times * way.0 * self.x_per_px,
+            from.y + times * way.1 * self.y_per_px,
+        )
+    }
+
     fn per_px(self, axis: Axis) -> f64 {
         match axis {
             Axis::X => self.x_per_px,
             Axis::Y => self.y_per_px,
         }
     }
+}
+
+/// The length of (x, y), of basic operations alone, which are the same on
+/// every machine (`hypot` may not be).
+fn length(x: f64, y: f64) -> f64 {
+    let most = x.abs().max(y.abs());
+    if most == 0.0 {
+        return 0.0;
+    }
+    let (x, y) = (x / most, y / most);
+    most * (x * x + y * y).sqrt()
 }
 
 /// Whether to stop, asked at every 64th of many small steps: that is within
@@ -144,13 +187,9 @@ impl<'a> Probe<'a> {
         }
     }
 
-    /// Whether the condition is proven to hold at a point.
-    fn holds_at(&self, p: Point) -> bool {
-        if !self.budget.has(self.costs.enclosure) {
-            return false;
-        }
-        let v = self.enclose(&Rect::point(p.x, p.y));
-        self.condition.of(&v) == Truth::True
+    /// Whether the condition is proven to hold on a point or a line.
+    fn holds_on(&self, r: &Rect) -> bool {
+        self.budget.has(self.costs.enclosure) && self.condition.of(&self.enclose(r)) == Truth::True
     }
 
     fn value(&self, x: f64, y: f64) -> f64 {
@@ -161,11 +200,6 @@ impl<'a> Probe<'a> {
     fn enclose(&self, r: &Rect) -> DecInterval {
         self.budget.spend(self.costs.enclosure);
         self.condition.field.enclose(r)
-    }
-
-    fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.budget.spend(self.costs.gradient);
-        self.condition.field.gradient(r)
     }
 
     fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
@@ -189,25 +223,26 @@ impl<'a> Probe<'a> {
 /// A cell that isn't decided.
 #[derive(Clone, Debug)]
 struct Unknown {
-    rect: Rect,
+    cell: Cell,
     /// The corners on its edge ([`Grid::around`]).
     ring: Box<[u32]>,
     exists: bool,
 }
 
-/// The shape of the relation that `cells` are of. It takes no more than
-/// `most` work, in the units of [`PlotOptions::relation_max_work`]: what
-/// can't be drawn with that is unknown.
+/// The shape of the relation whose alternatives `any` have the cells
+/// `found`. It takes no more than `most` work, in the units of
+/// [`PlotOptions::relation_max_work`]: what can't be drawn with that is
+/// unknown.
 #[cfg(test)]
 pub(crate) fn shape(
-    all: &[Condition],
-    cells: &Cells,
+    any: &[Vec<Condition>],
+    found: Vec<Cells>,
     vp: &Viewport,
     opts: &PlotOptions,
     most: usize,
     cancel: &Cancel<'_>,
 ) -> Shape {
-    let mut drawing = Drawing::new(all, cells, vp, opts, cancel);
+    let mut drawing = Drawing::new(any, found, vp, opts, cancel);
     drawing.go_on(most);
     drawing.finish()
 }
@@ -215,64 +250,81 @@ pub(crate) fn shape(
 /// A shape being drawn, which may be given more work once it is known what
 /// others need.
 pub(crate) struct Drawing<'a> {
-    all: &'a [Condition],
-    scale: Scale,
+    any: &'a [Vec<Condition>],
     budget: Budget<'a>,
+    picture: Picture,
+    /// What each alternative has in it. (Fewer if it was cancelled before it
+    /// began.)
+    parts: Vec<Part>,
+}
+
+/// What a relation's alternatives have in common.
+struct Picture {
+    scale: Scale,
     grid: Grid,
+    /// The cells that more than one of them has.
+    shared: HashSet<Cell>,
+    /// Of those of them that one fills in part, the rest.
+    halves: HashMap<Cell, Vec<Ring>>,
+}
+
+/// One alternative.
+#[derive(Default)]
+struct Part {
     fill: Outline,
     unknown: Vec<Unknown>,
     arcs: Arcs,
-    /// Those of each condition. (Fewer if it was cancelled before it began.)
+    /// Those of each condition.
     traces: Vec<Trace>,
 }
 
 impl<'a> Drawing<'a> {
     pub(crate) fn new(
-        all: &'a [Condition],
-        cells: &Cells,
+        any: &'a [Vec<Condition>],
+        found: Vec<Cells>,
         vp: &Viewport,
         opts: &PlotOptions,
         cancel: &Cancel<'a>,
     ) -> Drawing<'a> {
-        let cells = &cells.cells;
+        let mut cells: Vec<_> = found.into_iter().map(|c| c.cells).collect();
+        if any.len() > 1 {
+            let each = any.iter().zip(&cells);
+            let fills: Vec<bool> = each.map(|(all, cells)| fills(all, cells)).collect();
+            cells = overlaps::cut(cells, &fills, cancel);
+        }
         let mut d = Drawing {
-            all,
-            scale: Scale {
-                x_per_px: vp.x_per_px(),
-                y_per_px: vp.y_per_px(),
-                tolerance_px: opts.tolerance_px,
-            },
+            any,
             budget: Budget {
                 most: cell::Cell::new(0),
                 spent: cell::Cell::new(0),
                 cancel: *cancel,
             },
-            grid: Grid::new(cells.iter().map(|(c, _)| c.rect()), cancel),
-            fill: Outline::default(),
-            unknown: Vec::new(),
-            arcs: Arcs::default(),
-            traces: Vec::new(),
+            picture: Picture {
+                scale: Scale {
+                    x_per_px: vp.x_per_px(),
+                    y_per_px: vp.y_per_px(),
+                    tolerance_px: opts.tolerance_px,
+                },
+                grid: Grid::new(cells.iter().flatten().map(|(c, _)| c.rect()), cancel),
+                shared: overlaps::shared(&cells, cancel),
+                halves: HashMap::new(),
+            },
+            parts: Vec::new(),
         };
-        for (k, (c, state)) in cells.iter().enumerate() {
-            if stop_at(k, cancel) {
-                return d;
+        for (n, cells) in cells.iter().enumerate() {
+            d.parts.push(Part::new(cells, &d.picture.grid, cancel));
+            for condition in 0..any[n].len() {
+                if cancel.is_set() {
+                    return d;
+                }
+                let mine: Vec<_> = arcs_of(condition, cells).collect();
+                d.budget.spend(mine.len() * JOIN);
+                let trace = Trace::new(d.picture.grid.corners());
+                d.parts[n].traces.push(trace);
+                d.trace((n, condition), 0, |t, list, out| {
+                    t.list(&mine, list, out, cancel);
+                });
             }
-            let rect = c.rect();
-            match *state {
-                State::Inside => d.fill.add_cell(&d.grid.around(&rect)),
-                State::Unknown { exists } => d.unknown.push(Unknown {
-                    rect,
-                    ring: d.grid.around(&rect),
-                    exists,
-                }),
-                State::Arc { .. } => {}
-            }
-        }
-        for n in 0..all.len() {
-            let mine: Vec<_> = arcs_of(n, cells).collect();
-            d.budget.spend(mine.len() * JOIN);
-            d.traces.push(Trace::new(d.grid.corners()));
-            d.trace(n, 0, |t, list, out| t.list(&mine, list, out, cancel));
         }
         d
     }
@@ -284,7 +336,17 @@ impl<'a> Drawing<'a> {
 
     /// Whether more work would draw nothing more.
     pub(crate) fn is_done(&self) -> bool {
-        self.traces.iter().all(Trace::is_done)
+        self.open().is_empty()
+    }
+
+    /// The alternatives and conditions with arcs still to be drawn.
+    fn open(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (n, part) in self.parts.iter().enumerate() {
+            let open = (0..part.traces.len()).filter(|&c| !part.traces[c].is_done());
+            out.extend(open.map(|c| (n, c)));
+        }
+        out
     }
 
     /// Goes on until it has taken `most`, what it took before included.
@@ -296,80 +358,66 @@ impl<'a> Drawing<'a> {
         let cancel = self.budget.cancel;
         let mut before = usize::MAX;
         loop {
-            let open = |d: &Drawing, n: usize| !d.traces[n].is_done();
-            let unfinished = (0..self.traces.len()).filter(|&n| open(self, n)).count();
-            if unfinished == 0 || unfinished == before {
+            let open = self.open();
+            if open.is_empty() || open.len() == before {
                 break;
             }
-            before = unfinished;
-            let part = self.budget.left() / unfinished;
-            for n in 0..self.traces.len() {
-                if open(self, n) {
-                    let keep = self.budget.left().saturating_sub(part);
-                    self.trace(n, keep, |t, list, out| t.go_on(list, out, &cancel));
-                }
+            before = open.len();
+            let part = self.budget.left() / open.len();
+            for at in open {
+                let keep = self.budget.left().saturating_sub(part);
+                self.trace(at, keep, |t, list, out| t.go_on(list, out, &cancel));
             }
         }
     }
 
-    /// Has `f` go on with the arcs of condition `n`, and leave `keep` of the
-    /// budget to others.
+    /// Has `f` go on with the arcs of a condition of an alternative, and
+    /// leave `keep` of the budget to others.
     fn trace(
         &mut self,
-        n: usize,
+        (n, condition): (usize, usize),
         keep: usize,
         f: impl FnOnce(Tracer<'_>, &mut arcs::List, &mut Arcs),
     ) {
-        let Trace { sides, list } = &mut self.traces[n];
-        let probe = Probe::new(&self.all[n], &self.budget);
-        let (grid, fill) = (&mut self.grid, &mut self.fill);
-        let tracer = Tracer::new(n, probe, self.scale, keep, grid, fill, sides);
-        f(tracer, list, &mut self.arcs);
+        let part = &mut self.parts[n];
+        let Trace { sides, list } = &mut part.traces[condition];
+        let probe = Probe::new(&self.any[n][condition], &self.budget);
+        let (picture, fill) = (&mut self.picture, &mut part.fill);
+        let tracer = Tracer::new(condition, probe, keep, picture, fill, sides);
+        f(tracer, list, &mut part.arcs);
     }
 
     /// Ends the drawing. The arcs that aren't drawn yet stay unknown.
     pub(crate) fn finish(&mut self) -> Shape {
         let cancel = &self.budget.cancel.clone();
-        if cancel.is_set() {
-            return Shape::default();
-        }
-        for n in 0..self.traces.len() {
-            self.trace(n, 0, |t, list, out| {
-                t.end(std::mem::take(list), out, cancel);
-            });
-        }
-        let Drawing {
-            budget,
-            grid,
-            fill,
-            unknown,
-            arcs,
-            ..
-        } = self;
-        let all: Vec<Probe> = self.all.iter().map(|c| Probe::new(c, budget)).collect();
-        unknown.extend(arcs.unproven.drain(..).map(|u| Unknown {
-            rect: u.cell,
-            ring: u.ring,
-            exists: u.zero.is_some_and(|p| all.iter().all(|c| c.holds_at(p))),
-        }));
-        let through = clusters::cross(&all, unknown, grid, fill, arcs, self.scale);
-        let mut rest = Outline::default();
-        let left = unknown.iter().zip(&through.drawn).filter(|(_, d)| !**d);
-        for (k, (u, _)) in left.enumerate() {
-            if stop_at(k, cancel) {
+        let mut shape = Shape::default();
+        let (mut fill, mut unknown) = (Outline::default(), Vec::new());
+        for n in 0..self.parts.len() {
+            let unknown_here = std::mem::take(&mut self.parts[n].unknown);
+            for condition in 0..self.parts[n].traces.len() {
+                self.trace((n, condition), 0, |t, list, out| {
+                    t.end(std::mem::take(list), &unknown_here, out, cancel);
+                });
+            }
+            if cancel.is_set() {
                 return Shape::default();
             }
-            rest.add_cell(&u.ring);
+            let mut part = std::mem::take(&mut self.parts[n]);
+            part.unknown = unknown_here;
+            shape.exhausted |= part.arcs.exhausted;
+            let all = self.any[n].iter().map(|c| Probe::new(c, &self.budget));
+            shape
+                .curves
+                .extend(part.lines(&all.collect::<Vec<_>>(), &mut self.picture));
+            fill.append(part.fill);
+            unknown.extend(part.unknown);
         }
-        let mut curves = lines::join(grid, &arcs.pieces, cancel);
-        curves.extend(through.dots);
-        curves.shrink_to_fit();
-        let shape = Shape {
-            curves,
-            fill: std::mem::take(fill).polygons(grid, cancel),
-            unknown: rest.polygons(grid, cancel),
-            exhausted: arcs.exhausted,
-        };
+        shape.curves.shrink_to_fit();
+        shape.fill = fill.polygons(&self.picture.grid, cancel);
+        shape.unknown = self
+            .picture
+            .rest(&unknown, cancel)
+            .polygons(&self.picture.grid, cancel);
         // (Cancelled, any of these may have been left half done.)
         if cancel.is_set() {
             return Shape::default();
@@ -378,15 +426,85 @@ impl<'a> Drawing<'a> {
     }
 }
 
+impl Part {
+    /// An alternative with nothing drawn yet but its whole cells.
+    fn new(cells: &[(Cell, State)], grid: &Grid, cancel: &Cancel<'_>) -> Part {
+        let mut part = Part::default();
+        for (k, &(cell, state)) in cells.iter().enumerate() {
+            if stop_at(k, cancel) {
+                break;
+            }
+            let ring = || grid.around(&cell.rect());
+            match state {
+                State::Inside => part.fill.add_cell(&ring()),
+                State::Unknown { exists } => part.unknown.push(Unknown {
+                    cell,
+                    ring: ring(),
+                    exists,
+                }),
+                State::Arc { .. } => {}
+            }
+        }
+        part
+    }
+
+    /// The lines its arcs make, once they are all found, those through small
+    /// groups of unknown cells too: only the other cells are unknown then.
+    fn lines(&mut self, all: &[Probe], picture: &mut Picture) -> Vec<Polyline> {
+        let unproven = self.arcs.unproven.drain(..).map(|u| Unknown {
+            cell: u.cell,
+            ring: u.ring,
+            exists: u
+                .zero
+                .is_some_and(|p| all.iter().all(|c| c.holds_on(&Rect::point(p.x, p.y)))),
+        });
+        self.unknown.extend(unproven);
+        let dots = clusters::cross(all, self, picture);
+        let mut out = lines::join(&picture.grid, &self.arcs.pieces, &all[0].budget.cancel);
+        out.extend(dots);
+        out
+    }
+}
+
+impl Picture {
+    /// The `unknown` cells, each once, but for what is filled of them.
+    fn rest(&self, unknown: &[Unknown], cancel: &Cancel<'_>) -> Outline {
+        let (mut out, mut done) = (Outline::default(), HashSet::new());
+        for (k, u) in unknown.iter().enumerate() {
+            if stop_at(k, cancel) {
+                break;
+            }
+            if !done.insert(u.cell) {
+                continue;
+            }
+            match self.halves.get(&u.cell) {
+                Some(rings) => rings.iter().for_each(|r| out.add(r)),
+                None => out.add_cell(&u.ring),
+            }
+        }
+        out
+    }
+}
+
+/// Whether some of what is drawn of `cells` is an area. (`|x| = x` is one,
+/// though its first condition is `= 0`.)
+fn fills(all: &[Condition], cells: &[(Cell, State)]) -> bool {
+    cells.iter().any(|(_, state)| match state {
+        State::Inside => true,
+        State::Arc { condition, .. } => all[*condition].want != Want::Zero,
+        State::Unknown { .. } => false,
+    })
+}
+
 /// The cells of arcs of condition `n`, with the axis along each and the
 /// field's gradient on it.
-fn arcs_of(n: usize, cells: &[(Cell, State)]) -> impl Iterator<Item = (Rect, Axis, [Interval; 2])> {
-    cells.iter().filter_map(move |(c, state)| match *state {
+fn arcs_of(n: usize, cells: &[(Cell, State)]) -> impl Iterator<Item = (Cell, Axis, [Interval; 2])> {
+    cells.iter().filter_map(move |&(c, state)| match state {
         State::Arc {
             condition,
             along,
             gradient,
-        } if condition == n => Some((c.rect(), along, gradient)),
+        } if condition == n => Some((c, along, gradient)),
         _ => None,
     })
 }
