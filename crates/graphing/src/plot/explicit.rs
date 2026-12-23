@@ -43,7 +43,7 @@
 //!
 //! The budget ([`PlotOptions::max_work`]) is a deterministic count of
 //! estimated cost, never a time: an evaluation is charged by the size of
-//! f ([`Program::cost`], [`IntervalFn::cost`]), an interval one many
+//! f ([`Program::cost`], [`IntervalFn::price`]), an interval one many
 //! times a point one.
 //!
 //! Without an interval form (a bare [`Program`], as in this module's
@@ -102,14 +102,12 @@ const DENSE_SAMPLES: usize = 16;
 /// A run of unproven boxes wider than this (pixels) is no hole.
 const HOLE_RUN_PX: f64 = 1e-3;
 
-/// Estimated cost of one point evaluation and of interval evaluations of
-/// order 0 and 2 of a function of cost `c` ([`Program::cost`] for points,
-/// [`IntervalFn::cost`] for intervals), in units calibrated to about a
-/// nanosecond each on x/x, tan x, sin(3x)·e^(−x/4)+x², x! and a 59-term
-/// max of sin(kx)^k (within a factor of two). Fixed numbers: the budget
-/// is counted, not timed.
-pub(super) fn costs(c: usize) -> (usize, usize, usize) {
-    (4 + 4 * c, 500 + 70 * c, 1200 + 300 * c)
+/// The work of one point evaluation of a function of cost `c`
+/// ([`Program::cost`]), in units of about a nanosecond, as the interval
+/// evaluations' is ([`IntervalFn::price`]). Fixed numbers: the budget is
+/// counted, not timed.
+pub(super) fn point_cost(c: usize) -> usize {
+    4 + 4 * c
 }
 
 /// What the certified sampler proved about a box.
@@ -171,10 +169,6 @@ pub(crate) struct ExplicitSampler<'a> {
     pt_cost: usize,
     iv0_cost: usize,
     iv2_cost: usize,
-    /// How many times more an interval evaluation takes than it is charged:
-    /// the budget leaves out the factors of nCr and nPr, and what `cancel`
-    /// is told of doesn't.
-    iv_more: usize,
     /// Some detail wasn't resolved: a box over its share of the budget, a
     /// column of more poles than a pixel shows, an undecided point. Not the
     /// pixel beside a removable hole, however the pixels fall: its lowest
@@ -192,10 +186,8 @@ pub(crate) struct ExplicitSampler<'a> {
     band_lo: f64,
     band_hi: f64,
     opts: PlotOptions,
-    /// Work done so far (see [`costs`]).
+    /// Work done so far (see [`point_cost`]).
     work: usize,
-    /// Work `cancel` is told of beside it.
-    uncharged: usize,
     /// The part of it `cancel` has been told of.
     reported: usize,
     exhausted: bool,
@@ -230,7 +222,7 @@ impl<'a> ExplicitSampler<'a> {
             ),
         };
         let h = d1 - d0;
-        let (pt_cost, _, _) = costs(f.cost());
+        let pt_cost = point_cost(f.cost());
         ExplicitSampler {
             f,
             iv: None,
@@ -244,7 +236,6 @@ impl<'a> ExplicitSampler<'a> {
             pt_cost,
             iv0_cost: 0,
             iv2_cost: 0,
-            iv_more: 0,
             partial: false,
             axis,
             t0,
@@ -255,7 +246,6 @@ impl<'a> ExplicitSampler<'a> {
             band_hi: d1 + h,
             opts: *opts,
             work: 0,
-            uncharged: 0,
             reported: 0,
             exhausted: false,
             cancel: Cancel(None),
@@ -268,10 +258,7 @@ impl<'a> ExplicitSampler<'a> {
     pub(crate) fn set_interval(&mut self, iv: Option<&'a IntervalFn>) {
         self.iv = iv;
         if let Some(iv) = iv {
-            (_, self.iv0_cost, self.iv2_cost) = costs(iv.cost());
-            // (Measured: a factor takes about as long as a sine.)
-            let whole = costs(iv.cost() + 9 * iv.count_factors()).2;
-            self.iv_more = whole / self.iv2_cost - 1;
+            [self.iv0_cost, self.iv2_cost] = iv.price();
         }
     }
 
@@ -301,9 +288,8 @@ impl<'a> ExplicitSampler<'a> {
 
     /// Tells `cancel` of the work since the last time; whether it is set.
     fn stopped(&mut self) -> bool {
-        let work = self.work + self.uncharged;
-        self.cancel.spend(work - self.reported);
-        self.reported = work;
+        self.cancel.spend(self.work - self.reported);
+        self.reported = self.work;
         self.cancel.is_set()
     }
 
@@ -353,7 +339,6 @@ impl<'a> ExplicitSampler<'a> {
             return false;
         }
         self.work += n;
-        self.uncharged += n * self.iv_more;
         if self.stopped() || self.work >= self.opts.max_work {
             self.exhausted = true;
         }
@@ -856,7 +841,6 @@ impl<'a> ExplicitSampler<'a> {
             return;
         }
         self.work += self.iv0_cost;
-        self.uncharged += self.iv0_cost * self.iv_more;
         let e = iv.enclose(t, t);
         let tol = self.opts.tolerance_px / self.d_px;
         match super::drawn_value(d, e.lo(), e.hi(), tol, e.dec >= Dec::Def) {
@@ -1240,30 +1224,6 @@ mod tests {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
     }
 
-    #[test]
-    fn the_factors_of_a_count_are_told_of() {
-        let told = |src: &str| {
-            let meter = crate::plot::Meter::new(Cancel(None), usize::MAX);
-            let eq = crate::Equation::parse(&format!("y = {src}")).unwrap();
-            let e = eq.explicit().unwrap().1.clone();
-            let opts = crate::compile::CompileOptions::default();
-            let (p, iv) = (
-                compile_str(src, TrigUnit::Radians).unwrap(),
-                IntervalFn::new(e, &opts),
-            );
-            let (view, opts) = (vp(), PlotOptions::default());
-            let mut s = ExplicitSampler::new(&p, Axis::X, &view, &opts);
-            s.set_interval(Some(&iv));
-            s.set_cancel(Cancel(Some(&meter)));
-            s.run();
-            (s.work, meter.spent())
-        };
-        let (charged, spent) = told("sin(x)");
-        assert_eq!(charged, spent);
-        let (charged, spent) = told("nCr(x, 30)");
-        assert!(spent > 4 * charged, "{spent} of {charged}");
-    }
-
     /// Once it is stopped a curve isn't drawn: that would take a proof for
     /// each of its points.
     #[test]
@@ -1437,5 +1397,99 @@ mod tests {
         let polys = s.fill_polygons(false);
         assert_eq!(polys.len(), 1);
         assert!(signed_area(&polys[0]) > 0.0);
+    }
+
+    #[test]
+    #[ignore = "timing: prints, in a release build, the prices beside the nanoseconds"]
+    fn prices() {
+        use std::hint::black_box;
+        let time = |times: usize, f: &mut dyn FnMut()| {
+            let mut run = || {
+                let start = std::time::Instant::now();
+                f();
+                start.elapsed().as_nanos() as usize / times
+            };
+            (0..15).map(|_| run()).min().unwrap_or(0)
+        };
+        let view = Viewport::default_for_size(1280.0, 800.0);
+        let ts: Vec<f64> = (0..1024).map(|k| f64::from(k) / 51.2 - 9.9979).collect();
+        println!("point, enclosure, series: price / ns; the whole curve: work, ns for 100 of it");
+        for text in [
+            "x",
+            "x^2",
+            "x^3 - 3x",
+            "x^9",
+            "x^(-3)",
+            "x^2.5",
+            "x^(1/3)",
+            "2^x",
+            "e^(-x^2)*cos(4x)",
+            "1/x",
+            "x/x",
+            "(x^3-8)/(x-2)",
+            "-x",
+            "abs(x)",
+            "floor(x)",
+            "round(x)",
+            "max(x, 1)",
+            "mod(x, 2)",
+            "sqrt(x)",
+            "ln(x)",
+            "log(x)",
+            "cbrt(x)",
+            "root(x, 5)",
+            "sin(x)",
+            "sin(50x)",
+            "sin(x)/x",
+            "sin(sin(sin(x)))",
+            "tan(x)",
+            "tan(30x)",
+            "csc(x)",
+            "asin(x)",
+            "atan(1000000x)",
+            "acsc(x)",
+            "sinh(x)",
+            "tanh(x)",
+            "coth(x)",
+            "asinh(x)",
+            "acoth(x)",
+            "x!",
+            "x!!",
+            "nCr(x, 3)",
+            "nCr(x, 30)",
+            "nCr(10, x)",
+            "nPr(5, x)",
+            "sin(x)+sin(2x)+sin(3x)+sin(4x)+sin(5x)+sin(6x)+sin(7x)+sin(8x)",
+        ] {
+            let eq = crate::Equation::parse(&format!("y = {text}")).unwrap();
+            let e = eq.explicit().unwrap().1.clone();
+            let p = compile_str(text, TrigUnit::Radians).unwrap();
+            let iv = IntervalFn::new(e, &crate::compile::CompileOptions::default());
+            let mut out = vec![0.0; ts.len()];
+            let point = time(ts.len(), &mut || {
+                p.eval_batch(Input::Slice(&ts), Input::Scalar(0.0), &mut out);
+                black_box(&out);
+            });
+            let each = |f: &dyn Fn(f64)| time(ts.len(), &mut || ts.iter().for_each(|t| f(*t)));
+            let enclosure = each(&|t| {
+                black_box(iv.enclose(t, t + 0.02));
+            });
+            let series = each(&|t| {
+                black_box(iv.series(t, t + 0.02, 2));
+            });
+            let mut work = 0;
+            let whole = time(1, &mut || {
+                let mut s = ExplicitSampler::new(&p, Axis::X, &view, &PlotOptions::default());
+                s.set_interval(Some(&iv));
+                s.run();
+                work = s.work;
+            });
+            let [e, s] = iv.price();
+            println!(
+                "{:5} /{point:5} {e:6} /{enclosure:6} {s:6} /{series:6} {work:9} {:4}  {text:.40}",
+                point_cost(p.cost()),
+                whole * 100 / work
+            );
+        }
     }
 }

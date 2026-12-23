@@ -8,7 +8,7 @@
 //! lattice edge from node values only, so neighbouring cells agree exactly
 //! and segments can be joined into polylines by edge identity.
 
-use super::explicit::costs;
+use super::explicit::point_cost;
 use super::{Cancel, PlotOptions, Point, Polyline};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
@@ -210,7 +210,7 @@ pub(crate) fn contour(
     let b = opts.implicit_block.max(1) as i64;
     // Refining every block of a relation that oscillates everywhere costs
     // the whole fine lattice; past the budget, a coarser lattice is used.
-    let point_cost = costs(f.cost()).0;
+    let point_cost = point_cost(f.cost());
     let coarse = loop {
         let Some(c) = coarse_pass(f, vp, b, cell_px) else {
             return ContourResult {

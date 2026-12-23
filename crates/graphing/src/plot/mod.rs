@@ -63,7 +63,7 @@ pub struct PlotOptions {
     /// Work budget per explicit curve, a count of estimated evaluation
     /// cost: each evaluation is charged by the size of the curve's
     /// expression ([`crate::compile::Program::cost`],
-    /// [`IntervalFn::cost`]), an interval one many times a point one. It
+    /// [`IntervalFn::price`]), an interval one many times a point one. It
     /// is counted, never timed, so the same view gives the same geometry
     /// on any machine, serial or parallel (the units are calibrated so the
     /// default is roughly 0.1 s of work on a 2020s desktop core). When it

@@ -561,6 +561,17 @@ fn only_light_graphs_are_plotted_within_the_inline_work() {
         assert!(is_quick(&plots), "{light}");
         assert_eq!(plots[0].plot, g.plot_parallel(&vp)[0].plot, "{light}");
     }
+    // A curve's units are worth a nanosecond, as a relation's: these take
+    // four milliseconds together, or five alone.
+    for light in ["y=sin(50x)", "y=x!", "y=tan(x)"] {
+        g.set_equation_text(id, light);
+        assert!(inline(&g).is_some(), "{light}");
+    }
+    let more = ["y=sin(x)", "x^2+y^2=25"].map(|e| g.add_equation(e));
+    assert!(inline(&g).is_some(), "tan(x) and two others");
+    for id in more {
+        g.remove_equation(id);
+    }
     let heavy = format!(
         "y={}",
         (1..70)
