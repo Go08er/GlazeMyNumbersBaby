@@ -274,8 +274,8 @@ pub(super) struct Area {
     rows: Vec<Vec<(f64, f64)>>,
 }
 
-/// What a side costs in one row, in the units of `explicit::costs`: to find,
-/// and to sort among the others.
+/// What a side costs in one row, in the units of `explicit::point_cost`: to
+/// find, and to sort among the others.
 const SIDE: usize = 50;
 
 impl Area {

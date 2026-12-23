@@ -154,9 +154,9 @@ pub struct Plot {
     /// curve.
     pub unknown: Vec<Polyline>,
     /// What samples show in `unknown`, if some of that is large enough to be
-    /// seen, or the budget ran out ([`Plot::leaves_out`]). Nothing in it is
-    /// proven, so it is never part of `curves` or `fill`, and must not look
-    /// as if it were.
+    /// seen, or the budget ran out ([`Plot::leaves_out`]); and of an explicit
+    /// curve where it isn't resolved. Nothing in it is proven, so it is never
+    /// part of `curves` or `fill`, and must not look as if it were.
     pub guess: Guess,
 }
 
@@ -180,24 +180,10 @@ impl Plot {
         self.has_missing_data || self.unknown.iter().any(|a| across(a) > UNNOTICED_PX)
     }
 
-    /// Whether some of what isn't proven is a guess: samples show a line or
-    /// a region there, or that there is none. (False if they can't tell in
-    /// any of it, [`Guess::unclear`].)
-    pub fn is_guessed(&self) -> bool {
-        if !self.guess.curves.is_empty() || !self.guess.fill.is_empty() {
-            return true;
-        }
-        if self.unknown.is_empty() {
-            return self.has_missing_data;
-        }
-        let area = |of: &[Polyline]| of.iter().map(|a| signed_area(a)).sum::<f64>().abs();
-        let (unknown, unclear) = (area(&self.unknown), area(&self.guess.unclear));
-        unknown - unclear > 1e-6 * unknown
-    }
-
-    /// Total number of curve points (diagnostics).
+    /// Total number of curve points, guessed ones too (diagnostics).
     pub fn point_count(&self) -> usize {
-        self.curves.iter().map(|c| c.len()).sum()
+        let curves = self.curves.iter().chain(&self.guess.curves);
+        curves.map(|c| c.len()).sum()
     }
 }
 
@@ -360,6 +346,7 @@ pub(crate) fn plot_with(
                 boundary_dashed: false,
                 has_missing_data: s.exhausted(),
                 holes: s.hole_points(),
+                guess: s.guess(None),
                 ..Plot::default()
             }
         }
@@ -390,6 +377,7 @@ pub(crate) fn plot_with(
                     boundary_dashed: *strict,
                     has_missing_data: s.exhausted(),
                     holes: s.hole_points(),
+                    guess: s.guess(Some(b.greater)),
                     ..Plot::default()
                 }
             } else {

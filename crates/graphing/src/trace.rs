@@ -564,6 +564,12 @@ pub fn nearest_point(
     };
     let mut relations = Vec::new();
     for (index, (eq, plot)) in curves.iter().enumerate() {
+        // (A guessed line is traced like a proven one: the point says itself
+        // what is proven of it.)
+        let drawn = [&plot.curves, &plot.guess.curves];
+        let near = (drawn.into_iter())
+            .filter_map(|lines| nearest_on_polylines(vp, lines, px, py))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
         match &eq.form {
             CompiledForm::Explicit { axis, f, iv }
             | CompiledForm::Inequality {
@@ -586,7 +592,6 @@ pub fn nearest_point(
                 // A curve whose drawn polylines (within the tolerance of
                 // it) and holes are all out of reach has no point to
                 // trace: skip its interval work.
-                let near = nearest_on_polylines(vp, &plot.curves, px, py);
                 let reach = radius_px + 1.0;
                 let hole_near = plot.holes.iter().any(|h| {
                     let (sx, sy) = vp.to_screen(h.x, h.y);
@@ -653,7 +658,7 @@ pub fn nearest_point(
                 if let Some(iv) = iv
                     && iv.enclose(pt, pt).is_empty()
                 {
-                    for l in &plot.curves {
+                    for l in drawn.into_iter().flatten() {
                         for q in [l.first(), l.last()].into_iter().flatten() {
                             let (qt, _) = point(q.x, q.y);
                             let shown = Decimal::round(qt, n0).0;
@@ -704,12 +709,6 @@ pub fn nearest_point(
                 }
             }
             CompiledForm::Implicit { .. } | CompiledForm::Inequality { .. } => {
-                // (A guessed line is traced like a proven one: the point says
-                // itself what is proven of it.)
-                let near = [&plot.curves, &plot.guess.curves]
-                    .into_iter()
-                    .filter_map(|lines| nearest_on_polylines(vp, lines, px, py))
-                    .min_by(|a, b| a.0.total_cmp(&b.0));
                 if let Some((d, q)) = near
                     && d <= radius_px + 3.0
                 {
@@ -868,6 +867,18 @@ mod tests {
         );
         let defined = TraceValue::Defined { lo: 1.0, hi: 1.5 };
         assert_eq!(traced_value(defined, 20.0, None, tol), Some(1.5));
+    }
+
+    /// Poles in every column: all that is drawn is a guess, and the values
+    /// are known all the same.
+    #[test]
+    fn a_curve_that_is_a_guess_is_traced() {
+        let vp = Viewport::fit_square(0.0, 0.0, 1000.0, 400.0, 400.0);
+        let (eq, p) = setup("y=tan(100x)", &vp);
+        assert!(p.curves.is_empty() && !p.guess.curves.is_empty());
+        let (px, py) = vp.to_screen(100.0, 0.0);
+        let t = nearest_point(&vp, &[(&eq, &p)], px, py, 50.0).unwrap();
+        assert!((t.y - (100.0 * t.x).tan()).abs() < 1e-6, "{t:?}");
     }
 
     /// R13-M-02: x^⌊√(sin²4 + cos²4 − 1 − 10⁻³⁰)⌋ is nowhere defined (the

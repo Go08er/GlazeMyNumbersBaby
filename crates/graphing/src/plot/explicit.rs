@@ -42,7 +42,8 @@
 //! whose structure the budget (or a cancel) leaves unknown falls back to
 //! the heuristic sampler below, which breaks rather than joins any jump
 //! it can't examine, and draws its point values unchecked, as a dense
-//! column's stroke does. Each sets `has_missing_data`.
+//! column's stroke does. Each sets `has_missing_data`, and its stroke is a
+//! guess ([`ExplicitSampler::guess`]), as is one across an undecided point.
 //!
 //! The budget ([`PlotOptions::max_work`]) is a deterministic count of
 //! estimated cost, never a time: an evaluation is charged by the size of
@@ -52,7 +53,7 @@
 //! Without an interval form (a bare [`Program`], as in this module's
 //! tests) the heuristic sampler is used throughout.
 
-use super::{Cancel, IntervalFn, PlotOptions, Polyline, axis_point, signed_area};
+use super::{Cancel, Guess, IntervalFn, PlotOptions, Polyline, axis_point, signed_area};
 use crate::compile::{Input, Program};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, derivs_valid};
@@ -227,6 +228,12 @@ pub(crate) struct ExplicitSampler<'a> {
     cancel: Cancel<'a>,
     pieces: Vec<Vec<(f64, f64)>>,
     cur: Vec<(f64, f64)>,
+    /// Pieces that aren't proven, and whether `cur` is one.
+    guessed: Vec<Vec<(f64, f64)>>,
+    guessing: bool,
+    /// The last point known before undecided ones, over which the curve is
+    /// proven to go on.
+    lost: Option<(f64, f64)>,
 }
 
 impl<'a> ExplicitSampler<'a> {
@@ -289,6 +296,9 @@ impl<'a> ExplicitSampler<'a> {
             cancel: Cancel(None),
             pieces: Vec::new(),
             cur: Vec::new(),
+            guessed: Vec::new(),
+            guessing: false,
+            lost: None,
         }
     }
 
@@ -858,9 +868,11 @@ impl<'a> ExplicitSampler<'a> {
         // tens of milliseconds, and may be one curve of many.)
         while i < boxes.len() && !self.stopped() {
             let (lo, hi, kind) = boxes[i];
+            self.set_guessing(matches!(kind, Kind::Continuous | Kind::Unresolved));
             match kind {
                 Kind::Off => {
                     // (An end not known is no loss: all of it is unseen.)
+                    self.lost = None;
                     self.work += 2 * self.pt_cost;
                     let partial = self.partial;
                     for t in [lo, hi] {
@@ -868,6 +880,7 @@ impl<'a> ExplicitSampler<'a> {
                         self.push_vertex(iv, t, d);
                     }
                     self.partial = partial;
+                    self.lost = None;
                 }
                 Kind::Unsure(d) => {
                     self.push(lo, d);
@@ -888,7 +901,7 @@ impl<'a> ExplicitSampler<'a> {
                     }
                     if a < b {
                         let t = 0.5 * (lo + hi);
-                        self.pieces.push(vec![(t, a), (t, b)]);
+                        self.guessed.push(vec![(t, a), (t, b)]);
                     }
                 }
                 Kind::Smooth(step) => {
@@ -1068,8 +1081,8 @@ impl<'a> ExplicitSampler<'a> {
     /// tolerance), made finite beyond the band like
     /// [`Self::off_value_of`]. Where `d` lies outside a wider enclosure
     /// (or is NaN) the point is undecided: the curve breaks there, joined
-    /// neither into it nor out of it, and the plot is partial. An
-    /// interval evaluation, but for a box's first vertex (its
+    /// neither into it nor out of it but by a guess, and the plot is
+    /// partial. An interval evaluation, but for a box's first vertex (its
     /// neighbour's last, drawn already).
     fn push_vertex(&mut self, iv: &IntervalFn, t: f64, d: f64) {
         if self.cur.last().is_some_and(|&(last, _)| last == t) {
@@ -1083,7 +1096,9 @@ impl<'a> ExplicitSampler<'a> {
             Some(v) => self.push(t, self.off_value_of(v)),
             None => {
                 self.partial = true;
+                let known = self.cur.last().copied().or(self.lost);
                 self.break_piece();
+                self.lost = known;
             }
         }
     }
@@ -1094,14 +1109,35 @@ impl<'a> ExplicitSampler<'a> {
         {
             return;
         }
+        if let Some(from) = self.lost.take() {
+            self.guessed.push(vec![from, (t, d)]);
+        }
         self.cur.push((t, d));
     }
 
     fn break_piece(&mut self) {
+        self.lost = None;
         if self.cur.len() >= 2 {
-            self.pieces.push(std::mem::take(&mut self.cur));
+            let to = if self.guessing {
+                &mut self.guessed
+            } else {
+                &mut self.pieces
+            };
+            to.push(std::mem::take(&mut self.cur));
         } else {
             self.cur.clear();
+        }
+    }
+
+    /// Whether the curve is a guess from here on: another piece, from the
+    /// point where this one ends.
+    fn set_guessing(&mut self, guessing: bool) {
+        if self.guessing != guessing {
+            let (last, lost) = (self.cur.last().copied(), self.lost);
+            self.break_piece();
+            self.cur.extend(last);
+            self.lost = lost;
+            self.guessing = guessing;
         }
     }
 
@@ -1312,22 +1348,40 @@ impl<'a> ExplicitSampler<'a> {
 
     /// Curves to stroke, clipped to the band around the viewport.
     pub(crate) fn stroke_polylines(&self) -> Vec<Polyline> {
+        self.strokes(&self.pieces)
+    }
+
+    fn strokes(&self, pieces: &[Vec<(f64, f64)>]) -> Vec<Polyline> {
         let mut out = Vec::new();
-        for p in &self.pieces {
+        for p in pieces {
             self.clip_piece(p, &mut out);
         }
         out
     }
 
+    /// What isn't proven, from samples; for a region beside the curve
+    /// (`greater`, as [`Self::fill_polygons`]) with what they bound of it.
+    pub(crate) fn guess(&self, greater: Option<bool>) -> Guess {
+        Guess {
+            curves: self.strokes(&self.guessed),
+            fill: greater.map_or_else(Vec::new, |g| self.fills(&self.guessed, g)),
+            ..Guess::default()
+        }
+    }
+
     /// Fill polygons for `dependent > f` (`greater`) or `dependent < f`.
     pub(crate) fn fill_polygons(&self, greater: bool) -> Vec<Polyline> {
+        self.fills(&self.pieces, greater)
+    }
+
+    fn fills(&self, pieces: &[Vec<(f64, f64)>], greater: bool) -> Vec<Polyline> {
         // `clamp` panics on NaN bounds (a viewport that isn't sane).
         if !(self.band_lo.is_finite() && self.band_hi.is_finite() && self.band_lo <= self.band_hi) {
             return Vec::new();
         }
         let edge = if greater { self.band_hi } else { self.band_lo };
         let mut out = Vec::new();
-        for p in &self.pieces {
+        for p in pieces {
             let (Some(first), Some(last)) = (p.first(), p.last()) else {
                 continue;
             };
@@ -1640,6 +1694,74 @@ mod tests {
         assert!(
             lines.iter().flatten().all(|q| q.y == q.x + 1.0),
             "{lines:?}"
+        );
+    }
+
+    /// What isn't resolved is a guess, and only that, for a line and for the
+    /// region it bounds. The two are what was drawn when they weren't told
+    /// apart: they meet where one ends.
+    #[test]
+    fn what_is_not_resolved_is_a_guess() {
+        let run = |text: &str, max_work: usize, vp: &Viewport| {
+            let eq = crate::Equation::parse(text).unwrap();
+            let eq = eq.compile(&Default::default()).unwrap();
+            let opts = PlotOptions {
+                max_work,
+                ..PlotOptions::default()
+            };
+            super::super::plot(&eq, vp, &opts)
+        };
+        let v = vp();
+        let all = PlotOptions::default().max_work;
+        for text in ["y=1/x", "y<x^2", "x=sin(y)"] {
+            let p = run(text, all, &v);
+            assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+        }
+
+        // More poles than pixels.
+        let p = run(
+            "y=tan(100x)",
+            all,
+            &Viewport::fit_square(0.0, 0.0, 1000.0, 400.0, 400.0),
+        );
+        assert!(p.has_missing_data && !p.guess.curves.is_empty());
+
+        // Out of budget on the way (at which one depends on the prices).
+        let wave = "y<sin(5x)+sin(7x)*sin(11x)+cos(13x)^3";
+        let p = (1..50)
+            .map(|k| run(wave, k * 10_000, &v))
+            .find(|p| !p.curves.is_empty() && p.has_missing_data)
+            .unwrap();
+        let ends = |l: &Polyline| [l[0], l[l.len() - 1]];
+        let certain: Vec<_> = p.curves.iter().flat_map(ends).collect();
+        assert!(
+            p.guess
+                .curves
+                .iter()
+                .flat_map(ends)
+                .any(|e| certain.contains(&e))
+        );
+        let areas = [&p.fill, &p.guess.fill].map(|f| super::super::total_area(f));
+        let whole = super::super::total_area(&run(wave, all, &v).fill);
+        assert!(areas[1] > 0.0 && ((areas[0] + areas[1]) / whole - 1.0).abs() < 0.01);
+
+        // Undecided from -1 to 1, where the curve is known to go on.
+        let p = compile_str("x+0*sqrt(abs(x)-1)", TrigUnit::Radians).unwrap();
+        let g = crate::Equation::parse("y=10^17*(0.1+0.2-0.3)+x").unwrap();
+        let iv = IntervalFn::new(g.explicit().unwrap().1.clone(), &Default::default());
+        let mut s = ExplicitSampler::new(&p, Axis::X, &v, &PlotOptions::default());
+        s.set_interval(Some(&iv));
+        s.run();
+        let guess = s.guess(None).curves;
+        assert_eq!(
+            (s.stroke_polylines().len(), guess.len()),
+            (2, 1),
+            "{guess:?}"
+        );
+        let [a, b] = ends(&guess[0]);
+        assert!(
+            a.x <= -1.0 && a.x > -1.1 && b.x >= 1.0 && b.x < 1.1,
+            "{guess:?}"
         );
     }
 

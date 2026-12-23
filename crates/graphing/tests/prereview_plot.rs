@@ -243,7 +243,7 @@ fn suspicious_joins(
 ) -> Vec<String> {
     let mut out = Vec::new();
     let (xpp, ypp) = (vp.x_per_px(), vp.y_per_px());
-    for c in &p.curves {
+    for c in p.curves.iter().chain(&p.guess.curves) {
         for w in c.windows(2) {
             let (a, b) = (w[0], w[1]);
             if a.x == b.x {
