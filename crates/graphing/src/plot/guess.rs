@@ -416,8 +416,9 @@ mod tests {
             let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
             crate::plot::total_area(&guess.unclear) / crate::plot::total_area(&[whole()])
         };
-        for text in ["sin(1000x*y)=0", "sin(997x+1013y)<0"] {
-            assert!(share(text) > 0.9, "{text}: {}", share(text));
+        // (All of it: a scrap here and there would be seen as all there is.)
+        for text in ["sin(997x+1013y)=0", "sin(997x+1013y)<0"] {
+            assert!(share(text) > 0.9999, "{text}: {}", share(text));
         }
         for text in [
             "x^2+y^2=25",

@@ -37,10 +37,8 @@ type EdgeKey = (i64, i64, u32);
 /// A piece of the contour in one cell, with the edges its ends are on.
 type Segment = (EdgeKey, EdgeKey, Point, Point);
 
-/// Points of a block at which [`Lattice::is_unclear`] asks for the field: with
-/// a pattern too fine for the nodes, about one block in a hundred passes for
-/// clear. (A block has 81 nodes.)
-const PROBES: usize = 24;
+/// Points of a block at which [`Lattice::wrong`] asks for the field.
+const PROBES: usize = 8;
 
 /// From one of them to the next, in blocks: 1/ρ and 1/ρ² with ρ³ = ρ + 1,
 /// which spreads any number of them evenly.
@@ -138,37 +136,45 @@ impl Lattice<'_> {
         self.within.is_none_or(|a| a.touches(x, y))
     }
 
-    /// Whether the nodes of a block (its lower left one is `at`, the values
-    /// of its rows of `n` are `vals`) are too far apart to show the field.
+    /// At how many of [`PROBES`] points of the block of `n` cells a side from
+    /// node (i, j) on the field has not the sign that the nodes around say.
     ///
-    /// Between them it is asked for its sign at [`PROBES`] points, and that
-    /// compared with what the nodes around each say. Where the nodes show it
-    /// that is the same nearly everywhere, and where it changes sign more than
-    /// once from one to the next it is as often wrong as right. The points
-    /// are at no simple fraction of a cell: a pattern in step with the nodes
-    /// would look right at those.
-    fn is_unclear(&self, at: (f64, f64), vals: &[f64], n: usize) -> bool {
-        let side = (n - 1) as f64;
-        let probe = |k: usize| {
-            let k = (k + 1) as f64;
-            (side * (k * STEP.0).fract(), side * (k * STEP.1).fract())
-        };
-        let xs: [f64; PROBES] = std::array::from_fn(|k| at.0 + probe(k).0 * self.hx);
-        let ys: [f64; PROBES] = std::array::from_fn(|k| at.1 + probe(k).1 * self.hy);
-        let mut is = [0.0; PROBES];
+    /// Where the nodes show the field there is hardly one, and where it
+    /// changes sign more than once from one to the next it is every second.
+    /// The points are at no simple fraction of a cell: a pattern in step with
+    /// the nodes would look right at those. And three blocks side by side
+    /// have different ones.
+    fn wrong(&self, i: i64, j: i64, n: i64) -> usize {
+        let third = |i: i64| (i / n).rem_euclid(3) as usize;
+        let first = 1 + PROBES * (third(i) + 3 * third(j));
+        // (Each with the nodes of its cell, and where it is in that.)
+        let mut xs = [0.0; 5 * PROBES];
+        let mut ys = [0.0; 5 * PROBES];
+        let mut within = [(0.0, 0.0); PROBES];
+        for k in 0..PROBES {
+            let along = |step: f64| n as f64 * ((first + k) as f64 * step).fract();
+            let (u, v) = (along(STEP.0), along(STEP.1));
+            let (p, q) = (u.fract(), v.fract());
+            let (i, j) = (i + u as i64, j + v as i64);
+            within[k] = (p, q);
+            let (x, y) = (self.x(i), self.y(j));
+            let (x1, y1) = (self.x(i + 1), self.y(j + 1));
+            xs[5 * k..][..5].copy_from_slice(&[x, x1, x, x1, x + p * self.hx]);
+            ys[5 * k..][..5].copy_from_slice(&[y, y, y1, y1, y + q * self.hy]);
+        }
+        let mut is = [0.0; 5 * PROBES];
         self.f
             .eval_batch(Input::Slice(&xs), Input::Slice(&ys), &mut is);
-        let shown = |k: usize| {
-            let (u, v) = probe(k);
-            let (i, j) = (u as usize, v as usize);
-            let (p, q) = (u - i as f64, v - j as f64);
-            let row = |j: usize| vals[j * n + i] * (1.0 - p) + vals[j * n + i + 1] * p;
-            row(j) * (1.0 - q) + row(j + 1) * q
-        };
         // (Undefined, it says nothing.)
         let opposite = |a: f64, b: f64| (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0);
-        let wrong = (0..PROBES).filter(|&k| opposite(is[k], shown(k))).count();
-        4 * wrong > PROBES
+        let is_wrong = |v: &[f64], (p, q): (f64, f64)| {
+            let row = |a: f64, b: f64| a * (1.0 - p) + b * p;
+            opposite(v[4], row(v[0], v[1]) * (1.0 - q) + row(v[2], v[3]) * q)
+        };
+        is.chunks(5)
+            .zip(within)
+            .filter(|&(v, at)| is_wrong(v, at))
+            .count()
     }
 
     /// Zero crossing on the lattice edge between nodes `p` and `q` (values
@@ -358,6 +364,44 @@ fn coarse_pass<'a>(
     })
 }
 
+impl Coarse<'_> {
+    /// The marked blocks whose nodes are too far apart to show the field: at
+    /// more than a quarter of the points of a block and those around it they
+    /// are wrong ([`Lattice::wrong`]). A block by itself has too few points:
+    /// one here and there would pass, and show a scrap of a pattern that isn't
+    /// there.
+    fn unclear(&self, b: i64, cancel: &Cancel<'_>) -> Vec<bool> {
+        let (w, h) = (self.nbx_u, self.nby_u);
+        let point_cost = costs(self.lat.f.cost()).0;
+        let mut wrong = vec![None; w * h];
+        for (k, wrong) in wrong
+            .iter_mut()
+            .enumerate()
+            .filter(|(k, _)| self.marked[*k])
+        {
+            if cancel.is_set() {
+                break;
+            }
+            let (bx, by) = ((k % w) as i64, (k / w) as i64);
+            *wrong = Some(self.lat.wrong(self.i0 + bx * b, self.j0 + by * b, b));
+            cancel.spend(5 * PROBES * point_cost);
+        }
+        let around = |k: usize| {
+            let (bx, by) = (k % w, k / w);
+            let rows = by.saturating_sub(1)..(by + 2).min(h);
+            rows.flat_map(move |by| {
+                (bx.saturating_sub(1)..(bx + 2).min(w)).map(move |bx| by * w + bx)
+            })
+        };
+        let is_unclear = |k: usize| {
+            let asked = around(k).filter_map(|k| wrong[k]);
+            let (blocks, wrong) = asked.fold((0, 0), |(n, sum), w| (n + 1, sum + w));
+            self.marked[k] && 4 * wrong > blocks * PROBES
+        };
+        (0..w * h).map(is_unclear).collect()
+    }
+}
+
 pub(crate) fn contour(
     f: Sampled<'_>,
     vp: &Viewport,
@@ -391,6 +435,7 @@ pub(crate) fn contour(
         }
         break c;
     };
+    let is_unclear = within.map(|_| coarse.unclear(b, cancel));
     let Coarse {
         lat,
         i0,
@@ -460,6 +505,14 @@ pub(crate) fn contour(
             }
             let bi = i0 + bx as i64 * b;
             let bj = j0 + by as i64 * b;
+            if let (Some(area), Some(is_unclear)) = (within, &is_unclear)
+                && is_unclear[by * nbx_u + bx]
+            {
+                let (x, y) = lat.square(bi, bj, b);
+                let parts = area.parts(x, y);
+                unclear.extend(parts.iter().map(|p| rect(p.x.0, p.y.0, p.x.1, p.y.1)));
+                continue;
+            }
             let whole = lat.covers(bi, bj, b);
             for jj in 0..n {
                 for ii in 0..n {
@@ -470,15 +523,6 @@ pub(crate) fn contour(
             f.eval_batch(Input::Slice(&bxs), Input::Slice(&bys), &mut vals);
             // (About as much again for its crossings.)
             cancel.spend(2 * n * n * point_cost);
-            if let Some(area) = within {
-                cancel.spend(PROBES * point_cost);
-                if lat.is_unclear((lat.x(bi), lat.y(bj)), &vals, n) {
-                    let (x, y) = lat.square(bi, bj, b);
-                    let parts = area.parts(x, y);
-                    unclear.extend(parts.iter().map(|p| rect(p.x.0, p.y.0, p.x.1, p.y.1)));
-                    continue;
-                }
-            }
             hcache.iter_mut().for_each(|c| *c = None);
             vcache.iter_mut().for_each(|c| *c = None);
             let node = |ii: usize, jj: usize| (bxs[jj * n + ii], bys[jj * n + ii]);
