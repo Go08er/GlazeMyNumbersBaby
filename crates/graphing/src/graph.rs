@@ -596,8 +596,10 @@ impl Graph {
     }
 
     /// [`Graph::plot_parallel`] for a worker thread: polls `cancel` and
-    /// returns `None` soon after it is set (e.g. because the viewport moved
-    /// on and a newer request superseded this one). The work itself is
+    /// returns `None` soon after it is set: because the graph has changed,
+    /// or isn't seen any more, so that nobody waits for this picture. (Not
+    /// because the view has moved: a job that is let finish shows something
+    /// at least, and the next begins after it.) The work itself is
     /// bounded: explicit curves by [`PlotOptions::max_work`], implicit
     /// relations by [`MAX_IMPLICIT_WORK`] or, proven, by
     /// [`MAX_RELATION_WORK`].
