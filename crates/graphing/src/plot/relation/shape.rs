@@ -63,6 +63,11 @@ struct Scale {
 }
 
 impl Scale {
+    /// From one point to another, in pixels.
+    fn between(self, a: Point, b: Point) -> (f64, f64) {
+        ((b.x - a.x) / self.x_per_px, (b.y - a.y) / self.y_per_px)
+    }
+
     fn per_px(self, axis: Axis) -> f64 {
         match axis {
             Axis::X => self.x_per_px,
