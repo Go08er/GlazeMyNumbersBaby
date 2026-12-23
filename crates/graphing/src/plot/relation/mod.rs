@@ -622,7 +622,7 @@ mod tests {
     /// Whichever of the two the work ends in.
     #[test]
     fn a_plot_cut_short_in_its_search_or_its_drawing_says_so() {
-        let vp = Viewport::new(-10.0, 10.0, -6.25, 6.25, 640.0, 400.0);
+        let vp = Viewport::default_for_size(640.0, 400.0);
         for (text, budget) in [
             ("sin(1000x*y) = 0", 20_000_000),
             ("x*y = sin(exp(x))", 60_000_000),
@@ -641,7 +641,7 @@ mod tests {
     /// other's cost.
     #[test]
     fn a_dear_drawing_leaves_the_others_theirs() {
-        let vp = Viewport::new(-10.0, 10.0, -6.25, 6.25, 640.0, 400.0);
+        let vp = Viewport::default_for_size(640.0, 400.0);
         let on_circle = |p: &Point| (p.x.hypot(p.y) - 5.0).abs() < 0.02;
         for text in [
             "(x*y - sin(exp(x)))*(x^2 + y^2 - 25) = 0",

@@ -960,8 +960,7 @@ impl<'a> Tracer<'a> {
 
     /// Adds those of the cells `drawn` to the unproven that F ends or jumps
     /// at the edge of, where F may be 0 there and nothing drawn has that
-    /// point: neither the fill nor one of the pieces `out` has from `first`
-    /// on.
+    /// point: neither the fill nor one of the pieces of `list`.
     fn find_missing(&mut self, list: &mut List, out: &mut Arcs, cancel: &Cancel<'_>) {
         let List {
             arcs,
