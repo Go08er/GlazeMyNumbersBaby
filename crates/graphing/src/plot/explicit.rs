@@ -32,7 +32,10 @@
 //! more than the tolerance from the curve. No vertex lies outside f's
 //! enclosure at its point (with the literals' exact decimals): a point
 //! value outside it is moved into it where the enclosure is within the
-//! tolerance, else the curve breaks there (`push_vertex`).
+//! tolerance, else the curve breaks there (`push_vertex`). Beside a break
+//! rounding may leave nothing of the value ((eˣ−1)/x at 10⁻¹⁷): the curve
+//! goes on level there from where it is known (`Kind::Unsure`), and a
+//! hole's circle is where it is known on both sides.
 //!
 //! A continuous box the budget leaves unrefined is still joined (it's
 //! proven continuous), through point samples a seed spacing apart; a box
@@ -142,6 +145,20 @@ enum Kind {
     /// locates: a stroke down the column through its sampled values, not
     /// joined to either side.
     Dense,
+    /// Beside a break, where rounding leaves nothing of f's value: drawn
+    /// level with the nearest one known.
+    Unsure(f64),
+}
+
+impl Kind {
+    /// Whether f is proven defined, and continuous where it is seen.
+    fn is_defined(self) -> bool {
+        !self.is_break() && !matches!(self, Kind::Unresolved | Kind::Dense)
+    }
+
+    fn is_break(self) -> bool {
+        matches!(self, Kind::Gap | Kind::Undefined)
+    }
 }
 
 /// A jump between neighbouring leaf samples larger than this (pixels) is
@@ -154,6 +171,8 @@ pub(crate) struct ExplicitSampler<'a> {
     /// Proven holes `(t, d)`: f undefined at t, the curve meeting itself
     /// across it at d.
     holes: Vec<(f64, f64)>,
+    /// The [`Kind::Unsure`] boxes `(from, to, d)`.
+    unsure: Vec<(f64, f64, f64)>,
     /// The work past which the box being classified is left unresolved
     /// (its first box's share of the budget).
     chunk_limit: usize,
@@ -231,6 +250,7 @@ impl<'a> ExplicitSampler<'a> {
             f,
             iv: None,
             holes: Vec::new(),
+            unsure: Vec::new(),
             chunk_limit: usize::MAX,
             pass_limit: usize::MAX,
             fallback_work: 0,
@@ -388,6 +408,10 @@ impl<'a> ExplicitSampler<'a> {
             t = e;
         }
         self.pass_limit = usize::MAX;
+        self.find_unsure(iv, &firsts.concat());
+        for first in &mut firsts {
+            *first = self.without_unsure(first);
+        }
         let mut boxes: Vec<(f64, f64, Kind)> = Vec::new();
         for (k, first) in firsts.into_iter().enumerate() {
             self.chunk_limit = share(self.opts.max_work, self.work, k, CHUNK_SHARE);
@@ -633,6 +657,77 @@ impl<'a> ExplicitSampler<'a> {
         band(flo) >= band(a.lo().min(b.lo())) - tol && band(fhi) <= band(a.hi().max(b.hi())) + tol
     }
 
+    /// Finds [`Self::unsure`]: at 10⁻¹⁷ (eˣ−1)/x computes to 0.
+    fn find_unsure(&mut self, iv: &IntervalFn, boxes: &[(f64, f64, Kind)]) {
+        let px = 1.0 / self.t_px;
+        for i in 1..boxes.len() {
+            let t = boxes[i].0;
+            let (left, right) = boxes.split_at(i);
+            // As far as f is defined, about a pixel at most.
+            let near = |b: &&(f64, f64, Kind)| b.2.is_defined() && b.0 < t + px && b.1 > t - px;
+            let end = match (left[i - 1].2.is_break(), right[0].2.is_break()) {
+                (false, true) => left.iter().rev().take_while(near).last().map(|b| b.0),
+                (true, false) => right.iter().take_while(near).last().map(|b| b.1),
+                _ => None,
+            };
+            if let Some(end) = end
+                && let Some((s, d)) = self.known_beside(iv, t, end)
+            {
+                self.unsure.push((s.min(t), s.max(t), d));
+            }
+        }
+    }
+
+    /// Where f isn't known at `t` to the tolerance, a point about as near
+    /// as there is within a pixel towards `end` where it is, and its value:
+    /// if that may be f's at `t` too (ln|x−1.1|'s a pixel from 1.1 can't).
+    fn known_beside(&mut self, iv: &IntervalFn, t: f64, end: f64) -> Option<(f64, f64)> {
+        let tol = self.opts.tolerance_px / self.d_px;
+        let at = iv.enclose(t, t);
+        let (mut s, mut e, mut off) = (t, at, self.floor_at(t));
+        loop {
+            self.work += self.iv_cost[ENCLOSURE];
+            self.uncharged += self.iv_factors[ENCLOSURE];
+            let unseen = e.lo() > self.band_hi || e.hi() < self.band_lo;
+            if !e.is_empty() && (unseen || e.hi() - e.lo() <= tol) {
+                let d = super::drawn_value(self.f.eval(s, 0.0), e.lo(), e.hi(), tol, true)?;
+                let may_be = at.lo() - tol <= d && d <= at.hi() + tol;
+                return (s != t && may_be).then(|| (s, self.off_value_of(d)));
+            }
+            if off > (end - t).abs().min(1.0 / self.t_px) {
+                return None;
+            }
+            s = t + off.copysign(end - t);
+            e = iv.enclose(s, s);
+            off *= 4.0;
+        }
+    }
+
+    /// The parts of a first box with those of [`Self::unsure`] cut off.
+    fn without_unsure(&self, first: &[(f64, f64, Kind)]) -> Vec<(f64, f64, Kind)> {
+        let mut out = Vec::with_capacity(first.len());
+        for &(mut lo, mut hi, kind) in first {
+            let mut after = None;
+            for &(from, to, d) in &self.unsure {
+                if !kind.is_defined() || to <= lo || from >= hi {
+                    continue;
+                }
+                if from <= lo {
+                    out.push((lo, to.min(hi), Kind::Unsure(d)));
+                    lo = to.min(hi);
+                } else {
+                    after = Some((from, hi, Kind::Unsure(d)));
+                    hi = from;
+                }
+            }
+            if lo < hi {
+                out.push((lo, hi, kind));
+            }
+            out.extend(after);
+        }
+        out
+    }
+
     /// Draws the classified boxes, in order.
     fn draw(&mut self, iv: &IntervalFn, boxes: &[(f64, f64, Kind)], h: f64) {
         let mut i = 0;
@@ -647,6 +742,10 @@ impl<'a> ExplicitSampler<'a> {
                         let d = self.f.eval(t, 0.0);
                         self.push_vertex(iv, t, d);
                     }
+                }
+                Kind::Unsure(d) => {
+                    self.push(lo, d);
+                    self.push(hi, d);
                 }
                 Kind::Dense => {
                     self.partial = true;
@@ -722,27 +821,14 @@ impl<'a> ExplicitSampler<'a> {
                     // inside.
                     let mut j = i;
                     let mut undefined = kind == Kind::Undefined;
-                    while j + 1 < boxes.len()
-                        && matches!(boxes[j + 1].2, Kind::Gap | Kind::Undefined)
-                    {
+                    while j + 1 < boxes.len() && boxes[j + 1].2.is_break() {
                         j += 1;
                         undefined |= boxes[j].2 == Kind::Undefined;
                     }
                     let (g0, g1) = (lo, boxes[j].1);
                     let before = self.cur.last().copied();
                     self.break_piece();
-                    let defined = |k: usize| {
-                        boxes.get(k).is_some_and(|b| {
-                            matches!(
-                                b.2,
-                                Kind::Smooth(_)
-                                    | Kind::Steep
-                                    | Kind::Peak(..)
-                                    | Kind::Continuous
-                                    | Kind::Off
-                            )
-                        })
-                    };
+                    let defined = |k: usize| boxes.get(k).is_some_and(|b| b.2.is_defined());
                     let narrow = g1 - g0
                         <= (HOLE_RUN_PX / self.t_px).max(16.0 * ulp(g0.abs().max(g1.abs())));
                     if !undefined
@@ -752,7 +838,7 @@ impl<'a> ExplicitSampler<'a> {
                         && defined(j + 1)
                         && before.is_some_and(|(bt, _)| bt == g0)
                         && let Some(p) = undefined_inside(iv, g0, g1)
-                        && let Some(v) = self.removable(iv, p, (p - g0).max(g1 - p))
+                        && let Some(v) = self.removable(iv, p, self.known_from(g0, g1, p))
                     {
                         self.holes.push((p, v));
                     }
@@ -780,6 +866,12 @@ impl<'a> ExplicitSampler<'a> {
             i += 1;
         }
         self.break_piece();
+    }
+
+    /// How far from `p`, in the break [g0, g1], f is known on both sides.
+    fn known_from(&self, g0: f64, g1: f64, p: f64) -> f64 {
+        let beside = self.unsure.iter().filter(|u| u.1 == g0 || u.0 == g1);
+        beside.fold((p - g0).max(g1 - p), |r, u| r.max(p - u.0).max(u.1 - p))
     }
 
     /// A value beyond the band made finite (an overflow, `sinh(10²⁰x)`):
