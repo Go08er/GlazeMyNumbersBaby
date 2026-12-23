@@ -20,6 +20,7 @@ mod price;
 use super::Rect;
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::compile::{CompileOptions, Ratio, Reading, Written, slider, written};
+use crate::equation::Axis;
 use crate::functions::{SMALL_COUNT, TrigUnit};
 use crate::interval::{Dec, DecInterval, Interval, elem, typed_odd, unit_scale};
 use std::array::from_fn;
@@ -122,6 +123,54 @@ pub(super) struct Tape {
     constants: Vec<DecInterval>,
     code: Vec<Instr>,
     out: usize,
+    inner: Option<Inner>,
+}
+
+/// Where F = φ(u): u, the first register on which alone all that comes after
+/// it depends, if φ is more than sums with constants and multiples.
+#[derive(Clone, Copy, Debug)]
+struct Inner {
+    u: usize,
+    /// φ's first operation, and the register of its result.
+    first: usize,
+    result: usize,
+}
+
+/// What is proven of F's slopes on a rectangle where it is defined and
+/// continuous.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FieldSlopes {
+    /// The slopes of F's chords in x and in y ([`super::Field::gradient`]).
+    pub(crate) gradient: [Interval; 2],
+    /// Those of u's chords where F = φ(u) and φ′ is clear of 0 on all of u's
+    /// values: φ is then one to one, so F is equal at two points only if u
+    /// is. `None` where F isn't of that form or φ′ may be 0: then u says
+    /// nothing of F's zeros.
+    inner: Option<[Interval; 2]>,
+}
+
+impl FieldSlopes {
+    /// The slopes between any two zeros of F in the rectangle, across by
+    /// along (dy/dx along x); all of ℝ, or a half of it, where they have no
+    /// bound. `None` unless F is proven strictly monotone across.
+    ///
+    /// From one zero to another, first in one variable and then in the
+    /// other, F changes by 0, and so does u: the slope is a value of −Fx/Fy
+    /// and of −ux/uy. In the second φ′ is cancelled, which intervals
+    /// don't see in the first: `sin(x·y) = ½` has the slope −y/x.
+    pub(crate) fn of_curve(&self, along: Axis) -> Option<Interval> {
+        let ratio = |[dx, dy]: [Interval; 2]| {
+            let (own, across) = match along {
+                Axis::X => (dx, dy),
+                Axis::Y => (dy, dx),
+            };
+            (!across.contains_zero()).then(|| or_any(-(own / across)))
+        };
+        let slope = ratio(self.gradient)?;
+        let cut = self.inner.and_then(ratio).map(|s| s.intersect(slope));
+        // (Nothing in common: no two zeros. Any slope is true of them.)
+        Some(cut.filter(|s| !s.is_empty()).unwrap_or(slope))
+    }
 }
 
 /// The registers, kept from one evaluation to the next so that none
@@ -165,13 +214,13 @@ impl Tape {
     }
 
     /// F's values on `r`, and, if they are `wanted` and F is proven defined
-    /// and continuous there, the slopes of its chords within `r` in x and in
-    /// y. (`wanted` may not evaluate a tape: the registers are in use.)
-    pub(super) fn with_gradient(
+    /// and continuous there, its slopes. (`wanted` may not evaluate a tape:
+    /// the registers are in use.)
+    pub(super) fn with_slopes(
         &self,
         r: &Rect,
         wanted: impl FnOnce(&DecInterval) -> bool,
-    ) -> (DecInterval, Option<[Interval; 2]>) {
+    ) -> (DecInterval, Option<FieldSlopes>) {
         SCRATCH.with_borrow_mut(|s| {
             let f = self.values(r, &mut s.values);
             let known = f.dec >= Dec::Dac && wanted(&f);
@@ -200,12 +249,30 @@ impl Tape {
     }
 
     /// F's slopes, from the registers' `values`.
-    fn slopes(&self, values: &[DecInterval], slopes: &mut Vec<Slopes>) -> [Interval; 2] {
+    fn slopes(&self, values: &[DecInterval], slopes: &mut Vec<Slopes>) -> FieldSlopes {
+        let one = Some(Interval::point(1.0));
+        let known = |s: Slopes| s.map(|d| d.unwrap_or(Interval::point(0.0)));
         slopes.clear();
         slopes.resize(self.constants.len(), FREE);
-        slopes.push([Some(Interval::point(1.0)), None]);
-        slopes.push([None, Some(Interval::point(1.0))]);
-        for i in &self.code {
+        slopes.push([one, None]);
+        slopes.push([None, one]);
+        self.slopes_from(0, values, slopes);
+        let gradient = known(slopes[self.out]);
+        let inner = self.inner.and_then(|Inner { u, first, result }| {
+            let of_u = known(slopes[u]);
+            // φ's own slopes: those of F if u is the variable.
+            slopes.truncate(result);
+            slopes[u] = [one, None];
+            self.slopes_from(first, values, slopes);
+            let [outer, _] = known(slopes[self.out]);
+            (values[u].dec >= Dec::Dac && !outer.contains_zero()).then_some(of_u)
+        });
+        FieldSlopes { gradient, inner }
+    }
+
+    /// Fills the registers of the operations from the `first` on.
+    fn slopes_from(&self, first: usize, values: &[DecInterval], slopes: &mut Vec<Slopes>) {
+        for i in &self.code[first..] {
             let at = slopes.len();
             let o = Operands {
                 a: &values[i.a],
@@ -221,7 +288,60 @@ impl Tape {
                 slopes.push(each(&self.rules.slopes(i.op, &o), or_any));
             }
         }
-        slopes[self.out].map(|s| s.unwrap_or(Interval::point(0.0)))
+    }
+
+    fn is_constant(&self, r: usize) -> bool {
+        r < self.constants.len()
+    }
+
+    /// Whether an operation takes the same from the slopes in x and in y,
+    /// but for rounding: then it changes nothing in their quotient.
+    fn is_linear(&self, i: &Instr) -> bool {
+        match i.op {
+            Op::Neg | Op::Add | Op::Sub | Op::Within => true,
+            Op::Mul => self.is_constant(i.a) || self.is_constant(i.b),
+            Op::Div => self.is_constant(i.b),
+            _ => false,
+        }
+    }
+
+    fn find_inner(&self) -> Option<Inner> {
+        let x = self.constants.len();
+        // How many operations of those still to come read each register (F's
+        // own is read at the end), and how many registers they read.
+        let mut reads = vec![0_usize; x + 2 + 2 * self.code.len()];
+        reads[self.out] += 1;
+        for r in self.code.iter().flat_map(|i| [i.a, i.b]) {
+            reads[r] += 1;
+        }
+        let mut live = reads[x..x + 2].iter().filter(|n| **n > 0).count();
+        let mut result = x + 2;
+        for first in 0..=self.code.len() {
+            if live == 1 {
+                let u = (x..result).rev().find(|&r| reads[r] > 0)?;
+                let more = !self.code[first..].iter().all(|i| self.is_linear(i));
+                return more.then_some(Inner { u, first, result });
+            }
+            let i = self.code.get(first)?;
+            for r in [i.a, i.b] {
+                reads[r] -= 1;
+                live -= usize::from(reads[r] == 0 && !self.is_constant(r));
+            }
+            let results = i.op.results();
+            live += reads[result..result + results]
+                .iter()
+                .filter(|n| **n > 0)
+                .count();
+            result += results;
+        }
+        None
+    }
+}
+
+impl Op {
+    /// How many registers it writes.
+    fn results(self) -> usize {
+        if self == Op::SinCos { 2 } else { 1 }
     }
 }
 
@@ -258,12 +378,15 @@ impl Builder<'_> {
             a: place(i.a),
             b: place(i.b),
         });
-        Tape {
+        let mut tape = Tape {
             code: code.collect(),
             out: place(out),
             rules: self.rules,
             constants: self.constants,
-        }
+            inner: None,
+        };
+        tape.inner = tape.find_inner();
+        tape
     }
 
     fn constant(&mut self, v: DecInterval) -> usize {
@@ -298,7 +421,7 @@ impl Builder<'_> {
             return r;
         }
         let r = self.registers;
-        self.registers += if op == Op::SinCos { 2 } else { 1 };
+        self.registers += op.results();
         self.code.push(i);
         self.known.insert(i, r);
         r
@@ -1454,6 +1577,11 @@ mod tests {
         }
     }
 
+    fn with_gradient(tape: &Tape, r: &Rect) -> (DecInterval, Option<[Interval; 2]>) {
+        let (v, slopes) = tape.with_slopes(r, |_| true);
+        (v, slopes.map(|s| s.gradient))
+    }
+
     /// The variables (0 is x, 1 y) `r` has a width in: in another it has no
     /// chords, and any slope is true of them.
     fn variables_with_chords(r: &Rect) -> impl Iterator<Item = usize> {
@@ -1464,7 +1592,7 @@ mod tests {
     /// The tape is nowhere wider than the tree walk, and knows no less.
     fn check_no_wider(e: &Expr, r: &Rect, tape: &Tape, walk: &Walk) {
         let at = || format!("{e} on {r:?}");
-        let (v, gradient) = tape.with_gradient(r, |_| true);
+        let (v, gradient) = with_gradient(tape, r);
         assert_eq!(v, tape.enclose(r), "{}", at());
         let (w, expected) = walk.with_gradient(r);
         assert!(v.iv.subset(w.iv), "{}: {v:?}, the tree {w:?}", at());
@@ -1484,11 +1612,32 @@ mod tests {
         }
     }
 
+    /// The slopes of the curve hold at a point of `r` where F's derivatives
+    /// are `there`; how many could be compared.
+    fn check_curve(e: &Expr, r: &Rect, slopes: &FieldSlopes, there: [Interval; 2]) -> usize {
+        let [dx, dy] = there;
+        let axes = [(Axis::X, dx, dy), (Axis::Y, dy, dx)];
+        let wide = !r.x.is_point() && !r.y.is_point();
+        let mut compared = 0;
+        for (along, own, across) in axes.into_iter().filter(|_| wide) {
+            let Some(slope) = slopes.of_curve(along) else {
+                continue;
+            };
+            let at_p = -(own / across);
+            if !across.contains_zero() && !at_p.is_empty() {
+                let agree = !at_p.intersect(slope).is_empty();
+                assert!(agree, "{e} on {r:?}: along {along:?} {slope:?}, {at_p:?}");
+                compared += usize::from(slopes.inner.is_some());
+            }
+        }
+        compared
+    }
+
     /// What the tape says of a rectangle holds at a point of it, as the
     /// tree walk has it there.
     fn check_at_a_point(e: &Expr, r: &Rect, p: &Rect, tape: &Tape, walk: &Walk) {
         let at = || format!("{e} on {r:?} at {p:?}");
-        let (v, gradient) = tape.with_gradient(r, |_| true);
+        let (v, gradient) = with_gradient(tape, r);
         let (w, there) = walk.with_gradient(p);
         if w.is_empty() {
             assert!(v.dec < Dec::Def, "{}: {v:?}, but undefined", at());
@@ -1535,7 +1684,7 @@ mod tests {
 
     fn compare(cases: usize, seed: u64) {
         let mut rng = Rng(seed);
-        let mut slopes = 0;
+        let (mut slopes, mut curves) = (0, 0);
         for n in 0..cases {
             let opts = CompileOptions {
                 trig_unit: rng.pick(&[TrigUnit::Radians, TrigUnit::Degrees, TrigUnit::Grads]),
@@ -1553,7 +1702,7 @@ mod tests {
                     y: random_interval(&mut rng),
                 };
                 check_no_wider(&e, &r, &tape, &walk);
-                let gradient = tape.with_gradient(&r, |_| true).1;
+                let gradient = with_gradient(&tape, &r).1;
                 slopes += gradient.map_or(0, |g| g.iter().filter(|d| !d.is_entire()).count());
                 if r.x.is_bounded() && r.y.is_bounded() {
                     if let Some(g) = gradient {
@@ -1565,10 +1714,15 @@ mod tests {
                     };
                     let p = Rect::point(within(r.x), within(r.y));
                     check_at_a_point(&e, &r, &p, &tape, &walk);
+                    let proven = tape.with_slopes(&r, |_| true).1;
+                    if let (Some(s), Some(there)) = (proven, walk.with_gradient(&p).1) {
+                        curves += check_curve(&e, &r, &s, there);
+                    }
                 }
             }
         }
         assert!(slopes > cases, "only {slopes} slopes compared");
+        assert!(curves > cases / 4, "only {curves} slopes of curves");
     }
 
     #[test]
@@ -1646,7 +1800,7 @@ mod tests {
         ] {
             let e = field(text, &opts);
             let (tape, walk) = (Tape::new(&e, &opts), Walk::new(&e, &opts));
-            let gradient = |x| tape.with_gradient(&r(x), |_| true).1.expect("continuous");
+            let gradient = |x| with_gradient(&tape, &r(x)).1.expect("continuous");
             let (whole, side) = (r(x(-0.25, 0.25)), gradient(x(0.0, 0.25)));
             let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
             for _ in 0..50 {
@@ -1677,11 +1831,55 @@ mod tests {
     }
 
     #[test]
+    fn what_is_inside_is_found() {
+        let opts = CompileOptions::default();
+        let inner = |text: &str| Tape::new(&field(text, &opts), &opts).inner.is_some();
+        for text in [
+            "sin(x*y) = 0.5",
+            "sin(x+y) + cos(x+y) = 1",
+            "e^(x*y) + x*y = 3",
+            "2 - 3*sqrt(x^2 + y^2) = 1",
+            "(x*y)! = 2",
+        ] {
+            assert!(inner(text), "{text}");
+        }
+        // (Nothing is cancelled in the last two.)
+        for text in [
+            "sin(x*y) + x = 0.5",
+            "x^2 + y^2 = 25",
+            "sin(x) + cos(y) = 1",
+            "x*y = 3",
+            "2 - 3*(x*y) = 1",
+        ] {
+            assert!(!inner(text), "{text}");
+        }
+    }
+
+    /// φ′ may be 0 on the values of x·y, so equal values of F don't mean
+    /// equal ones of x·y: it says nothing.
+    #[test]
+    fn a_turn_outside_hides_what_is_inside() {
+        let opts = CompileOptions::default();
+        let i = Interval::new;
+        let tape = Tape::new(&field("sin(x*y) = 0.99", &opts), &opts);
+        let inner = |x| {
+            let r = Rect {
+                x,
+                y: i(1.0, 1.0625),
+            };
+            tape.with_slopes(&r, |_| true).1.expect("continuous").inner
+        };
+        assert_eq!(inner(i(1.5, 1.5625)), None);
+        let slopes = [i(1.0, 1.0625), i(1.0, 1.125)];
+        assert_eq!(inner(i(1.0, 1.125)), Some(slopes));
+    }
+
+    #[test]
     fn a_constant_across_a_jump_is_continuous() {
         let opts = CompileOptions::default();
         let e = field("x*y = ceil(ln(e))", &opts);
         let r = Rect::point(1.0, 1.0);
-        let (v, gradient) = Tape::new(&e, &opts).with_gradient(&r, |_| true);
+        let (v, gradient) = with_gradient(&Tape::new(&e, &opts), &r);
         assert!(v.dec >= Dec::Dac, "{v:?}");
         assert_eq!(gradient, Some([Interval::point(1.0); 2]));
     }
@@ -1695,7 +1893,7 @@ mod tests {
         let (across, beside) = (i(0.5, 1.5), i(0.5, 0.75));
         let gradient = |x| {
             let r = Rect { x, y: i(0.0, 1.0) };
-            tape.with_gradient(&r, |_| true).1
+            with_gradient(&tape, &r).1
         };
         assert_eq!(gradient(across), None);
         let level = [Interval::point(0.0), Interval::point(1.0)];
@@ -1711,7 +1909,7 @@ mod tests {
         let nowhere = "3 + floor(sqrt(ln(e) - 1 - 10^(-30)))";
         for text in [format!("root(x, {nowhere})"), format!("x^({nowhere})")] {
             let e = field(&format!("{text} - y^2 = 0"), &opts);
-            let (v, gradient) = Tape::new(&e, &opts).with_gradient(&r, |_| true);
+            let (v, gradient) = with_gradient(&Tape::new(&e, &opts), &r);
             assert!(v.dec < Dec::Def, "{text}: {v:?}");
             assert_eq!(gradient, None, "{text}");
         }
@@ -1774,7 +1972,7 @@ mod tests {
                 black_box(tape.enclose(r));
             });
             let gradient = time(|r| {
-                black_box(tape.with_gradient(r, |_| true));
+                black_box(with_gradient(&tape, r));
             });
             let walk_enclose = time(|r| {
                 black_box(walk.in_x.series_xy(r.x, r.y, 0));

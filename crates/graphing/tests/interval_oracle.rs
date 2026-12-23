@@ -498,6 +498,8 @@ fn mp_mod(a: &Float, b: &Float) -> Option<Float> {
 struct Tally {
     cases: usize,
     samples: usize,
+    /// Slopes of curves compared.
+    curves: usize,
     violations: Vec<String>,
     widest: HashMap<String, u64>,
 }
@@ -2901,6 +2903,13 @@ fn relation_cases() -> Vec<(&'static str, TrigUnit)> {
         ("asin(x)+acos(y/2)+acosh(x+1)", Radians),
         ("x!-2y", Radians),
         ("x!+y!-3", Radians),
+        // One function of something inside.
+        ("sin(x*y)-0.5", Radians),
+        ("3-2cos(x+y^2)", Degrees),
+        ("e^(x*y)+x*y-3", Radians),
+        ("ln(x^2+y^2)/3-1", Radians),
+        ("(x*y)!-2", Radians),
+        ("1/(x-y^2)+root(x-y^2,3)", Radians),
     ]
 }
 
@@ -2919,10 +2928,10 @@ fn mp_chord(f: &Expr, p: &Float, q: &Float, y: &Float, unit: TrigUnit) -> Option
     Some([Float::with_val(pr, rise / run), fp])
 }
 
-/// `p`, moved toward `to` by 2⁻⁶⁰ of the way.
-fn beside(p: &Float, to: &Float) -> Float {
+/// `p`, moved toward `to` by 2^`k` of the way.
+fn beside(p: &Float, to: &Float, k: i32) -> Float {
     let way = Float::with_val(1024, to - p);
-    Float::with_val(1024, way * Float::with_val(1024, 2f64.powi(-60))) + p
+    Float::with_val(1024, way * Float::with_val(1024, 2f64.powi(k))) + p
 }
 
 fn run_relations(
@@ -2954,7 +2963,8 @@ fn run_relations(
         };
         for _ in 0..n_boxes {
             let (x, y) = (side(&mut rng), side(&mut rng));
-            let (v, gradient, cut) = relation_probe(f, &opts, x, y);
+            let probed = relation_probe(f, &opts, x, y);
+            let (v, gradient, cut) = (probed.enclosure, probed.gradient, probed.cut);
             t.cases += 1;
             let at = |what: &str, p: &Float, q: &Float| {
                 let (p, q) = (p.to_f64(), q.to_f64());
@@ -2989,7 +2999,7 @@ fn run_relations(
                     ("∂F/∂x", f, dx, p, p2, q),
                     ("∂F/∂y", &swapped, dy, q, q2, p),
                 ] {
-                    for to in [to.clone(), beside(from, to)] {
+                    for to in [to.clone(), beside(from, to, -60)] {
                         if to == *from {
                             continue;
                         }
@@ -2997,6 +3007,30 @@ fn run_relations(
                         if chord.is_some_and(|[slope, f0]| !inside_fd(&slope, d, &f0)) {
                             t.fail(at(&format!("a slope isn't in {name}, {d:?},"), p, q));
                         }
+                    }
+                }
+                // The curve through (p, q) has the slope −Fx/Fy, by chords so
+                // short that they are the derivatives.
+                let slope = |f, from: &Float, to: &Float, other| {
+                    let to = beside(from, to, -300);
+                    (to != *from).then(|| mp_chord(f, from, &to, other, unit))?
+                };
+                let ends = (slope(f, p, p2, q), slope(&swapped, q, q2, p));
+                let (Some([fx, f0]), Some([fy, _])) = ends else {
+                    continue;
+                };
+                for (name, d, own, across) in [
+                    ("dy/dx", probed.curve[0], &fx, &fy),
+                    ("dx/dy", probed.curve[1], &fy, &fx),
+                ] {
+                    let Some(d) = d else {
+                        continue;
+                    };
+                    t.curves += 1;
+                    let ratio = -Float::with_val(1024, own / across);
+                    let noise = Float::with_val(1024, &f0 / across);
+                    if across.is_zero() || !inside_fd(&ratio, d, &noise) {
+                        t.fail(at(&format!("the slope isn't in {name}, {d:?},"), p, q));
                     }
                 }
             }
@@ -3012,6 +3046,7 @@ fn run_relations(
 fn relations_and_their_slopes_enclose_mpfr() {
     let t = run_relations(relation_cases().into_iter(), 60, 0xD1B5_4A32_D192_ED03);
     report(&t);
+    assert!(t.curves > 10_000, "only {} slopes of curves", t.curves);
     assert!(t.violations.is_empty(), "{} violations", t.violations.len());
 }
 

@@ -13,12 +13,17 @@ pub(in super::super) type Price = [usize; 2];
 const START: Price = [15, 20];
 
 impl Tape {
-    /// The work of [`Tape::enclose`] and of [`Tape::with_gradient`].
+    /// The work of [`Tape::enclose`] and of [`Tape::with_slopes`].
     pub(in super::super) fn price(&self) -> Price {
-        self.code.iter().fold(START, |sum, i| {
-            let own = self.instruction(i);
-            [sum[0] + own[0], sum[1] + own[1]]
-        })
+        let mut sum = START;
+        // (The slopes of the operations after [`Inner`]'s are taken twice.)
+        let twice = self.inner.map_or(self.code.len(), |i| i.first);
+        for (n, i) in self.code.iter().enumerate() {
+            let [value, both] = self.instruction(i);
+            sum[0] += value;
+            sum[1] += both + if n < twice { 0 } else { both - value };
+        }
+        sum
     }
 
     fn instruction(&self, i: &Instr) -> Price {
