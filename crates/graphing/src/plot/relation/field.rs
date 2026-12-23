@@ -337,9 +337,33 @@ mod tests {
         let v = tightened(&f, &rect((0.0, 0.25), (0.25, 1.0)));
         assert_eq!((v.lo(), v.hi()), (-0.5, 0.5));
         // Nothing known in x: no cut, and nothing that isn't a number.
-        let f = field("x! - 2*y < 0");
+        let f = field("nCr(x, 2.5) - 2*y < 0");
         let r = rect((1.0, 1.125), (0.5, 0.625));
         assert_eq!(tightened(&f, &r), f.enclose(&r));
+    }
+
+    /// x! has the slopes of a convex function between its poles.
+    #[test]
+    fn a_factorial_has_slopes() {
+        let slopes = |x| {
+            let g = field("x! + y! = 3").gradient(&rect(x, (1.0, 1.125)));
+            g.expect("continuous")[0]
+        };
+        // At 1 it is 1 − γ, at 1.125 about 0.530.
+        let d = slopes((1.0, 1.125));
+        assert!(
+            d.contains(0.422_784_335_098_467_1) && d.contains(0.53),
+            "{d:?}"
+        );
+        assert!(d.lo() > 0.4227 && d.hi() < 0.5305, "{d:?}");
+        // Least between 0.46 and 0.47; and below 0, greatest between −1.51
+        // and −1.5.
+        assert!(slopes((0.25, 0.375)).lt0() && slopes((0.5, 0.625)).gt0());
+        assert!(slopes((0.375, 0.5)).contains_zero());
+        assert!(slopes((-1.625, -1.5625)).gt0() && slopes((-1.5, -1.4375)).lt0());
+        // Next to a pole, and as far as a double goes.
+        assert!(slopes((-0.999, -0.5)).lt0());
+        assert!(slopes((169.0, 169.5)).gt0());
     }
 
     /// Relations with a kink, or an infinite slope, on an axis: in the cells
@@ -368,7 +392,7 @@ mod tests {
             assert!(dy.gt0(), "{dy:?}");
         }
 
-        let [dx, dy] = gradient("x! - 2*y < 0", (1.0, 1.0 + e), (0.5, 0.625));
+        let [dx, dy] = gradient("nCr(x, 2.5) - 2*y < 0", (1.0, 1.0 + e), (0.5, 0.625));
         assert_eq!((dx, dy), (Interval::ENTIRE, Interval::point(-2.0)));
     }
 }

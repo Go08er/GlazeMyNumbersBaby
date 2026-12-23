@@ -1086,7 +1086,12 @@ impl Rules {
                 Some(k) => sum(&o.sa, |da| da, &o.sb, |db| -(db * k.iv)),
                 None => o.any(),
             },
-            Factorial | DoubleFactorial => o.any(),
+            Factorial => {
+                let g = factorial_slope(a.iv);
+                each(&o.sa, |da| da * g)
+            }
+            // (Defined at whole numbers alone: never on a rectangle.)
+            DoubleFactorial => o.any(),
             NCr | NPr => match elem::small_count(b) {
                 // One count on the whole rectangle.
                 Some(k) => {
@@ -1163,6 +1168,36 @@ impl Rules {
         each(&sw, |dw| dw * g)
     }
 }
+
+/// The slopes of x! on `x`, between two poles. There |x!| is convex: it is e
+/// to log|Γ(x + 1)|, whose second derivative is Σ 1/(x + n)² > 0. So its
+/// chords rise no less than one that ends where `x` begins, and no more than
+/// one that begins where `x` ends; those of x! itself, which has one sign
+/// there, are between the same two.
+fn factorial_slope(x: Interval) -> Interval {
+    // How far to go from `end` for a chord: less than to a pole (−1, −2 …).
+    let step = |end: f64, pole: f64| {
+        let short = end.abs().max(1.0) * STEP;
+        short.min((end - pole).abs() / 2.0)
+    };
+    let chord = |p: f64, q: f64| {
+        let [at_p, at_q] = [p, q].map(|v| elem::factorial(&DecInterval::point(v)).iv);
+        (at_q - at_p) / (Interval::point(q) - Interval::point(p))
+    };
+    let (a, b) = (x.lo(), x.hi());
+    let below = if a > -1.0 { -1.0 } else { a.floor() };
+    let above = if b > -1.0 { f64::INFINITY } else { b.ceil() };
+    let (before, after) = (a - step(a, below), b + step(b, above));
+    if !(x.is_bounded() && below < before && before < a && b < after && after < above) {
+        return Interval::ENTIRE;
+    }
+    let (least, most) = (or_any(chord(before, a)), or_any(chord(b, after)));
+    least.hull(most)
+}
+
+/// The length of the chords of [`factorial_slope`], to the size of x: their
+/// slopes are as far from the derivative as the values' rounding moves them.
+const STEP: f64 = 1.0 / (1 << 24) as f64;
 
 /// The slope of 1/cos, 1/sin or cos/sin (`h`), or of their hyperbolic
 /// forms, from sine and cosine and their slopes.

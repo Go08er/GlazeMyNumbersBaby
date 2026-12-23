@@ -2900,6 +2900,7 @@ fn relation_cases() -> Vec<(&'static str, TrigUnit)> {
         ("x^0.5+y^1.5+root(x,2.5)-y^x", Radians),
         ("asin(x)+acos(y/2)+acosh(x+1)", Radians),
         ("x!-2y", Radians),
+        ("x!+y!-3", Radians),
     ]
 }
 

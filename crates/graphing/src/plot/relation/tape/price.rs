@@ -68,7 +68,8 @@ fn function(f: Func) -> Price {
         Sqrt | Ln | Exp => [70, 220],
         Sinh | Cosh | Tanh | Asinh | Acosh | Asin | Acos | Atan | Atanh => [100, 350],
         Tan => [230, 380],
-        Factorial => [200, 220],
+        // (Its slopes are made of four values.)
+        Factorial => [200, 1050],
         Log => [290, 520],
         Cot | Acot => [460, 1000],
         Sec | Csc | Asec | Acsc | Acsch => [540, 1700],
