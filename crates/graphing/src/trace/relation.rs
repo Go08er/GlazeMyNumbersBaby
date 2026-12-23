@@ -538,8 +538,10 @@ mod tests {
     #[test]
     fn a_sign_change_across_a_pole_or_a_jump_is_no_zero() {
         // On x = 1, both change sign at y = 1.
-        assert_eq!(proven("1/(x - y^3) = 0", 0, 1.0, 1.0), None);
-        assert_eq!(proven("floor(y) + x^2/9 = 1/2", 0, 1.0, 1.0), None);
+        for f in ["1/(x - y^3)", "floor(y) + x^2/9 - 1/2"] {
+            let all = conditions(&[(f, Want::Zero, true)]);
+            assert_eq!(near(&all, 0, 1.0, 1.0), None, "{f}");
+        }
     }
 
     #[test]
