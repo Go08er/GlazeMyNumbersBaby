@@ -9,13 +9,17 @@
 use super::shape;
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
+use crate::plot::relation::search::JOIN;
 use crate::plot::relation::{
-    Cancel, Cell, Cells, Condition, Field, Shape, State, Truth, Want, parsed,
+    Cancel, Cell, Cells, Condition, Field, Rect, Shape, State, Truth, Want, parsed,
 };
-use crate::plot::{PlotOptions, Point, Polyline, signed_area, total_area, total_length};
+use crate::plot::{
+    Meter, PlotOptions, Point, Polyline, Stop, signed_area, total_area, total_length,
+};
 use crate::viewport::Viewport;
 use std::f64::consts::{PI, SQRT_2};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Pixels per unit.
 const PX: f64 = 50.0;
@@ -81,7 +85,8 @@ fn as_typed(text: &str) -> Vec<Condition> {
 }
 
 fn shaped(all: &[Condition], cells: &Cells, vp: &Viewport) -> Shape {
-    shape(all, cells, vp, &PlotOptions::default(), &Cancel(None))
+    let opts = PlotOptions::default();
+    shape(all, cells, vp, &opts, usize::MAX, &Cancel(None))
 }
 
 /// Smallest cells: 1/64 of a unit, 0.8 pixels.
@@ -212,7 +217,7 @@ fn undecided(p: &Picture, q: Point) -> bool {
 }
 
 fn lines_off_the_curve(p: &Picture, out: &mut Vec<String>) {
-    let reach = 1.5 * PlotOptions::default().tolerance_px / PX;
+    let reach = PlotOptions::default().tolerance_px / PX;
     for line in &p.shape.curves {
         if line.len() < 2 || line.windows(2).any(|w| w[0] == w[1]) {
             out.push(format!("a line with a point too few or too many: {line:?}"));
@@ -249,7 +254,8 @@ fn boundary_without_a_line(p: &Picture, out: &mut Vec<String>) {
         for k in 1..(length / step) as usize {
             let q = at(k);
             let now = inside(p, q.x, q.y);
-            if now != before && winding(&p.shape.unknown, q) == 0 {
+            let known = |k: usize| winding(&p.shape.unknown, at(k)) == 0;
+            if now != before && known(k - 1) && known(k) {
                 let reach = if undecided(p, q) { 5.0 } else { 1.3 };
                 if distance(&p.shape.curves, q) > reach {
                     out.push(format!("no line at ({}, {})", q.x, q.y));
@@ -550,6 +556,12 @@ fn lines_cross_and_turn_without_a_gap() {
             assert!(s.unknown.is_empty(), "{text}, 2^{arc}: {:?}", s.unknown);
             let l = total_length(&s.curves);
             assert!(close_to(l, length, 1e-3), "{text}, 2^{arc}: {l}");
+            // They go straight on, and don't turn back at each other.
+            for line in &s.curves {
+                let (a, b) = (line[0], line[line.len() - 1]);
+                let far = (b.x - a.x).abs().min((b.y - a.y).abs());
+                assert!(far > 15.0, "{text}, 2^{arc}: from {a:?} to {b:?}");
+            }
         }
     }
     for arc in ARC_SIZES {
@@ -709,6 +721,110 @@ fn what_is_unknown_over_more_than_a_few_pixels_stays_unknown() {
     assert_eq!(winding(&s.unknown, Point::new(3.3, 3.3001)), 1);
 }
 
+#[test]
+fn a_line_runs_through_a_small_group_and_no_larger_one() {
+    let p = picture_with("x^2 + y^2 = 25", SMALLEST, -8..8);
+    for n in 1..20 {
+        // Unknown round (4, 3): 1.6 pixels across, 3.1, 4.7 …
+        let far = f64::from(n) / 64.0;
+        let in_gap = |c: &Cell| {
+            let r = c.rect();
+            r.x.lo() >= 4.0 - far
+                && r.x.hi() <= 4.0 + far
+                && r.y.lo() >= 3.0 - far
+                && r.y.hi() <= 3.0 + far
+        };
+        let mut cells = p.cells.clone();
+        for (c, state) in cells.cells.iter_mut().filter(|(c, _)| in_gap(c)) {
+            assert!(matches!(state, State::Arc { .. }), "{c:?}");
+            *state = State::Unknown { exists: true };
+        }
+        let s = shaped(&p.all, &cells, &viewport(&p.x));
+        let through = n < 3;
+        let wanted = if through { (0, 1) } else { (1, 0) };
+        assert_eq!(lines(&s), wanted, "{n}");
+        assert_eq!(s.unknown.is_empty(), through, "{n}");
+    }
+}
+
+#[test]
+fn a_small_step_is_not_joined() {
+    // (A pixel high, so that few cells are unknown.)
+    let s = picture_of(as_typed("y + y^3 = 0.01*sign(x)"), -4, -8..8).shape;
+    assert!(!s.unknown.is_empty());
+    for line in &s.curves {
+        let sides = |p: &Point| p.x.total_cmp(&0.0);
+        let (first, last) = (sides(&line[0]), sides(&line[line.len() - 1]));
+        assert!(first != last.reverse() || first.is_eq(), "{line:?}");
+    }
+}
+
+#[test]
+fn edges_that_meet_off_the_grid_meet_in_a_point() {
+    let (x, y) = (0.3, 0.2);
+    let near = |p: &Point| (p.x - x).hypot(p.y - y) * PX < 0.01;
+    // A curve, and a region's line, up to the edge of a domain.
+    for zero in ["(x-0.3) + (x-0.3)^3 = 0", "(x-0.3) + (x-0.3)^3 < 0"] {
+        for arc in ARC_SIZES {
+            let all = vec![condition(zero, true), condition("y >= 0.2", false)];
+            let s = picture_of(all, arc, -8..8).shape;
+            assert_eq!(lines(&s), (1, 0), "{zero}, 2^{arc}");
+            assert!(s.unknown.is_empty(), "{zero}, 2^{arc}: {:?}", s.unknown);
+            let line = &s.curves[0];
+            assert!(line.iter().any(near), "{zero}, 2^{arc}: {line:?}");
+            let on_it = |p: &Point| (p.x - x).abs() * PX < 0.1;
+            assert!(line.iter().all(on_it), "{zero}, 2^{arc}: {line:?}");
+        }
+    }
+    // A corner with two lines.
+    for arc in ARC_SIZES {
+        let all = vec![condition("x > 0.3", true), condition("y > 0.2", true)];
+        let s = picture_of(all, arc, -8..8).shape;
+        assert_eq!((lines(&s), s.fill.len()), ((1, 0), 1), "2^{arc}");
+        assert!(s.curves[0].iter().any(near), "2^{arc}: {:?}", s.curves);
+    }
+}
+
+#[test]
+fn a_narrow_pass_is_no_crossing() {
+    // Two branches, this many pixels from the middle at their nearest. (At
+    // 0.45 the straightest lines through the middle do cross, but bend.)
+    for px in [0.45, 0.5, 1.0, 2.0] {
+        let off = (px / PX) * (px / PX);
+        let s = picture_of(as_typed(&format!("x^2 - y^2 = {off}")), -4, -8..8).shape;
+        assert!(s.curves.len() >= 2, "{px}");
+        for line in &s.curves {
+            let side = line[0].x > 0.0;
+            assert!(line.iter().all(|p| (p.x > 0.0) == side), "{px}: {line:?}");
+        }
+    }
+}
+
+#[test]
+fn two_levels_of_one_function_never_meet() {
+    // (Half a pixel apart, and cut off at x = 0, where each has one end.)
+    let s = picture_with("1 < x^2 + y^2 < 1.02", -4, 0..8).shape;
+    let between = 1.01_f64.sqrt();
+    assert!(s.curves.len() >= 2);
+    for line in &s.curves {
+        let outer = line[0].x.hypot(line[0].y) > between;
+        let same = |p: &Point| (p.x.hypot(p.y) > between) == outer;
+        assert!(line.iter().all(same), "{line:?}");
+    }
+}
+
+#[test]
+fn what_is_not_exact_enough_is_unknown() {
+    // (Its last term is 0, but no enclosure knows that nearer than a pixel.)
+    let text = "x + x^3/1000 = y + y^3/1000 + 10^14*(sin(1)^2 + cos(1)^2 - 1)";
+    let all = as_typed(text);
+    let at_0 = all[0].field.enclose(&Rect::point(0.0, 0.0));
+    assert!(at_0.iv.width() * PX > 1.0, "{at_0:?}");
+    let s = picture_of(all, -3, -8..8).shape;
+    assert!(s.curves.is_empty(), "{:?}", s.curves);
+    assert!(!s.unknown.is_empty());
+}
+
 // ---------------------------------------------------------- hard places
 
 /// One cell of an arc, 8 pixels wide.
@@ -775,6 +891,17 @@ fn a_curve_that_touches_an_edge_is_drawn() {
         assert!(matches!(lines(&s), (1 | 2, 0)), "{lift}: {:?}", s.curves);
         let area = 64.0 * total_area(&s.fill);
         assert!((area - 1.0 / 3.0).abs() < 0.02, "{lift}: {area}");
+    }
+}
+
+#[test]
+fn a_curve_just_beside_a_corner_has_one_point_there() {
+    // (A hundred-thousandth of a pixel from (5, 0), (4, 3) …)
+    let s = picture("x^2 + y^2 = 25.000002").shape;
+    assert_eq!(lines(&s), (0, 1));
+    for w in s.curves[0].windows(2) {
+        let apart = (w[1].x - w[0].x).hypot(w[1].y - w[0].y) * PX;
+        assert!(apart > 1e-3, "{w:?}");
     }
 }
 
@@ -968,5 +1095,246 @@ fn a_shape_is_small() {
             }
         }
         assert!(bytes < 200_000, "{text}: {bytes} bytes");
+    }
+}
+
+// --------------------------------------------- found by the reviewer
+
+/// Cells of arcs of `text`, drawn at 8 pixels a unit.
+fn arcs_at_8_px(text: &str, cells: &[Cell]) -> Shape {
+    let all = parsed(text).any.remove(0);
+    let arc = |&c: &Cell| {
+        let gradient = all[0].field.gradient(&c.rect());
+        let state = State::Arc {
+            condition: 0,
+            along: Axis::X,
+            gradient: gradient.expect("a continuous field"),
+        };
+        (c, state)
+    };
+    let cells = Cells {
+        cells: cells.iter().map(arc).collect(),
+        ..Cells::default()
+    };
+    let vp = Viewport::new(-8.0, 8.0, -8.0, 8.0, 128.0, 128.0);
+    shaped(&all, &cells, &vp)
+}
+
+#[test]
+fn a_step_in_the_middle_of_a_cell_is_no_diagonal() {
+    // (A slope without a bound, and the chord's middle on the curve.)
+    for k in [2.0, 5.0, 20.0, 200.0] {
+        let middle = 3.323_350_970_447_842_6;
+        let text = format!("y - 0.5 + (y-0.5)^3 = 0.2*atan({k}*(x! - {middle}))");
+        let s = arcs_at_8_px(&text, &[unit(2, 0)]);
+        // The curve where y is given: x! = 3.32… + tan(5(y − ½ + (y − ½)³))/k.
+        let factorial = parsed("x! + y^3 = y^7").any.remove(0).remove(0).field;
+        for n in 1..60 {
+            let v: f64 = -0.25 + 0.5 * f64::from(n) / 60.0;
+            let wanted = middle + (5.0 * (v + v.powi(3))).tan() / k;
+            let (mut lo, mut hi) = (2.0, 3.0);
+            for _ in 0..50 {
+                let m = 0.5 * (lo + hi);
+                if factorial.value(m, 0.0) < wanted {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            if lo == 2.0 || hi == 3.0 {
+                continue;
+            }
+            let far = distance(&s.curves, Point::new(lo, 0.5 + v)) * 8.0 / PX;
+            assert!(far <= 0.25, "{k}: {far} pixels off at ({lo}, {})", 0.5 + v);
+        }
+    }
+}
+
+#[test]
+fn a_curve_that_touches_the_middle_of_an_edge_ends_the_fill() {
+    // y + y³ = −(x − ½)², under the line y = 0 it touches at ½.
+    let steps = 1000;
+    let under: f64 = (0..steps)
+        .map(|k| {
+            let x = (f64::from(k) + 0.5) / f64::from(steps);
+            let (mut lo, mut hi) = (-1.0, 0.0);
+            for _ in 0..50 {
+                let m: f64 = 0.5 * (lo + hi);
+                if m + m * m * m < -(x - 0.5) * (x - 0.5) {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            -lo / f64::from(steps)
+        })
+        .sum();
+    for (is, area) in [
+        (">", under),
+        (">=", under),
+        ("<", 1.0 - under),
+        ("<=", 1.0 - under),
+    ] {
+        let text = format!("y + y^3 {is} -(x-0.5)^2");
+        let s = arcs_at_8_px(&text, &[unit(0, -1)]);
+        for polygon in &s.fill {
+            assert!(signed_area(polygon) > 0.0, "{text}: {polygon:?}");
+        }
+        let is = total_area(&s.fill);
+        assert!((is - area).abs() < 0.01, "{text}: {is}, {area}");
+    }
+}
+
+fn proven(text: &str, vp: &Viewport) -> crate::plot::Plot {
+    let opts = PlotOptions::default();
+    crate::plot::relation::plot(&parsed(text), false, vp, &opts, &Cancel(None))
+}
+
+#[test]
+fn the_edge_of_a_domain_is_drawn_or_unknown() {
+    let mut nothing = Vec::new();
+    for text in [
+        "x + sqrt(x-1) = 1",
+        "root(y,4) + y = 0",
+        "x + y + sqrt(x) + sqrt(y) = 0",
+        "x + y^2 + sqrt(x-1) = 1",
+        "x + y^2 + sqrt(x-1) <= 1",
+    ] {
+        let p = proven(text, &viewport(&(-8..8)));
+        if p.curves.is_empty() && p.unknown.is_empty() {
+            nothing.push(text);
+        }
+    }
+    assert!(nothing.is_empty(), "neither drawn nor unknown: {nothing:?}");
+}
+
+#[test]
+fn a_spike_between_two_points_is_not_missed() {
+    // (Narrower than any chord that is looked at first.)
+    for k in [300.0, 3000.0] {
+        let text = format!("y - 0.5 + (y-0.5)^3 = 0.2/(1 + ({k}*(x! - 3.4))^2)");
+        let s = arcs_at_8_px(&text, &[unit(2, 0)]);
+        let top = s
+            .curves
+            .iter()
+            .flatten()
+            .fold(0.0, |top: f64, p| top.max(p.y));
+        assert!(top > 0.66 || !s.unknown.is_empty(), "{k}: {top}");
+    }
+}
+
+#[test]
+fn a_shape_keeps_to_the_budget_of_its_relation() {
+    let opts = PlotOptions::default();
+    let vp = Viewport::new(-9.6, 9.6, -5.4, 5.4, 1920.0, 1080.0);
+    for text in ["y + y^3 = x!*sin(3x)", "y + y^3 = sin(50*x!)/9"] {
+        let meter = Meter::new(Cancel(None), usize::MAX);
+        let cancel = Cancel(Some(&meter));
+        crate::plot::relation::plot(&parsed(text), false, &vp, &opts, &cancel);
+        let (spent, most) = (meter.spent(), opts.relation_max_work);
+        assert!(spent <= most, "{text}: {spent} of {most}");
+    }
+}
+
+#[test]
+fn what_a_budget_cannot_pay_for_is_unknown() {
+    for text in ["x^2 + y^2 = 25", "4 < x^2 + y^2 < 25", "x^2 < y < x + 2"] {
+        let mut p = picture(text);
+        let opts = PlotOptions::default();
+        let is_arc = |c: &&(Cell, State)| matches!(c.1, State::Arc { .. });
+        let joined = p.cells.cells.iter().filter(is_arc).count() * JOIN;
+        let mut draw = |most: usize| {
+            let meter = Meter::new(Cancel(None), usize::MAX);
+            let cancel = Cancel(Some(&meter));
+            p.shape = shape(&p.all, &p.cells, &viewport(&p.x), &opts, most, &cancel);
+            // (Whatever it is, what is drawn is right.)
+            assert_eq!(faults(&p), [""; 0], "{text}, {most}");
+            (
+                meter.spent(),
+                p.shape.exhausted,
+                total_area(&p.shape.unknown),
+            )
+        };
+        let (all, exhausted, unknown) = draw(usize::MAX);
+        assert!(!exhausted && unknown == 0.0, "{text}");
+        let mut before = 0.0;
+        for percent in [90, 60, 30, 10] {
+            let most = all / 100 * percent;
+            let (spent, exhausted, unknown) = draw(most);
+            let more = unknown > 0.0 && unknown >= before;
+            assert!(exhausted && more, "{text}, {percent}%: {unknown}");
+            assert!(
+                spent <= most.max(joined),
+                "{text}, {percent}%: {spent}, {most}"
+            );
+            before = unknown;
+        }
+    }
+}
+
+#[test]
+fn two_boundaries_side_by_side_stay_two_lines() {
+    // (Two thirds of a pixel apart: every line goes on as itself.)
+    let vp = Viewport::new(-8.0, 8.0, -8.0, 8.0, 400.0, 400.0);
+    let p = proven("1 < x^2 + y^2 < 1.05", &vp);
+    let closed = p.curves.iter().filter(|l| is_closed(l)).count();
+    assert_eq!((p.curves.len(), closed), (2, 2));
+}
+
+// ------------------------------------------------------- cancelling
+
+/// Counts the questions of a plot, and those since work was last done.
+#[derive(Default)]
+struct Asked {
+    /// Which question is the first to be answered with yes, if any.
+    stop_at: Option<usize>,
+    questions: AtomicUsize,
+    since_work: AtomicUsize,
+}
+
+impl Stop for Asked {
+    fn is_set(&self) -> bool {
+        self.since_work.fetch_add(1, Ordering::Relaxed);
+        let n = self.questions.fetch_add(1, Ordering::Relaxed);
+        self.stop_at.is_some_and(|at| n >= at)
+    }
+
+    fn spend(&self, _work: usize) {
+        self.since_work.store(0, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_cancelled_shape_stops_at_every_stage() {
+    let p = picture_with("sin(4x)*sin(4y) < 0.1", SMALLEST, -8..8);
+    let draw = |stop_at: Option<usize>| {
+        let asked = Asked {
+            stop_at,
+            ..Asked::default()
+        };
+        let opts = PlotOptions::default();
+        let cancel = Cancel(Some(&asked));
+        let s = shape(
+            &p.all,
+            &p.cells,
+            &viewport(&p.x),
+            &opts,
+            usize::MAX,
+            &cancel,
+        );
+        let (all, last) = (asked.questions.into_inner(), asked.since_work.into_inner());
+        (s, all, last)
+    };
+    let (s, all, last) = draw(None);
+    assert!(!s.curves.is_empty() && !s.fill.is_empty());
+    // Joining the cells evaluates nothing, and asks all the same.
+    let steps = p.cells.cells.len() / 64;
+    assert!(steps > 200 && last >= steps, "{last} questions, {steps}");
+    for part in 0..=40 {
+        let at = (all - 1) * part / 40;
+        let (s, asked, _) = draw(Some(at));
+        assert!(s.curves.is_empty() && s.fill.is_empty() && s.unknown.is_empty());
+        // (One question more for each stage left, at most.)
+        assert!(asked <= at + 16, "{asked} questions, set at {at} of {all}");
     }
 }

@@ -41,7 +41,7 @@ const PIECE_SLOPES: usize = 4;
 
 /// The work of joining a cell that is no arc to its neighbours, for the
 /// outline of an area (2 to 4 µs).
-const JOIN: usize = 3_000;
+pub(super) const JOIN: usize = 3_000;
 
 /// Largest size of a group of unknown cells that may be drawn as a point
 /// (pixels).
@@ -155,8 +155,6 @@ struct Search<'a> {
     px: (f64, f64),
     /// [`PlotOptions::tolerance_px`].
     tolerance: f64,
-    /// The work of drawing the arcs found, which comes after the search.
-    reserved: usize,
     /// The cells that would have to be joined if it ended now.
     held: usize,
     /// The most that telling the sides of a cell's jumps apart has cost.
@@ -258,7 +256,6 @@ impl<'a> Search<'a> {
             floor: size(FLOOR_PX),
             px: (ax, ay),
             tolerance: opts.tolerance_px,
-            reserved: 0,
             held: level.len(),
             dearest_cuts: 0,
             cancel: *cancel,
@@ -277,7 +274,7 @@ impl<'a> Search<'a> {
 
     /// What is gone of the budget, if what is still open stays unknown.
     fn used(&self) -> usize {
-        self.out.spent + self.reserved + self.held * JOIN
+        self.out.spent + self.out.reserved + self.held * JOIN
     }
 
     /// Adds a cell that is no arc to those found, which was held until now.
@@ -290,7 +287,8 @@ impl<'a> Search<'a> {
     /// The most that [`Search::look`] can cost, about.
     fn look_cost(&self) -> usize {
         let each = self.all.iter().map(|c| c.field.costs().slopes);
-        each.sum::<usize>() + self.dearest_cuts
+        // (Of one more, whether it ends beside the cell.)
+        each.sum::<usize>() + cost(self.all) + self.dearest_cuts
     }
 
     /// The most that proving a point in a cell can cost: the values and
@@ -392,13 +390,13 @@ impl<'a> Search<'a> {
         while !self.cancel.is_set() {
             let left = most.saturating_sub(self.used());
             if let Some(arc) = tile.waiting {
-                // (It isn't joined as an unknown cell is.)
+                // (What was held for joining the cell is part of it.)
                 if arc.work > left + JOIN {
                     break;
                 }
                 tile.waiting = None;
                 self.held -= 1;
-                self.reserved += arc.work;
+                self.out.reserved += arc.work;
                 self.out.cells.push((arc.cell, arc.state));
             } else if !tile.open.is_empty() {
                 if self.look_cost() + JOIN > left {
@@ -525,14 +523,18 @@ impl<'a> Search<'a> {
     }
 
     /// Looks at a cell in which only `condition` is open.
-    fn look_for_arc(&self, c: Cell, condition: usize, slopes: &FieldSlopes) -> Found {
+    fn look_for_arc(&mut self, c: Cell, condition: usize, slopes: &FieldSlopes) -> Found {
         let gradient = slopes.gradient;
         let Some(along) = arc_along(c, &gradient) else {
             return Found::Open(steeper(c, &gradient));
         };
+        let field = &self.all[condition].field;
         let bend = self.bend(c, slopes.of_curve(along), along);
-        if within(c, self.floor) || bend <= BEND_PX {
-            let each = PIECE_SLOPES * self.all[condition].field.costs().slopes;
+        let small = within(c, self.floor);
+        if !small && bend <= BEND_PX && self.ends_beside(c, field) {
+            return Found::Open(None);
+        }
+        if small || bend <= BEND_PX {
             return Found::Arc(Arc {
                 cell: c,
                 state: State::Arc {
@@ -540,11 +542,19 @@ impl<'a> Search<'a> {
                     along,
                     gradient,
                 },
-                work: self.pieces(bend) * each,
+                work: JOIN + self.pieces(bend) * PIECE_SLOPES * field.costs().slopes,
             });
         }
         // Shorter arcs bend less.
         Found::Open(Some(along))
+    }
+
+    /// Whether `field`, continuous on `c`, ends or jumps at an edge of it. If
+    /// it is 0 right there, no curve may enter the cell, which then stays
+    /// unknown: so it has to be a small one.
+    fn ends_beside(&mut self, c: Cell, field: &Field) -> bool {
+        self.spend(field.costs().enclosure);
+        field.enclose(&c.rect().and_beside()).dec < Dec::Dac
     }
 
     /// How far an arc along `along` in `c` may be from its chord (pixels),
@@ -672,7 +682,7 @@ impl<'a> Search<'a> {
         let alone = zeros.next().is_none();
         // The step proves a zero only in the interior of its rectangle: the
         // larger one is for a zero on the cell's edge.
-        for around in [*r, grown(r)] {
+        for around in [*r, r.grown(0.5)] {
             self.spend(cost(self.all) + f.field.costs().gradient + g.field.costs().gradient);
             let Some(k) = newton([&f.field, &g.field], &around) else {
                 continue;
@@ -751,18 +761,6 @@ fn inverse([[a, b], [c, d]]: [[f64; 2]; 2]) -> Option<[Gradient; 2]> {
     let inverse = [[d / det, -b / det], [-c / det, a / det]];
     let finite = inverse.iter().flatten().all(|v| v.is_finite());
     finite.then(|| inverse.map(|row| row.map(Interval::point)))
-}
-
-/// `r` and half its size more on every side.
-fn grown(r: &Rect) -> Rect {
-    let grow = |v: Interval| {
-        let half = 0.5 * v.width();
-        Interval::new(v.lo() - half, v.hi() + half)
-    };
-    Rect {
-        x: grow(r.x),
-        y: grow(r.y),
-    }
 }
 
 /// Whether a condition holds at every point of `r`, which needn't be a cell
@@ -1339,7 +1337,7 @@ mod tests {
                 let (opts, cancel) = (options(budget), Cancel(Some(&meter)));
                 let found = search(std::slice::from_ref(&all), &view, &opts, &cancel);
                 assert!(found[0].exhausted, "{text} on {budget}");
-                shape::shape(&all, &found[0], &view, &opts, &cancel);
+                shape::shape(&all, &found[0], &view, &opts, usize::MAX, &cancel);
                 let (least, most) = (budget / 2, budget + budget / 4);
                 let spent = meter.spent();
                 assert!(
@@ -1455,7 +1453,7 @@ mod tests {
             let search_ms = ms(start);
             let meter = Meter::new(Cancel(None), usize::MAX);
             let start = std::time::Instant::now();
-            shape::shape(&all, &found, &vp, &opts, &Cancel(Some(&meter)));
+            shape::shape(&all, &found, &vp, &opts, usize::MAX, &Cancel(Some(&meter)));
             let shape_ms = ms(start);
             let count =
                 |wanted: fn(&State) -> bool| found.cells.iter().filter(|(_, s)| wanted(s)).count();

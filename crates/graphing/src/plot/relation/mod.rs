@@ -60,6 +60,24 @@ impl Rect {
             y: Interval::point(y),
         }
     }
+
+    /// The rectangle and `part` of its size more on every side.
+    pub(crate) fn grown(&self, part: f64) -> Rect {
+        let grow = |v: Interval| {
+            let more = part * v.width();
+            Interval::new(v.lo() - more, v.hi() + more)
+        };
+        Rect {
+            x: grow(self.x),
+            y: grow(self.y),
+        }
+    }
+
+    /// The same with next to nothing more: a field that isn't continuous on
+    /// it, but is on the rectangle itself, ends or jumps at an edge.
+    pub(crate) fn and_beside(&self) -> Rect {
+        self.grown(1.0 / 1024.0)
+    }
 }
 
 /// The rectangle `[i·2^kx, (i+1)·2^kx] × [j·2^ky, (j+1)·2^ky]`. Its edges
@@ -307,6 +325,8 @@ pub(crate) struct Cells {
     pub cells: Vec<(Cell, State)>,
     /// Work done, in the units of [`Costs`].
     pub spent: usize,
+    /// The work kept back for drawing the arcs.
+    pub reserved: usize,
     /// The budget ran out, or the search was cancelled: some cells are
     /// unknown that a larger one might have decided.
     pub exhausted: bool,
@@ -318,6 +338,8 @@ pub(crate) struct Shape {
     pub curves: Vec<super::Polyline>,
     pub fill: Vec<super::Polyline>,
     pub unknown: Vec<super::Polyline>,
+    /// The budget ran out: arcs are left unknown.
+    pub exhausted: bool,
 }
 
 /// The proven plot of a relation, on a budget of its own.
@@ -342,6 +364,7 @@ pub(crate) struct Plotting<'a> {
     opts: &'a PlotOptions,
     cancel: Cancel<'a>,
     search: search::Searches<'a>,
+    budget: usize,
 }
 
 impl<'a> Plotting<'a> {
@@ -359,11 +382,13 @@ impl<'a> Plotting<'a> {
             opts,
             cancel: *cancel,
             search: search::Searches::new(&r.any, vp, opts, cancel),
+            budget: 0,
         }
     }
 
     /// Goes on until it has used `budget`, what it used before included.
     pub(crate) fn go_on(&mut self, budget: usize) {
+        self.budget = budget;
         self.search.go_on(budget);
     }
 
@@ -377,22 +402,33 @@ impl<'a> Plotting<'a> {
         self.search.is_done()
     }
 
-    /// Draws what is found.
+    /// Draws what is found, with what the search has left of the budget.
     pub(crate) fn finish(self) -> Plot {
         let mut out = Plot {
             boundary_dashed: self.strict,
             ..Plot::default()
         };
-        let cancel = &self.cancel;
-        for (all, cells) in self.any.iter().zip(&self.search.cells()) {
+        let found = self.search.cells();
+        // (Lines through unknown cells take some work too.)
+        let work = |c: &Cells| c.reserved + c.cells.len() * search::JOIN;
+        let mut to_draw: usize = found.iter().map(work).sum();
+        let searched: usize = found.iter().map(|c| c.spent).sum();
+        let meter = super::Meter::new(self.cancel, usize::MAX);
+        let cancel = &Cancel(Some(&meter));
+        for (all, cells) in self.any.iter().zip(&found) {
             if cancel.is_set() {
                 break;
             }
-            let s = shape::shape(all, cells, self.vp, self.opts, cancel);
+            // (What one alternative leaves is for those after it.)
+            let left = self.budget.saturating_sub(searched + meter.spent());
+            let part = work(cells) as f64 / to_draw.max(1) as f64;
+            to_draw -= work(cells);
+            let most = (left as f64 * part) as usize;
+            let s = shape::shape(all, cells, self.vp, self.opts, most, cancel);
             out.curves.extend(s.curves);
             out.fill.extend(s.fill);
             out.unknown.extend(s.unknown);
-            out.has_missing_data |= cells.exhausted;
+            out.has_missing_data |= cells.exhausted || s.exhausted;
         }
         if cancel.is_set() {
             return Plot {

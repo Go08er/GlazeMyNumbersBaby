@@ -133,6 +133,7 @@ impl Field {
 
     /// [`Field::gradient`], and with it the slopes of the curve F = 0 itself
     /// ([`FieldSlopes::of_curve`]): some more work ([`Costs::slopes`]).
+    #[cfg(test)]
     pub(crate) fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
         self.enclose_with_slopes(r, |_| true).1
     }
