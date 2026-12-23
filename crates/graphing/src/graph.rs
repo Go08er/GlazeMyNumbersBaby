@@ -35,7 +35,7 @@ pub const LINE_WIDTHS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 /// Work budget shared by the relations plotted together from proofs
 /// ([`crate::plot::Relations::Proven`]), in the units of
 /// [`PlotOptions::relation_max_work`], which is the most one of them gets.
-pub const MAX_RELATION_WORK: usize = 300_000_000;
+pub const MAX_RELATION_WORK: usize = 600_000_000;
 
 /// Refinement budget shared by the implicit relations and inequality
 /// regions plotted together, in fine cells × field evaluation cost
@@ -618,7 +618,7 @@ impl Graph {
 
     /// Geometry of every drawn equation for a viewport.
     pub fn plot(&self, vp: &Viewport) -> Vec<EquationPlot> {
-        self.plot_each(vp, &Cancel(None), false)
+        self.plot_each(vp, MAX_RELATION_WORK, &Cancel(None), false)
     }
 
     /// Geometry of every drawn equation, computed on several threads.
@@ -671,16 +671,22 @@ impl Graph {
     }
 
     fn plot_parallel_with(&self, vp: &Viewport, cancel: &Cancel<'_>) -> Vec<EquationPlot> {
-        self.plot_each(vp, cancel, true)
+        self.plot_each(vp, MAX_RELATION_WORK, cancel, true)
     }
 
     /// Every plot, each on a thread of its own if `parallel`, which changes
     /// nothing else.
     ///
-    /// Proven relations share [`MAX_RELATION_WORK`]. Each gets an equal part
-    /// first, and those it wasn't enough for share what the others left:
-    /// none has less because another is dear.
-    fn plot_each(&self, vp: &Viewport, cancel: &Cancel<'_>, parallel: bool) -> Vec<EquationPlot> {
+    /// Proven relations share `most` ([`MAX_RELATION_WORK`]). Each gets an
+    /// equal part first, and those it wasn't enough for share what the
+    /// others left: none has less because another is dear.
+    fn plot_each(
+        &self,
+        vp: &Viewport,
+        most: usize,
+        cancel: &Cancel<'_>,
+        parallel: bool,
+    ) -> Vec<EquationPlot> {
         let work = self.plot_work();
         let opts = &self.shared_options(&work);
         let meters: Vec<_> = work
@@ -689,7 +695,7 @@ impl Graph {
             .collect();
         let shares = |c: &CompiledEquation| proven(c, vp, opts).is_some();
         let relations = work.iter().filter(|(_, c)| shares(c)).count();
-        let part = MAX_RELATION_WORK / relations.max(1);
+        let part = most / relations.max(1);
         let jobs = work.iter().zip(&meters).collect();
         let mut plots = in_turn_or_parallel(jobs, parallel, |(&(_, c), meter)| {
             let cancel = Cancel(Some(meter));
@@ -705,8 +711,8 @@ impl Graph {
         // (A round after which as many are unfinished as before has used
         // what there was. Less than an eighth more would show little.)
         let mut before = relations;
-        loop {
-            let mut left = MAX_RELATION_WORK;
+        let more = loop {
+            let mut left = most;
             let mut unfinished = Vec::new();
             for p in &mut plots {
                 if let Pending::Shares(p) = p {
@@ -718,16 +724,19 @@ impl Graph {
             }
             let more = left / unfinished.len().max(1);
             if unfinished.len() == before || more < part / 8 {
-                break;
+                break more;
             }
             before = unfinished.len();
             in_turn_or_parallel(unfinished, parallel, |p| {
                 p.go_on((p.used() + more).min(opts.relation_max_work));
             });
-        }
+        };
         let plots = in_turn_or_parallel(plots, parallel, |p| match p {
             Pending::Ready(plot) => plot,
-            Pending::Shares(p) => p.finish(),
+            Pending::Shares(p) => {
+                let budget = p.used().saturating_add(more);
+                p.finish(budget.min(opts.relation_max_work))
+            }
         });
         let done = work.iter().zip(plots).zip(&meters);
         done.map(|((&(id, _), plot), meter)| EquationPlot {
@@ -1180,6 +1189,72 @@ mod tests {
         assert!(together[1].1 > MAX_RELATION_WORK / 4);
         let all: usize = together.iter().map(|p| p.1).sum();
         assert!(all <= MAX_RELATION_WORK / 4 * 5, "{all}");
+    }
+
+    /// With more of a budget a graph never shows less, and nothing is given
+    /// up while much of it is left.
+    #[test]
+    fn more_work_never_leaves_more_unknown() {
+        let circles: Vec<_> = (0..30)
+            .map(|k| format!("sin(x) + cos(y) = {}/20", k - 15))
+            .collect();
+        let circles: Vec<_> = circles.iter().map(String::as_str).collect();
+        let several = ["sin(x*y) = 0.5", "x! + y! = 3", "x^2 + y^2 = 25"];
+        // (Ever more swings in cells that are graphs over x: a few arcs take
+        // hundreds of times what most do.)
+        let hungry: Vec<_> = (0..6).map(|k| format!("x*y = sin(1/x) + {k}/9")).collect();
+        let hungry: Vec<_> = hungry.iter().map(String::as_str).collect();
+        let mostly_disc = ["sin(x^2+y^2) = cos(x*y)", "x^2 + y^2 < 9"];
+        // (Its arcs take seven times what was kept for them, the rest of the
+        // graph next to nothing.)
+        let one_hungry = ["x*y = sin(exp(x))", "x^2 + y^2 = 25", "x^2 + y^2 < 9"];
+        let graphs: [(&[&str], [usize; 6]); 10] = [
+            (&["sin(x^2+y^2) = cos(x*y)"], [20, 40, 60, 80, 120, 300]),
+            (&["x! + y! = 3"], [20, 40, 60, 80, 120, 300]),
+            (&["x*y = sin(1/x)"], [20, 50, 80, 120, 200, 400]),
+            (&["tan(x*y) = 1"], [10, 20, 40, 60, 80, 200]),
+            (&["x*y = sin(5/x)"], [10, 20, 40, 60, 100, 600]),
+            (&hungry, [60, 100, 150, 250, 400, 600]),
+            (&circles, [20, 40, 60, 90, 150, 300]),
+            (&one_hungry, [30, 60, 90, 150, 250, 400]),
+            (&several, [20, 40, 60, 90, 150, 300]),
+            // (Two tiles of it were unknown in this view, however much.)
+            (&mostly_disc, [60, 100, 150, 200, 300, 600]),
+        ];
+        let whole = Viewport::new(-10.0, 10.0, -6.25, 6.25, 640.0, 400.0);
+        let near = Viewport::new(-0.3117, 11.558, -2.526, 6.097, 914.0, 664.0);
+        for (texts, budgets) in graphs {
+            let vp = if texts == mostly_disc { near } else { whole };
+            let mut g = Graph::new();
+            g.set_plot_options(PlotOptions {
+                relations: Relations::Proven,
+                ..PlotOptions::default()
+            });
+            for text in texts {
+                g.add_equation(text);
+            }
+            let mut before = f64::INFINITY;
+            for budget in budgets.map(|b| b * 1_000_000) {
+                let plots = g.plot_each(&vp, budget, &Cancel(None), true);
+                let area = |p: &EquationPlot| crate::plot::total_area(&p.plot.unknown);
+                let unknown: f64 = plots.iter().map(area).sum();
+                let work: usize = plots.iter().map(|p| p.work).sum();
+                let at = format!("{} at {budget}: {unknown} unknown, {work}", texts[0]);
+                assert!(unknown <= before, "{at}: {before} with less");
+                before = unknown;
+                assert!(work <= budget / 10 * 11, "{at}");
+                if plots.iter().any(|p| p.plot.has_missing_data) {
+                    assert!(work >= budget / 10 * 6, "{at}");
+                }
+            }
+            // (A pixel wide along each pole of the factorials.)
+            let view = (vp.x_max - vp.x_min) * (vp.y_max - vp.y_min);
+            let each = before / view / texts.len() as f64;
+            assert!(each < 0.025, "{}: {before} is left", texts[0]);
+            if texts == mostly_disc {
+                assert_eq!(before, 0.0);
+            }
+        }
     }
 
     #[test]
