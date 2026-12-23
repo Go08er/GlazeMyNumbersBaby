@@ -257,8 +257,6 @@ interpolates the field for every pixel of a picture and only then looks
 up the colour in a **ramp** the theme gave it; the theme takes the
 picture (`picture:take`) and draws it scaled up smoothly (`draw:image`).
 GMNB's own module for this is `modules/field`, which is Swirls' paint.
-(Until 0.4 the app did this itself with `draw:field` and
-`gmnb.ramp`, which 0.4 removed: [Versions](theming.md#versions).)
 
 **The field.** A buffer of 32-bit floats (`buffer.writef32`),
 `cols × rows × channels` of them, row by row from the top. The grid's
@@ -797,7 +795,6 @@ to be the loudest thing a theme has.
 | A picture's file has a sound header and its contents can't be decoded | It has its size and draws nothing; a note, when it is first drawn. An animation that fails after its first frame stands on the frame it reached. |
 | An animation is too heavy to decode in time | It shows each frame as it is decoded, passing over what the thread can't keep up with. No note. |
 | A buffer is the wrong size for its picture | That call does nothing; a note, once per call site. |
-| `draw:field`, `gmnb.ramp` or `gmnb.noise` is called | An error: `removed in GMNB 0.4`, and what to use instead. At the top of the file the theme doesn't load (Settings says why); in a hook, the hook fails. |
 | A recipe has an unknown key, a value of the wrong type, or a number out of range | The default, or the number brought into range; a note. |
 | `sound` fails | The `sounds` table decides for that event; a note. |
 | There is no sound server, or it goes away | Silence. Settings → Sound says "No sound system found". No toast. |

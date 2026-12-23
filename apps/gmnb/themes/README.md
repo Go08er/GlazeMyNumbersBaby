@@ -128,9 +128,7 @@ draw from the theme's Luau on the app's frame clock and events.
 Pictures from files (`gmnb.image`, `gmnb.animation`) and pictures a theme
 computes (`gmnb.pixels`, or a WebAssembly module it ships with
 `gmnb.module`: [Modules](../../../docs/theming.md#modules)) are drawn:
-Sprinkles is made of the first, Swirls of the second. (`draw:field`,
-`gmnb.ramp` and `gmnb.noise` were removed in 0.4: a module does that
-work now.)
+Sprinkles is made of the first, Swirls of the second.
 
 Sounds (`sounds`, `sound`, `gmnb.synth`, `gmnb.sound`) are played by the
 app (`crates/gmnb-sound`; Settings → Sound turns them off and sets their
