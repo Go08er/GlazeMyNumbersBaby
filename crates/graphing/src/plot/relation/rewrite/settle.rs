@@ -197,6 +197,44 @@ impl Rewriter<'_> {
         })
     }
 
+    /// The lines of an alternative of a region that is a product = 0: one
+    /// for each factor, which changes sign where √x·√y only touches 0.
+    pub(super) fn lines_of(&mut self, all: All) -> Any {
+        let Some(Claim::Zero(product)) = all.first() else {
+            return vec![all];
+        };
+        // (Where the product is defined goes without saying; where one of
+        // its factors is 0, no more.)
+        let Some(domain) = self.conditions(product) else {
+            return vec![all];
+        };
+        let split = Split::Zeros(MOST_ALTERNATIVES);
+        let any = self.expand(all.clone(), split).unwrap_or_default();
+        if any.len() < 2 {
+            return vec![all];
+        }
+        let settled = any.into_iter().filter_map(|all| self.settle(all, &domain));
+        let settled: Any = settled.collect();
+        let mut lines = Any::new();
+        for line in settled {
+            // (y·√y³ = 0 is the one line y = 0.)
+            if !lines.iter().any(|l| self.covers(l, &line)) {
+                lines.retain(|l| !self.covers(&line, l));
+                lines.push(line);
+            }
+        }
+        // (Areas could lie on each other.)
+        let mut is_line = |all: &All| match all.first() {
+            Some(Claim::Zero(e)) => !self.may_fill(e),
+            _ => false,
+        };
+        if lines.iter().all(&mut is_line) {
+            lines
+        } else {
+            vec![all]
+        }
+    }
+
     /// The same for sin u or cos u as p: where it is 0 the other is 1 or −1,
     /// so tan(u) − y = 0, or sin(u) − y·cos(u) = 0, holds nowhere there.
     fn turned(&mut self, p: &Poly, kept: &All) -> bool {

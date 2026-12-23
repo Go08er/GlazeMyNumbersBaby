@@ -142,7 +142,13 @@ fn region_claims(
     if !helped && !settled.iter().flatten().any(is_zero) {
         return None;
     }
-    let mut any = r.parted(settled);
+    let lines: Any = settled
+        .iter()
+        .cloned()
+        .flat_map(|all| r.lines_of(all))
+        .collect();
+    let few = lines.len() <= MOST_ALTERNATIVES;
+    let mut any = r.parted(if few { lines } else { settled });
     r.guard_holes(&mut any);
     for all in &mut any {
         all.extend(typed.iter().cloned());
