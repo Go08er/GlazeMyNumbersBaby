@@ -306,19 +306,23 @@ impl Poly {
         if d == e {
             (sum, other) = (self.clone(), None);
         } else {
+            // What each is to be multiplied by for the denominator they
+            // share. A double's is a long power of 2: where nothing else
+            // differs it takes a shift, and no division bit by bit.
             let (twos_d, twos_e) = (d.trailing_zeros(), e.trailing_zeros());
-            let shared = if d.shr(twos_d) == e.shr(twos_e) {
-                if twos_d < twos_e {
-                    d.clone()
-                } else {
-                    e.clone()
-                }
+            let (for_self, for_other) = if d.shr(twos_d) == e.shr(twos_e) {
+                let twos = |k: u64| Nat::from_u64(1).shl(k);
+                (
+                    twos(twos_e.saturating_sub(twos_d)),
+                    twos(twos_d.saturating_sub(twos_e)),
+                )
             } else {
                 work.spend_steps(d.bits().max(e.bits()))?;
-                d.gcd(e)
+                let shared = d.gcd(e);
+                (e.div_rem(&shared).0, d.div_rem(&shared).0)
             };
-            sum = self.over_multiple(&e.div_rem(&shared).0)?;
-            other = Some(o.over_multiple(&d.div_rem(&shared).0)?);
+            sum = self.over_multiple(&for_self)?;
+            other = Some(o.over_multiple(&for_other)?);
         }
         for (m, c) in &other.as_ref().unwrap_or(o).0 {
             sum.insert(m, c)?;
