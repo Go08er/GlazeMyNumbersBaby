@@ -35,7 +35,7 @@ const PIECE_GRADIENTS: usize = 4;
 
 /// The work of joining a cell that is no arc to its neighbours, for the
 /// outline of an area (2 to 4 µs).
-const JOIN: usize = 3_000;
+pub(super) const JOIN: usize = 3_000;
 
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
@@ -373,7 +373,7 @@ impl<'a> Search<'a> {
                     along,
                     gradient,
                 },
-                work: self.pieces(bend) * PIECE_GRADIENTS * field.costs().gradient,
+                work: JOIN + self.pieces(bend) * PIECE_GRADIENTS * field.costs().gradient,
             });
         }
         // Shorter arcs bend less.
@@ -855,7 +855,7 @@ mod tests {
             let (opts, cancel) = (options(budget), Cancel(Some(&meter)));
             let found = search(std::slice::from_ref(&rings), &vp, &opts, &cancel);
             assert!(found[0].exhausted, "{budget}");
-            shape::shape(&rings, &found[0], &vp, &opts, &cancel);
+            shape::shape(&rings, &found[0], &vp, &opts, usize::MAX, &cancel);
             let most = budget + budget / 4;
             assert!(meter.spent() <= most, "{budget}: {}", meter.spent());
         }
@@ -965,7 +965,7 @@ mod tests {
             let search_ms = ms(start);
             let meter = Meter::new(Cancel(None), usize::MAX);
             let start = std::time::Instant::now();
-            shape::shape(&all, &found, &vp, &opts, &Cancel(Some(&meter)));
+            shape::shape(&all, &found, &vp, &opts, usize::MAX, &Cancel(Some(&meter)));
             let shape_ms = ms(start);
             let count =
                 |wanted: fn(&State) -> bool| found.cells.iter().filter(|(_, s)| wanted(s)).count();

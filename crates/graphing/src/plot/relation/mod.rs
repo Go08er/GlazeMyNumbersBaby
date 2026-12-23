@@ -323,6 +323,8 @@ pub(crate) struct Shape {
     pub curves: Vec<super::Polyline>,
     pub fill: Vec<super::Polyline>,
     pub unknown: Vec<super::Polyline>,
+    /// The budget ran out: arcs are left unknown.
+    pub exhausted: bool,
 }
 
 /// The proven plot of a relation.
@@ -337,16 +339,24 @@ pub(super) fn plot(
         boundary_dashed: strict,
         ..Plot::default()
     };
+    let meter = super::Meter::new(*cancel, usize::MAX);
+    let cancel = &Cancel(Some(&meter));
     let found = search::search(&r.any, vp, opts, cancel);
+    let mut to_draw: usize = found.iter().map(|c| c.cells.len()).sum();
     for (all, cells) in r.any.iter().zip(&found) {
         if cancel.is_set() {
             break;
         }
-        let s = shape::shape(all, cells, vp, opts, cancel);
+        // (What one alternative leaves is for those after it.)
+        let left = opts.relation_max_work.saturating_sub(meter.spent());
+        let n = cells.cells.len();
+        let most = (left as f64 * (n as f64 / to_draw.max(1) as f64)) as usize;
+        to_draw -= n;
+        let s = shape::shape(all, cells, vp, opts, most, cancel);
         out.curves.extend(s.curves);
         out.fill.extend(s.fill);
         out.unknown.extend(s.unknown);
-        out.has_missing_data |= cells.exhausted;
+        out.has_missing_data |= cells.exhausted || s.exhausted;
     }
     if cancel.is_set() {
         return Plot {

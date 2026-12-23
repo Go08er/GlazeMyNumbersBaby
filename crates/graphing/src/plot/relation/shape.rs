@@ -23,7 +23,8 @@
 //!   a curve's that ends at another condition's edge. By which way it leaves
 //!   isn't proven, nor that nothing else is in there. A dot stands for a
 //!   proven point in the same way, that near it.
-//! * Every other cell that isn't proven is in `unknown`.
+//! * Every other cell that isn't proven is in `unknown`, those too that the
+//!   budget ran out for.
 //!
 //! `fill` is what is proven inside, up to the lines, which are its edges
 //! point for point. The unknown cells a line runs through aren't filled.
@@ -41,12 +42,14 @@ mod outline;
 #[cfg(test)]
 mod tests;
 
+use super::search::JOIN;
 use super::{Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Viewport};
 use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
 use arcs::{Arcs, Tracer};
 use grid::Grid;
 use outline::Outline;
+use std::cell;
 
 /// A view's pixels in graph units, and how near a curve is to be drawn.
 #[derive(Clone, Copy, Debug)]
@@ -65,36 +68,54 @@ impl Scale {
     }
 }
 
+/// The work a shape may still do.
+struct Budget<'a> {
+    left: cell::Cell<usize>,
+    /// Told of the work done.
+    cancel: Cancel<'a>,
+}
+
+impl Budget<'_> {
+    fn has(&self, work: usize) -> bool {
+        self.left.get() >= work
+    }
+
+    fn spend(&self, work: usize) {
+        self.cancel.spend(work);
+        self.left.set(self.left.get().saturating_sub(work));
+    }
+}
+
 /// A condition whose field is asked for what a shape needs of it. All of
-/// F's evaluations go through here, which tells `cancel` of their work.
+/// F's evaluations go through here, which counts their work.
 #[derive(Clone, Copy)]
 struct Probe<'a> {
     condition: &'a Condition,
-    cancel: Cancel<'a>,
+    budget: &'a Budget<'a>,
     costs: Costs,
 }
 
 impl<'a> Probe<'a> {
-    fn new(condition: &'a Condition, cancel: Cancel<'a>) -> Probe<'a> {
+    fn new(condition: &'a Condition, budget: &'a Budget<'a>) -> Probe<'a> {
         Probe {
             condition,
-            cancel,
+            budget,
             costs: condition.field.costs(),
         }
     }
 
     fn value(&self, x: f64, y: f64) -> f64 {
-        self.cancel.spend(self.costs.value);
+        self.budget.spend(self.costs.value);
         self.condition.field.value(x, y)
     }
 
     fn enclose(&self, r: &Rect) -> DecInterval {
-        self.cancel.spend(self.costs.enclosure);
+        self.budget.spend(self.costs.enclosure);
         self.condition.field.enclose(r)
     }
 
     fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.cancel.spend(self.costs.gradient);
+        self.budget.spend(self.costs.gradient);
         self.condition.field.gradient(r)
     }
 }
@@ -106,11 +127,15 @@ struct Unknown {
     exists: bool,
 }
 
+/// The shape of the relation that `cells` are of. It takes no more than
+/// `most` work, in the units of [`PlotOptions::relation_max_work`]: what
+/// can't be drawn with that is unknown.
 pub(crate) fn shape(
     all: &[Condition],
     cells: &Cells,
     vp: &Viewport,
     opts: &PlotOptions,
+    most: usize,
     cancel: &Cancel<'_>,
 ) -> Shape {
     let scale = Scale {
@@ -134,14 +159,20 @@ pub(crate) fn shape(
             State::Arc { .. } => {}
         }
     }
+    let budget = Budget {
+        left: cell::Cell::new(most),
+        cancel: *cancel,
+    };
+    let mut to_draw: usize = (0..all.len()).map(|n| arcs_of(n, cells).count()).sum();
+    budget.spend(to_draw * JOIN);
     let mut arcs = Arcs::default();
-    let all: Vec<Probe> = all.iter().map(|c| Probe::new(c, *cancel)).collect();
+    let all: Vec<Probe> = all.iter().map(|c| Probe::new(c, &budget)).collect();
     for (n, probe) in all.iter().enumerate() {
-        Tracer::new(n, *probe, scale, &mut grid, &mut fill).trace(
-            arcs_of(n, cells),
-            &mut arcs,
-            cancel,
-        );
+        let mine: Vec<_> = arcs_of(n, cells).collect();
+        let others = to_draw - mine.len();
+        let keep = budget.left.get() / to_draw.max(1) * others;
+        to_draw = others;
+        Tracer::new(n, *probe, scale, keep, &mut grid, &mut fill).trace(&mine, &mut arcs, cancel);
     }
     if cancel.is_set() {
         return Shape::default();
@@ -163,6 +194,7 @@ pub(crate) fn shape(
         curves,
         fill: fill.polygons(&grid),
         unknown: rest.polygons(&grid),
+        exhausted: arcs.exhausted,
     }
 }
 

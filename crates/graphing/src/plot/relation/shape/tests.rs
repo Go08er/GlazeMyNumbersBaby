@@ -81,7 +81,8 @@ fn as_typed(text: &str) -> Vec<Condition> {
 }
 
 fn shaped(all: &[Condition], cells: &Cells, vp: &Viewport) -> Shape {
-    shape(all, cells, vp, &PlotOptions::default(), &Cancel(None))
+    let opts = PlotOptions::default();
+    shape(all, cells, vp, &opts, usize::MAX, &Cancel(None))
 }
 
 /// Smallest cells: 1/64 of a unit, 0.8 pixels.

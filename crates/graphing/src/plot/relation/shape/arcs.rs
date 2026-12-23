@@ -22,8 +22,13 @@
 //! **Chords.** How far the curve may be from the chord between two of its
 //! points follows from its slopes, if they are bounded; if they aren't
 //! (`√x + √y = 1` at x = 0) but have one sign, from the box between the
-//! points; else (a kink, a factorial) from F's sign along lines beside the
-//! chord. The chord is halved until one of them proves it.
+//! points; else (a factorial), once that box is low or narrow, from F's sign
+//! along its lower and its upper side. The chord is halved until one of them
+//! proves all of it.
+//!
+//! **The budget.** Each edge and each arc has an even share of what is left
+//! when its turn comes, looked after before every step. So a hard one runs
+//! out alone, and those that come after it still have theirs.
 
 use super::grid::Grid;
 use super::lines::Piece;
@@ -33,6 +38,7 @@ use crate::equation::Axis;
 use crate::interval::{DecInterval, Interval};
 use crate::plot::relation::{Cancel, Rect, Want};
 use crate::plot::{Point, axis_point};
+use std::cmp::Ordering;
 use std::ops::Range;
 
 /// What a line may be off the curve by, in parts of the tolerance: the
@@ -42,21 +48,21 @@ const CHORD: f64 = 0.75;
 const PLACE: f64 = 1.0 / 16.0;
 const DOUBT: f64 = 1.0 / 16.0;
 
-/// Where slopes prove nothing, [`CHORD`] is made up of how wide a piece may
-/// be to be taken for a line across, and how far it may go past its ends.
+/// Where slopes prove nothing, [`CHORD`] is made up of how wide or high a
+/// piece may be, and how far the curve may go past its ends.
 const NARROW: f64 = 0.5;
 const PAST: f64 = CHORD - NARROW;
 
-/// Most chords, and parts of chords, looked at in a cell before it is given
-/// up. (A cell of 8 pixels that can be proven takes a dozen at a kink, and
-/// one of 50 pixels rarely more than 64.)
-const LOOKS: u32 = 128;
-
-/// How often a chord is halved to look at F beside it.
-const PARTS: u32 = 6;
+/// Most stretches of an edge, or chords in a cell, looked at before it is
+/// given up. (A cell of 8 pixels in which slopes prove nothing takes 127.)
+const LOOKS: u32 = 256;
 
 /// Steps of the search for a zero in floating point. (It takes about five.)
 const GUESSES: usize = 16;
+
+/// Most halvings of a stretch to a zero's place on it. (From 64 pixels to a
+/// tolerance of 1/4 pixel it takes 12.)
+const HALVINGS: usize = 24;
 
 /// The arcs of all of a relation's conditions.
 #[derive(Default)]
@@ -65,6 +71,8 @@ pub(super) struct Arcs {
     pub edges: Vec<Edge>,
     /// Cells of arcs that couldn't be drawn as promised.
     pub unproven: Vec<Rect>,
+    /// Some of them for want of work.
+    pub exhausted: bool,
 }
 
 /// A stretch of a grid line from one corner to the next, and the zeros on
@@ -150,7 +158,11 @@ struct Arc {
 /// A point on the edge of a cell, on the way round it.
 struct Stop {
     id: u32,
-    zero: bool,
+    /// For a zero, where it comes among those at the same place along: one
+    /// on the edge at the start is first, and one at the end last. Between
+    /// them it is positive on the edge where the way goes along, and
+    /// negative where it comes back.
+    zero: Option<i32>,
     /// The way goes on inside from here.
     inside: bool,
 }
@@ -218,8 +230,15 @@ pub(super) struct Tracer<'a> {
     fill: &'a mut Outline,
     /// The corners' sides, as far as they were asked for.
     sides: Vec<Option<Side>>,
-    /// What is left of [`LOOKS`] in the cell at hand.
+    /// What is left of [`LOOKS`] for the edge or the arc at hand.
     looks: u32,
+    /// What the budget has to have left after it, and after all of them.
+    stop: usize,
+    keep: usize,
+    /// The most that a look can cost.
+    look: usize,
+    /// An edge or an arc ran out of its share of the budget.
+    exhausted: bool,
 }
 
 impl<'a> Tracer<'a> {
@@ -227,9 +246,11 @@ impl<'a> Tracer<'a> {
         number: usize,
         probe: Probe<'a>,
         scale: Scale,
+        keep: usize,
         grid: &'a mut Grid,
         fill: &'a mut Outline,
     ) -> Tracer<'a> {
+        let costs = probe.costs;
         Tracer {
             condition: number,
             probe,
@@ -238,6 +259,12 @@ impl<'a> Tracer<'a> {
             scale,
             sides: vec![None; grid.corners()],
             looks: 0,
+            stop: keep,
+            keep,
+            // (Two zeros and what tells of them, on the halves of an edge.)
+            look: 2
+                * ((GUESSES + 2) * costs.value + (HALVINGS + 4) * costs.enclosure + costs.gradient),
+            exhausted: false,
             grid,
             fill,
         }
@@ -245,22 +272,25 @@ impl<'a> Tracer<'a> {
 
     /// Adds the arcs in `cells` (each with the axis along it and F's
     /// gradient) to `out`, and for a region what is inside of them to the
-    /// fill.
+    /// fill. It leaves `keep` of the budget to others.
     pub(super) fn trace(
         mut self,
-        cells: impl Iterator<Item = (Rect, Axis, [Interval; 2])>,
+        cells: &[(Rect, Axis, [Interval; 2])],
         out: &mut Arcs,
         cancel: &Cancel<'_>,
     ) {
         let mut arcs = Vec::new();
-        for (cell, along, gradient) in cells {
+        for &(cell, along, gradient) in cells {
             match self.arc(cell, along, gradient) {
                 Some(arc) => arcs.push(arc),
                 None => out.unproven.push(cell),
             }
         }
         let mut edges = self.edges(&arcs);
+        let mut steps = edges.len() + arcs.len();
         for e in &mut edges {
+            self.begin(steps);
+            steps -= 1;
             self.find_zeros(e);
             if cancel.is_set() {
                 return;
@@ -268,6 +298,8 @@ impl<'a> Tracer<'a> {
         }
         let mut ring = Vec::new();
         for arc in &arcs {
+            self.begin(steps);
+            steps -= 1;
             self.grid.around(&arc.cell, &mut ring);
             let end = self.grid.end();
             match self.pieces(arc, &ring, &edges) {
@@ -281,7 +313,25 @@ impl<'a> Tracer<'a> {
                 return;
             }
         }
+        out.exhausted |= self.exhausted;
         out.edges.extend(edges);
+    }
+
+    /// Begins an edge or an arc, `steps` of them left with it.
+    fn begin(&mut self, steps: usize) {
+        let left = self.probe.budget.left.get();
+        let share = (left.saturating_sub(self.keep) / steps).max(self.look);
+        self.stop = left.saturating_sub(share).max(self.keep);
+        self.looks = LOOKS;
+    }
+
+    /// Counts a look; false where there is nothing left for it.
+    fn may_look(&mut self) -> bool {
+        let paid = self.probe.budget.left.get() >= self.stop + self.look;
+        self.exhausted |= !paid;
+        let more = self.looks > 0 && paid;
+        self.looks = self.looks.saturating_sub(1);
+        more
     }
 
     fn arc(&self, cell: Rect, along: Axis, gradient: [Interval; 2]) -> Option<Arc> {
@@ -315,7 +365,7 @@ impl<'a> Tracer<'a> {
                     once: arc.once || self.line(ends).runs != arc.along,
                     enough: arc.doubt,
                     zeros: 0..0,
-                    doubt: 0.0,
+                    doubt: f64::INFINITY,
                 });
             }
         }
@@ -344,7 +394,11 @@ impl<'a> Tracer<'a> {
 
     // ---------------------------------------------------- zeros on a line
 
+    /// (Its doubt stays infinite if there is nothing left for it.)
     fn find_zeros(&mut self, e: &mut Edge) {
+        if !self.may_look() {
+            return;
+        }
         let line = self.line(e.ends);
         let [(a, from), (b, to)] = [e.ends.0, e.ends.1].map(|id| {
             let t = coordinate(self.grid.at(id), line.runs);
@@ -401,7 +455,7 @@ impl<'a> Tracer<'a> {
     /// [`Tracer::zeros_between`], for each half of the stretch.
     fn zeros_in_halves(&mut self, line: Line, a: Mark, b: Mark, enough: f64) -> f64 {
         let t = 0.5 * (a.t + b.t);
-        if b.t - a.t <= self.place(line) / 1024.0 || t <= a.t || b.t <= t {
+        if t <= a.t || b.t <= t || !self.may_look() {
             return f64::INFINITY;
         }
         let Side { inside, doubt } = self.side(line.point(t));
@@ -454,7 +508,7 @@ impl<'a> Tracer<'a> {
         }
         (lo, hi) = (a.t, b.t);
         let mut doubt: f64 = 0.0;
-        loop {
+        for _ in 0..HALVINGS {
             let m = 0.5 * (lo + hi);
             if hi - lo <= place || m <= lo || hi <= m {
                 return (m, doubt);
@@ -467,6 +521,7 @@ impl<'a> Tracer<'a> {
                 hi = m;
             }
         }
+        (0.5 * (lo + hi), f64::INFINITY)
     }
 
     /// A guess at where F is 0 between `a` and `b`, from its values in
@@ -518,15 +573,12 @@ impl<'a> Tracer<'a> {
     /// The pieces of curve in a cell; `None` where they aren't proven to be
     /// within the tolerance.
     fn pieces(&mut self, arc: &Arc, ring: &[u32], edges: &[Edge]) -> Option<Vec<Piece>> {
-        let (stops, doubt) = self.stops(ring, edges);
+        let (stops, doubt) = self.stops(arc, ring, edges);
         if doubt > arc.doubt {
             return None;
         }
-        let mut zeros: Vec<u32> = stops.iter().filter(|s| s.zero).map(|s| s.id).collect();
-        let along = |id: &u32| coordinate(self.grid.at(*id), arc.along);
-        zeros.sort_by(|a, b| along(a).total_cmp(&along(b)));
+        let zeros = self.in_order(arc, &stops)?;
         let mut pieces = Vec::with_capacity(zeros.len() / 2);
-        self.looks = LOOKS;
         for &ends in zeros.as_chunks::<2>().0 {
             let first = self.grid.end();
             let [a, b] = ends.map(|id| self.grid.at(id));
@@ -543,26 +595,44 @@ impl<'a> Tracer<'a> {
         Some(pieces)
     }
 
+    /// The zeros on the way round a cell as the curve meets them. `None`
+    /// where it would leave over one edge and come back over the opposite
+    /// one: it is so steep there that their places don't tell their order.
+    fn in_order(&self, arc: &Arc, stops: &[Stop]) -> Option<Vec<u32>> {
+        let mut zeros: Vec<(f64, i32, u32)> = stops
+            .iter()
+            .filter_map(|s| Some((coordinate(self.grid.at(s.id), arc.along), s.zero?, s.id)))
+            .collect();
+        zeros.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let away = zeros.get(1..).unwrap_or_default().as_chunks::<2>().0;
+        let comes_back = away.iter().all(|[a, b]| (a.1 > 0) == (b.1 > 0));
+        comes_back.then(|| zeros.into_iter().map(|z| z.2).collect())
+    }
+
     /// The way round a cell, corners and zeros, and the largest doubt on it.
-    fn stops(&self, ring: &[u32], edges: &[Edge]) -> (Vec<Stop>, f64) {
+    fn stops(&self, arc: &Arc, ring: &[u32], edges: &[Edge]) -> (Vec<Stop>, f64) {
         let mut stops = Vec::with_capacity(ring.len() + 2);
         let mut doubt: f64 = 0.0;
         for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-            let mut inside = self.sides[a as usize].is_some_and(|s| s.inside);
+            let mut inside = self.known(a).is_some_and(|s| s.inside);
             stops.push(Stop {
                 id: a,
-                zero: false,
+                zero: None,
                 inside,
             });
-            let ends = (a.min(b), a.max(b));
-            let Ok(k) = edges.binary_search_by_key(&ends, |e| e.ends) else {
-                unreachable!("every edge of an arc's cell is among the edges");
-            };
-            let e = &edges[k];
+            let e = edge(edges, a, b);
             doubt = doubt.max(e.doubt);
+            let [from, to] = [a, b].map(|id| coordinate(self.grid.at(id), arc.along));
+            let starts = from == extent(&arc.cell, arc.along).lo();
             let mut pass = |id: u32| {
                 inside = !inside;
-                let zero = true;
+                let place = stops.len() as i32;
+                let zero = Some(match from.total_cmp(&to) {
+                    Ordering::Less => place,
+                    Ordering::Greater => -place,
+                    Ordering::Equal if starts => i32::MIN,
+                    Ordering::Equal => i32::MAX,
+                });
                 stops.push(Stop { id, zero, inside });
             };
             if a < b {
@@ -581,28 +651,18 @@ impl<'a> Tracer<'a> {
         if !self.may_look() {
             return false;
         }
-        if self.slopes_hold(arc, a, b, slope) || self.is_narrow(arc, a, b) {
+        if self.slopes_hold(arc, a, b, slope) || self.is_beside(arc, a, b) {
             return true;
         }
         let Some(m) = self.midway(arc, a, b) else {
             return false;
         };
-        if !slope.is_bounded() && self.is_beside(arc, a, b, m) {
-            return true;
-        }
         let before = self.slope_between(arc, a, m, slope);
         let after = self.slope_between(arc, m, b, slope);
         self.bend(arc, a, m, before) && {
             self.grid.add(m);
             self.bend(arc, m, b, after)
         }
-    }
-
-    /// Counts a look; false where the cell has had its share.
-    fn may_look(&mut self) -> bool {
-        let more = self.looks > 0;
-        self.looks = self.looks.saturating_sub(1);
-        more
     }
 
     /// The point of the curve halfway along from `a` to `b`.
@@ -650,43 +710,24 @@ impl<'a> Tracer<'a> {
         one_sign(slope) && (within(arc.along) || within(across))
     }
 
-    /// Whether a piece is so narrow that its chord is a line across, and
-    /// the curve goes hardly past its ends. The chord then has a point as
-    /// high as any of the curve's, but for that, and no farther than the
-    /// piece is wide.
-    fn is_narrow(&self, arc: &Arc, a: Point, b: Point) -> bool {
-        let across = other(arc.along);
-        let width = coordinate(b, arc.along) - coordinate(a, arc.along);
-        width <= self.tolerance(NARROW, arc.along)
-            && self.stays_near(arc, a, b, self.tolerance(PAST, across))
+    /// Whether F's signs prove a chord: one so low or narrow that no point
+    /// between its ends is far from it, with the curve proven to go hardly
+    /// past the higher or the lower of them. (A narrow one has a point as
+    /// high as any of the curve's between its ends, and no farther than the
+    /// piece is wide.)
+    fn is_beside(&self, arc: &Arc, a: Point, b: Point) -> bool {
+        let within = |axis: Axis| {
+            (coordinate(b, axis) - coordinate(a, axis)).abs() <= self.tolerance(NARROW, axis)
+        };
+        (within(arc.along) || within(other(arc.along))) && self.stays_near(arc, a, b)
     }
 
-    /// Whether the curve is near enough to the chord from `a` to `b`, by
-    /// F's signs on both sides of it. (`m`, a point of the curve between
-    /// them, tells whether that is worth a try.)
-    fn is_beside(&mut self, arc: &Arc, a: Point, b: Point, m: Point) -> bool {
+    /// Whether F is on one side all along the levels [`PAST`] the higher and
+    /// the lower of `a` and `b`, from one to the other. It is monotone
+    /// across, so the curve is between them.
+    fn stays_near(&self, arc: &Arc, a: Point, b: Point) -> bool {
         let across = other(arc.along);
-        let chord = 0.5 * (coordinate(a, across) + coordinate(b, across));
-        (coordinate(m, across) - chord).abs() <= self.tolerance(PAST, across)
-            && self.parts_are_beside(arc, a, b, PARTS)
-    }
-
-    fn parts_are_beside(&mut self, arc: &Arc, a: Point, b: Point, halvings: u32) -> bool {
-        if !self.may_look() {
-            return false;
-        }
-        let m = Point::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
-        self.stays_near(arc, a, b, self.tolerance(CHORD, other(arc.along)))
-            || (halvings > 0
-                && self.parts_are_beside(arc, a, m, halvings - 1)
-                && self.parts_are_beside(arc, m, b, halvings - 1))
-    }
-
-    /// Whether the curve is proven to go nowhere past the higher or the
-    /// lower of `a` and `b` by more than `past`, from one to the other: F is
-    /// on one side all along each of these levels, and monotone across.
-    fn stays_near(&self, arc: &Arc, a: Point, b: Point, past: f64) -> bool {
-        let across = other(arc.along);
+        let past = self.tolerance(PAST, across);
         let (da, db) = (coordinate(a, across), coordinate(b, across));
         let edges = extent(&arc.cell, across);
         let t = self.stretch(arc, a, b);
@@ -702,12 +743,21 @@ impl<'a> Tracer<'a> {
     }
 
     /// The part of the cell along from `a` to `b`, and as much more as they
-    /// may be off their places.
+    /// may be off their places along: only on an edge that runs along are
+    /// they. (More would be too much on a steep curve.)
     fn stretch(&self, arc: &Arc, a: Point, b: Point) -> Interval {
-        let more = self.tolerance(PLACE, arc.along);
+        let edges = extent(&arc.cell, other(arc.along));
+        let more = |p: Point| {
+            let d = coordinate(p, other(arc.along));
+            if d == edges.lo() || d == edges.hi() {
+                self.tolerance(PLACE, arc.along)
+            } else {
+                0.0
+            }
+        };
         Interval::new(
-            coordinate(a, arc.along) - more,
-            coordinate(b, arc.along) + more,
+            coordinate(a, arc.along) - more(a),
+            coordinate(b, arc.along) + more(b),
         )
         .intersect(extent(&arc.cell, arc.along))
     }
@@ -727,6 +777,13 @@ impl<'a> Tracer<'a> {
             .map_or(slope, |s| s.intersect(slope))
     }
 
+    /// A corner's side, if it was asked for.
+    fn known(&self, id: u32) -> Option<Side> {
+        self.sides[id as usize]
+    }
+
+    // ------------------------------------------------------ the fill
+
     /// Adds what of a cell is inside to the fill, cut along `pieces`.
     fn fill_inside(&mut self, stops: &[Stop], pieces: &[Piece]) {
         if stops.iter().all(|s| s.inside) {
@@ -736,7 +793,7 @@ impl<'a> Tracer<'a> {
         }
         let mut done = vec![false; stops.len()];
         for (start, stop) in stops.iter().enumerate() {
-            if !(stop.zero && stop.inside) || done[start] {
+            if !(stop.zero.is_some() && stop.inside) || done[start] {
                 continue;
             }
             // From where the way comes inside along the edge to where it
@@ -755,6 +812,15 @@ impl<'a> Tracer<'a> {
             self.fill.add(&ring);
         }
     }
+}
+
+/// The edge between two corners that follow each other.
+fn edge(edges: &[Edge], a: u32, b: u32) -> &Edge {
+    let ends = (a.min(b), a.max(b));
+    let Ok(k) = edges.binary_search_by_key(&ends, |e| e.ends) else {
+        unreachable!("every edge of an arc's cell is among the edges");
+    };
+    &edges[k]
 }
 
 /// From the zero `stops[k]` along its piece to the zero at the other end,
