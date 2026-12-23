@@ -7,7 +7,7 @@
 
 use super::implicit::{self, ContourResult, Sampled};
 use super::relation::{Found, RelationFn, smallest_cell};
-use super::{Cancel, CompiledForm, Plot, PlotOptions, Point, Polyline};
+use super::{Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline};
 use crate::equation::CompiledEquation;
 use crate::viewport::Viewport;
 
@@ -24,6 +24,9 @@ pub struct Guess {
     /// is finer there than they are apart (`sin(1000x·y) = 0`), and what they
     /// make of it would be a pattern of their own.
     pub unclear: Vec<Polyline>,
+    /// The work it took, in the units of [`PlotOptions::max_work`]: the
+    /// proof's budget doesn't pay for it.
+    pub work: usize,
 }
 
 impl Guess {
@@ -35,7 +38,7 @@ impl Guess {
 /// The plot that was `found` of `eq`, with a guess if enough of it is unknown
 /// to be seen. If it is cancelled on the way, there is none.
 ///
-/// Its work is told to `cancel`, but isn't part of
+/// Its work is told to `cancel` and to [`Guess::work`], but isn't part of
 /// [`PlotOptions::relation_max_work`]: what bounds it is
 /// [`PlotOptions::implicit_max_refined`].
 pub(crate) fn with_guess(
@@ -49,7 +52,9 @@ pub(crate) fn with_guess(
     if plot.unknown.is_empty() || !plot.leaves_out(vp) {
         return plot;
     }
-    let guess = match &eq.form {
+    let meter = Meter::new(*cancel, usize::MAX);
+    let cancel = &Cancel(Some(&meter));
+    let mut guess = match &eq.form {
         CompiledForm::Implicit { f, rel, .. } => {
             let looked_for = lines(rel, &found.unknown_of, &plot.unknown);
             of_lines(f.cost(), &looked_for, vp, opts, cancel)
@@ -62,6 +67,7 @@ pub(crate) fn with_guess(
         CompiledForm::Explicit { .. } => Guess::default(),
     };
     if !cancel.is_set() {
+        guess.work = meter.spent();
         plot.guess = guess;
     }
     plot
@@ -123,6 +129,7 @@ impl From<ContourResult> for Guess {
             curves: found.curves,
             fill: found.fill,
             unclear: found.unclear,
+            work: 0,
         }
     }
 }

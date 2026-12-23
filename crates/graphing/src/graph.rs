@@ -1242,7 +1242,8 @@ mod tests {
                 let plots = g.plot_each(&vp, budget, &Cancel(None), true);
                 let area = |p: &EquationPlot| crate::plot::total_area(&p.plot.unknown);
                 let unknown: f64 = plots.iter().map(area).sum();
-                let work: usize = plots.iter().map(|p| p.work).sum();
+                let proof = |p: &EquationPlot| p.work - p.plot.guess.work;
+                let work: usize = plots.iter().map(proof).sum();
                 let at = format!("{} at {budget}: {unknown} unknown, {work}", texts[0]);
                 assert!(unknown <= before, "{at}: {before} with less");
                 before = unknown;
