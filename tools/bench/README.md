@@ -21,5 +21,5 @@ taken on NixOS with an RTX 3070 (driver 595) under headless weston at 1×
 scale. GMNB's default renderer loads the GPU driver into the process, which
 is most of its footprint.
 
-The bare windows that DGMNB's toolkit was picked by are in git, up to
-v0.4.2: `git show v0.4.2:tools/bench/README.md`.
+The bare windows DGMNB's toolkit was chosen with are in git up to v0.4.2;
+`git show v0.4.2:tools/bench/README.md` lists them.

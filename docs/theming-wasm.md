@@ -611,7 +611,10 @@ rendered, as in Luau.
 
 - `gmnb.module`, `module:call`, `:read`, `:write`: a WebAssembly theme is
   itself compiled code. Link what a Luau theme would put in a module into
-  `theme.wasm`; its memory is its own.
+  `theme.wasm`; its memory is its own. The module makes grain, a colour
+  field or any such picture itself and hands it over with `picture_take`, as
+  Aurora does for its light and its grain (it compiles in the code of
+  `modules/grain`).
 - Luau's standard library (`string`, `table`, `buffer`, `math.floor`,
   `random`, …): use your language's own.
 

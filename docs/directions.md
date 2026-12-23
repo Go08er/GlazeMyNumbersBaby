@@ -79,8 +79,15 @@ owner's rulings after it, which are kept outside this repository.
 - **Before a push to `main` or a release tag is recommended,** the full
   checks have passed on that exact commit: every gate
   ([`tools/gates.sh`](../tools/gates.sh)), the packages, every theme check,
-  typing by real input, DGMNB, and an upgrade from 0.3. A step that couldn't
-  run is reported and run again, never counted.
+  DGMNB, and an upgrade from the latest release (for 0.5.0, from 0.4.2). A
+  step that couldn't run is reported and run again, never counted.
+- **Typing with real key events,** the way a keyboard sends them, is part of
+  the full checks only when the release changes something about input:
+  shortcuts, focus, text fields, or the toolkit's version.
+- **When only text has changed** since the full checks passed (Markdown
+  files, release notes, comments), only the checks that compile nothing
+  (`tools/gates.sh --quick`) and GitHub's own runs are repeated. Words in the
+  apps, such as labels, are program: they need the full checks.
 
 ## Releases
 
@@ -90,7 +97,11 @@ owner's rulings after it, which are kept outside this repository.
   someone can easily stumble into. What takes deliberate effort isn't an
   issue. What the last release already had goes to the next one, unless the
   owner says otherwise.
-- Release notes are checked against the last release's tag.
+- **What GMNB carries over:** from 0.5.0 on, nothing from versions before
+  0.4. Settings, History and themes from before 0.4 are left where they are
+  or kept as a copy, and the app starts normally.
+- Release notes are checked against the last release's tag. On GitHub they
+  have no line breaks inside a paragraph, because GitHub shows each one.
 - **Checked on the commit to be tagged, and written down with the release's
   other results:**
   - `tools/gates.sh --release <tag>` passes.
@@ -98,7 +109,14 @@ owner's rulings after it, which are kept outside this repository.
     so are the Graphing checks and the packages.
   - Each packaged app, installed as a user has it, starts, calculates,
     saves a session and opens it again, and GMNB loads a theme. (The Arch
-    job's tests are built with less optimisation than its apps.)
+    job's tests are built without the link-time optimisation its apps
+    have.) This trial is also made once in a session without the
+    accessibility service (the AT-SPI bus that screen readers use), since
+    an app once crashed only there.
+
+  If only text has changed since these passed, the commit to be tagged
+  needs only what [Tests](#tests) says for that: `tools/gates.sh --release
+  <tag> --quick` and GitHub's own runs.
 - `main` is only ever fast-forwarded. The tag goes on the commit that CI and
   the Packages workflow passed. After publication, the Flatpak and Arch
   sources are pinned to it.
