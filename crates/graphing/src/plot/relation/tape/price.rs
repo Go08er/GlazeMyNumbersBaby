@@ -158,7 +158,7 @@ mod tests {
         };
         let long: Vec<_> = (1..12).map(|k| format!("sin({k}x*y)")).collect();
         let long = format!("{} = 1", long.join("+"));
-        println!("value, enclosure, gradient: price / ns");
+        println!("value, enclosure, gradient, sides of a cut: price / ns");
         for text in [
             "x*y = 1",
             "x^2 + y^2 = 25",
@@ -174,6 +174,10 @@ mod tests {
             "e^(x*y) + ln(x^2+1) = 3",
             "x*y*(x+y)*(x-y)*(x+2y)*(2x+y) = 1",
             "tan(x*y) = x^2",
+            "sec(x*y) = cot(x+y)",
+            "tan(tan(x*y)) = 1",
+            "floor(tan(x*y)) = floor(x+y)",
+            "x! + y! = 3",
             "x! = y^2",
             "nCr(x, 3) = y^2",
             "nCr(x, 20) = y^2",
@@ -193,9 +197,26 @@ mod tests {
             let g = time(&|r| {
                 black_box(f.gradient(r));
             });
+            // (Of the cells that have any.)
+            let whole: Vec<_> = rects.iter().map(|r| (*r, f.enclose(r))).collect();
+            let mut parts = Vec::new();
+            let mut sides = |r: &Rect, whole| {
+                parts.clear();
+                f.parts_of(r, whole, true, &mut parts).1
+            };
+            let work: Vec<_> = whole.iter().map(|(r, v)| sides(r, v)).collect();
+            let cut = work.iter().filter(|w| **w > 0).count().max(1);
+            let start = std::time::Instant::now();
+            for (r, v) in &whole {
+                black_box(sides(r, v));
+            }
+            let s = start.elapsed().as_nanos() as usize / cut;
             println!(
-                "{:5} /{v:5} {:6} /{e:6} {:6} /{g:6}  {text:.40}",
-                c.value, c.enclosure, c.gradient
+                "{:5} /{v:5} {:6} /{e:6} {:6} /{g:6} {:6} /{s:6}  {text:.40}",
+                c.value,
+                c.enclosure,
+                c.gradient,
+                work.iter().sum::<usize>() / cut
             );
         }
     }
