@@ -24,7 +24,8 @@
 //! (`√x + √y = 1` at x = 0) but have one sign, from the box between the
 //! points; else (a factorial), once that box is low or narrow, from F's sign
 //! along its lower and its upper side. The chord is halved until one of them
-//! proves all of it.
+//! proves all of it. In a cell of a pixel nothing has to: neither the curve
+//! nor the chord can leave it.
 //!
 //! **Ends of a domain.** Where F is 0 at the edge of a cell and its domain
 //! ends there, no curve enters the cell and there may be no cell beyond that
@@ -57,6 +58,9 @@ const DOUBT: f64 = 1.0 / 16.0;
 const NARROW: f64 = 0.5;
 const PAST: f64 = CHORD - NARROW;
 
+/// Largest size of a cell in which a chord needs no proof (pixels).
+const SMALL_PX: f64 = 1.0;
+
 /// Most stretches of an edge, or chords in a cell, looked at before it is
 /// given up. (A cell of 8 pixels in which slopes prove nothing takes 127.)
 const LOOKS: u32 = 256;
@@ -81,6 +85,7 @@ pub(super) struct Arcs {
 
 pub(super) struct Unproven {
     pub cell: Rect,
+    pub ring: Box<[u32]>,
     /// A corner where F is proven to be 0, if one is why.
     pub zero: Option<Point>,
 }
@@ -92,8 +97,8 @@ pub(super) struct Edge {
     pub ends: (u32, u32),
     /// The condition whose zeros these are.
     pub condition: usize,
-    /// F is monotone along it.
-    once: bool,
+    /// F's slopes along it, as far as they are known.
+    slope: Interval,
     /// The largest doubt its cells can do with.
     enough: f64,
     /// Its zeros, from the first end to the second.
@@ -162,15 +167,37 @@ struct Mark {
 /// A cell of an arc.
 struct Arc {
     cell: Rect,
+    /// The corners on its edge ([`Grid::around`]).
+    ring: Box<[u32]>,
     along: Axis,
-    /// F increases across.
-    rises: bool,
-    /// F is monotone along, too.
-    once: bool,
+    /// F's slopes along and across. (Those across are clear of 0.)
+    by_along: Interval,
+    by_across: Interval,
     /// The curve's slopes, across by along. (Unbounded where F's are.)
     slope: Interval,
     /// The largest doubt that moves the curve little enough.
     doubt: f64,
+}
+
+impl Arc {
+    /// F increases across.
+    fn rises(&self) -> bool {
+        self.by_across.lo() > 0.0
+    }
+
+    /// The way round the cell, from each corner to the next.
+    fn ways(&self) -> impl Iterator<Item = (u32, u32)> {
+        let next = self.ring.iter().cycle().skip(1);
+        self.ring.iter().zip(next).map(|(&a, &b)| (a, b))
+    }
+
+    fn unproven(&self, zero: Option<Point>) -> Unproven {
+        Unproven {
+            cell: self.cell,
+            ring: self.ring.clone(),
+            zero,
+        }
+    }
 }
 
 /// A point on the edge of a cell, on the way round it.
@@ -226,13 +253,6 @@ fn turned([x, y]: [Interval; 2], along: Axis) -> (Interval, Interval) {
         Axis::X => (x, y),
         Axis::Y => (y, x),
     }
-}
-
-/// The slopes of the curve where F's are `by_along` and `by_across`; `None`
-/// unless F is proven monotone across. (No end of the quotient is ∞/∞
-/// alone: `by_across` has an end that is finite.)
-fn slopes((by_along, by_across): (Interval, Interval)) -> Option<Interval> {
-    (!by_across.contains_zero()).then(|| -(by_along / by_across))
 }
 
 /// Finds the arcs of one condition.
@@ -300,14 +320,15 @@ impl<'a> Tracer<'a> {
         out: &mut Arcs,
         cancel: &Cancel<'_>,
     ) {
-        let mut arcs = Vec::new();
+        let mut arcs = Vec::with_capacity(cells.len());
         for (k, &(cell, along, gradient)) in cells.iter().enumerate() {
             if stop_at(k, cancel) {
                 return;
             }
-            match self.arc(cell, along, gradient) {
-                Some(arc) => arcs.push(arc),
-                None => out.unproven.push(Unproven { cell, zero: None }),
+            let ring = self.grid.around(&cell);
+            match self.arc(cell, ring, along, gradient) {
+                Ok(arc) => arcs.push(arc),
+                Err(unproven) => out.unproven.push(unproven),
             }
         }
         let mut edges = self.edges(&arcs);
@@ -321,23 +342,20 @@ impl<'a> Tracer<'a> {
             }
         }
         let first = out.pieces.len();
-        let mut ring = Vec::new();
         let mut drawn = Vec::new();
         for arc in arcs {
             self.begin(steps);
             steps -= 1;
-            self.grid.around(&arc.cell, &mut ring);
             let end = self.grid.end();
-            match self.pieces(&arc, &ring, &edges) {
+            match self.pieces(&arc, &edges) {
                 Some(pieces) => {
                     let from = out.pieces.len();
                     out.pieces.extend(pieces);
-                    drawn.push((arc.cell, from..out.pieces.len()));
+                    drawn.push((arc, from..out.pieces.len()));
                 }
                 None => {
                     self.grid.cut_back(end);
-                    let cell = arc.cell;
-                    out.unproven.push(Unproven { cell, zero: None });
+                    out.unproven.push(arc.unproven(None));
                 }
             }
             if cancel.is_set() {
@@ -369,16 +387,31 @@ impl<'a> Tracer<'a> {
         more
     }
 
-    fn arc(&self, cell: Rect, along: Axis, gradient: [Interval; 2]) -> Option<Arc> {
+    /// The arc in a cell; the cell itself where F isn't proven monotone
+    /// across.
+    fn arc(
+        &self,
+        cell: Rect,
+        ring: Box<[u32]>,
+        along: Axis,
+        gradient: [Interval; 2],
+    ) -> Result<Arc, Unproven> {
         let (by_along, by_across) = turned(gradient, along);
-        Some(Arc {
+        let arc = Arc {
             cell,
+            ring,
             along,
-            rises: by_across.lo() > 0.0,
-            once: one_sign(by_along),
-            slope: slopes((by_along, by_across))?,
+            by_along,
+            by_across,
+            // (No end of it is ∞/∞ alone: `by_across` has a finite one.)
+            slope: -(by_along / by_across),
             doubt: self.tolerance(DOUBT, other(along)) * by_across.mig_mag().0,
-        })
+        };
+        if by_across.contains_zero() {
+            Err(arc.unproven(None))
+        } else {
+            Ok(arc)
+        }
     }
 
     /// A part of the tolerance, in graph units along an axis.
@@ -389,15 +422,18 @@ impl<'a> Tracer<'a> {
     /// The edges of the cells of `arcs`, each once, in order.
     fn edges(&self, arcs: &[Arc]) -> Vec<Edge> {
         let mut edges: Vec<Edge> = Vec::new();
-        let mut ring = Vec::new();
         for arc in arcs {
-            self.grid.around(&arc.cell, &mut ring);
-            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            for (a, b) in arc.ways() {
                 let ends = (a.min(b), a.max(b));
+                let runs_along = self.line(ends).runs == arc.along;
                 edges.push(Edge {
                     ends,
                     condition: self.condition,
-                    once: arc.once || self.line(ends).runs != arc.along,
+                    slope: if runs_along {
+                        arc.by_along
+                    } else {
+                        arc.by_across
+                    },
                     enough: arc.doubt,
                     zeros: 0..0,
                     doubt: f64::INFINITY,
@@ -411,7 +447,7 @@ impl<'a> Tracer<'a> {
         edges.dedup_by(|e, kept| {
             let same = e.ends == kept.ends;
             if same {
-                kept.once |= e.once;
+                kept.slope = kept.slope.intersect(e.slope);
                 kept.enough = kept.enough.min(e.enough);
             }
             same
@@ -445,8 +481,7 @@ impl<'a> Tracer<'a> {
             (Mark { t, inside }, side.doubt)
         });
         let first = self.grid.end();
-        let enough = (!e.once).then_some(e.enough);
-        let doubt = self.zeros_between(line, a, b, enough);
+        let doubt = self.zeros_between(line, a, b, e.slope, e.enough);
         e.zeros = first..self.grid.end();
         e.doubt = doubt.max(from).max(to);
         e.touched = self.touched;
@@ -468,24 +503,39 @@ impl<'a> Tracer<'a> {
     /// Adds the zeros between two points, in order, and returns the largest
     /// doubt met: infinite where they can't all be told.
     ///
-    /// `enough`: the stretch is halved until F is monotone on each part, or
-    /// on one side, or so near 0 that the doubt is no more than this. (The
-    /// curve may then cross the part twice more, but only as far as doubt
-    /// moves it.) `None`: F is known to be monotone.
-    fn zeros_between(&mut self, line: Line, a: Mark, b: Mark, enough: Option<f64>) -> f64 {
+    /// `slope`: F's slopes along it, as far as they are known. Unless they
+    /// have one sign, the stretch is halved until F is monotone on each part,
+    /// or on one side, or so near 0 that the doubt is no more than `enough`.
+    /// (The curve may then cross the part twice more, but only as far as
+    /// doubt moves it.)
+    fn zeros_between(
+        &mut self,
+        line: Line,
+        a: Mark,
+        b: Mark,
+        mut slope: Interval,
+        enough: f64,
+    ) -> f64 {
         let mut doubt = 0.0;
-        if let Some(enough) = enough {
+        if !one_sign(slope) {
             let r = line.rect(Interval::new(a.t, b.t));
-            let all = Side::of(&self.probe.enclose(&r), self.want);
+            let want = self.want;
+            let (all, own) = self
+                .probe
+                .enclose_with_slopes(&r, |v| Side::of(v, want).doubt > enough);
+            let all = Side::of(&all, want);
             if all.doubt <= enough {
                 doubt = all.doubt;
                 self.touched |= all.zero && a.inside == b.inside;
-            } else if !self.monotone(line, &r) {
-                return self.zeros_in_halves(line, a, b, enough);
+            } else {
+                slope = own.map_or(slope, |s| turned(s.gradient, line.runs).0);
+                if !one_sign(slope) {
+                    return self.zeros_in_halves(line, a, b, enough);
+                }
             }
         }
         if a.inside != b.inside {
-            let (t, unsure) = self.zero(line, a, b);
+            let (t, unsure) = self.zero(line, a, b, slope);
             self.grid.add(line.point(t));
             doubt = doubt.max(unsure);
         }
@@ -508,22 +558,12 @@ impl<'a> Tracer<'a> {
         }
         self.touched |= zero;
         let m = Mark { t, inside };
-        let before = self.zeros_between(line, a, m, Some(enough));
+        let before = self.zeros_between(line, a, m, Interval::ENTIRE, enough);
         if before.is_infinite() {
             return before;
         }
-        let after = self.zeros_between(line, m, b, Some(enough));
+        let after = self.zeros_between(line, m, b, Interval::ENTIRE, enough);
         doubt.max(before).max(after)
-    }
-
-    /// Whether F is monotone along `line` on `r`, a stretch of it.
-    fn monotone(&self, line: Line, r: &Rect) -> bool {
-        self.probe.gradient(r).is_some_and(|[x, y]| {
-            one_sign(match line.runs {
-                Axis::X => x,
-                Axis::Y => y,
-            })
-        })
     }
 
     /// How well a zero's place on `line` is to be known.
@@ -533,8 +573,8 @@ impl<'a> Tracer<'a> {
 
     /// Where F passes 0 between two points on different sides: a zero is
     /// proven to be as near as [`PLACE`] says. The second value is the
-    /// doubt.
-    fn zero(&self, line: Line, a: Mark, b: Mark) -> (f64, f64) {
+    /// doubt. `slope`: F's slopes between them, as far as they are known.
+    fn zero(&self, line: Line, a: Mark, b: Mark, slope: Interval) -> (f64, f64) {
         let place = self.place(line);
         let mut t = self.guess(line, a.t, b.t);
         // (Onto a corner that near: lines then have one point there.)
@@ -542,6 +582,9 @@ impl<'a> Tracer<'a> {
             if (t - end).abs() <= place / 64.0 {
                 t = end;
             }
+        }
+        if self.is_near(line, t, slope) {
+            return (t, 0.0);
         }
         let on = |t: f64, inside: bool| {
             let side = self.side(line.point(t));
@@ -567,6 +610,18 @@ impl<'a> Tracer<'a> {
             }
         }
         (0.5 * (lo + hi), f64::INFINITY)
+    }
+
+    /// Whether F is so near 0 at `t`, for how steep it is at least, that the
+    /// zero is as near as [`PLACE`] says. (That takes one enclosure, where
+    /// the signs on both sides of `t` take two.)
+    fn is_near(&self, line: Line, t: f64, slope: Interval) -> bool {
+        if slope.contains_zero() {
+            return false;
+        }
+        let p = line.point(t);
+        let v = self.probe.enclose(&Rect::point(p.x, p.y));
+        (v.iv / slope).mig_mag().1 <= self.place(line)
     }
 
     /// A guess at where F is 0 between `a` and `b`, from its values in
@@ -617,17 +672,18 @@ impl<'a> Tracer<'a> {
 
     /// The pieces of curve in a cell; `None` where they aren't proven to be
     /// within the tolerance.
-    fn pieces(&mut self, arc: &Arc, ring: &[u32], edges: &[Edge]) -> Option<Vec<Piece>> {
-        let (stops, doubt) = self.stops(arc, ring, edges);
+    fn pieces(&mut self, arc: &Arc, edges: &[Edge]) -> Option<Vec<Piece>> {
+        let (stops, doubt) = self.stops(arc, edges);
         if doubt > arc.doubt {
             return None;
         }
         let zeros = self.in_order(arc, &stops)?;
+        let small = self.is_small(&arc.cell);
         let mut pieces = Vec::with_capacity(zeros.len() / 2);
         for &ends in zeros.as_chunks::<2>().0 {
             let first = self.grid.end();
             let [a, b] = ends.map(|id| self.grid.at(id));
-            if !self.bend(arc, a, b, arc.slope) {
+            if !small && !self.bend(arc, a, b, arc.slope) {
                 return None;
             }
             let inner = first..self.grid.end();
@@ -638,6 +694,13 @@ impl<'a> Tracer<'a> {
             self.fill_inside(&stops, &pieces);
         }
         Some(pieces)
+    }
+
+    /// Whether no chord in the cell needs a proof.
+    fn is_small(&self, cell: &Rect) -> bool {
+        [Axis::X, Axis::Y]
+            .iter()
+            .all(|&axis| extent(cell, axis).width() <= SMALL_PX * self.scale.per_px(axis))
     }
 
     /// The zeros on the way round a cell as the curve meets them. `None`
@@ -655,10 +718,10 @@ impl<'a> Tracer<'a> {
     }
 
     /// The way round a cell, corners and zeros, and the largest doubt on it.
-    fn stops(&self, arc: &Arc, ring: &[u32], edges: &[Edge]) -> (Vec<Stop>, f64) {
-        let mut stops = Vec::with_capacity(ring.len() + 2);
+    fn stops(&self, arc: &Arc, edges: &[Edge]) -> (Vec<Stop>, f64) {
+        let mut stops = Vec::with_capacity(arc.ring.len() + 2);
         let mut doubt: f64 = 0.0;
-        for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        for (a, b) in arc.ways() {
             let mut inside = self.known(a).is_some_and(|s| s.inside);
             stops.push(Stop {
                 id: a,
@@ -696,17 +759,19 @@ impl<'a> Tracer<'a> {
         if !self.may_look() {
             return false;
         }
+        if self.slopes_hold(arc, a, b, slope) {
+            return true;
+        }
+        let slope = self.slope_between(arc, a, b, slope);
         if self.slopes_hold(arc, a, b, slope) || self.is_beside(arc, a, b) {
             return true;
         }
         let Some(m) = self.midway(arc, a, b) else {
             return false;
         };
-        let before = self.slope_between(arc, a, m, slope);
-        let after = self.slope_between(arc, m, b, slope);
-        self.bend(arc, a, m, before) && {
+        self.bend(arc, a, m, slope) && {
             self.grid.add(m);
-            self.bend(arc, m, b, after)
+            self.bend(arc, m, b, slope)
         }
     }
 
@@ -720,9 +785,9 @@ impl<'a> Tracer<'a> {
         let runs = other(arc.along);
         let line = Line { runs, at: t };
         let edges = extent(&arc.cell, runs);
-        let [low, high] = [(edges.lo(), arc.rises), (edges.hi(), !arc.rises)]
+        let [low, high] = [(edges.lo(), arc.rises()), (edges.hi(), !arc.rises())]
             .map(|(t, inside)| Mark { t, inside });
-        let (d, doubt) = self.zero(line, low, high);
+        let (d, doubt) = self.zero(line, low, high, arc.by_across);
         (doubt <= arc.doubt).then(|| line.point(d))
     }
 
@@ -783,8 +848,8 @@ impl<'a> Tracer<'a> {
             side.doubt == 0.0 && side.inside == inside
         };
         let (low, high) = (da.min(db) - past, da.max(db) + past);
-        (low <= edges.lo() || clear(low, arc.rises))
-            && (high >= edges.hi() || clear(high, !arc.rises))
+        (low <= edges.lo() || clear(low, arc.rises()))
+            && (high >= edges.hi() || clear(high, !arc.rises()))
     }
 
     /// The part of the cell along from `a` to `b`, and as much more as they
@@ -808,7 +873,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// The curve's slopes between two points of it, given that they are in
-    /// `slope`: F's gradient on the part of the cell the curve can be in.
+    /// `slope`, by F's on the part of the cell the curve can be in.
     fn slope_between(&self, arc: &Arc, a: Point, b: Point, slope: Interval) -> Interval {
         let across = other(arc.along);
         let (da, db) = (coordinate(a, across), coordinate(b, across));
@@ -817,8 +882,8 @@ impl<'a> Tracer<'a> {
         let d = d.intersect(extent(&arc.cell, across));
         let part = rect(arc.along, self.stretch(arc, a, b), d);
         self.probe
-            .gradient(&part)
-            .and_then(|g| slopes(turned(g, arc.along)))
+            .slopes(&part)
+            .and_then(|s| s.of_curve(arc.along))
             .map_or(slope, |s| s.intersect(slope))
     }
 
@@ -830,7 +895,7 @@ impl<'a> Tracer<'a> {
     /// on.
     fn find_missing(
         &mut self,
-        drawn: &[(Rect, Range<usize>)],
+        drawn: &[(Arc, Range<usize>)],
         edges: &[Edge],
         first: usize,
         out: &mut Arcs,
@@ -838,22 +903,19 @@ impl<'a> Tracer<'a> {
     ) {
         let seen = self.seen(edges, &out.pieces[first..]);
         let missing = |&id: &u32| self.known(id).is_some_and(|s| s.zero) && !seen[id as usize];
-        let mut ring = Vec::new();
         let mut points = Vec::new();
-        for (k, (cell, pieces)) in drawn.iter().enumerate() {
+        for (k, (arc, pieces)) in drawn.iter().enumerate() {
             if stop_at(k, cancel) {
                 return;
             }
-            self.grid.around(cell, &mut ring);
-            let corner = ring.iter().copied().find(missing);
-            let mut ways = ring.iter().zip(ring.iter().cycle().skip(1));
-            let within = ways.any(|(&a, &b)| {
+            let corner = arc.ring.iter().copied().find(missing);
+            let within = arc.ways().any(|(a, b)| {
                 let e = edge(edges, a, b);
                 e.touched && !self.is_filled(a) && !e.zeros.clone().any(|z| seen[z as usize])
             });
-            if (corner.is_some() || within) && self.may_end_beside(cell) {
+            if (corner.is_some() || within) && self.may_end_beside(&arc.cell) {
                 let zero = corner.map(|id| self.grid.at(id));
-                out.unproven.push(Unproven { cell: *cell, zero });
+                out.unproven.push(arc.unproven(zero));
                 points.extend(pieces.clone().filter(|&k| self.is_point(&out.pieces[k])));
             }
         }

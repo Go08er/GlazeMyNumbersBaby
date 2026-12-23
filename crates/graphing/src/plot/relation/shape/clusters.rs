@@ -136,13 +136,11 @@ fn group_touching(
     cancel: &Cancel<'_>,
 ) -> Vec<u32> {
     let mut at_corner = vec![NONE; grid.corners()];
-    let mut ring = Vec::new();
     for (k, u) in (0..).zip(unknown) {
         if stop_at(k as usize, cancel) {
             break;
         }
-        grid.around(&u.rect, &mut ring);
-        for &id in &ring {
+        for &id in &u.ring {
             let here = &mut at_corner[id as usize];
             if *here == NONE {
                 *here = k;

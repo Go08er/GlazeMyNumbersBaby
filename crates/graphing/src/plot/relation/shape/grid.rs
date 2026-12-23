@@ -76,15 +76,17 @@ impl Grid {
     /// The corners on the edge of `cell`, its own and its neighbours',
     /// counter-clockwise from its lower left one. Of two that follow each
     /// other, the lower number is the lower or the left one.
-    pub(super) fn around(&self, cell: &Rect, out: &mut Vec<u32>) {
+    pub(super) fn around(&self, cell: &Rect) -> Box<[u32]> {
         let [a, b, c, d] = corners(cell);
         let (bottom, top) = (self.row(a, b), self.row(d, c));
         let (left, right) = (self.column(a, d), self.column(b, c));
-        out.clear();
+        let around = bottom.len() + top.len() + left.len() + right.len() - 4;
+        let mut out = Vec::with_capacity(around);
         out.extend(&bottom[..bottom.len() - 1]);
         out.extend(right.start..right.end - 1);
         out.extend(top[1..].iter().rev());
         out.extend((left.start + 1..left.end).rev());
+        out.into_boxed_slice()
     }
 
     /// The corners from `a` to `b`, both included, in a row.

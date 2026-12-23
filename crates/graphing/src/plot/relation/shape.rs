@@ -15,7 +15,8 @@
 //!
 //! * In an arc's cell, every point of a line is within
 //!   [`PlotOptions::tolerance_px`] of the curve and every point of the curve
-//!   that near a line. Which pieces there are, and which join, follows from
+//!   that near a line; in one of a pixel, both are somewhere in it, no
+//!   nearer than that. Which pieces there are, and which join, follows from
 //!   the signs of enclosures, never from a value in floating point.
 //! * Where a line runs through unknown cells, no more than
 //!   [`clusters::ACROSS_PX`] across, it is that near the curve: the fields
@@ -43,6 +44,7 @@ mod outline;
 mod tests;
 
 use super::search::JOIN;
+use super::tape::FieldSlopes;
 use super::{
     Cancel, Cell, Cells, Condition, Costs, PlotOptions, Rect, Shape, State, Truth, Viewport,
 };
@@ -156,15 +158,36 @@ impl<'a> Probe<'a> {
     }
 
     fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        self.budget.spend(self.costs.gradient);
-        self.condition.field.gradient(r)
+        self.slopes(r).map(|s| s.gradient)
+    }
+
+    fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
+        self.enclose_with_slopes(r, |_| true).1
+    }
+
+    /// F's enclosure, and its slopes where the enclosure is one they are
+    /// `wanted` for.
+    fn enclose_with_slopes(
+        &self,
+        r: &Rect,
+        wanted: impl Fn(&DecInterval) -> bool,
+    ) -> (DecInterval, Option<FieldSlopes>) {
+        let (v, slopes) = self.condition.field.enclose_with_slopes(r, &wanted);
+        self.budget.spend(if wanted(&v) {
+            self.costs.gradient
+        } else {
+            self.costs.enclosure
+        });
+        (v, slopes)
     }
 }
 
 /// A cell that isn't decided.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Unknown {
     rect: Rect,
+    /// The corners on its edge ([`Grid::around`]).
+    ring: Box<[u32]>,
     exists: bool,
 }
 
@@ -188,18 +211,18 @@ pub(crate) fn shape(
     let mut grid = Grid::new(cells.iter().map(|(c, _)| c.rect()), cancel);
     let mut fill = Outline::default();
     let mut unknown = Vec::new();
-    let mut corners = Vec::new();
     for (k, (c, state)) in cells.iter().enumerate() {
         if stop_at(k, cancel) {
             return Shape::default();
         }
         let rect = c.rect();
         match *state {
-            State::Inside => {
-                grid.around(&rect, &mut corners);
-                fill.add_cell(&corners);
-            }
-            State::Unknown { exists } => unknown.push(Unknown { rect, exists }),
+            State::Inside => fill.add_cell(&grid.around(&rect)),
+            State::Unknown { exists } => unknown.push(Unknown {
+                rect,
+                ring: grid.around(&rect),
+                exists,
+            }),
             State::Arc { .. } => {}
         }
     }
@@ -221,8 +244,9 @@ pub(crate) fn shape(
     if cancel.is_set() {
         return Shape::default();
     }
-    unknown.extend(arcs.unproven.iter().map(|u| Unknown {
+    unknown.extend(arcs.unproven.drain(..).map(|u| Unknown {
         rect: u.cell,
+        ring: u.ring,
         exists: u.zero.is_some_and(|p| all.iter().all(|c| c.holds_at(p))),
     }));
     let through = clusters::cross(&all, &unknown, &mut grid, &fill, &mut arcs, scale);
@@ -232,8 +256,7 @@ pub(crate) fn shape(
         if stop_at(k, cancel) {
             return Shape::default();
         }
-        grid.around(&u.rect, &mut corners);
-        rest.add_cell(&corners);
+        rest.add_cell(&u.ring);
     }
     let mut curves = lines::join(&grid, &arcs.pieces, cancel);
     curves.extend(through.dots);
