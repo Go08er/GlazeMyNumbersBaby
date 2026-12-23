@@ -5,7 +5,7 @@
 # Environment: BIN (the folder with gmnb and dgmnb, default target/release),
 # OUT (where `shot` writes, default ./realinput-out), APP (gmnb or dgmnb).
 # The scenario is a bash file sourced inside the compositor; see
-# tools/theming/README.md. Run it under theming-work/tools/lim (run.sh does).
+# tools/theming/README.md.
 # Everything is isolated: a user+net namespace (no network) in which the
 # user is still the user, not root (so a read-only folder stops GMNB as it
 # would outside; `unshare -r` made it root there), a private D-Bus,

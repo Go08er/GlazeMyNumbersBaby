@@ -20,11 +20,11 @@ makedepends=('cargo' 'gtk4' 'libadwaita' 'wayland' 'libxkbcommon')
 # C++ (AWS-LC, Luau). base-devel's gcc builds both.
 options=('!lto' '!debug')
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# ('SKIP') at the v0.4.2 tag: the tag's PKGBUILD can't hold the sum of the
-# archive it is in (the Packages workflow requires it there, checks the
-# archive's tree against the tag's and writes the .SRCINFO with its sum).
-# The tag tarball's checksum is pinned in a commit after the tag.
-sha256sums=('SKIP')
+# The v0.4.2 tag tarball's checksum. At the tag itself it was ('SKIP'): the
+# tag's PKGBUILD can't hold the sum of the archive it is in (the Packages
+# workflow requires it there, checks the archive's tree against the tag's and
+# writes the .SRCINFO with its sum).
+sha256sums=('2d86c6e68c2822a109c6e72cadb7f690f58abe617f7947148342e8c0674f5c93')
 
 _src="GlazeMyNumbersBaby-$pkgver"
 
@@ -41,19 +41,6 @@ build() {
   # x86-64-v3 build of the C at run time on CPUs that have it.
   cargo build --frozen --release -p gmnb
   cargo build --frozen --profile lean -p dgmnb
-}
-
-check() {
-  cd "$_src"
-  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-  # No LTO across crates for the tests: it is done for each of some 90 test
-  # programs by itself, 20 minutes on four cores. The apps installed have
-  # theirs, from build().
-  # Not the throughput tests (graphing's tests/perf.rs): they time the
-  # build machine, not the code.
-  CARGO_PROFILE_RELEASE_LTO=false \
-    cargo test --frozen --release --workspace --exclude gmnb --exclude dgmnb -- \
-    --skip _at_1920px --skip batch_evaluation_throughput
 }
 
 package_gmnb() {

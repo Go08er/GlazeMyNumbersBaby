@@ -692,11 +692,6 @@ fn theme_config(
     if dev_dir.is_some() {
         theme = DEV_ID.to_string();
     }
-    // Kept for the old scripts: Aurora in that palette.
-    if let Some(palette) = env("GMNB_PALETTE") {
-        theme = crate::settings::AURORA.to_string();
-        run_options.push(("palette".to_string(), palette));
-    }
     if let Some(id) = crate::THEME_ARG
         .get()
         .cloned()
@@ -727,9 +722,7 @@ impl Window {
         // Screenshots don't touch saved state unless explicitly asked to read it.
         let ephemeral = ephemeral();
         let store = Rc::new(if ephemeral {
-            let store = Store::ephemeral();
-            store.data.borrow_mut().migrate();
-            store
+            Store::ephemeral()
         } else {
             crate::settings::load_store()
         });
@@ -1356,6 +1349,20 @@ impl Window {
         }
         self.sync_actions();
         self.hints.end();
+        self.land();
+    }
+
+    /// What is selected in the page's landing place, if that is a text
+    /// field (an equation): for [`Window::land_with`].
+    pub fn landing_selection(&self) -> Option<(i32, i32)> {
+        crate::menu::selection_in(&self.shown_page()?.landing())
+    }
+
+    /// [`Window::land`], with that selected there again.
+    pub fn land_with(self: &Rc<Self>, selected: Option<(i32, i32)>) {
+        if let (Some(page), Some(selected)) = (self.shown_page(), selected) {
+            crate::menu::select_in(&page.landing(), selected);
+        }
         self.land();
     }
 

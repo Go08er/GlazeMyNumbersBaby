@@ -29,23 +29,11 @@ What `docs/directions.md` means for the code:
   (`apps/gmnb/src/crash.rs`): a crash, an abort or a hang that is killed,
   while a theme loads, compiles, paints or is read by Settings, keeps that
   theme off from the next start on, until the user chooses it again.
-- Theme tests in this repository are a lean smoke and contract suite, run by
-  `cargo test --workspace` and CI:
-  `crates/gmnb-theme/tests/smoke.rs` (the built-in themes, and Sprinkles
-  and Swirls, load, style light and dark, and draw each layer with no note),
-  `crates/gmnb-theme/tests/contract.rs` (the Luau and WebAssembly lifecycle,
-  the both-files error, a refused `theme.wasm` and a module left out, the
-  globals a theme's Luau has, the 0.3 upgrade of a built-in theme's folder),
-  `crates/gmnb-theme/tests/sandbox.rs` (no `require`/`loadstring`, bytecode
-  refused, files outside the theme's folder refused, links that lead out
-  included) and `apps/gmnb/tests/theme_contract.rs` (on a compositor: the
-  crash marker's round trip, 0.3's settings and built-in theme upgraded at
-  start; its two tests of Settings and About opened while a theme compiles
-  are `#[ignore]`d for timing, and `cargo test -p gmnb --test theme_contract
-  -- --ignored` on a compositor runs them). Keep it
-  lean: whether a shipped theme loads and paints, and what the host promises
-  a theme. No adversarial, fuzz, limit, cost or parity tests come back.
-  The thorough checks of the shipped themes, the SDK's examples, the
+- Theme tests in this repository are a lean smoke and contract suite
+  ([docs/testing.md](docs/testing.md#themes) says what each file holds).
+  Keep it lean: whether a shipped theme loads and paints, and what the host
+  promises a theme. No adversarial, fuzz, limit, cost or parity tests come
+  back. The thorough checks of the shipped themes, the SDK's examples, the
   installer's every case, live reload, the hub and Settings' previews are
   kept outside the repository, on the dev machine, in
   `/home/agent/gmnb-theme-checks/` (a standalone cargo package that depends
@@ -58,19 +46,8 @@ What `docs/directions.md` means for the code:
   defensive subsystem, without the owner's approval. Pause and ask.
 - The dev VM is `protonvm`. Each release's work has its own branch
   (`v0.4.2-dev`), from the last release's commit.
-- Gates, as `.github/workflows/ci.yml` runs them; run them before you hand
-  back. `tools/gates.sh` runs them all, and `tools/gates.sh --release v0.4.2`
-  adds the release's own checks. They are:
-  `nix develop -c cargo test --workspace --locked` once, under one
-  private headless Weston (the app tests need it; the D-Bus tests in the
-  same pass; `docs/testing.md` has the run), `nix develop -c cargo clippy
-  --workspace --all-targets --locked -- -D warnings` (and `-p graphing
-  --features mpfr-oracle`), `nix develop -c modules/build.sh --check`, the
-  `--check` of `tools/theming/control_css.py` and Sprinkles'
-  `make_assets.py`, `nix build -L .#gmnb .#dgmnb`, `nix flake check`.
-  Graphing's bit-identity and MPFR checks are
-  `.github/workflows/graphing.yml`'s, run when graphing or what builds it
-  changes. All of the random saved sessions (an everyday run has a quarter)
-  are `tools/gates.sh`'s and `.github/workflows/saved-sessions.yml`'s, run
-  when what saves or loads them changes. Timing-sensitive tests are `#[ignore]`d; `docs/testing.md` lists
-  them.
+- Run the gates before you hand back: `tools/gates.sh` runs them all, and
+  `tools/gates.sh --release v0.4.2` adds the release's own checks.
+  [docs/testing.md](docs/testing.md) has each by hand, the private headless
+  Weston the app tests need, the checks that run only when graphing
+  changes, and the `#[ignore]`d tests.

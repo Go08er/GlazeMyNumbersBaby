@@ -1020,9 +1020,9 @@ pub struct Api {
 
 impl Api {
     /// Makes the `draw` table and adds the drawing constructors
-    /// (`gmnb.path`, `gmnb.svg_path`, `gmnb.image`, `gmnb.noise`,
-    /// `gmnb.animation`, `gmnb.pixels`, `gmnb.ramp`) and `gmnb.module`
-    /// to `gmnb`. Called while the engine's globals are registered.
+    /// (`gmnb.path`, `gmnb.svg_path`, `gmnb.image`, `gmnb.animation`,
+    /// `gmnb.pixels`) and `gmnb.module` to `gmnb`. Called while the
+    /// engine's globals are registered.
     pub(crate) fn register(
         lua: &Lua,
         gmnb: &Table,
@@ -1038,7 +1038,15 @@ impl Api {
         });
         path::register(lua, gmnb)?;
         crate::picture::register(lua, gmnb, &shared)?;
-        crate::removed::register(lua, gmnb)?;
+        // Gone since 0.4. A call of nothing is an error of Luau's that doesn't
+        // say of what (it does for `draw:field`): these two say it.
+        for name in ["ramp", "noise"] {
+            let gone = lua.create_function(move |_, _: mlua::MultiValue| {
+                let why = format!("gmnb.{name}: GMNB has no such function");
+                Err::<(), _>(mlua::Error::runtime(why))
+            })?;
+            gmnb.raw_set(name, gone)?;
+        }
         crate::module::register(lua, gmnb, &shared, modules)?;
         let table = draw_table(lua, &shared)?;
         Ok(Api { shared, table })
@@ -1568,8 +1576,6 @@ fn draw_table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
             )?,
         )?;
     }
-    // Removed in 0.4: it says so.
-    set("field", crate::removed::field(lua)?)?;
 
     // ---- Groups ----------------------------------------------------------------
     let s = shared.clone();

@@ -226,7 +226,7 @@ impl GraphPage {
     /// Rounds each number typed in an equation to `p` (Settings' "Number
     /// precision"), then shows the equations as read afresh.
     pub fn set_number_precision(&mut self, p: appcore::graph::NumberPrecision) {
-        self.graph.set_literal_digits(p.digits());
+        self.graph_mut().set_literal_digits(p.digits());
         self.equations_reread();
     }
 
@@ -341,7 +341,7 @@ impl GraphPage {
             return None;
         }
         let text = session::clamp_text(text);
-        let id = self.graph.add_equation(text);
+        let id = self.graph_mut().add_equation(text);
         self.rows.push(Row {
             id,
             edit: TextEdit::new(text, session::MAX_EQUATION_CHARS),
@@ -356,15 +356,11 @@ impl GraphPage {
         let vars = self.graph.variables().clone();
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
-            let fmt = format_value(v.value());
-            self.vars
-                .entry(name)
-                .and_modify(|e| {
-                    if e.text.parse::<f64>().ok() != Some(v.value()) {
-                        e.set_text(&fmt);
-                    }
-                })
-                .or_insert_with(|| TextEdit::new(&fmt, 24));
+            let e = self.vars.entry(name);
+            let e = e.or_insert_with(|| TextEdit::new("", 24));
+            if value_in(e) != Some(v.value()) {
+                e.show(v.value(), &format_value(v.value()));
+            }
         }
     }
 
@@ -490,7 +486,7 @@ impl GraphPage {
             let (id, text) = (r.id, r.edit.text.clone());
             // Every text on the way, each key typed: a slider the text
             // stops using for a while is remembered (Graph::refresh).
-            self.graph.set_equation_text(id, &text);
+            self.graph_mut().set_equation_text(id, &text);
             self.graph_changed();
             self.sync_vars();
             self.analysis_inputs_changed();
@@ -501,25 +497,35 @@ impl GraphPage {
         }
     }
 
-    /// Takes the text of a variable's field as its value, as Enter does and
-    /// leaving the field: its slider is widened to it, and a text that is
-    /// no number becomes the value again. False if `fid` is no such field.
+    /// The graph, to change it. A value being typed is taken first, as when
+    /// its field is left: the change may come before the focus leaves (the
+    /// keypad's keys) or without it (an assistive technology's), and may
+    /// write over the field or take it away with its variable.
+    fn graph_mut(&mut self) -> &mut Graph {
+        let fields: Vec<ui::Id> = self.vars.keys().map(|k| var_field(k)).collect();
+        for fid in fields {
+            self.take_value(fid);
+        }
+        &mut self.graph
+    }
+
+    /// Takes what a variable's field has as its value ([`value_in`]), as
+    /// Enter does and leaving the field: its slider is widened to it, and a
+    /// text that is no number becomes the value again. The value it shows
+    /// already changes nothing. False if `fid` is no such field.
     fn take_value(&mut self, fid: ui::Id) -> bool {
         let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
         let Some((name, e)) = var else { return false };
         let Some(v) = self.graph.variable(name).map(|v| v.value()) else {
             return true;
         };
-        // Not edited: the value may have more decimals than are shown.
-        let shown = format_value(v);
-        if e.text == shown {
-            return true;
-        }
-        let typed = e.text.replace('−', "-").trim().parse::<f64>();
-        let Some(x) = typed.ok().filter(|x| x.is_finite()) else {
-            e.set_text(&shown);
+        let Some(x) = value_in(e) else {
+            e.show(v, &format_value(v));
             return true;
         };
+        if x == v {
+            return true;
+        }
         self.graph.update_variable(name, |v| {
             if x < v.min() {
                 v.set_min(x);
@@ -645,12 +651,7 @@ impl GraphPage {
                     return;
                 };
                 self.popup = None;
-                // A value still being typed is its variable's, as when its
-                // field loses the focus, where the click left it.
-                if let Some(field) = self.focus {
-                    self.take_value(field);
-                }
-                self.graph.remove_equation(id);
+                self.graph_mut().remove_equation(id);
                 self.rows.remove(at);
                 self.graph_changed();
                 self.sync_vars();
@@ -666,7 +667,7 @@ impl GraphPage {
             }
             Msg::Toggle(id) => {
                 let on = !self.graph.is_line_enabled(id);
-                self.graph.set_line_enabled(id, on);
+                self.graph_mut().set_line_enabled(id, on);
                 self.graph_changed();
                 // A hidden equation's variables aren't listed (kept, as
                 // they were, for when it is shown).
@@ -693,7 +694,7 @@ impl GraphPage {
                 }
             }
             Msg::Line(id, style) => {
-                self.graph.set_line_style(id, style);
+                self.graph_mut().set_line_style(id, style);
                 self.graph_changed();
             }
             Msg::SettingsPopup(open) => {
@@ -704,7 +705,7 @@ impl GraphPage {
             }
             Msg::ApplyRanges => self.apply_ranges(),
             Msg::Units(u) => {
-                self.graph.set_trig_unit(u);
+                self.graph_mut().set_trig_unit(u);
                 self.equations_reread();
             }
             Msg::Thickness(i) => {
@@ -880,7 +881,8 @@ impl GraphPage {
         let Some(name) = self.vars.keys().find(|k| var_slider(k) == hid).cloned() else {
             return false;
         };
-        let Some(v) = self.graph.variable(&name).copied() else {
+        // (With the range a value being typed in its field widens it to.)
+        let Some(v) = self.graph_mut().variable(&name).copied() else {
             return false;
         };
         let to = match change {
@@ -896,7 +898,7 @@ impl GraphPage {
         let value = session::on_step(&v, to);
         self.graph.set_variable(&name, value);
         if let Some(e) = self.vars.get_mut(&name) {
-            e.set_text(&format_value(value));
+            e.show(value, &format_value(value));
         }
         self.graph_changed();
         self.analysis_inputs_changed();
@@ -2212,6 +2214,13 @@ fn release_free_memory() {
     }
 }
 
+/// The value a variable's field has: the one it shows, to its last decimal,
+/// or the number the user typed; none if that is no number.
+fn value_in(e: &TextEdit) -> Option<f64> {
+    let typed = || e.text.replace('−', "-").trim().parse().ok();
+    e.shows().or_else(typed).filter(|x: &f64| x.is_finite())
+}
+
 fn format_value(v: f64) -> String {
     // To 3 decimals, as the field shows; past 10¹⁵ (where v·1000 can
     // overflow and every double is whole anyway) in e-notation.
@@ -2509,6 +2518,264 @@ mod tests {
         assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("7", 7.0));
     }
 
+    /// Types `text` into `a`'s field, over what is selected, as the keys do.
+    fn type_value(g: &mut GraphPage, text: &str) {
+        let a = var_field("a");
+        for c in text.chars() {
+            g.field(a).unwrap().type_in(&c.to_string());
+            with_cx(g, &mut Some(a), |g, cx| g.field_changed(a, cx));
+        }
+    }
+
+    /// A value typed is taken whatever the field showed before: 1 over
+    /// 1.0004, which shows as 1 too (the graph kept 1.0004). One not
+    /// edited, or edited and undone, stays as it is, to its last decimal.
+    #[test]
+    fn a_value_typed_is_told_from_one_only_shown() {
+        let mut g = GraphPage::for_test(session::from_list("x+10000*(a-1)"));
+        let a = var_field("a");
+        let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
+        let enter = |g: &mut GraphPage| {
+            with_cx(g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+        };
+        g.focus_moved(Some(a));
+        type_value(&mut g, "1.0004");
+        enter(&mut g);
+        assert_eq!(value(&g), 1.0004);
+        g.field(a).unwrap().select_all();
+        type_value(&mut g, "1");
+        enter(&mut g);
+        assert_eq!(value(&g), 1.0);
+
+        g.graph.set_variable("a", 1.0004);
+        g.sync_vars();
+        g.focus_moved(None);
+        g.focus_moved(Some(a));
+        assert_eq!(g.vars["a"].text, "1");
+        enter(&mut g);
+        g.focus_moved(None);
+        assert_eq!(value(&g), 1.0004);
+        g.focus_moved(Some(a));
+        type_value(&mut g, "35");
+        assert!(g.field(a).unwrap().undo());
+        g.focus_moved(None);
+        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0004));
+        g.focus_moved(Some(a));
+        type_value(&mut g, "1");
+        g.focus_moved(None);
+        assert_eq!(value(&g), 1.0);
+
+        // Typed, taken back and made again is typed: the field had it, the
+        // graph didn't.
+        g.graph.set_variable("a", 1.0004);
+        g.sync_vars();
+        g.focus_moved(Some(a));
+        g.field(a).unwrap().select_all();
+        type_value(&mut g, "1");
+        assert!(g.field(a).unwrap().undo());
+        assert!(g.field(a).unwrap().redo());
+        enter(&mut g);
+        assert_eq!(value(&g), 1.0);
+        // Cleared as a whole by an assistive technology: no number, so the
+        // field shows the value again.
+        g.field(a).unwrap().replace("");
+        enter(&mut g);
+        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0));
+    }
+
+    /// What can be done to `a`'s value in [`play_value`].
+    #[derive(Clone, Copy, Debug)]
+    enum Act {
+        /// Typed over the field's text.
+        Type(f64),
+        Undo,
+        Redo,
+        Enter,
+        Leave,
+        /// The slider to an end.
+        Slide(Adjust),
+        /// Set from outside, as an equation read afresh sets it.
+        Set(f64),
+    }
+
+    /// Does `acts`, and after each compares the field's text, and the
+    /// graph's value once the field is left or entered, with the texts undo
+    /// and redo go through, each kept here with its value.
+    fn play_value(acts: &[Act]) {
+        let a = var_field("a");
+        let mut g = GraphPage::for_test(session::from_list("a*x"));
+        let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
+        let first = value(&g);
+        let (mut texts, mut at) = (vec![(format_value(first), first)], 0);
+        for (n, &act) in acts.iter().enumerate() {
+            let on_field = matches!(act, Act::Type(_) | Act::Undo | Act::Redo | Act::Enter);
+            if on_field {
+                g.focus_moved(Some(a));
+            }
+            let mut shown = None;
+            match act {
+                Act::Type(x) => {
+                    g.field(a).unwrap().select_all();
+                    type_value(&mut g, &x.to_string());
+                    texts.truncate(at + 1);
+                    texts.push((x.to_string(), x));
+                    at += 1;
+                }
+                Act::Undo => at -= usize::from(g.field(a).unwrap().undo()),
+                Act::Redo => at += usize::from(g.field(a).unwrap().redo()),
+                Act::Enter => with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx)),
+                Act::Leave => _ = g.focus_moved(None),
+                Act::Slide(end) => {
+                    assert!(g.adjust_slider(var_slider("a"), end));
+                    shown = Some(value(&g));
+                }
+                Act::Set(x) => {
+                    g.graph_mut().set_variable("a", x);
+                    g.sync_vars();
+                    // The field keeps a text that has the value.
+                    shown = (texts[at].1 != x).then_some(x);
+                }
+            }
+            // A value the page shows: the text is its own then, and the
+            // history goes if that is another one.
+            if let Some(x) = shown {
+                let text = format_value(x);
+                if texts[at].0 != text {
+                    (texts, at) = (vec![(text.clone(), x)], 0);
+                }
+                texts[at] = (text, x);
+            }
+            let (text, want) = &texts[at];
+            let done = &acts[..=n];
+            assert_eq!(&g.vars["a"].text, text, "{done:?}");
+            if g.focus.is_none() || matches!(act, Act::Enter) {
+                assert_eq!(value(&g), *want, "{done:?}");
+            }
+        }
+    }
+
+    /// The value is what its field has, in any order of typing, Enter, undo,
+    /// redo, leaving, the slider, and values set from outside that show
+    /// alike: undone, the one shown then, to its last decimal; redone, the
+    /// one typed. (The graph kept 5.0004 under a 5 typed, entered, undone
+    /// and redone, the slider moved in between.)
+    #[test]
+    fn a_value_is_what_its_field_has_in_any_order() {
+        use Act::*;
+        for (typed, shown, end) in [(5.0004, 5.0, Adjust::Max), (-7.5003, -7.5, Adjust::Min)] {
+            play_value(&[
+                Type(typed),
+                Enter,
+                Leave,
+                Slide(end),
+                Type(shown),
+                Enter,
+                Undo,
+                Leave,
+                Slide(end),
+                Redo,
+                Enter,
+                Leave,
+            ]);
+        }
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as usize % n
+        };
+        for _ in 0..1_000 {
+            let acts: Vec<Act> = (0..20)
+                .map(|_| {
+                    let x = [5.0, 5.0004, 4.9996, 4.0][next(4)];
+                    match next(12) {
+                        0 | 1 => Type(x),
+                        2 | 3 => Undo,
+                        4 | 5 => Redo,
+                        6 | 7 => Enter,
+                        8 | 9 => Leave,
+                        10 => Slide(if next(4) == 0 {
+                            Adjust::Min
+                        } else {
+                            Adjust::Max
+                        }),
+                        _ => Set(x),
+                    }
+                })
+                .collect();
+            play_value(&acts);
+        }
+    }
+
+    /// A value typed and not yet entered is taken before anything else
+    /// changes the graph, wherever the focus is then: it was lost, the
+    /// field written over or gone with its variable.
+    #[test]
+    fn a_value_being_typed_is_taken_before_the_graph_changes() {
+        type Change = fn(&mut GraphPage, &mut Cx);
+        fn first(g: &GraphPage) -> EquationId {
+            g.rows[0].id
+        }
+        let changes: [(&str, Change); 9] = [
+            ("the keypad", |g, cx| g.update(Msg::Pad("2"), cx)),
+            ("the equation without it", |g, cx| {
+                let eq = eq_field(first(g));
+                g.field(eq).unwrap().replace("x");
+                g.field_changed(eq, cx);
+            }),
+            ("its edit undone", |g, cx| {
+                let eq = eq_field(first(g));
+                g.field(eq).unwrap().undo();
+                g.field_changed(eq, cx);
+            }),
+            ("hidden", |g, cx| g.update(Msg::Toggle(first(g)), cx)),
+            ("its line", |g, cx| {
+                g.update(Msg::Line(first(g), LineStyle::Dot), cx)
+            }),
+            ("the unit", |g, cx| {
+                g.update(Msg::Units(TrigUnit::Degrees), cx)
+            }),
+            ("the precision", |g, _| {
+                g.set_number_precision(session::NumberPrecision::at_position(3.0))
+            }),
+            ("another slider", |g, _| {
+                assert!(g.adjust_slider(var_slider("b"), Adjust::Max));
+            }),
+            ("another equation removed", |g, cx| {
+                let last = g.rows[1].id;
+                g.update(Msg::Remove(last), cx)
+            }),
+        ];
+        let mut lost = Vec::new();
+        for (name, change) in changes {
+            let mut g = GraphPage::for_test(session::from_list("a*x+b;x"));
+            let eq = eq_field(first(&g));
+            g.field(eq).unwrap().insert("+1");
+            with_cx(&mut g, &mut Some(eq), |g, cx| g.field_changed(eq, cx));
+            let mut focus = Some(var_field("a"));
+            g.focus_moved(focus);
+            type_value(&mut g, "3");
+            with_cx(&mut g, &mut focus, change);
+            g.focus_moved(None);
+            // As it is once its equation is as it was.
+            let id = first(&g);
+            g.graph.set_line_enabled(id, true);
+            g.graph.set_equation_text(id, "a*x+b");
+            if g.graph.variable("a").map(|v| v.value()) != Some(3.0) {
+                lost.push(name);
+            }
+        }
+        assert!(lost.is_empty(), "lost: {lost:?}");
+
+        // Its own slider goes by the range the value typed gives it.
+        let mut g = GraphPage::for_test(session::from_list("a*x"));
+        g.focus_moved(Some(var_field("a")));
+        type_value(&mut g, "50");
+        assert!(g.adjust_slider(var_slider("a"), Adjust::Max));
+        assert_eq!(g.graph.variable("a").unwrap().value(), 50.0);
+    }
+
     /// An equation's menu has what its buttons do, off the way of Tab. The
     /// equation after one removed has the focus, and the empty last one
     /// stays; an analysis closed gives it back to its equation. The graph's
@@ -2762,7 +3029,7 @@ mod tests {
             focus: &mut focus,
             language_separator: '.',
         };
-        g.field(var_field("a")).expect("a's field").set_text("0.3");
+        g.field(var_field("a")).expect("a's field").replace("0.3");
         g.field_changed(var_field("a"), &mut cx);
         let want = *g.graph.variable("a").unwrap();
         assert_eq!(want.value(), 0.3);

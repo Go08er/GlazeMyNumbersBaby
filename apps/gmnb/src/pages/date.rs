@@ -591,7 +591,7 @@ impl DatePage {
                 };
                 let was = told.replace(Some(name.to_string()));
                 if was.is_some_and(|was| was != name) {
-                    shown.announce(name, gtk::AccessibleAnnouncementPriority::Medium);
+                    crate::a11y::announce(shown, name);
                 }
             })
         };

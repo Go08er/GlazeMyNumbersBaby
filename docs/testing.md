@@ -11,9 +11,6 @@ graphing checks (the MPFR oracles and the CPU bit-identity check) are
 which runs only when they could come out otherwise: on a push to `main` or
 a pull request that changes `crates/graphing`, `crates/crmath`,
 `Cargo.toml`, `Cargo.lock`, `flake.nix`, `flake.lock` or that workflow.
-[`.github/workflows/saved-sessions.yml`](../.github/workflows/saved-sessions.yml)
-runs all of the random saved sessions (below) in the same way, when what
-saves, loads or migrates them changes.
 
 ## The workspace tests
 
@@ -33,10 +30,7 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
   `reference/calculator`.
 - A calculator restored from what it saved must show the same and go on
   the same way. `calcvm`'s `restore_fuzz` tries that on random sessions,
-  always the same ones. An everyday run has a quarter of them: 24, and 8
-  that mostly use memory. With `RESTORE_FUZZ_ALL=1` it runs all 96 and 32.
-  [`tools/gates.sh`](../tools/gates.sh) sets it, fails if any didn't run,
-  and prints that all of them were restored.
+  always the same ones: 24, and 8 that mostly use memory.
 - Some tests are `#[ignore]`d, and neither this command nor CI runs them:
   - long ones, or ones that need the network (a live currency fetch, long
     fuzz and sweep runs). `crossfuzz`'s short run is one of the graphing
@@ -55,12 +49,12 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
 
 ### The app tests, on a private compositor
 
-GMNB's app tests (`apps/gmnb/tests`) and DGMNB's Wayland clipboard test
-need a compositor, and only use one named in `GMNB_TEST_WAYLAND_DISPLAY`
-or `DGMNB_TEST_WAYLAND_DISPLAY`, never your session's. Without one they
-skip, with a note. Start a private headless weston, point both variables
-at it, and stop it by its PID afterwards. This is the run CI makes, the
-whole workspace once:
+GMNB's app tests (`apps/gmnb/tests`), DGMNB's (`apps/dgmnb/tests`) and
+DGMNB's Wayland clipboard test need a compositor, and only use one named
+in `GMNB_TEST_WAYLAND_DISPLAY` or `DGMNB_TEST_WAYLAND_DISPLAY`, never your
+session's. Without one they skip, with a note. Start a private headless
+weston, point both variables at it, and stop it by its PID afterwards.
+This is the run CI makes, the whole workspace once:
 
 ```sh
 export XDG_RUNTIME_DIR=$(mktemp -d)
@@ -73,13 +67,16 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
 kill "$weston"
 ```
 
-The app tests run the base look (the least window, 300×400, on every
+GMNB's app tests run the base look (the least window, 300×400, on every
 page, Settings, the focus ring, states of the base look, keys and the
 layers over the page, saved state, and *Open themes folder*:
 `themes_folder.rs`, which hides the desktop's apps in a mount namespace
 and skips where it can't make one), and the theme contract in the running
 app (`theme_contract.rs`, and nine of `layer_keys.rs`'s 29 tests,
-each with a theme of its own; below).
+each with a theme of its own; below). They start GMNB with
+`GTK_A11Y=test`, which gives GTK's stand-in for a missing accessibility
+service. DGMNB's app test checks that what has the focus is scrolled into
+view (`focus_in_view.rs`).
 
 CI makes that run with two more things, so that `themes_folder.rs` runs:
 the runner's AppArmor told to let it make the namespace
@@ -213,7 +210,7 @@ A lean smoke and contract suite, in the workspace tests:
   load, style, draw and reload; a folder with both files doesn't load; a
   `theme.wasm` importing what `gmnb` doesn't offer is refused, and a
   theme's module importing anything is left out; the globals a theme's Luau
-  has; a built-in theme's folder from 0.3, updated as written, kept when
+  has; a built-in theme's folder from 0.4, updated as written, kept when
   changed, and left as it is while a file in it can't be read, then
   updated; one made read-only (`0555`) is updated all the same; one in a
   themes folder made read-only is left as it is, its record too, while
@@ -230,7 +227,7 @@ A lean smoke and contract suite, in the workspace tests:
   - Settings and About opened while a theme compiles (two `#[ignore]`d
     tests: they need the compile still running, which depends on the
     machine);
-  - 0.3's settings file, with a built-in theme 0.3 wrote, upgraded at
+  - 0.4's settings file, with a built-in theme 0.4 wrote, upgraded at
     start;
   - Swirls still shown to a user who chose it, where no folder of it can
     be written;

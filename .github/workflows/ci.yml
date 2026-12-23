@@ -53,10 +53,11 @@ jobs:
           # (layer_keys.rs); saved state (saved_state.rs); *Open themes
           # folder* (themes_folder.rs); and the theme contract in the running app
           # (docs/directions.md, section 12.13): the crash marker's round
-          # trip, and 0.3's settings and built-in theme upgraded at start
+          # trip, and 0.4's settings and built-in theme upgraded at start
           # (theme_contract.rs; its two tests while a theme compiles are
-          # #[ignore]d, for they depend on the machine's speed).
-          for t in least settings focus base_states layer_keys saved_state themes_folder theme_contract; do
+          # #[ignore]d, for they depend on the machine's speed). DGMNB's: what
+          # has the focus is in view (focus_in_view.rs).
+          for t in least settings focus base_states layer_keys saved_state themes_folder theme_contract focus_in_view; do
             awk -v t="Running tests/$t.rs" 'index($0, t) {f = 1; next} f && /^test result:/ {print; exit}' \
               test.log | grep -Eq "^test result: ok\. [1-9][0-9]* passed; 0 failed;" \
               || { echo "::error::tests/$t.rs didn't run"; exit 1; }
@@ -162,8 +163,8 @@ jobs:
           # from, against the RustSec advisories of the day: it can fail with
           # nothing changed here, so it is a job of its own. Vulnerabilities
           # fail it; crates that are only unmaintained, unsound or yanked are
-          # printed as warnings. (tools/ has lock files too; nothing of them
-          # ships.)
+          # printed as warnings. (tools/theming has a lock file too; nothing
+          # of it ships.)
           for lock in Cargo.lock modules/Cargo.lock; do
             nix shell --inputs-from . nixpkgs#cargo-audit nixpkgs#cargo -c \
               cargo audit --file "$lock"

@@ -99,19 +99,6 @@ route:
 
 A folder holds one of the two files, not both.
 
-### Upgrading from 0.3: themes
-
-0.4 removed `draw:field`, `gmnb.ramp` and `gmnb.noise`. Aurora and Swirls
-as 0.3 installed them are updated, Swirls too though GMNB no longer comes
-with it. Your copies and edits of them, and any
-theme whose file calls one of the three as it loads, don't load: their
-files are kept, Settings says "Doesn't load" and why, and the base look
-shows. (A theme that calls one only in a hook loads; that hook fails, with
-a note in Settings.) Authors make fields and grain in a WebAssembly module
-the theme ships instead:
-[Fields through a module](docs/theming-media.md#fields-through-a-module),
-[Grain through a module](docs/theming-media.md#grain-through-a-module).
-
 ## DGMNB: don't glaze my numbers
 
 <p align="center">
@@ -141,9 +128,10 @@ everywhere. What still differs is in [differences.md](docs/differences.md).
   line's style, its removal) and the graph (copying its image) have one.
 - **A long result:** with the focus on it, Left and Right scroll a result
   that is too long for its place.
-- **Graphing:** Ctrl with plus and minus zoom, and Ctrl+0 goes between the
-  view fitted to the equations and the one you set. Enter in an equation
-  goes to the next. While you trace, held arrows move the point, with
+- **Graphing:** Ctrl with plus and minus zoom. Ctrl+0 fits the view to
+  the equations, and it is fitted again as you edit them; in that view,
+  Ctrl+0 leaves it where it is from then on. Enter in an equation goes to
+  the next. While you trace, held arrows move the point, with
   Shift finely, and Escape ends it.
 - **Date's calendar:** Home and End go to the first and last day of the
   month, Page Up and Page Down a month back or on. Ctrl+Up shows the

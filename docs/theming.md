@@ -317,13 +317,6 @@ edit, delete or replace.
   ends.) Settings already open when a compile starts keeps its list and
   its rows until then.
 
-**Upgrading from 0.3.** 0.3's Aurora and Swirls were Luau themes that
-called `draw:field`, `gmnb.ramp` and `gmnb.noise`, which 0.4 removed
-([Versions](#versions)). A folder still exactly as 0.3 wrote it is
-replaced by 0.4's version at the first start. A copy you edited is kept,
-and fails to load with an error that says `removed in GMNB 0.4` and what
-to use instead; move it aside and restore to get 0.4's.
-
 **While Settings is open** it watches the themes folder:
 
 - a theme dragged in, deleted, or whose `theme.luau` (or `theme.wasm`)
@@ -1182,14 +1175,13 @@ everywhere.
 | `draw:tile(image, x, y, w, h, options?)` | A picture repeated at its own size. Only `filter` is read, and only at scale 2, where `"nearest"` keeps the pixels hard (the default, `"linear"`, is smooth). |
 | `draw:push_clip(x, y, w, h, radius?)` | Clip what follows. |
 | `draw:push_opacity(opacity)` | Fade what follows. |
-| `draw:push_blur(radius)` | Blur what follows. A turned, mirrored or unevenly scaled blur is drawn where it is meant to be (GMNB works round a GTK bug that 0.3 didn't, so such a blur moves from where 0.3 showed it). |
+| `draw:push_blur(radius)` | Blur what follows. A turned, mirrored or unevenly scaled blur is drawn where it is meant to be (GMNB works round a GTK bug). |
 | `draw:push_shadow(shadows)` | Shadows under what follows. |
 | `draw:push_mask(mode)` | Draw the mask, `pop`, draw what shows through it, `pop`. Modes: `"alpha"` (default), `"inverted-alpha"`, `"luminance"`, `"inverted-luminance"`. |
 | `draw:push_blend(mode)` | Draw what is underneath, `pop`, draw what is blended onto it, `pop`. |
 | `draw:pop()` | Ends the last push. |
 | `draw:save()`, `draw:restore()` | Save and restore the transform. |
 | `draw:translate(dx, dy)`, `draw:scale(sx, sy?)`, `draw:rotate(degrees)` | Transform what follows. |
-| `draw:field(…)` | Removed in 0.4: it fails, saying so. Colour fields in a module: [Fields through a module](theming-media.md#fields-through-a-module). |
 
 A **stroke** is a width, or `{ width, cap, join, dash, dash_offset }`. A
 **path** comes from `gmnb.path()`, a builder with `move_to`, `line_to`,
@@ -1614,16 +1606,6 @@ changing the saved choice.
 - **A 0.x release may break the theme API**: change what a theme looks
   like, or remove something it uses, with `api` still 1. The API is stable
   from GMNB 1.0.
-- **0.4 removed `draw:field`, `gmnb.ramp` and `gmnb.noise`.** A theme
-  ships that work as a WebAssembly module ([Modules](#modules)), as Swirls
-  and Aurora do. A theme that calls one fails there, saying `removed in
-  GMNB 0.4` and what to use instead: at the top of its file it doesn't
-  load, and in a hook the hook fails. The three names are still there to
-  say so, so a theme that tests for one (`if gmnb.ramp then`) finds it; a
-  theme that must run on 0.3 and 0.4 tests for `gmnb.module` instead.
-- 0.4 holds a theme to none of 0.3's limits on what it draws: a frame 0.3
-  refused (too many calls, a blur past 100, text past 256 bytes) draws in
-  0.4. Nor to 0.3's few milliseconds a hook.
 - **0.4.2 removed the two limits on a theme's code** that 0.4.0 and 0.4.1
   had: 2 seconds a call and 256 MiB of memory. A theme that went past one
   was switched off for the session. Now nothing stops it, and a call that

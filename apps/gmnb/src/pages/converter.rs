@@ -865,8 +865,7 @@ impl ConverterPage {
             if std::ptr::eq(f, &self.f2) {
                 let was = self.told.replace(Some(name.clone()));
                 if was.is_some_and(|was| was != name) {
-                    f.value
-                        .announce(&name, gtk::AccessibleAnnouncementPriority::Medium);
+                    crate::a11y::announce(&f.value, &name);
                 }
             }
             // The symbol before the value, in its own text style, the

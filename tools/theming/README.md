@@ -3,7 +3,7 @@
 The screenshot comparison that decides whether GMNB's default look, the
 base look, is "identical" to DGMNB's. This README is the definition of
 "identical" (it used to be in `docs/theming.md`). A standalone crate (own `Cargo.lock`,
-excluded from the workspace like `tools/bench`), depending only on `png` and
+excluded from the workspace), depending only on `png` and
 `serde_json`. It needs no display: it compares pictures. Capturing them does
 (`goldens.sh`).
 
@@ -78,7 +78,7 @@ From the repo root, inside the nix dev shell, with the private headless
 weston running (socket `wincalc-shot`) and release builds of both apps in
 `target/release`:
 
-    tools/theming/goldens.sh OUT target/release base
+    tools/theming/goldens.sh OUT target/release
 
 It captures every pair of `base.map` and `least.map`, both apps, each in a
 fresh profile (temporary XDG directories, a private D-Bus with no
@@ -117,14 +117,8 @@ pair passes.
   (`ONLY='date|currency'`), keeping the other pictures in `OUT`.
 - `COMPARE=path` uses that `compare` binary (else it is built here).
 
-`goldens.sh OUTDIR BINDIR [gmnb|dgmnb|all|pages]` is the isolated capture script
-(private weston, D-Bus and XDG); DGMNB's pictures come with their JSON.
 `BOXES= goldens.sh ...` leaves the hook unset (used to check the pictures are
 byte-identical with and without it).
-`pages` captures both apps, GMNB in its base look with DGMNB's accent, on
-the date page (and with a result), Currency, Length and Graphing (empty and
-with three equations), light and dark, each in a fresh profile; compare them
-with `compare --batch OUT OUT --map pages.map`.
 
 Tests: `cargo test` and `cargo clippy -- -D warnings` in `tools/theming`
 (synthetic images: identical passes, a 3 px shift fails the flat rule, a 1 px
@@ -148,17 +142,16 @@ the owner's desktop or settings. Sway, wtype, grim and python3 come from
 `nix shell --inputs-from . nixpkgs#sway nixpkgs#wtype nixpkgs#grim nixpkgs#python3`
 (the repo's pinned nixpkgs; no store paths). Every process it starts (sway,
 wtype, the pointer holder, the app) is killed by PID in a trap, whatever
-happens. Run it as every run of this project, under `lim`:
+happens:
 
-    export CARGO_INCREMENTAL=0
-    OUT=/tmp/x/out BIN=target/release LIM_JOBS=2 theming-work/tools/lim \
+    OUT=/tmp/x/out BIN=target/release \
         tools/theming/realinput/sw.sh 1000x800 tools/theming/realinput/scenarios/standard.sh
 
 `WxH` is the screen's size; the app's window floats at 0,0. `BIN` holds
 `gmnb` and `dgmnb` (default `target/release`), `OUT` is where `shot` writes,
 `APP=dgmnb` runs the twin. `run.sh WxH SCENARIO [OUTDIR]` runs a scenario over
 `THEMES` (default `base aurora dapple glaze`), `DARKS` (`0 1`) and
-`OPACITIES` (default: the app's own; GMNB only) under `lim`, one compositor per
+`OPACITIES` (default: the app's own; GMNB only), one compositor per
 combination, into `OUTDIR/<theme>-d<D>[-o<O>]/`; each `app` call there gets
 that combination's env (`THEME_ENV`). With `APP=dgmnb` there are no themes.
 

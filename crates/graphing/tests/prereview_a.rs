@@ -73,7 +73,7 @@ fn l1_approximate_multiples_keep_their_mark() {
 /// F4 (and pre-review D, M1, L1): the slowest functions known take about
 /// a second at most on a fast machine, and a cancelled analysis returns
 /// soon after the flag, whenever it is set (generous limits: slow and
-/// shared machines run this too, in the Arch package's check()).
+/// shared machines run this too).
 #[test]
 fn f4_heavy_analyses_are_bounded_and_cancel_promptly() {
     use std::sync::Arc;

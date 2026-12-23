@@ -171,6 +171,11 @@ pub struct Scroll {
     pub offset: f32,
     pub content: f32,
     pub view: f32,
+    /// The offset its content was last drawn at, which is what tells where
+    /// a control is from where it is on the screen. `offset` may have moved
+    /// on: the wheel turned since, or the content ended sooner than before
+    /// ([`Frame::scroll_end`]).
+    pub drawn: f32,
 }
 
 impl Scroll {
@@ -178,14 +183,17 @@ impl Scroll {
         (self.content - self.view).max(0.0)
     }
 
-    /// The offset that brings `full` (screen coordinates at the current
-    /// offset) inside `view`, scrolling as little as possible.
+    /// The offset that brings `full` (screen coordinates, as it was last
+    /// drawn) inside `view`, scrolling as little as possible.
     pub fn revealing(&self, full: Rect, view: Rect) -> f32 {
         let margin = 4.0;
-        if full.y < view.y {
-            (self.offset - (view.y - full.y) - margin).max(0.0)
-        } else if full.bottom() > view.bottom() {
-            (self.offset + full.bottom() - view.bottom() + margin).min(self.max())
+        // Where it is at the offset the area has now.
+        let moved = self.drawn - self.offset;
+        let (top, bottom) = (full.y + moved, full.bottom() + moved);
+        if top < view.y {
+            (self.offset - (view.y - top) - margin).max(0.0)
+        } else if bottom > view.bottom() {
+            (self.offset + bottom - view.bottom() + margin).min(self.max())
         } else {
             self.offset
         }
@@ -1169,6 +1177,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         s.view = r.h;
         s.offset = s.offset.clamp(0.0, s.max());
         let offset = s.offset;
+        s.drawn = offset;
         let node = self.nodes.as_ref().map(Vec::len);
         self.group(id, Role::ScrollView, name, r);
         self.scroll_stack.push(OpenScroll {
@@ -1240,6 +1249,33 @@ impl<'a, 'p> Frame<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A control is brought into view from where it is now, not from where
+    /// it was drawn: the area scrolled since, or its content got shorter as
+    /// it was drawn and the offset with it.
+    #[test]
+    fn a_control_is_revealed_from_where_it_is_now() {
+        let view = Rect::new(0.0, 100.0, 200.0, 100.0);
+        // Drawn at 120, 40 above the view's top: its top is at 80 in the
+        // content, which now ends at 150.
+        let full = Rect::new(0.0, 60.0, 200.0, 30.0);
+        let mut s = Scroll {
+            offset: 120.0,
+            content: 400.0,
+            view: 100.0,
+            drawn: 120.0,
+        };
+        assert_eq!(s.revealing(full, view), 76.0);
+        s.content = 150.0;
+        s.offset = s.offset.min(s.max());
+        assert_eq!(s.revealing(full, view), 50.0, "in view at 50 already");
+        // Scrolled away since, either way: just as far as needed.
+        s.content = 400.0;
+        s.offset = 300.0;
+        assert_eq!(s.revealing(full, view), 76.0);
+        s.offset = 0.0;
+        assert_eq!(s.revealing(full, view), 14.0);
+    }
 
     fn hit(sense: Sense, msg: Option<Msg>, enter_is_equals: bool) -> Hit {
         let r = Rect::new(0.0, 0.0, 40.0, 40.0);

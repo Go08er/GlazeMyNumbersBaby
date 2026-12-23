@@ -14,14 +14,6 @@ use serde_json::Value;
 pub struct Settings {
     /// "system" | "light" | "dark"
     pub theme: String,
-    /// 0.2's palette, Freestyle colours (hex) and "Living background":
-    /// Aurora's options now. They are kept and written back unchanged, so
-    /// that going back to 0.2 finds the palette it had; 0.3 reads them
-    /// once, to make `theme_options.aurora` ([`Settings::migrate`]).
-    pub palette: String,
-    pub custom_primary: String,
-    pub custom_secondary: String,
-    pub animated_background: bool,
     /// The theme in use: a theme id, or "" for the base look. An id that
     /// isn't installed falls back to the base look and is kept, so the
     /// theme returns when its folder does.
@@ -65,10 +57,6 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: "system".into(),
-            palette: "aurora".into(),
-            custom_primary: "#7c4dff".into(),
-            custom_secondary: "#ff6fb5".into(),
-            animated_background: true,
             active_theme: String::new(),
             theme_options: Default::default(),
             built_in_themes: Default::default(),
@@ -95,46 +83,7 @@ impl HasPages for Settings {
     }
 }
 
-/// 0.2's palettes: the values its `palette` setting took, and Aurora's
-/// `palette` option takes.
-pub const PALETTES: [&str; 7] = [
-    "aurora", "ember", "abyss", "orchard", "graphite", "system", "custom",
-];
-
-/// The built-in theme that carries 0.2's look.
-pub const AURORA: &str = "aurora";
-
 impl Settings {
-    /// Coming from 0.2: people start on the base look (`active_theme` is
-    /// left unset), and Aurora is as they left it. Without a
-    /// `theme_options.aurora`, 0.2's palette settings become Aurora's
-    /// options, each only if it is one 0.2 could have saved. The old keys
-    /// stay as they are; once `theme_options.aurora` exists they are
-    /// never read again.
-    pub fn migrate(&mut self) {
-        if self.theme_options.get(AURORA).is_some_and(Value::is_object) {
-            return;
-        }
-        let mut aurora = serde_json::Map::new();
-        if PALETTES.contains(&self.palette.as_str()) {
-            aurora.insert("palette".into(), Value::from(self.palette.as_str()));
-        }
-        for (old, new) in [
-            (&self.custom_primary, "primary"),
-            (&self.custom_secondary, "secondary"),
-        ] {
-            let colour = old.trim();
-            if colour.starts_with('#')
-                && let Some(c) = appcore::color::parse_hex(colour)
-            {
-                aurora.insert(new.into(), Value::from(appcore::color::to_hex(c)));
-            }
-        }
-        aurora.insert("living".into(), Value::from(self.animated_background));
-        self.theme_options
-            .insert(AURORA.into(), Value::Object(aurora));
-    }
-
     /// What is saved of `theme`'s options. Whether each fits its option is
     /// the theme's to say (`gmnb_theme::theme::complete_options`).
     pub fn options_of(&self, theme: &str) -> BTreeMap<String, OptionValue> {
@@ -213,11 +162,29 @@ fn option_value(value: &Value) -> Option<OptionValue> {
 
 pub type Store = appcore::settings::Store<Settings>;
 
-/// The saved settings, 0.2's brought forward ([`Settings::migrate`]).
+/// The saved settings.
 pub fn load_store() -> Store {
     let store = Store::load(crate::DATA_DIR);
-    store.data.borrow_mut().migrate();
+    keep_a_file_of_0_2(&store);
     store
+}
+
+/// A file GMNB 0.2 or before saved, and nothing newer since, has a palette
+/// GMNB no longer reads, which the first save leaves out: the file is kept
+/// beside it as it is, once. (Every file 0.3 or 0.4 saved has it in
+/// `theme_options` too.)
+fn keep_a_file_of_0_2(store: &Store) {
+    use appcore::settings::write_atomic;
+    let path = store.path();
+    let copy = path.with_file_name("settings.json.0.2");
+    let raw = || appcore::settings::Store::<Value>::peek_from(path);
+    if store.data.borrow().theme_options.is_empty()
+        && !copy.exists()
+        && raw().get("palette").is_some()
+        && let Err(e) = std::fs::read(path).and_then(|file| write_atomic(&copy, &file))
+    {
+        gtk::glib::g_warning!("gmnb", "couldn't keep {}: {e}", copy.display());
+    }
 }
 
 /// The lowest backdrop opacity offered (text must stay readable).
@@ -318,9 +285,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, json).unwrap();
-        let store = Store::load_from(path);
-        store.data.borrow_mut().migrate();
-        let s = store.data.borrow().clone();
+        let s = Store::load_from(path).data.borrow().clone();
         let _ = std::fs::remove_dir_all(&dir);
         s
     }
@@ -329,36 +294,37 @@ mod tests {
         OptionValue::Text(s.into())
     }
 
-    /// A settings file 0.3 (a426f5f) wrote itself: its own code saving 0.2's
-    /// palette brought forward, options of each kind, the built-in record,
-    /// and the calculator's, graphing's and converter's pages as those
-    /// pages save them (`tests/data/settings-written-by-0.3.json`). Loaded,
-    /// brought forward and recorded as GMNB starts, then saved: everything
-    /// in it is there as it was, and no copy is made (round 22, Astra's
-    /// diff review #2: what `migrate` replaces, an `aurora` that isn't an
-    /// object, and what the built-in record leaves out, one that isn't a
-    /// string, are never written by 0.3 or by this version).
+    /// A settings file 0.4.2 wrote itself (its release's build, run on a
+    /// profile 0.4.0 had begun): options of each kind, the built-in record,
+    /// and the calculator's, graphing's and converter's pages
+    /// (`tests/data/settings-written-by-0.4.2.json`). Loaded and recorded as
+    /// GMNB starts, then saved: everything in it is there as it was, but for
+    /// 0.2's palette, which 0.4.2 wrote back and only 0.2 read, and no copy
+    /// is made.
     #[test]
-    fn a_file_0_3_wrote_is_saved_back_as_it_was() {
-        let text = include_str!("../tests/data/settings-written-by-0.3.json");
-        let dir = std::env::temp_dir().join(format!("gmnb-written-by-03-{}", std::process::id()));
+    fn a_file_0_4_2_wrote_is_saved_back_as_it_was() {
+        let text = include_str!("../tests/data/settings-written-by-0.4.2.json");
+        let dir = std::env::temp_dir().join(format!("gmnb-written-by-042-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, text).unwrap();
         let store = Store::load_from(path.clone());
-        store.data.borrow_mut().migrate();
+        keep_a_file_of_0_2(&store);
         let record = store.data.borrow().built_in_record();
         assert!(!store.data.borrow_mut().set_built_in_record(&record));
         store.save().unwrap();
-        let before: Value = serde_json::from_str(text).unwrap();
-        let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let (Value::Object(before), Value::Object(after)) = (before, after) else {
-            panic!("not objects");
-        };
-        for (key, field) in &before {
-            assert_eq!(after.get(key), Some(field), "{key}");
+        let mut before: Value = serde_json::from_str(text).unwrap();
+        for old in [
+            "palette",
+            "custom_primary",
+            "custom_secondary",
+            "animated_background",
+        ] {
+            assert!(before.as_object_mut().unwrap().remove(old).is_some());
         }
+        let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after, before);
         let names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -367,89 +333,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Coming from 0.2 (docs/theming.md, "Options"): the
-    /// base look, Aurora as it was left, an opaque GPU window.
+    /// A file of 0.2's is kept beside the settings to the byte before its
+    /// palette goes, and the copy is never written over: not by a file of
+    /// 0.2's again (someone who went back to it for a while).
     #[test]
-    fn older_settings_start_on_the_base_look_with_aurora_as_it_was() {
-        let s = loaded("older", r#"{"theme":"dark","palette":"ember"}"#);
-        assert!(s.vulkan);
-        assert_eq!(s.background_opacity, 1.0);
-        assert_eq!(s.theme, "dark");
-        assert_eq!(s.literal_digits.digits(), Some(14));
-        assert_eq!(s.active_theme, "");
-        assert!(s.system_accent);
-        assert_eq!(s.theme_options["aurora"]["palette"], "ember");
-        assert_eq!(
-            s.options_of("aurora"),
-            BTreeMap::from([
-                ("palette".to_string(), text("ember")),
-                ("primary".to_string(), text("#7c4dff")),
-                ("secondary".to_string(), text("#ff6fb5")),
-                ("living".to_string(), OptionValue::Bool(true)),
-            ])
-        );
-        // A new profile is the same but for the palette.
-        let mut new = Settings::default();
-        new.migrate();
-        assert_eq!(new.active_theme, "");
-        assert_eq!(new.options_of("aurora")["palette"], text("aurora"));
-        assert_eq!((new.width, new.height), (360, 600));
-    }
-
-    /// 0.2's keys are kept and written back unchanged, so going back to
-    /// 0.2 finds the palette it had; and they are read only once.
-    #[test]
-    fn the_old_keys_are_written_back_and_read_once() {
-        let mut s = loaded(
-            "kept",
-            r##"{"palette":"custom","custom_primary":"#ABCDEF","custom_secondary":"#123456",
-                "animated_background":false,"width":500,"height":700}"##,
-        );
-        assert_eq!(
-            s.options_of("aurora"),
-            BTreeMap::from([
-                ("palette".to_string(), text("custom")),
-                ("primary".to_string(), text("#abcdef")),
-                ("secondary".to_string(), text("#123456")),
-                ("living".to_string(), OptionValue::Bool(false)),
-            ])
-        );
-        // Saved sizes are kept.
-        assert_eq!((s.width, s.height), (500, 700));
-        // 0.3 changes Aurora's options, not 0.2's keys.
-        s.set_option("aurora", "palette", &text("abyss"));
-        s.active_theme = "aurora".into();
-        let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["palette"], "custom");
-        assert_eq!(json["custom_primary"], "#ABCDEF");
-        assert_eq!(json["custom_secondary"], "#123456");
-        assert_eq!(json["animated_background"], false);
-        assert_eq!(json["theme_options"]["aurora"]["palette"], "abyss");
-        // Loaded again (by 0.3): the old keys are not read a second time.
-        let again = loaded("again", &json.to_string());
-        assert_eq!(again.options_of("aurora")["palette"], text("abyss"));
-        assert_eq!(again.active_theme, "aurora");
-        // Even an Aurora with nothing changed stands for "already moved".
-        let s = loaded(
-            "moved",
-            r#"{"palette":"ember","theme_options":{"aurora":{}}}"#,
-        );
-        assert!(s.options_of("aurora").is_empty());
-        assert_eq!(s.palette, "ember");
-    }
-
-    /// What 0.2 could not have saved is not brought forward.
-    #[test]
-    fn only_what_0_2_could_have_saved_is_migrated() {
-        let s = loaded(
-            "odd",
-            r#"{"palette":"neon","custom_primary":"blue","custom_secondary":"7c4dff"}"#,
-        );
-        assert_eq!(
-            s.options_of("aurora"),
-            BTreeMap::from([("living".to_string(), OptionValue::Bool(true))])
-        );
-        assert_eq!(s.palette, "neon");
+    fn a_file_of_0_2_is_kept_once() {
+        let dir = std::env::temp_dir().join(format!("gmnb-of-02-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, copy) = (dir.join("settings.json"), dir.join("settings.json.0.2"));
+        let first = r#"{"theme":"dark","palette":"ember","width":500}"#;
+        for file in [first, r#"{"palette":"aurora"}"#] {
+            std::fs::write(&path, file).unwrap();
+            let store = Store::load_from(path.clone());
+            keep_a_file_of_0_2(&store);
+            store.save().unwrap();
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), first);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Each entry loads by itself: one mistyped entry costs only that
@@ -458,7 +359,7 @@ mod tests {
     fn each_theme_entry_loads_by_itself() {
         let s = loaded(
             "entries",
-            r##"{"theme":"light","active_theme":7,"system_accent":"no","palette":"abyss",
+            r##"{"theme":"light","active_theme":7,"system_accent":"no",
                 "theme_options":{"aurora":5,
                                  "typewriter":{"accent":"#00ff00","square":"yes","extra":[1],"n":0.25},
                                  "gone":{"kept":true}}}"##,
@@ -467,8 +368,7 @@ mod tests {
         // Mistyped: their defaults.
         assert_eq!(s.active_theme, "");
         assert!(s.system_accent);
-        // A mistyped Aurora entry is made again from 0.2's keys.
-        assert_eq!(s.options_of("aurora")["palette"], text("abyss"));
+        assert!(s.options_of("aurora").is_empty());
         // Values of a type no option takes are left out; the rest stand
         // (whether they fit their option is the theme's to say).
         assert_eq!(
@@ -491,7 +391,7 @@ mod tests {
         assert_eq!(s.theme, "dark");
         assert_eq!(s.active_theme, "swirls");
         assert!(!s.system_accent);
-        assert_eq!(s.options_of("aurora")["palette"], text("aurora"));
+        assert!(s.options_of("aurora").is_empty());
     }
 
     /// `"vulkan": "false"` (a string) used to fail the whole file, and the

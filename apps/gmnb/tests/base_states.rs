@@ -104,7 +104,7 @@ fn pictured(
         .env("XDG_STATE_HOME", profile.path("state"))
         .env("GDK_BACKEND", "wayland")
         .env("GSK_RENDERER", "cairo")
-        .env("GTK_A11Y", "none")
+        .env("GTK_A11Y", "test")
         .env("NO_AT_BRIDGE", "1")
         .env("GSETTINGS_BACKEND", "memory")
         .env("GMNB_SOUND", "null")
@@ -297,7 +297,7 @@ fn stepped(display: &Path, name: &str, steps: &str, more: &[(&str, &str)]) -> St
         .env("XDG_STATE_HOME", profile.path("state"))
         .env("GDK_BACKEND", "wayland")
         .env("GSK_RENDERER", "cairo")
-        .env("GTK_A11Y", "none")
+        .env("GTK_A11Y", "test")
         .env("NO_AT_BRIDGE", "1")
         .env("GSETTINGS_BACKEND", "memory")
         .env("GMNB_SOUND", "null")
@@ -701,6 +701,66 @@ fn a_fields_letter_keys_work_on_a_layout_of_another_script() {
         "725 | ",
     ];
     assert_eq!(fields, want, "{said}");
+}
+
+/// An equation has the focus back as Settings closes with nothing of it
+/// selected, as before: the next key replaced it all. (libadwaita's dialog
+/// gives the focus back first, and GTK selects a field's text then.)
+#[test]
+fn settings_closed_over_an_equation_selects_none_of_it() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let steps = "fieldtext;settings;wait:800;close;wait:800;fieldtext";
+    let said = stepped(&display, "settings-closed", steps, &[]);
+    let fields: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: fieldtext "))
+        .collect();
+    assert_eq!(fields, ["a*x | ", "a*x | "], "{said}");
+}
+
+/// GMNB lives through everything it has a screen reader say where no
+/// accessibility service answers (`GTK_A11Y=test` gives the stand-in GTK
+/// has then, which can't announce): the display, "(" with the focus, a
+/// converter's second value, a calendar's heading, Date's result and a
+/// trace whose arrow is let go. 0.4.1 crashed at "(" and at the trace.
+#[test]
+fn nothing_announced_crashes_without_an_accessibility_service() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    // To "(" from the keypad's first key.
+    let open = format!("a11yon;focus:wc-key;{}state", "tab;".repeat(11));
+    // Each mode's steps, and what shows that they got there. (A calendar is
+    // the window's from when it opens.)
+    let places = [
+        ("standard", "a11yon;keys:12;value", "value 12"),
+        ("scientific", open.as_str(), "state focus Left parenthesis;"),
+        ("length", "a11yon;keys:12;value", "value 12 | 4.724409"),
+        (
+            "date",
+            "opencalendar;wait:300;a11yon;press:wc-days-nav;calendar",
+            "calendar visible mapped",
+        ),
+        (
+            "date",
+            "a11yon;opencalendar;wait:300;press:wc-days-nav;press:wc-day;wait:300;calendar",
+            "calendar hidden",
+        ),
+        (
+            "graphing",
+            "a11yon;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state",
+            "on Trace; equations 1; traced (",
+        ),
+    ];
+    for (mode, steps, there) in places {
+        let more = [("GMNB_MODE", mode), ("GMNB_EQUATIONS", "x")];
+        let said = stepped(&display, "announced", steps, &more);
+        assert!(said.contains(there), "{mode}: {steps}: {said}");
+    }
 }
 
 /// In a narrow window Graphing's switch is one Tab stop, and Space goes

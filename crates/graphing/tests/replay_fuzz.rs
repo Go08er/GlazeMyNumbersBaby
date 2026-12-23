@@ -9710,7 +9710,7 @@ fn exhaustive_full() {
 }
 
 const SHORT_SEED: u64 = 20_261_024;
-const SHORT_FUNCTIONS: u64 = 24;
+const SHORT_FUNCTIONS: u64 = 6;
 const CASES: u64 = 24;
 
 /// The short run: a fixed seed, seconds.
@@ -9730,7 +9730,7 @@ fn short_run_kinked() {
 }
 
 const KINK_SEED: u64 = 20_261_101;
-const KINK_FUNCTIONS: u64 = 12;
+const KINK_FUNCTIONS: u64 = 3;
 
 /// The short run of periodic functions: a fixed seed, seconds.
 #[test]

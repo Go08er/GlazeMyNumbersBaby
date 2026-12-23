@@ -614,10 +614,6 @@ rendered, as in Luau.
   `theme.wasm`; its memory is its own.
 - Luau's standard library (`string`, `table`, `buffer`, `math.floor`,
   `random`, …): use your language's own.
-- `gmnb.noise`, `gmnb.ramp`, `draw:field`: removed in 0.4. Make such a
-  picture in the module and hand it over with `picture_take`, as Aurora
-  makes its light and its grain (for which it compiles in
-  `modules/grain`'s code).
 
 ## When something goes wrong
 

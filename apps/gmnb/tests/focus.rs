@@ -83,7 +83,7 @@ fn pictured(display: &Path, class: &str, env: &[(&str, &str)]) -> (Pixbuf, [i32;
         .env("XDG_STATE_HOME", profile.path("state"))
         .env("GDK_BACKEND", "wayland")
         .env("GSK_RENDERER", "cairo")
-        .env("GTK_A11Y", "none")
+        .env("GTK_A11Y", "test")
         .env("NO_AT_BRIDGE", "1")
         .env("GSETTINGS_BACKEND", "memory")
         .env("GMNB_SOUND", "null")

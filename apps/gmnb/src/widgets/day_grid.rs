@@ -194,8 +194,7 @@ impl DayGrid {
                 );
                 // The heading changed under a button that kept the focus:
                 // say it.
-                g.title
-                    .announce(&g.title.text(), gtk::AccessibleAnnouncementPriority::Medium);
+                crate::a11y::announce(&g.title, &g.title.text());
             });
         }
         for cells in &this.cells {
