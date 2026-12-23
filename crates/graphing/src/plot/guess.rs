@@ -101,8 +101,10 @@ fn alternatives<'a>(
     out
 }
 
-/// A guess at each of those lines in its area. Together they may take what
-/// the curve as typed may, `cost` for each point.
+/// A guess at each of those lines in its area. Together they may ask at as
+/// many points as the curve as typed, or take as much work, `cost` for each
+/// point: whichever is more. (Multiplied out, one alternative may cost twice
+/// what was typed.)
 fn of_lines(
     cost: usize,
     looked_for: &[(Sampled<'_>, &[Polyline])],
@@ -111,7 +113,8 @@ fn of_lines(
     cancel: &Cancel<'_>,
 ) -> Guess {
     let costs: usize = looked_for.iter().map(|(f, _)| f.cost()).sum();
-    let part = (cost as f64 / costs.max(1) as f64).min(1.0);
+    let by_work = cost as f64 / costs.max(1) as f64;
+    let part = by_work.max(1.0 / looked_for.len() as f64).min(1.0);
     let opts = PlotOptions {
         implicit_max_refined: opts.implicit_max_refined * part,
         ..*opts
@@ -698,6 +701,32 @@ mod tests {
         let work = |text: &str| guess_in(text, &[whole()], &opts()).work as f64;
         let (line, region) = (work("sin(9*x*y)=0.1"), work("sin(9*x*y)<0.1"));
         assert!((region / line - 1.0).abs() < 0.05, "{line} {region}");
+    }
+
+    /// Several alternatives share what one relation may take: together they
+    /// take about as much as one of them by itself.
+    #[test]
+    fn alternatives_share_what_a_relation_may_take() {
+        let eq = compiled("sin(x^2+y^2)=cos(x*y)");
+        assert_eq!(eq.relation().unwrap().0.any.len(), 2);
+        let opts = PlotOptions {
+            implicit_max_refined: 2e4,
+            ..opts()
+        };
+        // (Where the first is unknown, and where the second is.)
+        let work = |unknown_of: [usize; 2]| {
+            let found = Found {
+                plot: Plot {
+                    unknown: vec![whole(); unknown_of.iter().sum()],
+                    ..Plot::default()
+                },
+                unknown_of: unknown_of.to_vec(),
+            };
+            let guess = with_guess(found, &eq, &view(), &opts, &Cancel(None)).guess;
+            guess.work as f64
+        };
+        let (one, other, both) = (work([1, 0]), work([0, 1]), work([1, 1]));
+        assert!(both < 0.7 * (one + other), "{one} {other} {both}");
     }
 
     /// Stops at the `at`th question.

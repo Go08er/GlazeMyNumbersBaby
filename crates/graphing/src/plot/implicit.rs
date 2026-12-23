@@ -22,6 +22,7 @@ use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
 use std::cell::Cell;
 use std::cmp::Ordering;
+use std::f64::consts::SQRT_2;
 
 #[derive(Default)]
 pub(crate) struct ContourResult {
@@ -490,8 +491,10 @@ pub(crate) fn contour_within(
     drawing.finish(cancel)
 }
 
-/// The lattice for an area, and the blocks any of that is in. Past the budget
-/// its cells are twice as large, again and again.
+/// The lattice for an area, and the blocks any of that is in. Its cells become
+/// larger in one direction at a time, the one in which they are narrower: each
+/// time there are half as many. The last number above the budget by less than
+/// √2 will do, so that on the average it is the budget.
 fn lattice_within<'a>(
     f: Sampled<'a>,
     look: Look,
@@ -504,7 +507,7 @@ fn lattice_within<'a>(
     let px = opts.implicit_cell_px.max(0.25);
     let (mut hx, mut hy) = (exp2(log2_floor(px * ax)), exp2(log2_floor(px * ay)));
     let b = opts.implicit_block.max(1) as i64;
-    let most = opts.implicit_max_refined.max(1.0);
+    let most = SQRT_2 * opts.implicit_max_refined.max(1.0);
     loop {
         let size = hx / ax * (hy / ay);
         if vp.width * vp.height / size <= MAX_FINE_CELLS {
@@ -519,7 +522,11 @@ fn lattice_within<'a>(
                 return Some((lat, marked));
             }
         }
-        (hx, hy) = (2.0 * hx, 2.0 * hy);
+        if hx / ax <= hy / ay {
+            hx *= 2.0;
+        } else {
+            hy *= 2.0;
+        }
     }
 }
 
@@ -1060,6 +1067,34 @@ mod tests {
         );
         for p in &r.fill {
             assert!(super::super::signed_area(p) > 0.0, "counter-clockwise");
+        }
+    }
+
+    /// The cells within an area are no smaller than the budget needs, and no
+    /// larger, but for the step from one size to the next.
+    #[test]
+    fn the_cells_of_an_area_fit_the_budget() {
+        let f = compile_str("sin(x*y)", TrigUnit::Radians).unwrap();
+        let whole = Part {
+            x: (-8.0, 8.0),
+            y: (-8.0, 8.0),
+        };
+        let area = Area::new(&[whole.outline()], 1.0, &Cancel(None));
+        for most in (0..60).map(|k| 3e3 + 3e3 * k as f64) {
+            let opts = PlotOptions {
+                implicit_max_refined: most,
+                ..PlotOptions::default()
+            };
+            let f = Sampled::typed(&f);
+            let found = lattice_within(f, Look::Line, &area, &vp(), &opts, &Cancel(None));
+            let (lat, marked) = found.unwrap();
+            let cells = cells_of(&marked, lat.b);
+            assert!(
+                (0.69 * most..1.42 * most).contains(&cells),
+                "{cells} {most}"
+            );
+            let wide = lat.hx / lat.hy;
+            assert!(wide == 1.0 || wide == 2.0 || wide == 0.5, "{wide}");
         }
     }
 
