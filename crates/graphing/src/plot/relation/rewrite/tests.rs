@@ -472,6 +472,25 @@ fn a_product_that_is_not_above_zero_is_the_lines_of_its_factors() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Where another condition isn't defined, the line of `< 0` stays (ruling
+/// 42), for a function as for a polynomial: x = 0 is no hole of (eˣ − 1)·y.
+#[test]
+fn a_strict_edge_stays_where_another_condition_is_not_defined() {
+    let mut wrong = Vec::new();
+    for (text, length) in [
+        ("x*y<0<1/x^2", 32.0),
+        ("(e^x-1)*y<0<1/x^2", 32.0),
+        ("(e^x-1)*(y-1)/(y+1)<0<1/x^2", 32.0),
+        ("(sqrt(x+1)-1)/y<0<1/x^2", 16.0),
+    ] {
+        let (_, found) = drawn(text);
+        if (found - length).abs() > 0.02 * length {
+            wrong.push(format!("{text}: {found:.2} long, not {length:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A slider at 0.1 gets the rules that 0.1 typed in gets: its number is
 /// longer, but the work for an ordinary quotient isn't past the limit.
 #[test]
