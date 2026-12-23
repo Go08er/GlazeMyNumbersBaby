@@ -75,9 +75,10 @@ pub(crate) fn with_guess(
     plot
 }
 
-/// The alternatives of a curve, as each is looked for. Samples see a curve where its field changes sign, so of `(x−y)² = 0` they see nothing,
-/// and where the lines of `sin(x²+y²) = cos(xy)` cross they see bends. Each
-/// alternative by itself has its line, and it runs through.
+/// The alternatives of a curve, as each is looked for. Samples see a curve
+/// where its field changes sign, so of `(x−y)² = 0` they see nothing, and where
+/// the lines of `sin(x²+y²) = cos(xy)` cross they see bends. Each alternative
+/// by itself has its line, and it runs through.
 ///
 /// One that is an area has the field 0 (`|x| = x` is 0 = 0 where x ≥ 0), and is
 /// filled where its conditions hold ([`Look::Line`]).
@@ -805,6 +806,10 @@ mod tests {
             "floor(mod(997*x,2))=0*y",
             "floor(mod(997*x,2))<=0*y",
             "abs(sin(997x+1013y))=sin(997x+1013y)",
+            // (0 but for a rounding, and for spikes finer than samples: some
+            // blocks have none of them at the points that are looked at first.)
+            "max(0,-sin(997x)-1/2)+sin(2x*y)=2sin(x*y)*cos(x*y)",
+            "ln(exp(abs(sin(997x+1013y)+4/5)))=sin(997x+1013y)+4/5",
         ] {
             let guess = guess_in(text, &[whole()], &opts());
             assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");

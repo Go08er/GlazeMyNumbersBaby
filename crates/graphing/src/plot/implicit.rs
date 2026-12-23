@@ -1086,7 +1086,7 @@ fn join_segments(segments: Vec<Vec<Segment>>, rows: usize, cancel: &Cancel<'_>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compile::compile_str;
+    use crate::compile::{CompileOptions, compile_str};
     use crate::functions::TrigUnit;
     use crate::plot::{Meter, total_area, total_length};
 
@@ -1151,6 +1151,21 @@ mod tests {
         let lines = join_segments(vec![row], 1, &Cancel(Some(&meter)));
         assert_eq!((lines.len(), lines[0].len()), (1, 101));
         assert!(meter.spent() >= 100);
+    }
+
+    /// So is what the slopes cost that tell an area from a rounding.
+    #[test]
+    fn asking_for_an_area_is_work() {
+        let f = crate::parser::parse_expression("sin(2x*y)-2sin(x*y)*cos(x*y)").unwrap();
+        let field = Field::new(&f, &CompileOptions::default()).unwrap();
+        let f = Sampled {
+            flat: Some(&field),
+            ..Sampled::typed(field.program())
+        };
+        let lat = Lattice::new(f, Look::Line, (0.1, 0.1), 8, 8, &vp()).unwrap();
+        let meter = Meter::new(Cancel(None), usize::MAX);
+        assert!(lat.rounding(0, 0, &Cancel(Some(&meter))).is_some());
+        assert_eq!(meter.spent(), 4 * field.costs().slopes);
     }
 
     /// The cells within an area are no smaller than the budget needs, and no
