@@ -240,6 +240,23 @@ fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
     step.is_multiple_of(64) && cancel.is_set()
 }
 
+/// Sorts `v`, asking on the way whether to stop, which leaves it half
+/// sorted. (A long sort takes many milliseconds. Split in two like this, and
+/// each half again, no part of it does.)
+fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> std::cmp::Ordering, cancel: &Cancel<'_>) {
+    const AT_ONCE: usize = 1024;
+    if cancel.is_set() {
+        return;
+    }
+    if v.len() <= AT_ONCE {
+        v.sort_unstable_by(order);
+        return;
+    }
+    let (low, _, high) = v.select_nth_unstable_by(v.len() / 2, order);
+    sort_by(low, order, cancel);
+    sort_by(high, order, cancel);
+}
+
 /// Counts the work of the plots that report to it, and stops them once it
 /// is more than `most`. Whether that happens depends on their work alone,
 /// not on which thread does it first.

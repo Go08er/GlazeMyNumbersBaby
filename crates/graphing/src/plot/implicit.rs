@@ -15,10 +15,9 @@
 use super::explicit::costs;
 use super::guess::{Area, Part};
 use super::relation::{exp2, log2_floor};
-use super::{Cancel, PlotOptions, Point, Polyline, stop_at};
+use super::{Cancel, PlotOptions, Point, Polyline, sort_by, stop_at};
 use crate::compile::{Input, Program};
 use crate::viewport::Viewport;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct ContourResult {
@@ -102,18 +101,25 @@ impl Lattice<'_> {
     /// would look right at those.
     fn is_unclear(&self, at: (f64, f64), vals: &[f64], n: usize) -> bool {
         let side = (n - 1) as f64;
-        let mut wrong = 0;
-        for k in 1..=PROBES {
-            let k = k as f64;
-            let (u, v) = (side * (k * STEP.0).fract(), side * (k * STEP.1).fract());
+        let probe = |k: usize| {
+            let k = (k + 1) as f64;
+            (side * (k * STEP.0).fract(), side * (k * STEP.1).fract())
+        };
+        let xs: [f64; PROBES] = std::array::from_fn(|k| at.0 + probe(k).0 * self.hx);
+        let ys: [f64; PROBES] = std::array::from_fn(|k| at.1 + probe(k).1 * self.hy);
+        let mut is = [0.0; PROBES];
+        self.f
+            .eval_batch(Input::Slice(&xs), Input::Slice(&ys), &mut is);
+        let shown = |k: usize| {
+            let (u, v) = probe(k);
             let (i, j) = (u as usize, v as usize);
             let (p, q) = (u - i as f64, v - j as f64);
             let row = |j: usize| vals[j * n + i] * (1.0 - p) + vals[j * n + i + 1] * p;
-            let shown = row(j) * (1.0 - q) + row(j + 1) * q;
-            let is = self.f.eval(at.0 + u * self.hx, at.1 + v * self.hy);
-            // (Undefined, it says nothing.)
-            wrong += (shown < 0.0 && is > 0.0 || shown > 0.0 && is < 0.0) as usize;
-        }
+            row(j) * (1.0 - q) + row(j + 1) * q
+        };
+        // (Undefined, it says nothing.)
+        let opposite = |a: f64, b: f64| (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0);
+        let wrong = (0..PROBES).filter(|&k| opposite(is[k], shown(k))).count();
         4 * wrong > PROBES
     }
 
@@ -685,17 +691,17 @@ fn cut_segments(segments: &mut Vec<Segment>, first: usize, cell: (i64, i64), par
 /// Joins segments sharing lattice edges into polylines (closed loops end
 /// with their first point repeated).
 fn join_segments(segs: Vec<Segment>, cancel: &Cancel<'_>) -> Vec<Polyline> {
-    let mut by_edge: HashMap<EdgeKey, Vec<usize>> = HashMap::with_capacity(segs.len() * 2);
-    for (i, s) in segs.iter().enumerate() {
-        if stop_at(i, cancel) {
-            return Vec::new();
-        }
-        by_edge.entry(s.0).or_default().push(i);
-        by_edge.entry(s.1).or_default().push(i);
-    }
+    let ends = |(i, s): (usize, &Segment)| [(s.0, i as u32), (s.1, i as u32)];
+    let mut by_edge: Vec<(EdgeKey, u32)> = segs.iter().enumerate().flat_map(ends).collect();
+    sort_by(&mut by_edge, &Ord::cmp, cancel);
+    // The first segment not used yet with an end on that edge.
+    let unused = |key: EdgeKey, used: &[bool]| {
+        let first = by_edge.partition_point(|e| e.0 < key);
+        let same = by_edge[first..].iter().take_while(|e| e.0 == key);
+        same.map(|e| e.1 as usize).find(|&i| !used[i])
+    };
     let mut used = vec![false; segs.len()];
     let mut out = Vec::new();
-    let mut visited_keys: HashSet<EdgeKey> = HashSet::new();
     for start in 0..segs.len() {
         if stop_at(start, cancel) {
             return Vec::new();
@@ -707,11 +713,9 @@ fn join_segments(segs: Vec<Segment>, cancel: &Cancel<'_>) -> Vec<Polyline> {
         let (ka, kb, pa, pb) = segs[start];
         let mut fwd = vec![pa, pb];
         let mut key = kb;
-        visited_keys.clear();
         // Forward.
-        while let Some(next) = by_edge
-            .get(&key)
-            .and_then(|v| v.iter().copied().find(|&i| !used[i]))
+        while !stop_at(fwd.len(), cancel)
+            && let Some(next) = unused(key, &used)
         {
             used[next] = true;
             let s = segs[next];
@@ -724,9 +728,8 @@ fn join_segments(segs: Vec<Segment>, cancel: &Cancel<'_>) -> Vec<Polyline> {
             // Backward from the start.
             let mut back = Vec::new();
             let mut key = ka;
-            while let Some(next) = by_edge
-                .get(&key)
-                .and_then(|v| v.iter().copied().find(|&i| !used[i]))
+            while !stop_at(back.len(), cancel)
+                && let Some(next) = unused(key, &used)
             {
                 used[next] = true;
                 let s = segs[next];
