@@ -410,6 +410,9 @@ impl<'a> Drawing<'a> {
             fill.append(part.fill);
             unknown.extend(part.unknown);
         }
+        if self.any.len() > 1 {
+            overlaps::drop_repeated_points(&mut shape.curves, self.picture.scale, cancel);
+        }
         shape.curves.shrink_to_fit();
         shape.fill = fill.polygons(&self.picture.grid, cancel);
         shape.unknown = self

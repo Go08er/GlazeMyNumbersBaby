@@ -1443,6 +1443,22 @@ fn two_boundaries_side_by_side_stay_two_lines() {
     assert_eq!((p.curves.len(), closed), (2, 2));
 }
 
+/// Two alternatives may both have a point: it is drawn once, and not at all
+/// on the end of a line.
+#[test]
+fn no_dot_is_on_another_curve() {
+    let vp = Viewport::default_for_size(1280.0, 800.0);
+    for (text, dots) in [
+        ("max(x, y) = x - y^2", 0),
+        ("max(x, y) = x - x^2 - y^2", 1),
+        ("sin(x)^2 + sin(y)^2 = 0", 11 * 7),
+    ] {
+        let p = proven(text, &vp);
+        let there = p.curves.iter().filter(|l| l.len() == 1).count();
+        assert_eq!(there, dots, "{text}");
+    }
+}
+
 // ------------------------------------------------------- cancelling
 
 /// Counts the questions of a plot, and those since work was last done.
