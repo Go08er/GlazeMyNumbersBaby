@@ -176,11 +176,7 @@ pub(crate) struct ExplicitSampler<'a> {
     iv_cost: [usize; 2],
     iv_factors: [usize; 2],
     /// Some detail wasn't resolved: a box over its share of the budget, a
-    /// column of more poles than a pixel shows, an undecided point. Not the
-    /// pixel beside a removable hole, however the pixels fall: its lowest
-    /// and highest points aren't found within [`EXTREME_EVALS`] (sin(x)/x
-    /// is enclosed as loosely in every box [a, 2a] towards 0), but the
-    /// budget reached it, and it is drawn whole.
+    /// column of more poles than a pixel shows, an undecided point.
     partial: bool,
     axis: Axis,
     t0: f64,
@@ -529,7 +525,7 @@ impl<'a> ExplicitSampler<'a> {
             match (lo_pt, hi_pt) {
                 (Some(a), Some(b)) => out.push((lo, hi, Kind::Peak(a, b))),
                 _ => {
-                    self.partial |= self.is_spent();
+                    self.partial = true;
                     out.push((lo, hi, Kind::Continuous));
                 }
             }
@@ -556,8 +552,10 @@ impl<'a> ExplicitSampler<'a> {
 
     /// The point of [lo, hi] where `sign`·f is largest, to within `tol`:
     /// branch and bound on the enclosures, the best point value so far
-    /// pruning boxes that can't beat it by `tol`. None if the budget runs
-    /// out first.
+    /// pruning boxes that can't beat it by `tol`. After [`EXTREME_EVALS`] the
+    /// best point so far, a pixel's highest or lowest or nearly (beside a
+    /// removable hole every box is enclosed as loosely, and no point is
+    /// proven the best); None if the budget runs out first.
     fn extreme(
         &mut self,
         iv: &IntervalFn,
@@ -580,7 +578,10 @@ impl<'a> ExplicitSampler<'a> {
         let mut spent = 0;
         while let Some((a, b)) = stack.pop() {
             spent += 1;
-            if spent > EXTREME_EVALS || !self.charge(1, ENCLOSURE) {
+            if spent > EXTREME_EVALS {
+                break;
+            }
+            if !self.charge(1, ENCLOSURE) {
                 return None;
             }
             let e = iv.enclose(a, b);
