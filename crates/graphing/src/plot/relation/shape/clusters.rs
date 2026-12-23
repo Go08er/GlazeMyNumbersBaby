@@ -63,6 +63,11 @@ const TURN: usize = 16;
 const ASIDE: f64 = 8.0;
 const FIRST_STEP_PX: f64 = 1.0 / 16.0;
 
+/// Most steps to where two edges meet, and how short one is (pixels) where
+/// they have come to rest.
+const NEWTON: usize = 8;
+const RESTS_PX: f64 = 1.0 / 64.0;
+
 const NONE: u32 = u32::MAX;
 
 /// The point where a boundary ends at a group.
@@ -261,13 +266,15 @@ impl Group<'_> {
             lines.meet.append(&mut lines.past);
         }
         let ways: Vec<Way> = lines.meeting().map(|k| ways[k]).collect();
-        let mut place = self.meeting(&ways);
-        if let ([], [only]) = (&lines.meet[..], &lines.left[..]) {
-            let Some(end) = self.stop(&self.ends[*only], ways[0]) else {
-                return false;
-            };
-            place = end;
-        }
+        let near = self.meeting(&ways);
+        let place = match (&lines.meet[..], &lines.left[..]) {
+            ([], &[only]) => self.stop(&self.ends[only], ways[0]),
+            ([], &[a, b, ..]) => self.corner(near, [a, b]),
+            _ => Some(near),
+        };
+        let Some(mut place) = place else {
+            return false;
+        };
         let single = lines.meet.len() == 1 && lines.left.is_empty();
         if !(single && self.is_tiny() || self.all_lead_to(place, &ways)) {
             return false;
@@ -405,11 +412,40 @@ impl Group<'_> {
         }
         let det = a * c - b * b;
         let (dx, dy) = ((c * u - b * v) / det, (a * v - b * u) / det);
+        self.within(self.scale.step(far, (dx, dy), 1.0))
+    }
+
+    /// The point of the group's bounds nearest to `p`.
+    fn within(&self, p: Point) -> Point {
         let within = |v: f64, of: Interval| v.clamp(of.lo(), of.hi());
-        Point::new(
-            within(far.x + dx * self.scale.x_per_px, self.bounds.x),
-            within(far.y + dy * self.scale.y_per_px, self.bounds.y),
-        )
+        Point::new(within(p.x, self.bounds.x), within(p.y, self.bounds.y))
+    }
+
+    /// Where the edges of two conditions meet, given one end of each and a
+    /// point near it. That is only as good as the ways of the lines: if they
+    /// are nearly parallel, it may be pixels farther along. (A guess, by
+    /// Newton's method on the values; `None` if it doesn't come to rest in
+    /// the group, or if the work for it isn't left.)
+    fn corner(&self, near: Point, ends: [usize; 2]) -> Option<Point> {
+        let probes = ends.map(|k| &self.all[self.ends[k].condition]);
+        let each: usize = probes.iter().map(|p| 5 * p.costs.value).sum();
+        let mut at = near;
+        for _ in 0..NEWTON {
+            if !probes[0].budget.has(each) {
+                return None;
+            }
+            let [(f, (a, b)), (g, (c, d))] =
+                probes.map(|p| (p.value(at.x, at.y), self.slope(p, at)));
+            let det = a * d - b * c;
+            let step = ((b * g - d * f) / det, (c * f - a * g) / det);
+            at = self.scale.step(at, step, 1.0);
+            if length(step.0, step.1) <= RESTS_PX {
+                let inside = self.within(at);
+                let (x, y) = self.scale.between(at, inside);
+                return (length(x, y) <= RESTS_PX).then_some(inside);
+            }
+        }
+        None
     }
 
     /// Where a single line turns back, given how it enters at either end. F
@@ -528,22 +564,29 @@ impl Group<'_> {
             .expect("a group has cells")
     }
 
-    /// The way a line goes on at its end into the group, in pixels: along the
-    /// level of F, whose slope is taken from its values around the point. (A
-    /// guess, but a better one than the line's last chord, which may be
-    /// shorter than its points are off, and only tells forward from back:
-    /// on, across the edge.)
-    fn way(&self, end: &End) -> Way {
-        let End { at, from, edge, .. } = *end;
-        let probe = &self.all[end.condition];
+    /// How much F grows at a point, for a pixel in x and in y, taken from its
+    /// values around it.
+    fn slope(&self, probe: &Probe, at: Point) -> (f64, f64) {
         // (Within one of the smallest cells: the next corner may be near.)
         let r = self.cells[0].cell.rect();
         let (hx, hy) = (r.x.width() / 4.0, r.y.width() / 4.0);
         let rise = |hx: f64, hy: f64| {
             probe.value(at.x + hx, at.y + hy) - probe.value(at.x - hx, at.y - hy)
         };
-        let x = -rise(0.0, hy) * (self.scale.y_per_px / hy);
-        let y = rise(hx, 0.0) * (self.scale.x_per_px / hx);
+        (
+            rise(hx, 0.0) * (self.scale.x_per_px / (2.0 * hx)),
+            rise(0.0, hy) * (self.scale.y_per_px / (2.0 * hy)),
+        )
+    }
+
+    /// The way a line goes on at its end into the group, in pixels: along the
+    /// level of F ([`Group::slope`]). (A guess, but a better one than the
+    /// line's last chord, which may be shorter than its points are off, and
+    /// only tells forward from back: on, across the edge.)
+    fn way(&self, end: &End) -> Way {
+        let End { at, from, edge, .. } = *end;
+        let (y, down) = self.slope(&self.all[end.condition], at);
+        let x = -down;
         let (u, v) = if from == at {
             self.scale.between(at, middle(&self.bounds))
         } else {
@@ -565,8 +608,7 @@ impl Group<'_> {
             at,
             to: (x / length, y / length),
             grows_left: forward < 0.0,
-            // (Over twice the step.)
-            slope: length.abs() / 2.0,
+            slope: length.abs(),
         }
     }
 

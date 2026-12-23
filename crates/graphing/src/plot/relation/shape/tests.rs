@@ -1443,6 +1443,47 @@ fn two_boundaries_side_by_side_stay_two_lines() {
     assert_eq!((p.curves.len(), closed), (2, 2));
 }
 
+/// The wedge `ax + b < y < cx + e` has one corner, where its two lines cross,
+/// and is on one side of it. Nothing may be drawn more than a pixel past it.
+#[test]
+fn a_narrow_wedge_ends_at_its_corner() {
+    let wedges = [
+        (0.9, -2.1, 0.97, -1.94),
+        (-1.33, -2.8, -1.26, -2.81),
+        (0.37, -2.3, 0.39, -2.36),
+        (-0.41, -1.0, -0.39, -0.9),
+        (1.11, -0.3, 1.18, -0.41),
+        (-0.47, -0.3, -0.44, -0.33),
+        (1.37, -2.2, 1.47, -2.31),
+        (0.66, -0.5, 0.73, -0.4),
+        (-0.37, 2.9, -0.33, 2.9),
+        (-0.61, -1.0, -0.56, -0.95),
+    ];
+    let mut wrong = Vec::new();
+    for (width, height) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        let vp = Viewport::default_for_size(width, height);
+        for (a, b, c, e) in wedges {
+            let text = format!("{a}x+({b}) < y < {c}x+({e})");
+            let x = (b - e) / (c - a);
+            let corner = Point::new(x, a * x + b);
+            let p = proven(&text, &vp);
+            // (c > a: the wedge is to the right of its corner.)
+            let past = p.curves.iter().chain(&p.fill).flatten();
+            let past = past.filter(|p| p.x < corner.x).map(|p| {
+                let (dx, dy) = (p.x - corner.x, p.y - corner.y);
+                (dx / vp.x_per_px()).hypot(dy / vp.y_per_px())
+            });
+            let far = past.fold(0.0, f64::max);
+            if far > 1.0 {
+                wrong.push(format!(
+                    "{width}x{height}: {text}: {far:.2} px past its corner"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Two alternatives may both have a point: it is drawn once, and not at all
 /// on the end of a line.
 #[test]
