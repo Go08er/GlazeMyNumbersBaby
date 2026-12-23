@@ -698,10 +698,10 @@ impl Relation {
     }
 
     fn zero_on_rings(&self, f: &Expr, p: Point, r: f64, vp: &Viewport) -> Option<Point> {
-        // Each point with the last one of the other sign. (Several pairs: a
-        // line between two may cross a pole instead.)
+        // Each point with the last one of the other sign. (All round: a line
+        // between two may cross a pole instead, and where poles meet the
+        // zeros may be in one narrow direction.)
         let (mut plus, mut minus) = (None, None);
-        let mut tried = 0;
         for q in near(p, r, vp) {
             let other = match self.sign(f, q) {
                 0 => continue,
@@ -719,12 +719,36 @@ impl Relation {
             if let Some(t) = self.zero_between(f, s, 0.0, 1.0) {
                 return Some(s.point(t));
             }
-            tried += 1;
-            if tried == 12 {
-                break;
-            }
         }
         None
+    }
+
+    /// A zero of `f` between `p` and a pole or jump within `r` pixels of it,
+    /// however near to the pole (tan x = 24³): `f` is followed up to there.
+    fn zero_before_pole(&self, f: &Expr, p: Point, r: f64, vp: &Viewport) -> Option<Point> {
+        let first = self.sign(f, p);
+        let continuous = |s: Stretch, a: f64, b: f64| {
+            let (x, y) = s.over(a, b);
+            self.context.eval(f, &x, &y).iv().cont
+        };
+        near(p, r, vp).skip(1).find_map(|to| {
+            let s = Stretch { from: p, to };
+            if first == 0 || continuous(s, 0.0, 1.0) {
+                return None;
+            }
+            let (mut a, mut b) = (0.0, 1.0);
+            for _ in 0..48 {
+                let m = 0.5 * (a + b);
+                if !continuous(s, a, m) {
+                    b = m;
+                } else if self.sign(f, s.point(m)) == -first {
+                    return self.zero_between(f, s, a, m).map(|t| s.point(t));
+                } else {
+                    a = m;
+                }
+            }
+            None
+        })
     }
 
     /// A zero `f` only touches within `r` pixels of `p`, looked for along
@@ -856,6 +880,7 @@ impl Truth for Relation {
         }
         self.given_near(p, r, vp)
             || self.ends_at_zero(p, r, vp)
+            || zero(&|f| self.zero_before_pole(f, p, r, vp))
             || zero(&|f| self.touch_of(f, p, r, vp))
             || zero(&|f| self.point_of(f, p, r, vp))
             || self

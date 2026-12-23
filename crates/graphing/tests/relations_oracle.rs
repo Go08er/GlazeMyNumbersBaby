@@ -9,37 +9,44 @@
 //! noticed.
 //!
 //! `cargo test -p graphing --features mpfr-oracle --test relations_oracle`;
-//! `RELATION=text` keeps the relations that contain `text`. The long runs,
-//! `-- --ignored`: `large` for pictures of 1000 × 1000 pixels, and
-//! `both -- --nocapture` for a table of what each plotter gets wrong
-//! (`SIDE=480` for another size of picture).
+//! `RELATION=text` keeps the relations that contain `text`. The relations
+//! marked `slow` in the list are only judged where they are asked for: so,
+//! or by the long runs, `the_whole_list…` and `large…`. (The example
+//! `relation_table` writes what this finds of the whole list to a file, to
+//! compare two versions of the plotter.)
 #![cfg(feature = "mpfr-oracle")]
 
 #[path = "relations/mod.rs"]
 mod relations;
 
 use graphing::plot::Relations;
-use relations::judge::{Drawing, KINDS, Report, SPOILS, Spoil};
-use relations::list::Case;
+use relations::judge::{Drawing, Report, SPOILS, Spoil};
+use relations::list::{Case, TUPPER};
 use relations::truth::Relation;
 
 /// Side of the everyday picture, in pixels.
 const EVERYDAY_PX: f64 = 240.0;
 
-/// The faults of a relation's plot, the share of it that is unknown, and
-/// whether it says that not everything is drawn.
-fn judged(c: &'static Case, side: f64, how: Relations) -> (Report, f64, bool) {
+fn judged(c: &'static Case, side: f64) -> Report {
     let vp = relations::viewport(c, side, side);
-    let plot = relations::plot(c, &vp, how);
-    let d = Drawing::new(&plot, &vp);
-    let r = d.judge(&Relation::new(c));
-    (r, d.unknown_share(), plot.has_missing_data)
+    let plot = relations::plot(c, &vp, Relations::Proven);
+    Drawing::new(&plot, &vp).judge(&Relation::new(c))
 }
 
-fn proven_plots_are_true(side: f64) {
-    let cases = relations::all();
-    let failed: Vec<String> = relations::each(&cases, |(group, c)| {
-        let (r, ..) = judged(c, side, Relations::Proven);
+/// A relation with the name of its group.
+type Listed = (&'static str, &'static Case);
+
+/// Those that aren't slow to judge, or all that `RELATION` asks for.
+fn quick() -> Vec<Listed> {
+    let asked_for = std::env::var_os("RELATION").is_some();
+    let mut cases = relations::all();
+    cases.retain(|(_, c)| asked_for || !c.slow);
+    cases
+}
+
+fn proven_plots_are_true(cases: &[Listed], side: f64) {
+    let failed: Vec<String> = relations::each(cases, |(group, c)| {
+        let r = judged(c, side);
         // (A judge that can't tell has judged nothing.)
         let blind = r.unsure * 2 > r.asked;
         (blind || !r.faults.is_empty()).then(|| {
@@ -63,15 +70,27 @@ fn proven_plots_are_true(side: f64) {
     );
 }
 
+/// CI's run, without the slow relations.
 #[test]
 fn proven_plots_are_true_by_mpfr() {
-    proven_plots_are_true(EVERYDAY_PX);
+    proven_plots_are_true(&quick(), EVERYDAY_PX);
+}
+
+/// The whole list, by hand: before a release, and for each new version of
+/// the plotter.
+///
+/// `cargo test -p graphing --features mpfr-oracle --test relations_oracle
+/// the_whole_list -- --ignored`
+#[test]
+#[ignore = "long: the slow relations too; before a release"]
+fn the_whole_list_is_true_by_mpfr() {
+    proven_plots_are_true(&relations::all(), EVERYDAY_PX);
 }
 
 #[test]
-#[ignore = "long: the same on pictures of 1000 x 1000 pixels"]
+#[ignore = "long: the whole list on pictures of 1000 x 1000 pixels"]
 fn large_proven_plots_are_true_by_mpfr() {
-    proven_plots_are_true(1000.0);
+    proven_plots_are_true(&relations::all(), 1000.0);
 }
 
 #[test]
@@ -89,7 +108,8 @@ fn the_known_answers_are_true() {
 }
 
 /// Relations whose proven plots have something of everything: a fill cut by
-/// arcs, two edges, jumps, a curve alone, and much that is unknown.
+/// arcs, two edges, jumps, a curve alone, and much that is unknown. (Not a
+/// slow one: each is judged once for every fault.)
 const SPOILED: [&str; 7] = [
     "x^2 + y^2 < 9",
     "1 < x^2 + y^2 < 9",
@@ -97,7 +117,7 @@ const SPOILED: [&str; 7] = [
     "floor(x) < floor(y)",
     "x^2 + y^2 = 25",
     "x^3 + y^3 = 3x y",
-    "sin(1000(x + y)) < 0",
+    TUPPER,
 ];
 
 /// All but a circle's line: a pixel to the right it is still that.
@@ -122,7 +142,9 @@ fn faults_planted_in_proven_plots_are_noticed() {
                 continue;
             };
             let r = Drawing::new(&bad, &vp).judge(&truth);
-            let missed = !r.has(spoil.breaks());
+            // (The notch is there for rule 6: no other may see it.)
+            let others = r.faults.iter().any(|f| f.kind != spoil.breaks());
+            let missed = !r.has(spoil.breaks()) || spoil == Spoil::Notch && others;
             planted.push((
                 spoil,
                 missed.then(|| format!("{}: {spoil:?}: {}", c.text, r.summary())),
@@ -141,45 +163,4 @@ fn faults_planted_in_proven_plots_are_noticed() {
             );
         }
     }
-}
-
-/// A table of what is wrong with both plotters' pictures: points of each
-/// kind of fault, the share left unknown, and the first of each kind. (Rows
-/// come as they are done.)
-#[test]
-#[ignore = "a table to read, with --nocapture: what each plotter gets wrong"]
-fn both_plotters_and_what_is_wrong_with_them() {
-    let side = std::env::var("SIDE").map_or(EVERYDAY_PX, |s| s.parse().expect("pixels"));
-    let cases = relations::all();
-    let bad = relations::each(&cases, |(group, c)| {
-        [Relations::Sampled, Relations::Proven].map(|how| {
-            let start = std::time::Instant::now();
-            let (r, unknown, note) = judged(c, side, how);
-            let counts: Vec<String> = KINDS
-                .iter()
-                .filter(|k| r.has(**k))
-                .map(|k| format!("{k:?} {}", r.count(*k)))
-                .collect();
-            println!(
-                "{group} | {} | {:?} | {how:?} | {} | {:.4}% unknown{} | {} of {} unsure | {:.1} s | {}",
-                c.text,
-                c.view,
-                if counts.is_empty() { "right".into() } else { counts.join(", ") },
-                100.0 * unknown,
-                if note { ", and says so" } else { "" },
-                r.unsure,
-                r.asked,
-                start.elapsed().as_secs_f64(),
-                r.summary(),
-            );
-            usize::from(!r.faults.is_empty())
-        })
-    });
-    let sum = |k: usize| bad.iter().map(|b| b[k]).sum::<usize>();
-    println!(
-        "of {} relations, {} sampled and {} proven are drawn wrong",
-        cases.len(),
-        sum(0),
-        sum(1)
-    );
 }

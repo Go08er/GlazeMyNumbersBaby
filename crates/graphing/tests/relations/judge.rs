@@ -15,6 +15,12 @@
 //!    where F only touches 0 and the region has a gap or is that line alone.
 //! 5. Filled and unknown areas don't overlap, turn counter-clockwise (in
 //!    the plane, y upwards), and are finite.
+//! 6. An area ends where the relation does: just beyond its edge, a point
+//!    of the relation that is in no other area has the relation's end within
+//!    [`CHORD_PX`], with no line or edge in between (within [`LINE_PX`]
+//!    where a line runs along the edge). By rule 2 alone a hole beside a
+//!    line would pass, since a line may be a pixel off; but areas and lines
+//!    are made of the same points, so nothing is left between them.
 
 use graphing::{Plot, Point, Polyline, Viewport};
 use std::fmt;
@@ -24,7 +30,8 @@ use std::fmt;
 /// so that a fill a pixel off is caught.)
 pub const FILL_PX: f64 = 0.5;
 
-/// The same where no line is drawn along its end.
+/// The same where no line is drawn along its end, and how far the relation
+/// may go on there.
 const CHORD_PX: f64 = 0.3;
 
 /// How far a line may be from what it draws.
@@ -36,6 +43,10 @@ const EDGE_PX: f64 = 1e-3;
 
 /// Areas may share this much of a border.
 const SHARED_PX: f64 = 0.02;
+
+/// Rule 6 asks this far beyond an edge: less than any hole that is seen,
+/// and more than two areas with a common border are apart by rounding.
+const BEYOND_PX: f64 = 1e-3;
 
 /// Side of a bucket of the index.
 const BUCKET_PX: f64 = 8.0;
@@ -90,15 +101,18 @@ pub enum Kind {
     Overlap,
     /// Rule 5.
     BadPolygon,
+    /// Rule 6.
+    Hole,
 }
 
-pub const KINDS: [Kind; 6] = [
+pub const KINDS: [Kind; 7] = [
     Kind::FalseFill,
     Kind::Missing,
     Kind::FalseLine,
     Kind::NoLine,
     Kind::Overlap,
     Kind::BadPolygon,
+    Kind::Hole,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -116,6 +130,7 @@ impl fmt::Display for Fault {
             Kind::NoLine => "the region ends here, without a line",
             Kind::Overlap => "two areas overlap",
             Kind::BadPolygon => "an area that isn't finite or turns clockwise",
+            Kind::Hole => "an area ends here, and the relation doesn't",
         };
         write!(f, "{what}, at ({}, {})", self.at.x, self.at.y)
     }
@@ -416,6 +431,15 @@ impl Drawing {
             .collect()
     }
 
+    /// The bucket of a point of the picture, and its row.
+    fn bucket(&self, p: Px) -> Option<(&Bucket, usize)> {
+        // (The picture's far edges are the last buckets'.)
+        let x = ((p.0 / BUCKET_PX) as usize).min(self.columns - 1);
+        let y = ((p.1 / BUCKET_PX) as usize).min(self.rows - 1);
+        self.in_picture(p)
+            .then(|| (&self.index[y * self.columns + x], y))
+    }
+
     fn look(&self, p: Px) -> Seen {
         let mut s = Seen {
             fill: 0,
@@ -425,20 +449,16 @@ impl Drawing {
             unknown_edge: f64::INFINITY,
             line: f64::INFINITY,
         };
-        if !self.in_picture(p) {
+        let Some((bucket, row)) = self.bucket(p) else {
             return s;
-        }
-        // (The picture's far edges are the last buckets'.)
-        let x = ((p.0 / BUCKET_PX) as usize).min(self.columns - 1);
-        let y = ((p.1 / BUCKET_PX) as usize).min(self.rows - 1);
-        let bucket = &self.index[y * self.columns + x];
+        };
         for &(filled, n) in &bucket.areas {
             let area = if filled {
                 &self.fill[n as usize]
             } else {
                 &self.unknown[n as usize]
             };
-            let (inside, edge) = area.place(p, y);
+            let (inside, edge) = area.place(p, row);
             let (count, nearest) = if filled {
                 (&mut s.fill, &mut s.fill_edge)
             } else {
@@ -592,6 +612,13 @@ impl Drawing {
                 r.faults.push(Fault { kind, at });
             }
         }
+        for (p, reach) in self.beyond_edges() {
+            r.asked += 1;
+            if truth.at(self.world(p)) == Verdict::In && !self.sees_the_end(p, reach, truth) {
+                let (kind, at) = (Kind::Hole, self.world(p));
+                r.faults.push(Fault { kind, at });
+            }
+        }
         for p in self.line_points() {
             let at = self.world(p);
             r.asked += 1;
@@ -660,6 +687,55 @@ impl Drawing {
                 .all(|d| truth.at(self.world((q.0 + d.0, q.1 + d.1))) == Verdict::In)
         };
         around(p, FILL_PX).any(solid)
+    }
+
+    /// Points just beyond the areas' edges that are in no area, with how far
+    /// from there the relation must end (rule 6): beside the middle of every
+    /// edge, and near its ends, where a hole may be shorter than the edge.
+    fn beyond_edges(&self) -> Vec<(Px, f64)> {
+        let mut out = Vec::new();
+        for area in self.fill.iter().chain(&self.unknown) {
+            for (a, b) in (0..area.corners.len()).map(|i| area.edge(i)) {
+                let d = sub(b, a);
+                let len = d.0.hypot(d.1);
+                let end = (0.1 / len).min(0.25);
+                for t in [end, 0.5, 1.0 - end] {
+                    let on = (a.0 + t * d.0, a.1 + t * d.1);
+                    // (Areas turn one way: this side of the edge is outside.)
+                    let p = (on.0 - BEYOND_PX * d.1 / len, on.1 + BEYOND_PX * d.0 / len);
+                    if len == 0.0 || !self.in_picture(p) {
+                        continue;
+                    }
+                    let s = self.look(p);
+                    if s.fill + s.unknown == 0 {
+                        let along = s.line <= 2.0 * BEYOND_PX;
+                        out.push((p, if along { LINE_PX } else { CHORD_PX }));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a point outside the relation is within `r` of `p`, with
+    /// nothing drawn between them.
+    fn sees_the_end(&self, p: Px, r: f64, truth: &dyn Truth) -> bool {
+        around(p, r).any(|q| truth.at(self.world(q)) != Verdict::In && self.nothing_between(p, q))
+    }
+
+    /// Whether no line and no edge of an area crosses the way from `p` to a
+    /// point within [`REACH_PX`].
+    fn nothing_between(&self, p: Px, q: Px) -> bool {
+        let Some((bucket, row)) = self.bucket(p) else {
+            return true;
+        };
+        let clear = |l: (Px, Px)| cross((p, q), l).is_none();
+        let lines = bucket.lines.iter().map(|&n| self.lines[n as usize]);
+        let edges = bucket.areas.iter().flat_map(|&(filled, n)| {
+            let area = &(if filled { &self.fill } else { &self.unknown })[n as usize];
+            area.rows[row].iter().map(|&i| area.edge(i as usize))
+        });
+        lines.chain(edges).all(clear)
     }
 
     /// Points to ask about: a grid over the picture (moved off round
@@ -734,7 +810,7 @@ fn beside_edges(area: &[Px], out: &mut Vec<Px>) {
 /// `p`, and points up to `r` from it in every direction.
 pub fn around(p: Px, r: f64) -> impl Iterator<Item = Px> {
     let ring = move |k: usize| {
-        let t = k as f64 * std::f64::consts::TAU / 16.0;
+        let t = k as f64 * std::f64::consts::TAU / 48.0;
         let r = r * [1.0, 0.6, 0.3][k % 3];
         (p.0 + r * t.cos(), p.1 + r * t.sin())
     };
@@ -763,9 +839,11 @@ pub enum Spoil {
     LineAtJump,
     /// A region is filled as it should be, with no line round it.
     NoLines,
+    /// The fill has a notch beside a line, less than a pixel deep.
+    Notch,
 }
 
-pub const SPOILS: [Spoil; 8] = [
+pub const SPOILS: [Spoil; 9] = [
     Spoil::CellDropped,
     Spoil::WrongSide,
     Spoil::FillMoved,
@@ -774,6 +852,7 @@ pub const SPOILS: [Spoil; 8] = [
     Spoil::Twice,
     Spoil::LineAtJump,
     Spoil::NoLines,
+    Spoil::Notch,
 ];
 
 impl Spoil {
@@ -785,6 +864,7 @@ impl Spoil {
             Spoil::LinesMoved | Spoil::LineAtJump => Kind::FalseLine,
             Spoil::NoLines => Kind::NoLine,
             Spoil::Twice => Kind::Overlap,
+            Spoil::Notch => Kind::Hole,
         }
     }
 
@@ -824,6 +904,7 @@ impl Spoil {
                 }
                 p.curves.clear();
             }
+            Spoil::Notch => cut_notch(&mut p, vp)?,
         }
         Some(p)
     }
@@ -913,5 +994,27 @@ fn fill_wrong_side(p: &mut Plot, vp: &Viewport) -> Option<()> {
     }
     p.fill
         .push(quad.into_iter().map(|q| drawing.world(q)).collect());
+    Some(())
+}
+
+/// Beside the longest edge of a fill that a line runs along, a triangle as
+/// long as the edge and 0.9 pixels deep is left out of the fill.
+fn cut_notch(p: &mut Plot, vp: &Viewport) -> Option<()> {
+    let drawing = Drawing::new(p, vp);
+    let mut longest: Option<(f64, usize, usize, Px)> = None;
+    for (n, area) in drawing.fill.iter().enumerate() {
+        for i in 0..area.corners.len() {
+            let (a, b) = area.edge(i);
+            let (d, mid) = (sub(b, a), ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0));
+            let len = d.0.hypot(d.1);
+            let lined = drawing.look(mid).line <= BEYOND_PX;
+            if lined && longest.is_none_or(|l| len > l.0) {
+                let deep = (mid.0 + 0.9 * d.1 / len, mid.1 - 0.9 * d.0 / len);
+                longest = Some((len, n, i, deep));
+            }
+        }
+    }
+    let (_, n, i, deep) = longest?;
+    p.fill[n].insert(i + 1, drawing.world(deep));
     Some(())
 }
