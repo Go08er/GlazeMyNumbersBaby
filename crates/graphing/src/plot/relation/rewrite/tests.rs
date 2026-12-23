@@ -180,11 +180,11 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("e^x=e^(y^2)", "x-y^2 = 0"),
     (
         "sin(x)=sin(y)",
-        "sin(0.5*x-0.5*y) = 0 or sin(-(0.5*x)-0.5*y+0.5*π) = 0",
+        "sin(0.5*(x-y)) = 0 or sin(0.5*(-x-y)+0.5*π) = 0",
     ),
     (
         "sin(x)^2+cos(y)^2=1",
-        "sin(0.5*x-0.5*y) = 0 or sin(-(0.5*x)-0.5*y+0.5*π) = 0 or sin(-(0.5*x)-0.5*y) = 0 or sin(0.5*x-0.5*y+0.5*π) = 0",
+        "sin(0.5*(x-y)) = 0 or sin(0.5*(-x-y)+0.5*π) = 0 or sin(0.5*(-x-y)) = 0 or sin(0.5*(x-y)+0.5*π) = 0",
     ),
     // Identities, whole and in part.
     ("(x+y)^2=x^2+2x*y+y^2", "[0 = 0]"),

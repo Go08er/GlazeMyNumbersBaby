@@ -255,9 +255,30 @@ impl Rewriter<'_> {
         let half = div(u, number(2));
         let p = self.read(&half, false);
         let half = p
-            .and_then(|p| self.written(&p, &Mono::one()))
+            .and_then(|p| self.opened_sums(&p))
+            .and_then(|p| self.with_number_outside(&p))
             .unwrap_or(half);
         Expr::call1(Func::Sin, half)
+    }
+
+    /// `p` with the number that most of its terms have before what is left of
+    /// them: ½·(x² + xy + y²) − ¼π. Each term with a number of its own is
+    /// one more to multiply in every cell.
+    fn with_number_outside(&self, p: &Poly) -> Option<Expr> {
+        let (varying, constant) = p.parted(|m| {
+            let mut atoms = m.factors();
+            atoms.any(|(n, _)| Self::varies(&self.atoms[n].e))
+        });
+        let sizes = || varying.terms().map(|(_, c)| c.clone().abs());
+        let count = |c: &Rat| sizes().filter(|d| d == c).count();
+        let shared = sizes().max_by_key(count).filter(|c| count(c) > 1);
+        let Some(shared) = shared.filter(|c| !c.abs_is_one()) else {
+            return self.expr(p);
+        };
+        let (alike, others) = varying.parted(|m| varying.coefficient(m).abs() == shared);
+        let one = alike.scale(&Rat::int(1).div(&shared)?, &self.work)?;
+        let sum = mul(exact_number(shared)?, self.expr(&one)?);
+        self.expr_after(Some(sum), &others.add(&constant, &self.work)?)?
     }
 
     /// c·sin² u − c is −c·cos² u, and c·cosh² u − c is c·sinh² u. Taken only
