@@ -492,6 +492,94 @@ fn regions_have_their_lines_and_no_others() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What is wrong in `all`, relations with the area and the length they have.
+fn drawn_otherwise(all: &[(&str, f64, f64)]) -> String {
+    let wrong = all.iter().filter_map(|(text, area, length)| {
+        let (fill, lines) = drawn(text);
+        let is_wrong = (fill - area).abs() > 1.5 || (lines - length).abs() > 0.2;
+        is_wrong.then(|| {
+            format!("{text}: area {fill:.2}, not {area}; length {lines:.2}, not {length:.2}")
+        })
+    });
+    wrong.collect::<Vec<_>>().join("\n")
+}
+
+/// Where a relation holds on both sides of u = 0 and beside it, that is no
+/// line of it.
+#[test]
+fn no_line_where_two_cases_meet() {
+    let wrong = drawn_otherwise(&[
+        ("x<=max(x,y)", 256.0, 0.0),
+        ("x-y<=abs(x-y)", 256.0, 0.0),
+        ("x*y<=abs(x*y)", 256.0, 0.0),
+        ("x^2-1<=abs(x^2-1)", 256.0, 0.0),
+        ("abs(x)*abs(y)<=abs(x*y)", 256.0, 0.0),
+        ("sign(x)*x*y=abs(x)*y", 256.0, 0.0),
+        ("(sign(x)+1)*(sign(y)+1)=0", 192.0, 0.0),
+        // (x = 0 below the area only.)
+        ("sign(x)*(abs(y)-y)=0", 128.0, 8.0),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// u ≤ 0 is no more than a line for a u that is never below 0: no case, and
+/// F needn't be 0 there.
+#[test]
+fn no_line_where_a_square_is_zero() {
+    let wrong = drawn_otherwise(&[
+        ("abs(x^2)-x^2<=y", 128.0, 16.0),
+        ("abs(x^2)+x^2<=y", 64.0 / 3.0, 16.82),
+        ("abs(y^2)+y^2<x", 64.0 / 3.0, 16.82),
+        ("x^2<=abs(x^2)", 256.0, 0.0),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// An edge that is the line of one case and the seam of two others.
+#[test]
+fn an_edge_that_is_a_seam_too_is_a_line() {
+    let diagonal = 16.0 * std::f64::consts::SQRT_2;
+    let wrong = drawn_otherwise(&[
+        ("abs(x)<=x<=abs(x)", 128.0, 16.0),
+        ("x*y<=abs(x*y)<=x*y", 128.0, 32.0),
+        (
+            "abs(x)-abs(y)<=x-y<=abs(x)+abs(y)",
+            160.0,
+            8.0 + diagonal / 2.0,
+        ),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// x = 0 is a dashed line of −x < 0 and of −2xy − x < 0, neither a number
+/// times the other.
+#[test]
+fn a_dashed_line_of_two_cases_is_drawn_once() {
+    let wrong = drawn_otherwise(&[
+        ("abs(x)*y-x*y<x", 188.0, 24.0),
+        ("(abs(x)-x)*(y+1)<x", 180.0, 24.0),
+        ("abs(y)-y<abs(x-1)*x-x+1", 107.33, 27.59),
+    ]);
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Looking for cases mustn't take the work that the other rules need: before
+/// there were cases these took 1,200 to 14,100 units, and were rewritten.
+#[test]
+fn cases_leave_work_for_the_other_rules() {
+    let left = [
+        "(abs(x)-x)*(-x^2-2x-1)<=0<=(1-e^y)/((y-1)*(x^2-2x*y+y^2))+1",
+        "abs(x+y)-(x^2-4)/((x^2+2x+1)*(1-x))<y",
+        "-abs(x+y)+(x^2-4)/((x^2+2x+1)*(1-x))<=y",
+        "0<=abs(y-1)*sqrt(x)*(x+y+1)^12<=0",
+        "0<=(x+y+1)^64*abs(y-1)<=0<y+9",
+    ]
+    .into_iter()
+    .filter(|text| rewritten(text, TrigUnit::Radians).is_none());
+    let left: Vec<&str> = left.collect();
+    assert!(left.is_empty(), "left as typed: {}", left.join("\n"));
+}
+
 /// A long relation of nested fractions, products and |·| is given up on, or
 /// done, in no time: the depth a rule may look into is bounded.
 #[test]
