@@ -250,8 +250,11 @@ impl Rewriter<'_> {
         false
     }
 
-    /// Both claims as one, with a line if either has one: then one of the
-    /// conditions as typed is 0 there.
+    /// Both claims as one. Where p = 0 is left out, a line there is that of
+    /// a claim that leaves it out: a condition as typed is 0 there, and its
+    /// line, dashed, says that it doesn't belong. The line of p ≤ 0 is solid,
+    /// and would say that it does, where another condition isn't even
+    /// defined.
     fn joined(&mut self, a: &Claim, b: &Claim) -> Option<Claim> {
         // (≠ 0 leaves 0 out as < 0 does.)
         let parts = |c: &Claim| match c {
@@ -266,7 +269,7 @@ impl Rewriter<'_> {
         let (p, q) = (self.form(a.expr())?, self.form(b.expr())?);
         let r = p.multiple_of(&q, &self.work)?;
         let strict = s.strict || t.strict;
-        let line = s.line || t.line;
+        let line = [s, t].iter().any(|s| s.line && s.strict == strict);
         let sign = |e: &Expr| Some(Claim::Sign(e.clone(), Sign { strict, line }));
         match (a, b) {
             (Claim::NonZero(e, _), Claim::NonZero(..)) => Some(Claim::NonZero(e.clone(), line)),

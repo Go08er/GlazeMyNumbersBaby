@@ -228,6 +228,19 @@ const REWRITTEN: &[(&str, &str)] = &[
         "-(x*y)+sin(x) < 0, [-x*abs(-x) < 0] or \
          -(-(x*y)+sin(x)) < 0, [x*abs(x) < 0]",
     ),
+    // Its edge where the other condition isn't defined: dashed or none.
+    (
+        "2x-x*y<x*e^y<0.25/x^2",
+        "2*x-x*y-x*e^y < 0, x^3*e^y-0.25 < 0",
+    ),
+    (
+        "2x-x*y<=x*e^y<=0.25/x^2",
+        "2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [x*abs(x) < 0] or \
+         2*x-x*y-x*e^y <= 0, x^3*e^y-0.25 <= 0, [-x*abs(-x) < 0]",
+    ),
+    ("x<0<=1/x^2", "x < 0"),
+    ("x<=0<=1/x^2", "[x < 0]"),
+    ("x<=0<=1+ln(-x)^2", "[x < 0]"),
     ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
     ("x*y/x=1", "y-1 = 0, [x != 0]"),
     (
@@ -327,6 +340,9 @@ fn regions_have_their_lines_and_no_others() {
         ("1/(x-y)^2>0", 256.0, 0.0),
         // y = 0, and x = 0 above it.
         ("x^2*y<=0", 128.0, 24.0),
+        // x = 0, where the other condition isn't defined.
+        ("2x-x*y<x*e^y<0.25/x^2", 69.0, 32.1),
+        ("2x-x*y<=x*e^y<=0.25/x^2", 69.0, 16.1),
     ] {
         let (fill, lines) = drawn(text);
         if (fill - area).abs() > 1.5 || (lines - length).abs() > 0.2 {
