@@ -698,10 +698,10 @@ impl Relation {
     }
 
     fn zero_on_rings(&self, f: &Expr, p: Point, r: f64, vp: &Viewport) -> Option<Point> {
-        // Each point with the last one of the other sign. (Several pairs: a
-        // line between two may cross a pole instead.)
+        // Each point with the last one of the other sign. (All round: a line
+        // between two may cross a pole instead, and where poles meet the
+        // zeros may be in one narrow direction.)
         let (mut plus, mut minus) = (None, None);
-        let mut tried = 0;
         for q in near(p, r, vp) {
             let other = match self.sign(f, q) {
                 0 => continue,
@@ -718,10 +718,6 @@ impl Relation {
             let s = Stretch { from, to: q };
             if let Some(t) = self.zero_between(f, s, 0.0, 1.0) {
                 return Some(s.point(t));
-            }
-            tried += 1;
-            if tried == 12 {
-                break;
             }
         }
         None
