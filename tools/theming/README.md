@@ -142,17 +142,16 @@ the owner's desktop or settings. Sway, wtype, grim and python3 come from
 `nix shell --inputs-from . nixpkgs#sway nixpkgs#wtype nixpkgs#grim nixpkgs#python3`
 (the repo's pinned nixpkgs; no store paths). Every process it starts (sway,
 wtype, the pointer holder, the app) is killed by PID in a trap, whatever
-happens. Run it as every run of this project, under `lim`:
+happens:
 
-    export CARGO_INCREMENTAL=0
-    OUT=/tmp/x/out BIN=target/release LIM_JOBS=2 theming-work/tools/lim \
+    OUT=/tmp/x/out BIN=target/release \
         tools/theming/realinput/sw.sh 1000x800 tools/theming/realinput/scenarios/standard.sh
 
 `WxH` is the screen's size; the app's window floats at 0,0. `BIN` holds
 `gmnb` and `dgmnb` (default `target/release`), `OUT` is where `shot` writes,
 `APP=dgmnb` runs the twin. `run.sh WxH SCENARIO [OUTDIR]` runs a scenario over
 `THEMES` (default `base aurora dapple glaze`), `DARKS` (`0 1`) and
-`OPACITIES` (default: the app's own; GMNB only) under `lim`, one compositor per
+`OPACITIES` (default: the app's own; GMNB only), one compositor per
 combination, into `OUTDIR/<theme>-d<D>[-o<O>]/`; each `app` call there gets
 that combination's env (`THEME_ENV`). With `APP=dgmnb` there are no themes.
 
