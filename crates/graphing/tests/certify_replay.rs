@@ -1294,15 +1294,10 @@ fn a_tree_taking_a_decimal_for_its_double_is_refused() {
     assert!(lits.check(&made_up).is_err());
 }
 
-// ------------------------------------------------------------ known issues
+// ------------------------------------------------------------ fixed issues
 
-/// Certifier issues the replay found (research/replay-issues.md, by
-/// number), pinned: (issue, source, row). Each must still reproduce: when
-/// the certifier is fixed the test fails, and the entry goes (with the
-/// issue's write-up).
-const KNOWN_ISSUES: &[(u32, &str, &str)] = &[];
-
-/// The issues fixed, by their reproducers: none may come back.
+/// Certifier issues the replay found, all fixed: (issue, source, row). None
+/// may come back.
 const FIXED_ISSUES: &[(u32, &str, &str)] = &[
     // 1: a Value claim over a neighbourhood of an excluded point said f is
     // valid there (now Bounded: wherever f is defined).
@@ -1355,27 +1350,6 @@ fn issue_reproduces(issue: u32, r: &Report, row: &str) -> bool {
         }),
         _ => false,
     }
-}
-
-#[test]
-fn known_certifier_issues_still_reproduce() {
-    let mut fixed = Vec::new();
-    for (issue, src, row) in KNOWN_ISSUES {
-        let d = one(src, TrigUnit::Radians);
-        let r = match d.report {
-            Some(Ok(r)) => r,
-            Some(Err(e)) => panic!("{src}: rejected: {e}"),
-            None => panic!("{src}: not certified"),
-        };
-        if !issue_reproduces(*issue, &r, row) {
-            fixed.push(format!("issue {issue}: {src} ({row})"));
-        }
-    }
-    assert!(
-        fixed.is_empty(),
-        "no longer reproduces (fixed?): {fixed:#?}\n\
-         Remove these from KNOWN_ISSUES and research/replay-issues.md."
-    );
 }
 
 #[test]
