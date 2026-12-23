@@ -43,19 +43,6 @@ build() {
   cargo build --frozen --profile lean -p dgmnb
 }
 
-check() {
-  cd "$_src"
-  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-  # No LTO across crates for the tests: it is done for each of some 90 test
-  # programs by itself, 20 minutes on four cores. The apps installed have
-  # theirs, from build().
-  # Not the throughput tests (graphing's tests/perf.rs): they time the
-  # build machine, not the code.
-  CARGO_PROFILE_RELEASE_LTO=false \
-    cargo test --frozen --release --workspace --exclude gmnb --exclude dgmnb -- \
-    --skip _at_1920px --skip batch_evaluation_throughput
-}
-
 package_gmnb() {
   pkgdesc='GlazeMyNumbers,Baby: Windows Calculator ported to Rust, made pointlessly beautiful'
   # wasmtime's and Cranelift's: Apache-2.0 WITH LLVM-exception (DGMNB has neither).

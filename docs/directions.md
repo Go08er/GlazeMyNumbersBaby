@@ -100,7 +100,7 @@ owner's rulings after it, which are kept outside this repository.
     so are the Graphing checks, the saved-session checks and the packages.
   - Each packaged app, installed as a user has it, starts, calculates,
     saves a session and opens it again, and GMNB loads a theme. (The Arch
-    package's tests are built with less optimisation than its apps.)
+    job's tests are built with less optimisation than its apps.)
 - `main` is only ever fast-forwarded. The tag goes on the commit that CI and
   the Packages workflow passed. After publication, the Flatpak and Arch
   sources are pinned to it.

@@ -106,6 +106,25 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp ./*.pkg.tar.zst "$GITHUB_WORKSPACE/out/"
           cp .SRCINFO "$GITHUB_WORKSPACE/out/gmnb.SRCINFO"
+      - name: The core's tests, in the tree makepkg built, by Arch's Rust
+        run: |
+          ver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+          # With makepkg's own compiler flags.
+          set -a
+          . /etc/makepkg.conf
+          # shellcheck disable=SC1090
+          for conf in /etc/makepkg.conf.d/*.conf; do . "$conf"; done
+          set +a
+          cd "/home/builder/pkg/src/GlazeMyNumbersBaby-$ver"
+          # No LTO across crates for the tests: it is done for each of some
+          # 90 test programs by itself, 20 minutes on four cores. The apps in
+          # the package have theirs.
+          # Not the throughput tests (graphing's tests/perf.rs): they time
+          # the build machine, not the code.
+          CARGO_TARGET_DIR=target CARGO_PROFILE_RELEASE_LTO=false \
+            runuser -u builder -- \
+            cargo test --frozen --release --workspace --exclude gmnb --exclude dgmnb -- \
+            --skip _at_1920px --skip batch_evaluation_throughput
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: arch
