@@ -26,5 +26,6 @@ mod taylor;
 
 pub use arith::Interval;
 pub use dec::{Dec, DecInterval};
+pub(crate) use taylor::apply;
 pub use taylor::{Ctx, Series, derivs_valid, enclose, taylor};
 pub(crate) use taylor::{typed_odd, unit_scale};

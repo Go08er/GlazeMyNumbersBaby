@@ -271,16 +271,36 @@ impl std::ops::Mul for Interval {
         if self.is_empty() || o.is_empty() {
             return Interval::EMPTY;
         }
+        // The least and greatest products are at corners the signs tell
+        // (rounding keeps their order): two products to round, not eight.
         let (a, b) = (self, o);
-        let lo = mul_down(a.lo, b.lo)
-            .min(mul_down(a.lo, b.hi))
-            .min(mul_down(a.hi, b.lo))
-            .min(mul_down(a.hi, b.hi));
-        let hi = mul_up(a.lo, b.lo)
-            .max(mul_up(a.lo, b.hi))
-            .max(mul_up(a.hi, b.lo))
-            .max(mul_up(a.hi, b.hi));
-        Interval::new(lo, hi)
+        let (lo, hi) = if a.lo >= 0.0 {
+            if b.lo >= 0.0 {
+                ((a.lo, b.lo), (a.hi, b.hi))
+            } else if b.hi <= 0.0 {
+                ((a.hi, b.lo), (a.lo, b.hi))
+            } else {
+                ((a.hi, b.lo), (a.hi, b.hi))
+            }
+        } else if a.hi <= 0.0 {
+            if b.lo >= 0.0 {
+                ((a.lo, b.hi), (a.hi, b.lo))
+            } else if b.hi <= 0.0 {
+                ((a.hi, b.hi), (a.lo, b.lo))
+            } else {
+                ((a.lo, b.hi), (a.lo, b.lo))
+            }
+        } else if b.lo >= 0.0 {
+            ((a.lo, b.hi), (a.hi, b.hi))
+        } else if b.hi <= 0.0 {
+            ((a.hi, b.lo), (a.lo, b.lo))
+        } else {
+            return Interval::new(
+                mul_down(a.lo, b.hi).min(mul_down(a.hi, b.lo)),
+                mul_up(a.lo, b.lo).max(mul_up(a.hi, b.hi)),
+            );
+        };
+        Interval::new(mul_down(lo.0, lo.1), mul_up(hi.0, hi.1))
     }
 }
 
@@ -565,6 +585,49 @@ mod tests {
         assert!(s.lo() < s.hi() && s.contains(0.30000000000000004));
         let q = p(1.0) / p(3.0);
         assert_eq!(q.hi(), q.lo().next_up());
+    }
+
+    /// The corners picked by sign are those that all four products have.
+    #[test]
+    fn products_are_those_of_all_four_corners() {
+        let ends = [
+            f64::NEG_INFINITY,
+            -f64::MAX,
+            -1e200,
+            -3.0,
+            -0.1,
+            -1e-160,
+            -1e-200,
+            -5e-324,
+            0.0,
+            5e-324,
+            1e-200,
+            1e-160,
+            0.1,
+            1.0 / 3.0,
+            1.0,
+            7.0,
+            1e200,
+            f64::MAX,
+            f64::INFINITY,
+        ];
+        let mut boxes = Vec::new();
+        for (n, &lo) in ends.iter().enumerate() {
+            boxes.extend(ends[n..].iter().map(|&hi| Interval::new(lo, hi)));
+        }
+        boxes.retain(|i| !i.is_empty());
+        for &a in &boxes {
+            for &b in &boxes {
+                let corners = [(a.lo, b.lo), (a.lo, b.hi), (a.hi, b.lo), (a.hi, b.hi)];
+                let lo = corners.map(|(u, v)| mul_down(u, v));
+                let hi = corners.map(|(u, v)| mul_up(u, v));
+                let all = Interval::new(
+                    lo.into_iter().fold(f64::INFINITY, f64::min),
+                    hi.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                );
+                assert_eq!(a * b, all, "{a:?} × {b:?}");
+            }
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
 use crate::functions::TrigUnit;
-use crate::interval::{Ctx, DecInterval, Interval, Series, enclose, taylor};
+use crate::interval::{Ctx, DecInterval, Interval, Series, apply, enclose, taylor};
 use crate::simplify::Q;
 
 /// Slider values captured when the curve was compiled.
@@ -73,6 +73,21 @@ impl IntervalFn {
     /// An enclosure of f over [lo, hi], decorated.
     pub fn enclose(&self, lo: f64, hi: f64) -> DecInterval {
         self.with_ctx(|ctx| enclose(&self.expr, Interval::new(lo, hi), ctx))
+    }
+
+    /// f as one operation on operands already enclosed, x and y standing
+    /// for them.
+    pub(crate) fn apply(&self, x: &DecInterval, y: &DecInterval) -> DecInterval {
+        self.with_ctx(|ctx| {
+            let mut ctx = *ctx;
+            ctx.y = *y;
+            apply(&self.expr, x, &ctx)
+        })
+    }
+
+    /// The tree f is enclosed from.
+    pub(crate) fn expr(&self) -> &Expr {
+        &self.expr
     }
 
     /// Taylor coefficients in x of a relation's field, over the rectangle
