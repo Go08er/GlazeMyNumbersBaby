@@ -200,8 +200,8 @@ mod imp {
             self.obj().draw(s);
         }
 
-        /// What a row of the key says beside its words. (Shown beside the
-        /// key, not over it.)
+        /// What a row of the key says beside its words. (For the whole key, so
+        /// that GTK doesn't show it over the row it is about.)
         fn query_tooltip(&self, x: i32, y: i32, _keyboard: bool, tooltip: &gtk::Tooltip) -> bool {
             let key = self.key.borrow();
             let tip = key.as_ref().and_then(|(at, rows)| {
