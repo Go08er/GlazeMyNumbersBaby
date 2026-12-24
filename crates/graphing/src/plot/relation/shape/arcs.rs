@@ -45,7 +45,8 @@ use super::outline::{Outline, Ring};
 use super::{Picture, Probe, Scale, Unknown, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
-use crate::plot::relation::{Cancel, Cell, Condition, Rect, Want, other};
+use crate::plot::relation::tape::FieldSlopes;
+use crate::plot::relation::{Cancel, Cell, Condition, Rect, Truth, Want, other};
 use crate::plot::{Point, axis_point};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -69,6 +70,9 @@ const SMALL_PX: f64 = 1.0;
 /// Most stretches of an edge, or chords in a cell, looked at before it is
 /// given up. (A cell of 8 pixels in which slopes prove nothing takes 127.)
 const LOOKS: u32 = 256;
+
+/// Most halvings of a stretch to tell that F isn't 0 on it.
+const TOUCHES: u32 = 4;
 
 /// Steps of the search for a zero in floating point. (It takes about five.)
 const GUESSES: usize = 16;
@@ -639,7 +643,8 @@ impl<'a> Tracer<'a> {
             let all = Side::of(&all, want);
             if all.doubt <= enough {
                 doubt = all.doubt;
-                self.touched |= all.zero && a.inside == b.inside;
+                self.touched |=
+                    all.zero && a.inside == b.inside && self.may_touch(line, a.t, b.t, TOUCHES);
             } else {
                 slope = own.map_or(slope, |s| turned(s.gradient, line.runs).0);
                 if !one_sign(slope) {
@@ -653,6 +658,31 @@ impl<'a> Tracer<'a> {
             doubt = doubt.max(unsure);
         }
         doubt
+    }
+
+    /// Whether F may be 0 between `a` and `b`, where its enclosure has a 0 in it.
+    /// That may be of the enclosure alone: x + 2 − 2x is 2 − x, and not 0 from
+    /// −2 to 0. Or F is 0 at an end alone, which is asked for its own side. So
+    /// its slope is asked too, then the halves, so many `times`.
+    fn may_touch(&mut self, line: Line, a: f64, b: f64, times: u32) -> bool {
+        let r = line.rect(Interval::new(a, b));
+        let (all, own) = self.probe.enclose_with_slopes(&r, |v| v.iv.contains_zero());
+        if !all.iv.contains_zero() {
+            return false;
+        }
+        let is_zero = |t: f64| self.side(line.point(t)).zero;
+        // (F is then between its values at the ends.)
+        if let Some(slope) = own.map(|s| turned(s.gradient, line.runs).0)
+            && (!slope.contains_zero() || one_sign(slope) && !is_zero(a) && !is_zero(b))
+        {
+            return false;
+        }
+        let m = 0.5 * (a + b);
+        times == 0
+            || is_zero(m)
+            || !self.may_look()
+            || self.may_touch(line, a, m, times - 1)
+            || self.may_touch(line, m, b, times - 1)
     }
 
     /// [`Tracer::zeros_between`], for each half of the stretch.
@@ -1036,7 +1066,12 @@ impl<'a> Tracer<'a> {
                 return;
             }
             let arc = &arcs[*arc];
-            let missing = |&id: &u32| self.known(id).is_some_and(|s| s.zero) && !seen[id as usize];
+            let missing = |&id: &u32| {
+                let p = self.grid.at(id);
+                self.known(id).is_some_and(|s| s.zero)
+                    && !seen[id as usize]
+                    && !self.is_ruled_out(&Rect::point(p.x, p.y))
+            };
             let corner = arc.ring.iter().copied().find(missing);
             let within = arc.ways().any(|(a, b)| {
                 let e = &edges[edge(edges, a, b)];
@@ -1044,6 +1079,7 @@ impl<'a> Tracer<'a> {
                     && !self.is_filled(a)
                     && !self.has_other_side(a, b, beside)
                     && !e.zeros.clone().any(|z| seen[z as usize])
+                    && !self.is_ruled_out(&self.side_between(a, b))
             });
             if (corner.is_some() || within)
                 && self.may_be_hidden(arc)
@@ -1061,6 +1097,27 @@ impl<'a> Tracer<'a> {
                 .next()
                 .is_some_and(|k| points.binary_search(&k).is_err())
         });
+    }
+
+    /// Whether another condition holds nowhere on a point or an edge: F may be 0
+    /// there, and the relation lacks nothing (`1/x + 1/y = 1`, which is
+    /// x + y = xy where x and y aren't 0, at the origin).
+    fn is_ruled_out(&self, r: &Rect) -> bool {
+        self.all.iter().enumerate().any(|(k, c)| {
+            let cost = c.field.costs().enclosure;
+            let asked = k != self.condition && self.probe.budget.has(cost);
+            asked && {
+                self.probe.budget.spend(cost);
+                c.of(&c.field.enclose(r)) == Truth::False
+            }
+        })
+    }
+
+    /// The edge between two corners.
+    fn side_between(&self, a: u32, b: u32) -> Rect {
+        let line = self.line((a.min(b), a.max(b)));
+        let [a, b] = [a, b].map(|id| coordinate(self.grid.at(id), line.runs));
+        line.rect(Interval::new(a.min(b), a.max(b)))
     }
 
     /// Whether an edge is one of what is filled or unknown.

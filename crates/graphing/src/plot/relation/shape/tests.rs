@@ -1974,3 +1974,28 @@ fn a_jump_along_a_grid_line_leaves_no_strip_unknown() {
     }
     assert!(left.is_empty(), "{left:#?}");
 }
+
+/// Each is a curve that goes on through a corner of a large cell, where the
+/// relation isn't defined: nothing is missing there. (Of `x + y = xy` an edge
+/// has values from 2 to 4, and an enclosure of them from 0 to 6.)
+#[test]
+fn a_curve_through_a_point_that_is_left_out_leaves_no_cell_unknown() {
+    let views = [(500.0, 350.0), (1280.0, 800.0), (400.0, 400.0)]
+        .map(|(w, h)| Viewport::default_for_size(w, h));
+    let mut left = Vec::new();
+    for text in [
+        "1/x + 1/y = 1",
+        "x^2/y + y^2/x = 1",
+        "1 - y/x = x",
+        "y + 2 = 3x/y^2",
+        "1/x + 1/y = 1/(x+y)",
+    ] {
+        for vp in &views {
+            let area = total_area(&proven(text, vp).unknown) / vp.x_per_px() / vp.y_per_px();
+            if area > 4.0 {
+                left.push(format!("{text}: {area:.0} px² at {} px", vp.width));
+            }
+        }
+    }
+    assert!(left.is_empty(), "{left:#?}");
+}

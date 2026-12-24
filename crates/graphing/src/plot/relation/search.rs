@@ -84,7 +84,8 @@ const FLOOR_PX: f64 = 1.0;
 const THIN: i32 = 32;
 
 /// The width and height of the smallest cells of a view. Every cell's edges
-/// are multiples of them.
+/// are multiples of them, but for the smaller ones of a small group
+/// ([`DEEPER`]) and beside a jump or a pole ([`THIN`]).
 pub(crate) fn smallest_cell(vp: &Viewport) -> (f64, f64) {
     let (kx, ky) = size_in(vp, FLOOR_PX);
     (exp2(kx), exp2(ky))
@@ -910,8 +911,9 @@ impl<'a> Search<'a> {
         let small = within(c, self.floor);
         let may_touch = one.want == Want::Zero && (v.lo() == 0.0 || v.hi() == 0.0);
         if !small && bend <= BEND_PX {
-            let hidden =
-                self.ends_beside(c, field) || (may_touch && self.touches_beside(c, one, along));
+            let hidden = self.ends_beside(c, field)
+                || (may_touch && self.touches_beside(c, one, along))
+                || self.stops_at_corner(c, condition);
             if hidden {
                 return Found::Open(None);
             }
@@ -952,6 +954,31 @@ impl<'a> Search<'a> {
         }
         self.spend(2 * one.field.costs().enclosure);
         !r.sides(along).iter().any(|side| one.holds_on(side))
+    }
+
+    /// Whether the field of `condition` may be 0 at a corner of `c` where
+    /// another condition may stop holding: the curve may go on in cells that
+    /// aren't of the relation, and that point is missing then
+    /// (`(x + y³)/y² = 1` at the origin, where it isn't defined).
+    fn stops_at_corner(&mut self, c: Cell, condition: usize) -> bool {
+        let (all, r) = (self.all, c.rect());
+        if condition >= all.len() || all.len() == 1 {
+            return false;
+        }
+        let field = &all[condition].field;
+        let corners = [r.x.lo(), r.x.hi()]
+            .into_iter()
+            .flat_map(|x| [r.y.lo(), r.y.hi()].map(|y| Rect::point(x, y)));
+        self.spend(4 * field.costs().enclosure);
+        if !corners
+            .into_iter()
+            .any(|p| field.enclose(&p).iv.contains_zero())
+        {
+            return false;
+        }
+        self.spend(cost(all));
+        let beside = r.and_beside();
+        (0..all.len()).any(|k| k != condition && !all[k].holds_on(&beside))
     }
 
     /// How far an arc along `along` in `c` may be from its chord (pixels),
