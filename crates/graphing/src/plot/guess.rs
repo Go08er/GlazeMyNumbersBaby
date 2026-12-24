@@ -7,7 +7,9 @@
 
 use super::implicit::{ContourResult, Look, Sampled, contour_within};
 use super::relation::{RelationFn, smallest_cell};
-use super::{Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, stop_at};
+use super::{
+    Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, UNNOTICED_PX, stop_at,
+};
 use crate::equation::CompiledEquation;
 use crate::viewport::Viewport;
 
@@ -22,7 +24,8 @@ pub struct Guess {
     pub fill: Vec<Polyline>,
     /// Closed polygons in which not even samples show anything: the relation
     /// is finer there than they are apart (`sin(1000x·y) = 0`), and what they
-    /// make of it would be a pattern of their own.
+    /// make of it would be a pattern of their own; or the area itself is, and
+    /// a curve may run along it (`y² = x!`).
     pub unclear: Vec<Polyline>,
     /// The work it took, in the units of [`PlotOptions::max_work`]: the
     /// proof's budget doesn't pay for it.
@@ -58,7 +61,10 @@ pub(crate) fn with_guess(
     let within = Area::new(&plot.unknown, size.1, cancel);
     let mut guess = match &eq.form {
         CompiledForm::Implicit { f, rel, .. } => {
-            of_lines(f.cost(), &alternatives(rel), &within, vp, opts, cancel)
+            let mut guess = of_lines(f.cost(), &alternatives(rel), &within, vp, opts, cancel);
+            let thin = plot.unknown.iter().filter(|a| is_thin_strip(a, size, vp));
+            guess.unclear.extend(thin.cloned());
+            guess
         }
         CompiledForm::Inequality { field, strict, .. } => {
             let look = Look::Region { strict: *strict };
@@ -68,6 +74,7 @@ pub(crate) fn with_guess(
     };
     let proven = within.along(&plot.curves, size.0, cancel);
     guess.curves = without(&proven, &guess.curves, size, cancel);
+    guess.curves.retain(|line| is_seen(line, size));
     if !cancel.is_set() {
         guess.work = meter.spent();
         plot.guess = guess;
@@ -77,7 +84,7 @@ pub(crate) fn with_guess(
 
 /// The alternatives of a curve, as each is looked for. Samples see a curve
 /// where its field changes sign, so of `(x−y)² = 0` they see nothing, and where
-/// the lines of `sin(x²+y²) = cos(xy)` cross they see bends. Each alternative
+/// the lines of `sin(x²+y²)·cos(xy) = 0` cross they see bends. Each alternative
 /// by itself has its line, and it runs through.
 ///
 /// One that is an area has the field 0 (`|x| = x` is 0 = 0 where x ≥ 0), and is
@@ -166,6 +173,30 @@ fn without(
         keep(&line[from..]);
     }
     out
+}
+
+/// Whether an unknown area is long enough to be seen, but thinner than the
+/// `size` of the smallest cells, and so than samples are apart. The curve may
+/// run all along it: `y² = x!` goes up beside the poles of x!, nearer to them
+/// than a millionth of a pixel. (A region that thin isn't seen.)
+fn is_thin_strip(area: &[Point], size: (f64, f64), vp: &Viewport) -> bool {
+    let across = |of: fn(&Point) -> f64| {
+        let ends = |(lo, hi): (f64, f64), p| (lo.min(of(p)), hi.max(of(p)));
+        let (lo, hi) = area.iter().fold((f64::MAX, f64::MIN), ends);
+        hi - lo
+    };
+    let (w, h) = (across(|p| p.x), across(|p| p.y));
+    (w < size.0 || h < size.1) && (w / vp.x_per_px()).max(h / vp.y_per_px()) > UNNOTICED_PX
+}
+
+/// Whether a line is as long as a 64th of the `size` of the smallest cells.
+/// An unknown strip beside a jump has hardly a width, and nor has what is
+/// guessed in it (`y = (y−x)·sign(x)` at x = 0).
+fn is_seen(line: &[Point], size: (f64, f64)) -> bool {
+    line.iter().any(|p| {
+        let (x, y) = ((p.x - line[0].x) / size.0, (p.y - line[0].y) / size.1);
+        x.abs().max(y.abs()) >= 1.0 / 64.0
+    })
 }
 
 impl From<ContourResult> for Guess {
@@ -783,6 +814,30 @@ mod tests {
         }
     }
 
+    /// Where the unknown is a strip without a width, no line is guessed at that
+    /// nobody can see: the graph would say that it shows a guess. It says that
+    /// the curve is too fine there, which may run along the strip.
+    #[test]
+    fn a_strip_without_a_width_is_unclear() {
+        for text in ["y = (y-x)*sign(x)", "y^2 = x!"] {
+            let plot = crate::plot::plot(&compiled(text), &view(), &opts());
+            let long = |a: &Polyline| a.iter().any(|p| (p.y - a[0].y).abs() > 1.0);
+            assert!(plot.guess.unclear.iter().any(long), "{text}");
+            if text.contains("sign") {
+                assert!(plot.guess.curves.is_empty(), "{text}");
+            }
+        }
+        let strip = |x: f64| vec![at(0.0, -8.0), at(x, -8.0), at(x, 8.0), at(0.0, 8.0)];
+        let found = |text, x| {
+            let guess = guess_in(text, &[strip(x)], &opts());
+            (guess.curves.len(), guess.unclear.len())
+        };
+        assert_eq!(found("x+sin(x)=y+sin(y)", 1e-9), (0, 1));
+        assert_eq!(found("x+sin(x)=y+sin(y)", 1.0), (1, 0));
+        // A region without a width isn't missed.
+        assert_eq!(found("sin(x*y)<x", 1e-9).1, 0);
+    }
+
     /// Where a field is 0 all over, `<=` and `=` hold and `<` doesn't.
     #[test]
     fn a_field_that_is_0_all_over_is_told_from_one_that_is_not() {
@@ -992,21 +1047,26 @@ mod tests {
     /// take about as much as one of them by itself.
     #[test]
     fn alternatives_share_what_a_relation_may_take() {
-        let eq = compiled("sin(x^2+y^2)=cos(x*y)");
-        assert_eq!(eq.relation().unwrap().0.any.len(), 2);
+        let lines = ["sin(x^2+y^2)=cos(x*y)", "sin(x^2+y^2)=-cos(x*y)"].map(compiled);
         let opts = PlotOptions {
             implicit_max_refined: 2e4,
             ..opts()
         };
-        let CompiledForm::Implicit { f, rel, .. } = &eq.form else {
-            panic!("it is a curve");
+        let sampled = |eq| match eq {
+            &CompiledEquation {
+                form: CompiledForm::Implicit { ref rel, .. },
+                ..
+            } => alternatives(rel),
+            _ => panic!("it is a curve"),
         };
-        let all = alternatives(rel);
+        let all: Vec<Sampled<'_>> = lines.iter().flat_map(sampled).collect();
+        assert_eq!(all.len(), 2);
+        let typed = all[0].cost();
         let work = |looked_for: &[Sampled<'_>]| {
             let meter = Meter::new(Cancel(None), usize::MAX);
             let cancel = Cancel(Some(&meter));
             let within = Area::new(&[whole()], smallest_cell(&view()).1, &cancel);
-            of_lines(f.cost(), looked_for, &within, &view(), &opts, &cancel);
+            of_lines(typed, looked_for, &within, &view(), &opts, &cancel);
             meter.spent() as f64
         };
         let (one, other, both) = (work(&all[..1]), work(&all[1..]), work(&all));

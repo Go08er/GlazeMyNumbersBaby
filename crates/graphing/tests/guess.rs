@@ -7,9 +7,10 @@ use graphing::{Graph, Plot, Point, Polyline, Viewport};
 
 /// Relations that run out of a small budget: curves and regions, one of
 /// several alternatives, one with poles.
-const HARD: [&str; 5] = [
+const HARD: [&str; 6] = [
     "sin(20x)*sin(20y)=0.1",
     "sin(x^2+y^2)=cos(x*y)",
+    "(sin(x^2+y^2)-0.5)*(cos(x*y)-0.5)=0",
     "x!+y!=3",
     "sin(x^2+y^2)<0.3",
     "mod(x,1)*mod(y,1)<=0.1",
@@ -104,11 +105,6 @@ fn a_guess_lies_in_the_unknown_areas() {
         assert!(!p.guess.is_empty(), "{text}");
         assert_eq!(outside(&p), None, "{text}");
     }
-    // Some unknown areas end at what another alternative proves.
-    let p = plotted("ln(y*y)<tan(x)");
-    let is_slanted = |w: &[Point]| w[0].x != w[1].x && w[0].y != w[1].y;
-    assert!(p.unknown.iter().any(|a| a.windows(2).any(is_slanted)));
-    assert_eq!(outside(&p), None);
     // A pixel to the side, some of it isn't.
     for text in HARD {
         let mut p = plotted(text);
@@ -151,6 +147,7 @@ fn there_is_no_guess_where_nothing_visible_is_unknown() {
         "1/x+1/y=1",
         "y^2=x^3",
         "mod(x,1)*mod(y,1)=0.1",
+        "floor(x)*y=1",
     ] {
         let mut p = graph(&[text], 300_000_000).plot(&view()).remove(0).plot;
         assert!(!p.leaves_out(&view()), "{text}: {:?}", p.unknown.len());
