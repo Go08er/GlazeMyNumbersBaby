@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Does a theme's motion stop while nobody sees GMNB, and go on after?
+"""Does a theme's motion stop while nobody sees GMNB, and only then?
 
     motion.py sway|weston|kwin|mutter [--kinds K,…] [--cases C,…]
     motion.py here [--kinds K] [--why]
 
-The first runs GMNB with a theme that counts its hook's calls (theme/) on a
+The first runs GMNB with a theme that counts its hook's calls (theme/), or
+with a built-in theme (its id as the kind: GMNB counts its frames), on a
 private headless compositor, hides it in each way that compositor can, and
 prints the calls and the processor time seen, hidden and seen again. The
 second runs it on the desktop it is started from and prints a line a second,
@@ -29,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 APP_ID = "io.github.Go08er.GlazeMyNumbersBaby"
 KINDS = ["frame", "drift", "same"]
+THEMES = ["aurora", "dapple", "glaze", "sprinkles", "swirls"]
 # The longest `dt` a frame is told, in milliseconds (sched.rs's MAX_DT).
 MAX_DT = 250
 # Longer than the 45 s after which every theme stopped until 0.5.
@@ -55,11 +57,17 @@ class App:
             GMNB_ACCENT="none",
             GMNB_SOUND="null",
             GMNB_SIZE="600x500",
-            GMNB_THEME_DIR=str(HERE / "theme"),
-            GMNB_THEME_OPTIONS=f"kind={kind}",
         )
+        if kind in THEMES:
+            # GMNB says ten times a second how many frames each layer has drawn.
+            clean["GMNB_THEME_DIR"] = str(REPO / "apps/gmnb/themes" / kind)
+            clean["GMNB_STEPS"] = "wait:100;stats;" * 6000
+        else:
+            clean["GMNB_THEME_DIR"] = str(HERE / "theme")
+            clean["GMNB_THEME_OPTIONS"] = f"kind={kind}"
         clean.update(env)
-        self.calls = []  # (when it was read, its dt in ms)
+        self.calls = []  # (when it was read, its dt in ms; None: not told)
+        self.drawn = 0
         self.said = []
         self.on_line = None
         self.child = subprocess.Popen(
@@ -71,6 +79,10 @@ class App:
         for line in self.child.stderr:
             if call := re.search(r": motion dt=(\d+)$", line.rstrip()):
                 self.calls.append((time.monotonic(), int(call[1])))
+            elif told := re.search(r"\bframes: \[([\d, ]+)\]", line):
+                drawn = sum(int(n) for n in told[1].split(","))
+                self.calls += [(time.monotonic(), None)] * (drawn - self.drawn)
+                self.drawn = drawn
             elif self.on_line:
                 self.on_line(line.rstrip())
             else:
@@ -147,8 +159,6 @@ def frozen(app):
 
 
 class Compositor:
-    # Whether its seat has a keyboard, so that a window can be the one in use.
-    keyboard = True
     # How long the layers get to stop, in seconds.
     grace = 1.5
     env = {}
@@ -178,7 +188,7 @@ class Compositor:
         for child in reversed(self.children):
             stop(child)
 
-    def goes_on(self, case, kind, in_use):
+    def goes_on(self, case, kind):
         """Whether motion is known to go on there: README.md says why."""
         return False
 
@@ -232,13 +242,12 @@ class Sway(Compositor):
             "frozen": frozen,
         }
 
-    def goes_on(self, case, kind, in_use):
-        return kind == "same" and (in_use or case in ("covered", "asleep")) and case != "frozen"
+    def goes_on(self, case, kind):
+        return kind == "same" and case != "frozen"
 
 
 class Weston(Compositor):
     needs = ["weston"]
-    keyboard = False
 
     def command(self):
         return (
@@ -255,13 +264,12 @@ class Weston(Compositor):
     def cases(self):
         return {"behind": hidden_by("window", "full"), "frozen": frozen}
 
-    def goes_on(self, case, kind, in_use):
+    def goes_on(self, case, kind):
         return kind == "same" and case == "behind"
 
 
 class Mutter(Compositor):
     needs = ["mutter"]
-    keyboard = False
     # It says that a window is suspended 3 s after it is hidden.
     grace = 4.0
 
@@ -281,7 +289,7 @@ class Mutter(Compositor):
 
 class KWin(Compositor):
     needs = ["kwin_wayland", "dbus-send"]
-    env = {"KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1"}
+    env = {"KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1", "KWIN_COMPOSE": "Q"}
     scripts = 0
 
     def command(self):
@@ -354,8 +362,8 @@ class KWin(Compositor):
             "frozen": frozen,
         }
 
-    def goes_on(self, case, kind, in_use):
-        return case == "covered" or (in_use and case == "behind")
+    def goes_on(self, case, kind):
+        return case in ("covered", "behind")
 
 
 COMPOSITORS = {"sway": Sway, "weston": Weston, "mutter": Mutter, "kwin": KWin}
@@ -363,9 +371,6 @@ COMPOSITORS = {"sway": Sway, "weston": Weston, "mutter": Mutter, "kwin": KWin}
 
 def cases_of(args, compositor):
     cases = {"alone": None, **compositor.cases()}
-    if args.in_use:
-        # Seen, only not in use: with that stop off there is nothing to stop.
-        cases.pop("inactive", None)
     for case in args.cases or []:
         if case not in cases:
             fail(f"no case {case} on {args.where}; it has {', '.join(cases)}")
@@ -373,13 +378,10 @@ def cases_of(args, compositor):
 
 
 def heading(args):
+    print(f"{args.where}, GSK_RENDERER={args.renderer}")
+    print(f"{'':20}   {'seen':^14}   {'hidden':^22}   {'seen again':^14}")
     print(
-        f"{args.where}, GSK_RENDERER={args.renderer}"
-        + (", GMNB_ACTIVE (taken to be in use)" if args.in_use else "")
-    )
-    print(f"{'':16}   {'seen':^14}   {'hidden':^22}   {'seen again':^14}")
-    print(
-        f"{'kind':5} {'case':10}   {'calls/s':>7} {'cpu %':>6}"
+        f"{'kind':9} {'case':10}   {'calls/s':>7} {'cpu %':>6}"
         f"   {'at first':>8} {'calls':>6} {'cpu %':>6}   {'dt ms':>6} {'calls/s':>7}",
         flush=True,
     )
@@ -388,17 +390,16 @@ def heading(args):
 def run(args, home):
     """The cases, on the private compositor: whether each did as it should."""
     compositor = COMPOSITORS[args.where](home)
-    env = {"GMNB_ACTIVE": "1"} if args.in_use else {}
     cases = cases_of(args, compositor)
     good = True
     try:
         compositor.start()
         for kind in args.kinds:
-            app = App(args, kind, home / kind, env)
+            app = App(args, kind, home / kind)
             try:
                 app.moving()
                 for case, hide in cases.items():
-                    known = compositor.goes_on(case, kind, args.in_use)
+                    known = compositor.goes_on(case, kind)
                     good &= one(app, args, kind, case, hide, known, compositor.grace)
             finally:
                 # (Let go on first, if a case stopped it.)
@@ -414,7 +415,7 @@ def one(app, args, kind, case, hide, known, grace):
     should be."""
     seconds = args.seconds
     calls, cpu = app.measure(seconds)
-    seen = f"{kind:5} {case:10}   {calls / seconds:7.1f} {cpu:6.1f}"
+    seen = f"{kind:9} {case:10}   {calls / seconds:7.1f} {cpu:6.1f}"
     if hide is None:
         # Nothing touched for longer than it took to stop until 0.5.
         time.sleep(ALONE)
@@ -436,8 +437,13 @@ def one(app, args, kind, case, hide, known, grace):
     after = app.between(shown_at, time.monotonic())
     dt = after[0] if after else None
     still = calls == 0
-    back = dt is not None and dt <= MAX_DT and len(after) > 1
-    verdict = "stops" if still else "GOES ON, as known" if known else "GOES ON"
+    back = len(after) > 1 and (dt is None or dt <= MAX_DT)
+    if case == "inactive":
+        # Seen all the while, only not in use: it must not stop.
+        verdict = "STOPPED" if still else "goes on"
+        still = not still
+    else:
+        verdict = "stops" if still else "GOES ON, as known" if known else "GOES ON"
     if not back:
         verdict += ", AND DOESN'T COME BACK" if len(after) < 2 else ", AND COMES BACK WITH A JUMP"
     print(
@@ -490,13 +496,10 @@ def arguments():
     parser.add_argument("where", choices=[*COMPOSITORS, "here"])
     parser.add_argument("--bin", default=str(REPO / "target/release/gmnb"), help="the gmnb to run")
     names = lambda text: text.split(",")  # noqa: E731
-    parser.add_argument("--kinds", type=names, default=None, help=f"of {', '.join(KINDS)}")
+    parser.add_argument("--kinds", type=names, default=None, help=f"of {', '.join(KINDS + THEMES)}")
     parser.add_argument("--cases", type=names, default=None, help="only these cases")
     parser.add_argument("--seconds", type=float, default=3.0, help="how long each count is")
     parser.add_argument("--renderer", default="cairo", help="GSK_RENDERER (cairo)")
-    parser.add_argument(
-        "--in-use", action="store_true", help="GMNB_ACTIVE: without the stop for a window not in use"
-    )
     parser.add_argument("--why", action="store_true", help="here: what the desktop says of the window")
     parser.add_argument(
         "--jobs",
@@ -506,10 +509,8 @@ def arguments():
     )
     parser.add_argument("--keep", help="keep the profiles and logs in this new folder")
     args = parser.parse_args()
-    if args.where != "here" and not COMPOSITORS[args.where].keyboard:
-        args.in_use = True
     args.kinds = args.kinds or (KINDS if args.where != "here" else KINDS[:1])
-    if unknown := set(args.kinds) - set(KINDS):
+    if unknown := set(args.kinds) - set(KINDS + THEMES):
         fail(f"no kind {', '.join(sorted(unknown))}")
     if not os.access(args.bin, os.X_OK):
         fail(f"no {args.bin}: build GMNB, or name one with --bin")
@@ -561,6 +562,8 @@ def session(args, kind, cases):
         runtime = Path(made) / "run"
         runtime.mkdir(mode=0o700)
         kept = ("PATH", "HOME", "USER", "LANG", "TMPDIR", "XDG_DATA_DIRS", "LD_LIBRARY_PATH")
+        # (Where Mesa is, for a compositor that needs it to draw in software.)
+        kept += ("__EGL_VENDOR_LIBRARY_FILENAMES", "LIBGL_DRIVERS_PATH", "LIBGL_ALWAYS_SOFTWARE")
         env = {k: v for k, v in os.environ.items() if k in kept}
         env.update(XDG_RUNTIME_DIR=str(runtime), MOTION_HOME=str(home))
         for name in ["config", "data", "cache", "state"]:

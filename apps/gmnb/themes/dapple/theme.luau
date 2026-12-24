@@ -1,8 +1,9 @@
 --!strict
 -- Dapple: a calculator on a limewashed wall, in the shade of a tree. The
 -- leaves are never drawn, only the shadow they throw, so nothing ever lies
--- on a figure or a label. A key press is a breath of wind; it dies down by
--- itself. A result shakes one leaf loose.
+-- on a figure or a label. There is always a gentle breeze. A key press is a
+-- breath of wind on top of it, which dies down to the breeze again, and a
+-- result shakes one leaf loose.
 
 local mix, alpha, hsl = gmnb.mix, gmnb.alpha, gmnb.hsl
 local white, black = gmnb.white, gmnb.black
@@ -100,9 +101,19 @@ local picture = tree:picture()
 local held = "" -- what the picture shows
 local ink_buffer, fall_buffer = buffer.create(16), buffer.create(4 * 5 * 4)
 local phase = 0 -- the breeze's own clock
+local push: number? = nil -- how hard it blows in the picture that stands
+local over = 0 -- how much more than it should, after a pause
 
+-- After this much of its clock everything in the module that sways is back where
+-- it was. It is told no more than that: its numbers would get coarse in a day.
+local ROUND = 100 * math.pi
+local QUIET = 1 / 8 -- seconds from one picture of the breeze to the next: no leaf goes a pixel in it, or hardly
+local WINDY = 0.04 -- and of the wind of a key, or a leaf in the air
 local BREATH = 8 -- seconds for the wind of one key press to die down
 local FALL = 3.8 -- seconds a leaf is in the air
+
+-- The breeze that is always there, now a little more of it and now a little less.
+local function breeze(): number return 0.24 + 0.07 * math.sin(phase * 0.23) end
 
 -- Every press is a breath of wind; they add up, but never to a storm.
 local function wind(events: { Event }): number
@@ -134,10 +145,16 @@ local function shade(draw: Draw, frame: Frame): Again
 	if strength <= 0 then return nil end
 
 	local again: Again = nil
-	local push, leaves = 0, 0
-	if frame.motion and o.breeze == true and not frame.settled then
-		push = wind(frame.events)
-		phase += frame.dt * (0.75 + 1.1 * push)
+	local leaves = 0
+	if frame.motion and o.breeze == true then
+		local gust = wind(frame.events)
+		local blows = 1 - (1 - breeze()) * (1 - gust)
+		-- After a pause (nobody saw the window, or nothing was to move) it goes
+		-- on from the picture that stands, and only then finds its strength.
+		if frame.dt <= 0 or frame.dt >= 0.2499 then over = if push then push - blows else 0 end
+		over *= math.exp(-1.5 * frame.dt)
+		push = blows + over
+		phase += frame.dt * (0.5 + 1.35 * (blows + over))
 		for _, e in frame.events do
 			if e.kind == "result" and (e.cause == "equals" or e.cause == "function") and e.age < FALL and leaves < 3 then
 				-- It rocks as it falls, slower at the end of every swing, and is
@@ -154,7 +171,7 @@ local function shade(draw: Draw, frame: Frame): Again
 				leaves += 1
 			end
 		end
-		if push > 0.002 or leaves > 0 then again = 0.04 else push = 0 end
+		again = if gust > 0.02 or leaves > 0 or math.abs(over) > 0.02 then WINDY else QUIET
 	end
 
 	local scale = math.min(0.5, math.sqrt(200000 / (w * h)))
@@ -162,12 +179,14 @@ local function shade(draw: Draw, frame: Frame): Again
 	local pw, ph = math.ceil(w * scale), math.ceil(h * scale)
 	local shadow = gmnb.color(here.shade)
 	local dark = (if ctx.dark then 0.95 else 0.62) * strength
+	-- (Where it stands still, it stands as the wind left it: at first, unmoved.)
+	push = push or 0
 	local key = `{pw} {ph} {kind} {gmnb.to_hex(shadow)} {dark}`
 	if again or key ~= held or picture.width == 0 then
 		for i, part in { shadow.r, shadow.g, shadow.b, dark } do buffer.writef32(ink_buffer, (i - 1) * 4, part) end
 		tree:write(tree:call("ink") :: number, ink_buffer)
 		if leaves > 0 then tree:write(tree:call("falling") :: number, fall_buffer) end
-		local at = tree:call("shade", pw, ph, scale, kind, phase, push, leaves)
+		local at = tree:call("shade", pw, ph, scale, kind, phase % ROUND, push or 0, leaves)
 		if type(at) == "number" and at ~= 0 and picture:take(tree, at, pw, ph) then
 			held = if again then "" else key
 		end
@@ -548,7 +567,7 @@ return {
 	name = "Dapple",
 	description = "A calculator in the shade of a tree. Keys stir the leaves, and a result shakes one loose. Only their shadow is ever seen, always behind the numbers.",
 	author = "GMNB",
-	version = "1.1",
+	version = "1.2",
 	fonts = { "fonts/YsabeauOffice.ttf" },
 	credits = { { title = "Ysabeau Office typeface", file = "fonts/OFL-YsabeauOffice.txt" } },
 	options = options,

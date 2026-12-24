@@ -166,6 +166,8 @@
 //!   (`base` for the base look): the theme showing, and the header bar's
 //!   and the first shown key's colour and least height, as GTK works them
 //!   out (from the main provider's properties; without them, its own);
+//! - `stats`: what theming holds, a line on stderr as `GMNB_THEME_STATS`
+//!   has it (how many frames each layer has drawn, for one);
 //! - `quit`: what theming holds, a line on stderr as `GMNB_THEME_STATS`
 //!   writes it, if that is set; what sound has done, a line on stderr (as
 //!   `GMNB_THEME_STATS` writes it), then a line `error: ...` if the chosen
@@ -265,6 +267,7 @@ enum Step {
     Report,
     Styled,
     Appearance,
+    Stats,
     Quit,
 }
 
@@ -272,6 +275,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
     spec.split(';')
         .filter_map(|part| {
             match part.trim() {
+                "stats" => return Some(Step::Stats),
                 "quit" => return Some(Step::Quit),
                 "settings" => return Some(Step::Settings),
                 "close" => return Some(Step::Close),
@@ -1224,6 +1228,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 said(key)
             );
         }
+        Step::Stats => eprintln!("theme: {:?}", win.ctx().hub.stats()),
         Step::Quit => {
             if std::env::var_os("GMNB_THEME_STATS").is_some() {
                 eprintln!("theme: {:?}", win.ctx().hub.stats());

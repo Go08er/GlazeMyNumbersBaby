@@ -9,6 +9,7 @@
 //! is softer still is worked out coarser, each depth as fine as its own edge
 //! needs, then all are laid over each other.
 #![no_std]
+use core::arch::wasm32::*;
 use core::cell::UnsafeCell;
 
 const MAX: usize = 1 << 18;
@@ -18,11 +19,14 @@ const PI: f32 = core::f32::consts::PI;
 struct Shared<T>(UnsafeCell<T>);
 // One call at a time: the host runs a module on one thread.
 unsafe impl<T> Sync for Shared<T> {}
-static LIGHT: Shared<[f32; MAX]> = Shared(UnsafeCell::new([0.0; MAX]));
+// (Three more than are used: four are read and written at a time.)
+static LIGHT: Shared<[f32; MAX + 3]> = Shared(UnsafeCell::new([0.0; MAX + 3]));
 /// The same at a half and a quarter of the picture's size each way.
-static HALF: Shared<[f32; MAX / 2]> = Shared(UnsafeCell::new([0.0; MAX / 2]));
-static QUARTER: Shared<[f32; MAX / 4]> = Shared(UnsafeCell::new([0.0; MAX / 4]));
-static IMAGE: Shared<[u32; MAX]> = Shared(UnsafeCell::new([0; MAX]));
+static HALF: Shared<[f32; MAX / 2 + 3]> = Shared(UnsafeCell::new([0.0; MAX / 2 + 3]));
+static QUARTER: Shared<[f32; MAX / 4 + 3]> = Shared(UnsafeCell::new([0.0; MAX / 4 + 3]));
+/// One row of a coarser one, at the height of a finer one's ([`lay`]).
+static LEVEL: Shared<[f32; MAX / 2 + 8]> = Shared(UnsafeCell::new([0.0; MAX / 2 + 8]));
+static IMAGE: Shared<[u32; MAX + 3]> = Shared(UnsafeCell::new([0; MAX + 3]));
 /// The shade's red, green, blue and its strength.
 static INK: Shared<[f32; 4]> = Shared(UnsafeCell::new([0.0; 4]));
 /// x, y, angle, size, strength of each leaf in the air.
@@ -30,13 +34,11 @@ static FALL: Shared<[f32; FALLING * 5]> = Shared(UnsafeCell::new([0.0; FALLING *
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    core::arch::wasm32::unreachable()
+    unreachable()
 }
 
 fn sqrt(v: f32) -> f32 {
-    core::arch::wasm32::f32x4_extract_lane::<0>(core::arch::wasm32::f32x4_sqrt(
-        core::arch::wasm32::f32x4_splat(v),
-    ))
+    f32x4_extract_lane::<0>(f32x4_sqrt(f32x4_splat(v)))
 }
 fn floor(v: f32) -> f32 {
     let t = v as i32 as f32;
@@ -55,13 +57,68 @@ fn sin(v: f32) -> f32 {
 fn cos(v: f32) -> f32 {
     sin(v + PI / 2.0)
 }
-fn unit(v: f32) -> f32 {
-    v.max(0.0).min(1.0)
+
+/// Four numbers at once, for the four pixels beside each other that are worked
+/// out together.
+#[derive(Clone, Copy)]
+struct V(v128);
+
+fn all(v: f32) -> V {
+    V(f32x4_splat(v))
 }
-fn smooth(v: f32) -> f32 {
-    let t = unit(v);
-    t * t * (3.0 - 2.0 * t)
+impl core::ops::Add for V {
+    type Output = V;
+    fn add(self, o: V) -> V {
+        V(f32x4_add(self.0, o.0))
+    }
 }
+impl core::ops::Sub for V {
+    type Output = V;
+    fn sub(self, o: V) -> V {
+        V(f32x4_sub(self.0, o.0))
+    }
+}
+impl core::ops::Mul for V {
+    type Output = V;
+    fn mul(self, o: V) -> V {
+        V(f32x4_mul(self.0, o.0))
+    }
+}
+impl core::ops::Div for V {
+    type Output = V;
+    fn div(self, o: V) -> V {
+        V(f32x4_div(self.0, o.0))
+    }
+}
+impl V {
+    fn min(self, o: V) -> V {
+        V(f32x4_pmin(self.0, o.0))
+    }
+    fn max(self, o: V) -> V {
+        V(f32x4_pmax(self.0, o.0))
+    }
+    fn abs(self) -> V {
+        V(f32x4_abs(self.0))
+    }
+    fn sqrt(self) -> V {
+        V(f32x4_sqrt(self.0))
+    }
+    fn unit(self) -> V {
+        self.max(all(0.0)).min(all(1.0))
+    }
+    fn smooth(self) -> V {
+        let t = self.unit();
+        t * t * (all(3.0) - all(2.0) * t)
+    }
+    fn below(self, o: V) -> v128 {
+        f32x4_lt(self.0, o.0)
+    }
+    /// `self` where `mask` is, `o` elsewhere.
+    fn or(self, mask: v128, o: V) -> V {
+        V(v128_bitselect(self.0, o.0, mask))
+    }
+}
+
 /// 0 to 1, always the same for the same numbers.
 fn chance(a: u32, b: u32) -> f32 {
     let mut h = a.wrapping_mul(0x9e37_79b9) ^ b.wrapping_mul(0x85eb_ca6b).wrapping_add(0x5bd1_e995);
@@ -80,8 +137,9 @@ pub extern "C" fn falling() -> u32 {
     FALL.0.get() as u32
 }
 
-struct Wall<'a> {
-    light: &'a mut [f32],
+struct Wall {
+    /// `w * h` of them, and three more.
+    light: *mut f32,
     w: usize,
     h: usize,
     scale: f32,
@@ -100,63 +158,102 @@ struct Leaf {
     dark: f32,
 }
 
-/// How far outside a leaf's outline a point is, roughly, in pixels: `u`
-/// along the leaf from its stalk, `v` across, both 0 or more in `v`.
-fn outline(tree: u32, u: f32, v: f32, long: f32) -> f32 {
-    let along = u / long;
-    let over = (u - long).max(-u).max(0.0);
-    // Its stalk, and then half its width along the way.
-    let half = |w: f32| {
-        if u < 0.0 && u > -0.26 * long {
-            v - 0.55
-        } else if over > 0.0 {
-            sqrt(over * over + v * v)
+/// How far outside a leaf's outline four points are, roughly, in pixels: `u`
+/// along the leaf from its stalk, `v` across, 0 or more. (GMNB has every sum
+/// and product here looked at for not being a number, which costs as much as
+/// the sum: so there are as few as can be, and what is the same for all of a
+/// leaf's points is worked out before.)
+fn outline(tree: u32, long: f32) -> impl Fn(V, V) -> V {
+    let zero = all(0.0);
+    let one = all(1.0 / long);
+    let far = all(long);
+    // Birch, broad near the stalk: half its width is there the root of
+    // s * (rise - fall * s), and from a third of the way on a curve to a point.
+    let wide = 0.34 * long;
+    let rise = all(wide * wide * 2.0 / 0.34);
+    let fall = all(wide * wide / (0.34 * 0.34));
+    // (1 - t) * (1 + 0.85 t), t from 0 to 1 over the rest of the way, in s.
+    let (k, m) = (1.0 / 0.66, 0.34 / 0.66);
+    let (c0, c1, c2) = (
+        all(wide * (1.0 + 0.15 * m - 0.85 * m * m)),
+        all(wide * (-0.15 * k + 1.7 * k * m)),
+        all(wide * -0.85 * k * k),
+    );
+    // Olive, a lance pointed at both ends.
+    let lance = all(4.0 * 0.13 * long);
+    // Ginkgo, a fan from its stalk, cleft in the middle.
+    let (cleft, broad) = (all(1.0 / (0.10 * long)), all(1.0 / (0.5 * long)));
+    let (r0, r1, r2) = (all(0.94 * long), all(0.30 * long), all(0.05 * long));
+    let back = all(if tree == 2 { -0.55 } else { -0.26 } * long);
+    move |u, v| {
+        let behind = u.below(zero);
+        let stalk = v128_and(behind, back.below(u));
+        if tree == 2 {
+            let r = (u * u + v * v).sqrt();
+            let rim = r0 - r1 * (all(1.0) - v * cleft).smooth() + r2 * (v * broad).smooth();
+            let side = v * all(0.42) - u * all(0.907);
+            return (r - rim).max(side).min((v - all(0.6)).or(stalk, all(99.0)));
+        }
+        let s = (u * one).unit();
+        let mut d = if tree == 1 {
+            v - lance * s * (all(1.0) - s)
         } else {
-            v - w * long
+            let near = s.below(all(0.34));
+            let mut half = zero;
+            if !i32x4_all_true(near) {
+                half = c0 + s * (c1 + s * c2);
+            }
+            if v128_any_true(near) {
+                half = (s * (rise - fall * s)).sqrt().or(near, half);
+            }
+            v - half
+        };
+        // Its stalk, and beyond both ends.
+        let beyond = v128_or(behind, far.below(u));
+        if v128_any_true(beyond) {
+            let over = (u - far).max(V(f32x4_neg(u.0)));
+            d = (over * over + v * v).sqrt().or(beyond, d);
+            d = (v - all(0.55)).or(stalk, d);
         }
-    };
-    match tree {
-        // Olive: a lance, pointed at both ends.
-        1 => half(0.13 * (4.0 * unit(along) * (1.0 - unit(along)))),
-        // Ginkgo: a fan from its stalk, cleft in the middle.
-        2 => {
-            let r = sqrt(u * u + v * v);
-            let cleft = smooth(1.0 - v / (0.10 * long));
-            let rim = long * (0.94 - 0.30 * cleft + 0.05 * smooth(v / (0.5 * long)));
-            let side = v * 0.42 - u * 0.907;
-            let stalk = if u < 0.0 && u > -0.55 * long {
-                v - 0.6
-            } else {
-                99.0
-            };
-            (r - rim).max(side).min(stalk)
-        }
-        // Birch: broad near the stalk, running out to a point.
-        _ => {
-            let s = unit(along);
-            let w = if s < 0.34 {
-                let t = s / 0.34;
-                sqrt(t * (2.0 - t))
-            } else {
-                let t = (s - 0.34) / 0.66;
-                (1.0 - t) * (1.0 + 0.85 * t)
-            };
-            half(0.34 * w)
-        }
+        d
     }
 }
 
-impl Wall<'_> {
+/// Narrows `row` to where `a` times the way along it, and `b`, is from `lo` to
+/// `hi`.
+fn narrow(row: &mut (f32, f32), a: f32, b: f32, lo: f32, hi: f32) {
+    if a.abs() > 1e-3 {
+        let (p, q) = ((lo - b) / a, (hi - b) / a);
+        *row = (row.0.max(p.min(q)), row.1.min(p.max(q)));
+    }
+}
+
+/// Where a shape is on the wall: what is `u` along it and `v` across it is
+/// counted from `x, y`, `u` in the direction whose cosine and sine these are,
+/// `v` as if it weren't turned to the sun.
+struct Place {
+    x: f32,
+    y: f32,
+    cos: f32,
+    sin: f32,
+    turned: f32,
+}
+
+impl Wall {
     /// Takes away the light `dark` of a shape in a box round `x, y`, `reach`
-    /// from there to its sides.
+    /// from there to its sides. `shape` says how far outside it four points
+    /// are, from their `u` and `v` (0 or more) in its `place`; nothing of it is
+    /// before `along.0` or past `along.1`, or further off than `across`, but its
+    /// soft edge.
     fn cast(
         &mut self,
-        x: f32,
-        y: f32,
+        (x, y): (f32, f32),
         reach: (f32, f32),
-        soft: f32,
-        dark: f32,
-        shape: impl Fn(f32, f32) -> f32,
+        (soft, dark): (f32, f32),
+        place: &Place,
+        along: (f32, f32),
+        across: f32,
+        shape: impl Fn(V, V) -> V,
     ) {
         let k = self.scale;
         let (rx, ry) = (reach.0 + soft, reach.1 + soft);
@@ -168,14 +265,46 @@ impl Wall<'_> {
             return;
         }
         let one = 1.0 / k;
+        let x1 = x1 as usize;
+        // How far a pixel to the right is along the shape and across it.
+        let (du, dv) = (place.cos * one, -place.sin * one / place.turned);
+        let four = V(f32x4(0.0, 1.0, 2.0, 3.0));
+        let (fours_u, fours_v) = (four * all(du), four * all(dv));
+        let (next_u, next_v) = (all(4.0 * du), all(4.0 * dv));
+        let (low, high, side) = (along.0 - soft, along.1 + soft, across + soft);
+        // The light left is 1 - t² (p - q t), t from 0 to 1 through the edge.
+        let (edge, p, q) = (all(0.5 / soft), all(3.0 * dark), all(2.0 * dark));
         for j in y0..y1 as usize {
-            let py = (j as f32 + 0.5) * one - y;
-            let row = &mut self.light[j * self.w + x0..j * self.w + x1 as usize];
-            for (i, l) in row.iter_mut().enumerate() {
-                let px = ((x0 + i) as f32 + 0.5) * one - x;
-                let d = shape(px, py);
-                if d < soft {
-                    *l *= 1.0 - dark * smooth(0.5 - 0.5 * d / soft);
+            let py = (j as f32 + 0.5) * one - place.y;
+            // The first pixel's u and v, and between which the shape can be.
+            let px = 0.5 * one - place.x;
+            let u = px * place.cos + py * place.sin;
+            let v = (py * place.cos - px * place.sin) / place.turned;
+            let mut row = (x0 as f32, x1 as f32);
+            narrow(&mut row, du, u, low, high);
+            narrow(&mut row, dv, v, -side, side);
+            // (A pixel more to either side than that.)
+            let from = x0.max((row.0 - 1.0).max(0.0) as usize);
+            let to = x1.min((row.1 + 2.0).max(0.0) as usize);
+            let mut u = all(u + from as f32 * du) + fours_u;
+            let mut v = all(v + from as f32 * dv) + fours_v;
+            for i in (from..to).step_by(4) {
+                let mut d = shape(u, v.abs());
+                (u, v) = (u + next_u, v + next_v);
+                if to - i < 4 {
+                    // Only what is before the row's end.
+                    let left = i32x4_splat((to - i) as i32);
+                    d = d.or(i32x4_lt(i32x4(0, 1, 2, 3), left), all(soft));
+                }
+                if !v128_any_true(d.below(all(soft))) {
+                    continue;
+                }
+                let t = (all(0.5) - d * edge).unit();
+                let left = all(1.0) - t * t * (p - q * t);
+                // SAFETY: i < to <= w and j < h, and three more are there.
+                unsafe {
+                    let l = self.light.add(j * self.w + i).cast();
+                    v128_store(l, f32x4_mul(v128_load(l), left.0));
                 }
             }
         }
@@ -183,32 +312,30 @@ impl Wall<'_> {
 
     fn leaf(&mut self, tree: u32, l: Leaf) {
         let (c, s) = (cos(l.angle), sin(l.angle));
+        let place = Place {
+            x: l.x,
+            y: l.y,
+            cos: c,
+            sin: s,
+            turned: l.turned,
+        };
+        let edge = (l.soft, l.dark);
         if tree == 3 {
             // Plum: a flower on the bare twig, or a bud.
             let r = l.long * 0.27;
-            self.cast(
-                l.x,
-                l.y,
-                (l.long * 0.50, l.long * 0.50),
-                l.soft,
-                l.dark,
-                |px, py| {
-                    let (u, v) = (px * c + py * s, (-px * s + py * c) / l.turned);
-                    let mut d = 1e9f32;
-                    for i in 0..5 {
-                        const RING: [(f32, f32); 5] = [
-                            (1.0, 0.0),
-                            (0.309, 0.951),
-                            (-0.809, 0.588),
-                            (-0.809, -0.588),
-                            (0.309, -0.951),
-                        ];
-                        let (a, b) = (u - RING[i].0 * r * 0.98, v - RING[i].1 * r * 0.98);
-                        d = d.min(sqrt(a * a + b * b) - r * 0.80);
-                    }
-                    d
-                },
-            );
+            let far = 1.78 * r;
+            let reach = (l.long * 0.50, l.long * 0.50);
+            self.cast((l.x, l.y), reach, edge, &place, (-far, far), far, |u, v| {
+                // Five petals round its middle: the nearest one's (two of them
+                // are the others' reflections).
+                const RING: [(f32, f32); 3] = [(1.0, 0.0), (0.309, 0.951), (-0.809, 0.588)];
+                let mut d = all(1e18);
+                for (x, y) in RING {
+                    let (a, b) = (u - all(x * r * 0.98), v - all(y * r * 0.98));
+                    d = d.min(a * a + b * b);
+                }
+                d.sqrt() - all(r * 0.80)
+            });
             return;
         }
         // The box is round the leaf's middle: half its length with its stalk,
@@ -219,33 +346,51 @@ impl Wall<'_> {
             _ => (0.26, 1.0, 0.34),
         };
         let mid = (front - back) * 0.5 * l.long;
-        let (mx, my) = (l.x + c * mid, l.y + s * mid);
-        let (half, wide) = ((front + back) * 0.5 * l.long, wide * l.long * l.turned);
+        let middle = (l.x + c * mid, l.y + s * mid);
+        let (half, side) = ((front + back) * 0.5 * l.long, wide * l.long * l.turned);
         let reach = (
-            c.abs() * half + s.abs() * wide,
-            s.abs() * half + c.abs() * wide,
+            c.abs() * half + s.abs() * side,
+            s.abs() * half + c.abs() * side,
         );
-        self.cast(mx, my, reach, l.soft, l.dark, |px, py| {
-            let (px, py) = (px + mx - l.x, py + my - l.y);
-            let (u, v) = (px * c + py * s, (-px * s + py * c).abs() / l.turned);
-            outline(tree, u, v, l.long)
-        });
+        self.cast(
+            middle,
+            reach,
+            edge,
+            &place,
+            // (A ginkgo's edge is a little wider behind its stalk.)
+            (-back * l.long - 0.2 * l.soft, front * l.long),
+            wide.max(if tree == 2 { 1.0 } else { 0.0 }) * l.long + 0.6,
+            outline(tree, l.long),
+        );
     }
 
     fn twig(&mut self, a: (f32, f32), b: (f32, f32), thick: f32, soft: f32, dark: f32) {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let q = (dx * dx + dy * dy).max(0.01);
+        let long = sqrt((dx * dx + dy * dy).max(0.01));
+        let place = Place {
+            x: a.0,
+            y: a.1,
+            cos: dx / long,
+            sin: dy / long,
+            turned: 1.0,
+        };
+        let reach = (dx.abs() * 0.5 + thick, dy.abs() * 0.5 + thick);
         self.cast(
-            a.0 + dx * 0.5,
-            a.1 + dy * 0.5,
-            (dx.abs() * 0.5 + thick, dy.abs() * 0.5 + thick),
-            soft,
-            dark,
-            |px, py| {
-                let (px, py) = (px + dx * 0.5, py + dy * 0.5);
-                let t = unit((px * dx + py * dy) / q);
-                let (ex, ey) = (px - dx * t, py - dy * t);
-                sqrt(ex * ex + ey * ey) - thick
+            (a.0 + dx * 0.5, a.1 + dy * 0.5),
+            reach,
+            (soft, dark),
+            &place,
+            (-thick, long + thick),
+            thick,
+            |u, v| {
+                // Off its side, or round an end of it.
+                let past = (u - all(long)).max(V(f32x4_neg(u.0)));
+                let ends = all(0.0).below(past);
+                let mut d = v;
+                if v128_any_true(ends) {
+                    d = (past * past + v * v).sqrt().or(ends, v);
+                }
+                d - all(thick)
             },
         );
     }
@@ -359,8 +504,10 @@ fn bough(wall: &mut Wall, tree: u32, b: &Bough, phase: f32, push: f32, young: bo
 }
 
 /// Lays a coarser wall's light, smoothed, over a finer one of twice its size.
-fn lay(coarse: &[f32], cw: usize, ch: usize, fine: &mut [f32], w: usize) {
-    for (j, row) in fine.chunks_exact_mut(w).enumerate() {
+fn lay(coarse: &Wall, fine: &mut Wall, level: &mut [f32; MAX / 2 + 8]) {
+    let (cw, ch, w) = (coarse.w, coarse.h, fine.w);
+    let step = V(f32x4(0.75, 0.25, 0.75, 0.25));
+    for j in 0..fine.h {
         // The middle of a fine pixel is a quarter of a coarse one off its middle.
         let (y, fy) = if j == 0 {
             (0, 0.0)
@@ -368,20 +515,37 @@ fn lay(coarse: &[f32], cw: usize, ch: usize, fine: &mut [f32], w: usize) {
             ((j - 1) / 2, if j % 2 == 1 { 0.25 } else { 0.75 })
         };
         let y = y.min(ch - 1);
-        let (a, b) = (
-            &coarse[y * cw..(y + 1) * cw],
-            &coarse[(y + 1).min(ch - 1) * cw..][..cw],
-        );
-        for (i, out) in row.iter_mut().enumerate() {
-            let (x, fx) = if i == 0 {
-                (0, 0.0)
-            } else {
-                ((i - 1) / 2, if i % 2 == 1 { 0.25 } else { 0.75 })
-            };
-            let x = x.min(cw - 1);
-            let n = (x + 1).min(cw - 1);
-            let (p, q) = (a[x] + (a[n] - a[x]) * fx, b[x] + (b[n] - b[x]) * fx);
-            *out *= p + (q - p) * fy;
+        let below = (y + 1).min(ch - 1);
+        // SAFETY: y, below < ch and x < cw, j < fine.h and i < w, and three more
+        // are there in all; cw is at most half of MAX, and level has eight more.
+        unsafe {
+            // The coarse row at this height, its first and its last once more
+            // beyond them.
+            let (a, b) = (coarse.light.add(y * cw), coarse.light.add(below * cw));
+            for x in (0..cw).step_by(4) {
+                let p = V(v128_load(a.add(x).cast()));
+                let q = V(v128_load(b.add(x).cast()));
+                let to = level.as_mut_ptr().add(x + 1);
+                v128_store(to.cast(), (p + (q - p) * all(fy)).0);
+            }
+            level[0] = level[1];
+            let last = level[cw];
+            level[cw + 1..cw + 4].fill(last);
+            // And along it, two fine ones between each two of it.
+            let row = fine.light.add(j * w);
+            for i in (0..w).step_by(4) {
+                let c = v128_load(level.as_ptr().add(i / 2).cast());
+                let from = V(i32x4_shuffle::<0, 1, 1, 2>(c, c));
+                let to = V(i32x4_shuffle::<1, 2, 2, 3>(c, c));
+                let mut light = from + (to - from) * step;
+                if w - i < 4 {
+                    // Only what is before the row's end.
+                    let left = i32x4_splat((w - i) as i32);
+                    light = light.or(i32x4_lt(i32x4(0, 1, 2, 3), left), all(1.0));
+                }
+                let out = row.add(i).cast();
+                v128_store(out, f32x4_mul(v128_load(out), light.0));
+            }
         }
     }
 }
@@ -405,11 +569,12 @@ pub extern "C" fn shade(
         return 0;
     }
     // One call at a time, and nothing else holds these.
-    let (light, half, quarter, image, ink, fall) = unsafe {
+    let (light, half, quarter, level, image, ink, fall) = unsafe {
         (
             &mut *LIGHT.0.get(),
             &mut *HALF.0.get(),
             &mut *QUARTER.0.get(),
+            &mut *LEVEL.0.get(),
             &mut *IMAGE.0.get(),
             &*INK.0.get(),
             &*FALL.0.get(),
@@ -424,19 +589,19 @@ pub extern "C" fn shade(
     half[..hw * hh].fill(1.0);
     quarter[..qw * qh].fill(1.0);
     let mut wall = Wall {
-        light: &mut light[..w * h],
+        light: light.as_mut_ptr(),
         w,
         h,
         scale,
     };
     let mut softer = Wall {
-        light: &mut half[..hw * hh],
+        light: half.as_mut_ptr(),
         w: hw,
         h: hh,
         scale: scale * 0.5,
     };
     let mut softest = Wall {
-        light: &mut quarter[..qw * qh],
+        light: quarter.as_mut_ptr(),
         w: qw,
         h: qh,
         scale: scale * 0.25,
@@ -523,14 +688,28 @@ pub extern "C" fn shade(
         );
     }
 
-    lay(softest.light, qw, qh, softer.light, hw);
-    lay(softer.light, hw, hh, wall.light, w);
+    lay(&softest, &mut softer, level);
+    lay(&softer, &mut wall, level);
 
     let (r, g, b, a) = (ink[0], ink[1], ink[2], ink[3]);
-    for (out, l) in image[..w * h].iter_mut().zip(wall.light.iter()) {
-        let o = (1.0 - *l) * a * 255.0;
-        let part = |c: f32| (c * o + 0.5) as u32;
-        *out = part(r) | part(g) << 8 | part(b) << 16 | ((o + 0.5) as u32) << 24;
+    // How much of each lies on the wall where no light is left; what is left
+    // takes it away again.
+    let full = a * 255.0;
+    for i in (0..w * h).step_by(4) {
+        // SAFETY: i < w * h, and three more are there in both.
+        unsafe {
+            let l = V(v128_load(wall.light.add(i).cast()));
+            let part = |c: f32| {
+                let most = c * full;
+                u32x4_trunc_sat_f32x4((all(most + 0.5) - l * all(most)).0)
+            };
+            let solid = part(1.0);
+            let out = v128_or(
+                v128_or(part(r), u32x4_shl(part(g), 8)),
+                v128_or(u32x4_shl(part(b), 16), u32x4_shl(solid, 24)),
+            );
+            v128_store(image.as_mut_ptr().add(i).cast(), out);
+        }
     }
     IMAGE.0.get() as u32
 }

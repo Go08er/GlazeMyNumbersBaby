@@ -239,7 +239,7 @@ fn a_modules_trap_fails_its_hook_alone() {
 
 /// `frame.settled` is still told, to a theme in Luau and to a module (its
 /// field 5), and is false: nothing settles since 0.5, and a theme that
-/// stands still while it is true (Dapple and Glaze read it) never does.
+/// stands still while it is true (0.4.2's Dapple and Glaze) never does.
 #[test]
 fn a_frame_is_never_settled() {
     let luau = Dir::new("settled-luau");

@@ -1833,14 +1833,15 @@ local function background_frame(draw: Draw, frame: Frame): Again
 	local cols, rows = k.cols, k.rows
 
 	if not frame.motion then
-		-- A still picture: the paint as it stands.
+		-- A still picture: the paint as it stands, as far between its two
+		-- snapshots as it had got, so that it flows on from there.
 		back_last = show(draw, {
 			slot = BACK,
 			data = k.a,
 			stamp = k.ab,
-			next = nil,
-			next_stamp = -1,
-			mix = 0,
+			next = k.b,
+			next_stamp = k.ab,
+			mix = k.mix,
 			cols = cols,
 			rows = rows,
 			channels = 2,

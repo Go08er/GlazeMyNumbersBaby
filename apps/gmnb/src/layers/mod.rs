@@ -10,10 +10,11 @@
 //!
 //! **Nothing runs at rest.** A source exists only in [`Instance::arm`]:
 //! a one-shot timer or a frame callback, and only for a hook that asked
-//! for another frame while the window is on screen, in use, seen as far
-//! as the compositor says and allowed to move (`gmnb_theme::sched`). The
-//! base look, a theme with no layers and a theme whose hooks return `nil`
-//! never get there.
+//! for another frame while the window is on screen, seen as far as the
+//! compositor says and allowed to move (`gmnb_theme::sched`), whether or not
+//! it is the one in use and however long nobody has touched it. The base
+//! look, a theme with no layers and a theme whose hooks return `nil` never
+//! get there.
 //!
 //! **Nor while nobody sees it.** A compositor that stops asking for frames
 //! stops the layers with it, without a word: a frame callback isn't called,
@@ -305,7 +306,7 @@ type Listener = Box<dyn Fn(&Event, f32)>;
 pub struct Layers {
     hub: RefCell<Weak<Hub>>,
     instances: RefCell<Vec<Weak<Instance>>>,
-    /// The window is the one in use.
+    /// The window is the one in use: what `frame.active` says, and no more.
     active: Cell<bool>,
     /// The compositor says nobody can see the window.
     suspended: Cell<bool>,
@@ -502,10 +503,17 @@ impl Layers {
         }
     }
 
-    /// The window became the one in use, or stopped being it.
+    /// The window became the one in use, or stopped being it. That stops
+    /// and starts nothing, but `frame.active` says so: every layer is drawn
+    /// once more. (A theme of somebody else's that asks for no frame while
+    /// the window isn't in use goes on when it is again.)
     pub fn set_active(&self, active: bool) {
-        if self.active.replace(active) != active {
-            self.conditions_changed();
+        let before = self.active();
+        self.active.set(active);
+        if self.active() != before {
+            for instance in self.live() {
+                instance.invalidate();
+            }
         }
     }
 
@@ -983,7 +991,6 @@ impl Instance {
     fn conditions(&self, layers: &Layers) -> Conditions {
         Conditions {
             mapped: self.widget.upgrade().is_some_and(|w| w.is_mapped()),
-            active: layers.active(),
             suspended: layers.suspended.get(),
             motion: layers.motion(),
         }
@@ -1276,7 +1283,7 @@ impl Instance {
                 dt: timing.dt,
                 play: Some((timing.play, timing.play_dt)),
                 motion: c.motion,
-                active: c.active,
+                active: layers.active(),
                 pointer: pointer.filter(|_| *wants_pointer),
                 // Under reduced motion there are no events.
                 events: if c.motion {
@@ -1504,7 +1511,6 @@ mod tests {
         assert_eq!(left(10.0, 0.5, 10.7), 0.0);
         let run = Conditions {
             mapped: true,
-            active: true,
             suspended: false,
             motion: true,
         };

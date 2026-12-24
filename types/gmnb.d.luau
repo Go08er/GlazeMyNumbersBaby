@@ -959,10 +959,11 @@ export type Frame = {
 	-- False: the desktop asked for reduced motion. Draw a still picture;
 	-- there are no events and requests for more frames are ignored.
 	motion: boolean,
-	-- True: nothing has happened for a while and the app has stopped the
-	-- clock. Requests for more frames wait until something happens.
+	-- Always false since GMNB 0.5: nothing stops a layer for being left
+	-- alone any more.
 	settled: boolean,
-	-- The window is the one in use.
+	-- The window is the one in use. It stops nothing if it isn't; each
+	-- layer is drawn once more when this changes.
 	active: boolean,
 	-- Where the pointer is, for layers with `pointer = true`.
 	pointer: { x: number, y: number }?,

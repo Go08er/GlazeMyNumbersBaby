@@ -538,6 +538,30 @@ fn a_theme_calling_what_gmnb_took_out_says_so_and_stays_as_it_is() {
     }
 }
 
+// ---- Motion --------------------------------------------------------------------
+
+/// A theme's layer gets its frames from the first picture on, in a window
+/// that isn't the one in use (a headless weston has no seat, so no window
+/// ever is) and with nobody touching anything; and `frame.active` says that
+/// it isn't. (Until 0.5 such a layer drew one picture and stood.)
+#[test]
+fn a_theme_moves_by_itself_in_a_window_not_in_use() {
+    let display = display_or_skip!();
+    let profile = Profile::new("moves");
+    let source = "return { api = 1, name = 'Moves', layers = { background = {
+        draw = function(draw, frame)
+            draw:rect(frame.time * 20, 0, 40, frame.height, '#3584e4')
+            if frame.time > 1 then print(`moved, active {frame.active}`) end
+            return 0.05
+        end } } }";
+    profile.theme_file("moves", "theme.luau", source);
+    let path = profile.path("config/gmnb/settings.json");
+    std::fs::write(&path, r#"{"active_theme":"moves"}"#).unwrap();
+    let gmnb = Running::start(&display, &profile, &[]);
+    let said = gmnb.line("moved, active");
+    assert!(said.contains("active false"), "{said}");
+}
+
 // ---- Under a comma language ----------------------------------------------------
 
 /// A theme loads under a language that writes decimals with a comma

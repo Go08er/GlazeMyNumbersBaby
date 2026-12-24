@@ -26,15 +26,13 @@ pub const MAX_RATE: f64 = 120.0;
 /// display's frames are not exactly 1/120 s apart.
 const SLACK: f64 = 0.0005;
 
-/// What the window is doing, as far as animating goes. (How long it has
-/// been left alone is no part of it: a layer goes on moving for as long as
-/// the window is in use and seen, docs/directions.md.)
+/// What the window is doing, as far as animating goes. (Whether it is the
+/// one in use, and how long it has been left alone, are no part of it: a
+/// layer goes on moving for as long as the window can be seen.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Conditions {
     /// The layer's widget is on screen.
     pub mapped: bool,
-    /// The window is the one in use.
-    pub active: bool,
     /// The compositor says nobody can see the window (xdg_toplevel's
     /// `suspended`). KWin says so of a locked screen, a display asleep,
     /// another desktop and a minimised window, GNOME of any window hidden
@@ -48,7 +46,7 @@ pub struct Conditions {
 impl Conditions {
     /// Whether requests for frames are honoured now.
     pub fn run(&self) -> bool {
-        self.mapped && self.active && !self.suspended && self.motion
+        self.mapped && !self.suspended && self.motion
     }
 }
 
@@ -70,7 +68,7 @@ pub enum Fire {
     Draw,
     /// Too early (a display faster than [`MAX_RATE`]): keep watching.
     NotYet,
-    /// The request waits (the window isn't in use, or isn't seen): disarm.
+    /// The request waits (the window isn't seen): disarm.
     Hold,
     /// Nothing is pending: disarm.
     Idle,
@@ -166,6 +164,11 @@ impl Clock {
             ),
             _ => (0.0, 0.0),
         };
+        if !c.motion {
+            // A still picture shows an animation's first frame: when motion
+            // comes back it goes on from that one.
+            self.play = 0.0;
+        }
         self.time += dt;
         self.play += play_dt;
         Timing {
@@ -258,7 +261,6 @@ mod tests {
 
     const RUN: Conditions = Conditions {
         mapped: true,
-        active: true,
         suspended: false,
         motion: true,
     };
@@ -492,35 +494,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_seen_but_not_in_use_goes_on_only_when_it_is_both() {
-        // Coming back from a locked screen: seen again, then the one in
-        // use again (or the other way round). One frame, at the second.
-        let locked = Conditions {
-            active: false,
-            suspended: true,
-            ..RUN
-        };
-        for first in [
-            Conditions {
-                active: true,
-                ..locked
-            },
-            Conditions {
-                suspended: false,
-                ..locked
-            },
-        ] {
-            let mut c = Clock::new();
-            c.begin(0.0, RUN);
-            c.end(0.0, Some(0.0), RUN);
-            assert_eq!(c.conditions(locked), Change::Disarm);
-            assert_eq!(c.conditions(first), Change::Nothing);
-            assert_eq!(c.conditions(RUN), Change::Draw);
-            assert_eq!(c.begin(9.0, RUN).dt, 0.0);
-        }
-    }
-
-    #[test]
     fn frames_held_back_without_a_word_wake_a_drift_once_and_come_back_a_quarter_second_on() {
         // sway and weston say nothing of a window covered, on another
         // workspace or on a display asleep: they send it no frames. A
@@ -547,12 +520,8 @@ mod tests {
     }
 
     #[test]
-    fn an_inactive_unmapped_or_unseen_window_disarms() {
+    fn an_unmapped_or_unseen_window_disarms() {
         for off in [
-            Conditions {
-                active: false,
-                ..RUN
-            },
             Conditions {
                 mapped: false,
                 ..RUN
@@ -594,5 +563,17 @@ mod tests {
         assert_eq!(c.begin(1.5, still).dt, 0.0);
         assert_eq!(c.end(1.5, Some(0.0), still), Wait::None);
         assert!(!c.pending());
+        // Motion again: time goes on from where it stood, and an animation
+        // from its first frame, which the still picture showed.
+        c.begin(2.0, RUN);
+        c.end(2.0, Some(0.2), RUN);
+        c.begin(2.2, RUN);
+        let before = c.end(2.2, Some(0.2), RUN);
+        assert_eq!(before, Wait::Timer(0.2));
+        let stood = c.begin(2.3, still);
+        assert_eq!((stood.dt, stood.play), (0.0, 0.0));
+        c.end(2.3, Some(0.2), still);
+        let t = c.begin(9.0, RUN);
+        assert_eq!((t.time, t.dt, t.play), (stood.time, 0.0, 0.0));
     }
 }

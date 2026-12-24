@@ -131,9 +131,6 @@ local dripping: { [string]: Pace } = {
 	busy = { from = 3.5, to = 8.5, most = 4, pair = 0.4 },
 }
 local function pace_of(ctx: Ctx): Pace return dripping[tostring(ctx.options.dripping)] or dripping.lively end
--- GMNB 0.4 stops the clock 45 s after the last sign of anybody: from here on no
--- drip begins that would be caught half way, until it is clear that it didn't.
-local CALM, ON = 37, 47
 
 -- Where a run may hang: between the names of the row below, never behind one.
 -- `sites` are places across the readout, how far to either side of it is free,
@@ -307,9 +304,11 @@ local function fullest(p: Pour): (number, number)
 end
 
 -- Seconds since the last picture. `frame.dt` stops at a quarter of one: after
--- a longer rest it was as long as the rest asked for.
+-- that it was the rest asked for, or nobody saw the window for a while. Then the
+-- glaze waited too, and goes on by one rest and no more: a drip under way would
+-- leap a quarter of a second.
 local function gone(frame: Frame, asked: number): number
-	return if frame.dt >= 0.2499 then math.max(frame.dt, asked + 0.02) else frame.dt
+	return if frame.dt >= 0.2499 then asked + 0.02 else frame.dt
 end
 
 -- One step of the pour: what the events did to it, and its own weight.
@@ -426,7 +425,7 @@ local function draw_pour(draw: Draw, frame: Frame, failed: boolean): Again
 		if math.abs(h - tall) < 1 then place = name end
 	end
 	if place == "standard" and window_width >= 620 then place = "wide" end
-	local live = moving(frame) and frame.active and not frame.settled
+	local live = moving(frame)
 	local here, there = pressed_at.display, pressed_at.keypad
 	if here and there and here.id and here.id == there.id and place ~= "programmer" and place ~= "compact" then
 		local down = math.floor(here.y - there.y - h + 0.5)
@@ -472,7 +471,7 @@ local function draw_pour(draw: Draw, frame: Frame, failed: boolean): Again
 	local pw, ph = math.floor(w * scale / 4) * 4, math.floor(tall * scale)
 	ready_inks(ctx, g, a)
 	local begins, ends = ABOVE - (1 - FADE[1]) * h, ABOVE - (1 - FADE[2]) * h
-	local again: Again = if live then wait_for(if failed then 0 else p.pace) elseif moving(frame) and not frame.settled then 0 else nil
+	local again: Again = if live then wait_for(if failed then 0 else p.pace) else nil
 	if live and p.now - p.flood < FLOOD then again = 0 end
 	p.asked = again or 0
 	-- All of it is drawn anew a few times a second, for the light and the film;
@@ -660,7 +659,6 @@ local function run_wall(ctx: Ctx, frame: Frame)
 	end
 	w.pace = film:call("wet_step", dt) :: number
 	local quiet = w.now - w.idle
-	local calm = quiet < CALM or quiet > ON
 	local lets = pace_of(ctx)
 	for i, d in drips do
 		if film:call("wet_tell", i - 1, 0) == 0 then
@@ -671,7 +669,7 @@ local function run_wall(ctx: Ctx, frame: Frame)
 			if d.passed < 0 and across > 120 then d.passed = w.now end
 			if d.goes_on and d.passed > 0 and w.now - d.passed > 1.7 then
 				d.goes_on = false
-				if calm and crossing() < (if quiet < 6 then MOST - 1 else math.max(1, lets.most - 1)) then
+				if crossing() < (if quiet < 6 then MOST - 1 else math.max(1, lets.most - 1)) then
 					local much = math.max(800, (if d.from then d.much else 1200) * 0.93)
 					let_go(ctx, d.to, d.x + 30 * (math.random() - 0.5), much, 0.8, math.random() < 0.6)
 				end
@@ -682,7 +680,7 @@ local function run_wall(ctx: Ctx, frame: Frame)
 	-- often the next tile passes it on; now and then two or three at once.
 	if w.now >= w.next then
 		w.next = w.now + 0.7
-		if not calm or falling() + crossing() >= lets.most then return end
+		if falling() + crossing() >= lets.most then return end
 		w.turns += 1
 		w.next = w.now + (if math.random() < lets.pair then 0.4 + 1.1 * math.random() else lets.from + (lets.to - lets.from) * math.random())
 		if p and lip and w.turns % 5 % 2 == 1 and falling() == 0 then
@@ -753,7 +751,7 @@ local toned_for = "" -- the wall and the glaze the picture was worked out for
 local function light(draw: Draw, frame: Frame): Again
 	local keys, ctx = frame.keys, frame.ctx
 	if not keys then return nil end
-	local live = moving(frame) and frame.active and not frame.settled
+	local live = moving(frame)
 	local cells = {}
 	local on = 0
 	for _, key in keys do
@@ -808,7 +806,7 @@ local function light(draw: Draw, frame: Frame): Again
 	if live then run_wall(ctx, frame) end
 	draw_wall(draw)
 	wall.asked = if live then next_look() else 0
-	return if live then wall.asked elseif moving(frame) and not frame.settled then 0 else nil
+	return if live then wall.asked else nil
 end
 
 ---------------------------------------------------------------------------
@@ -1210,7 +1208,7 @@ return {
 	name = "Glaze",
 	description = "Your numbers in wet ceramic glaze, thick as syrup. It gathers along the lip, draws a thread and lets it go, a little sooner while you type.",
 	author = "GMNB",
-	version = "4.1",
+	version = "4.2",
 	fonts = { "fonts/ZenMaruGothic-Medium.ttf", "fonts/ZenMaruGothic-Bold.ttf" },
 	credits = { { title = "Zen Maru Gothic typeface", file = "fonts/OFL-ZenMaruGothic.txt" } },
 	options = options,
