@@ -375,6 +375,7 @@ impl RelationFn {
     /// The curve `f(x, y) = 0`.
     pub(crate) fn curve(f: &Expr, opts: &CompileOptions<'_>) -> Result<RelationFn, EquationError> {
         // (Compiled as typed in any case: an error in it is the user's.)
+        let f = &field::once_each(f);
         let field = Field::new(f, opts)?;
         let typed = || {
             let (want, line) = (Want::Zero, true);
@@ -389,6 +390,10 @@ impl RelationFn {
         conditions: &[crate::equation::Condition],
         opts: &CompileOptions<'_>,
     ) -> Result<RelationFn, EquationError> {
+        let mut conditions = conditions.to_vec();
+        for c in &mut conditions {
+            c.g = field::once_each(&c.g);
+        }
         let typed = conditions
             .iter()
             .map(|c| {
@@ -403,7 +408,7 @@ impl RelationFn {
                 })
             })
             .collect::<Result<Vec<_>, EquationError>>()?;
-        let any = rewrite::region(conditions, opts).unwrap_or_else(|| vec![typed]);
+        let any = rewrite::region(&conditions, opts).unwrap_or_else(|| vec![typed]);
         Ok(RelationFn { any })
     }
 }

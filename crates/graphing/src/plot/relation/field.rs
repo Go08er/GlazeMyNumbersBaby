@@ -3,7 +3,7 @@
 use super::cuts::{Cut, Cuts};
 use super::tape::{FieldSlopes, Tape};
 use super::{Rect, Truth};
-use crate::ast::Expr;
+use crate::ast::{BinOp, Expr, Func};
 use crate::compile::{CompileOptions, Program, fold_literals};
 use crate::equation::Axis;
 use crate::error::EquationError;
@@ -76,6 +76,39 @@ impl Level {
         let over = elem::sub(v, &DecInterval::new(self.at));
         if self.missing { elem::neg(&over) } else { over }
     }
+}
+
+/// `f` with an argument once where it is there twice, beside its |·|: the same
+/// values and the same domain, and an enclosure that has only them. (Near
+/// u = 0 that of u/|u| is all of ℝ, and it is sign(u) + 0/u: 1 or −1.)
+pub(super) fn once_each(f: &Expr) -> Expr {
+    let of = |e: &Expr| match e {
+        Expr::Call(Func::Abs, u) => Some(u[0].clone()),
+        _ => None,
+    };
+    let zero = || Expr::exact(0.0);
+    f.map(&|e| {
+        let Expr::Bin(op, a, b) = e else {
+            return None;
+        };
+        let u = [(a, b), (b, a)]
+            .into_iter()
+            .find_map(|(u, abs)| of(abs).filter(|v| *v == **u))?;
+        let v = once_each(&u);
+        match op {
+            BinOp::Div => Some(Expr::bin(
+                BinOp::Add,
+                Expr::Call(Func::Sign, vec![v.clone()]),
+                Expr::bin(BinOp::Div, zero(), v),
+            )),
+            BinOp::Add => Some(Expr::bin(
+                BinOp::Mul,
+                Expr::exact(2.0),
+                Expr::Call(Func::Max, vec![v, zero()]),
+            )),
+            _ => None,
+        }
+    })
 }
 
 impl Field {
@@ -385,6 +418,38 @@ pub fn probe(f: &Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> P
 
 #[cfg(test)]
 mod tests {
+    /// The values stay the same, and so does where there are any.
+    #[test]
+    fn an_argument_beside_its_absolute_value_is_there_once() {
+        for (typed, once) in [
+            ("x/abs(x)", "sign(x)+0/x"),
+            ("abs(x-y)/(x-y)", "sign(x-y)+0/(x-y)"),
+            ("1-x*(y+abs(y))", "1-x*(2*max(y,0))"),
+            (
+                "(x/abs(x))/abs(x/abs(x))",
+                "sign(sign(x)+0/x)+0/(sign(x)+0/x)",
+            ),
+            ("x/abs(y)", "x/abs(y)"),
+            ("x-abs(x)", "x-abs(x)"),
+        ] {
+            let read = |text: &str| crate::parser::parse_expression(text).unwrap();
+            assert_eq!(
+                once_each(&read(typed)).formula(),
+                read(once).formula(),
+                "{typed}"
+            );
+            let opts = CompileOptions::default();
+            let [a, b] = [typed, once].map(|t| Program::compile_typed(&read(t), &opts).unwrap());
+            for (x, y) in [(1.5, 2.0), (-3.0, 0.25), (0.0, -1.0), (2.0, 2.0)] {
+                let [a, b] = [&a, &b].map(|f| f.eval(x, y));
+                assert!(
+                    a == b || a.is_nan() && b.is_nan(),
+                    "{typed} at {x}, {y}: {a}, {b}"
+                );
+            }
+        }
+    }
+
     use super::super::parsed;
     use super::*;
     use crate::equation::Axis;

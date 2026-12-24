@@ -45,7 +45,6 @@ use super::outline::{Outline, Ring};
 use super::{Picture, Probe, Scale, Unknown, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
-use crate::plot::relation::tape::FieldSlopes;
 use crate::plot::relation::{Cancel, Cell, Condition, Rect, Truth, Want, other};
 use crate::plot::{Point, axis_point};
 use std::cmp::Ordering;
