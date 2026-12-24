@@ -1048,19 +1048,15 @@ mod tests {
     /// take about as much as one of them by itself.
     #[test]
     fn alternatives_share_what_a_relation_may_take() {
-        let lines = ["sin(x^2+y^2)=cos(x*y)", "sin(x^2+y^2)=-cos(x*y)"].map(compiled);
+        let eq = compiled("sin(x^2+y^2)=cos(x*y)");
         let opts = PlotOptions {
             implicit_max_refined: 2e4,
             ..opts()
         };
-        let sampled = |eq| match eq {
-            &CompiledEquation {
-                form: CompiledForm::Implicit { ref rel, .. },
-                ..
-            } => alternatives(rel),
-            _ => panic!("it is a curve"),
+        let CompiledForm::Implicit { rel, .. } = &eq.form else {
+            panic!("it is a curve");
         };
-        let all: Vec<Sampled<'_>> = lines.iter().flat_map(sampled).collect();
+        let all = alternatives(rel);
         assert_eq!(all.len(), 2);
         let typed = all[0].cost();
         let work = |looked_for: &[Sampled<'_>]| {
