@@ -289,7 +289,7 @@ class Mutter(Compositor):
 
 class KWin(Compositor):
     needs = ["kwin_wayland", "dbus-send"]
-    env = {"KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1", "KWIN_COMPOSE": "Q"}
+    env = {"KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1"}
     scripts = 0
 
     def command(self):

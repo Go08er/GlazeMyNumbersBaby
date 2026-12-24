@@ -166,6 +166,10 @@
 //!   (`base` for the base look): the theme showing, and the header bar's
 //!   and the first shown key's colour and least height, as GTK works them
 //!   out (from the main provider's properties; without them, its own);
+//! - `motion:<on|off>`: the desktop's reduced motion turned off, or on
+//!   (GTK's `gtk-enable-animations`);
+//! - `option:<id>=<on|off|number>`: that option of the theme set so, as its
+//!   row in Settings sets it;
 //! - `stats`: what theming holds, a line on stderr as `GMNB_THEME_STATS`
 //!   has it (how many frames each layer has drawn, for one);
 //! - `quit`: what theming holds, a line on stderr as `GMNB_THEME_STATS`
@@ -183,6 +187,8 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib::translate::IntoGlib;
 use gtk::{gdk, glib};
+
+use gmnb_theme::OptionValue;
 
 use crate::widgets::keypad::Keypad;
 use crate::window::Window;
@@ -208,6 +214,8 @@ enum Step {
     Click(u32),
     Activate(u32),
     Wait(u64),
+    Motion(bool),
+    Option(String, OptionValue),
     LaidOut,
     Landed,
     Theme(String),
@@ -352,6 +360,15 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "click" => Step::Click(arg.trim().parse().ok()?),
                 "activate" => Step::Activate(arg.trim().parse().ok()?),
                 "wait" => Step::Wait(arg.trim().parse().ok()?),
+                "motion" => Step::Motion(arg == "on"),
+                "option" => {
+                    let (id, value) = arg.split_once('=')?;
+                    let value = match value {
+                        "on" | "off" => OptionValue::Bool(value == "on"),
+                        _ => OptionValue::Number(value.parse().ok()?),
+                    };
+                    Step::Option(id.to_string(), value)
+                }
                 "theme" => Step::Theme(arg.trim().to_string()),
                 "press" => Step::Press(arg.trim().to_string(), None),
                 "pressreopen" => Step::PressReopen(arg.trim().to_string()),
@@ -720,6 +737,17 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             }
         }
         Step::Wait(ms) => pause = ms,
+        Step::Motion(on) => {
+            if let Some(settings) = gtk::Settings::default() {
+                settings.set_gtk_enable_animations(on);
+            }
+        }
+        Step::Option(id, value) => {
+            let ctx = win.ctx();
+            let theme = ctx.hub.active();
+            ctx.store.data.borrow_mut().set_option(&theme, &id, &value);
+            ctx.hub.set_option(&id, value, false);
+        }
         Step::Theme(id) => win.ctx().hub.set_run_theme(&id),
         Step::Settings => crate::prefs::show(&win),
         Step::Close => {
