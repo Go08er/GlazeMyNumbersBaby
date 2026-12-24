@@ -260,7 +260,8 @@ impl Host {
                     frame.time,
                     frame.dt,
                     f64::from(u8::from(frame.motion)),
-                    f64::from(u8::from(frame.settled)),
+                    // `settled`: always false since 0.5, as in Luau's frame.
+                    0.0,
                     f64::from(u8::from(frame.active)),
                     f64::from(u8::from(pointer.is_some())),
                     pointer.map_or(f64::NAN, |p| f64::from(p.0)),

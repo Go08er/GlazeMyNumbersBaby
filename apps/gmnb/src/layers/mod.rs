@@ -10,9 +10,19 @@
 //!
 //! **Nothing runs at rest.** A source exists only in [`Instance::arm`]:
 //! a one-shot timer or a frame callback, and only for a hook that asked
-//! for another frame while the window is on screen, in use, allowed to
-//! move and not settled (`gmnb_theme::sched`). The base look, a theme
-//! with no layers and a theme whose hooks return `nil` never get there.
+//! for another frame while the window is on screen, in use, seen as far
+//! as the compositor says and allowed to move (`gmnb_theme::sched`). The
+//! base look, a theme with no layers and a theme whose hooks return `nil`
+//! never get there.
+//!
+//! **Nor while nobody sees it.** A compositor that stops asking for frames
+//! stops the layers with it, without a word: a frame callback isn't called,
+//! and a timer comes round once, has the layer drawn at a frame that isn't
+//! painted, and is armed again only by that drawing. That needs the last
+//! frame to have changed something on screen, though: GTK's Vulkan and GL
+//! renderers commit nothing for one that didn't, wait for no answer, and
+//! the next comes all the same. So the window's `suspended` stops them too
+//! ([`Layers::set_suspended`]).
 //!
 //! Events are funnelled through [`Layers::emit`]: every layer that
 //! listens is told, in its own coordinates, and so is whoever
@@ -30,7 +40,7 @@ use gmnb_theme::draw::{DisplayList, Op};
 pub use gmnb_theme::events::{Action, KeyKind, Source};
 use gmnb_theme::events::{Cause, Event, EventKind, Page, Ring, Via};
 use gmnb_theme::layer::{DisplayValue, Drawn, Frame, Keys, LayerKind, Placement};
-use gmnb_theme::sched::{Change, Clock, Conditions, Fire, SETTLE, Wait};
+use gmnb_theme::sched::{Change, Clock, Conditions, Fire, Wait};
 use gmnb_theme::{OptionValue, TextMeasure};
 use gtk::prelude::*;
 use gtk::{glib, graphene};
@@ -38,7 +48,10 @@ use gtk::{glib, graphene};
 use crate::theme::Hub;
 use crate::widgets::keypad::Keypad;
 
-/// Seconds on the clock every layer shares.
+/// Seconds on the clock every layer shares: GLib's monotonic one, which
+/// GTK dates its frames by too, and which stands still while the computer
+/// sleeps (Linux's `CLOCK_MONOTONIC`). A layer's wait and its events' ages
+/// go on after a sleep from where they were.
 pub fn now() -> f64 {
     glib::monotonic_time() as f64 / 1.0e6
 }
@@ -292,11 +305,10 @@ type Listener = Box<dyn Fn(&Event, f32)>;
 pub struct Layers {
     hub: RefCell<Weak<Hub>>,
     instances: RefCell<Vec<Weak<Instance>>>,
-    /// When a key was last pressed, the pointer last moved over the
-    /// window, an event last happened or the window last became active.
-    last_activity: Cell<f64>,
     /// The window is the one in use.
     active: Cell<bool>,
+    /// The compositor says nobody can see the window.
+    suspended: Cell<bool>,
     /// `GMNB_STILL`: layers see `motion = false`.
     still: bool,
     /// `GMNB_ACTIVE`: the window counts as in use whatever the
@@ -351,8 +363,8 @@ impl Layers {
         Rc::new(Layers {
             hub: RefCell::new(Weak::new()),
             instances: RefCell::default(),
-            last_activity: Cell::new(now()),
             active: Cell::new(false),
+            suspended: Cell::new(false),
             still: std::env::var_os("GMNB_STILL").is_some(),
             always_active: std::env::var_os("GMNB_ACTIVE").is_some(),
             generation: Cell::new(0),
@@ -415,10 +427,6 @@ impl Layers {
     /// Whether the window is the one in use (`GMNB_ACTIVE`: taken to be).
     pub fn active(&self) -> bool {
         self.always_active || self.active.get()
-    }
-
-    fn settled(&self, now: f64) -> bool {
-        now - self.last_activity.get() >= SETTLE
     }
 
     /// Whether the loaded theme draws `kind` (its hook exists and hasn't
@@ -496,29 +504,22 @@ impl Layers {
 
     /// The window became the one in use, or stopped being it.
     pub fn set_active(&self, active: bool) {
-        if self.active.replace(active) == active {
-            return;
-        }
-        if active {
-            self.poke();
-        }
-        for instance in self.live() {
-            instance.conditions_changed();
+        if self.active.replace(active) != active {
+            self.conditions_changed();
         }
     }
 
-    /// Something happened (a key, the pointer over the window, an event,
-    /// the window activated): the clock that stops after
-    /// [`SETTLE`] seconds starts again, and what waited for it carries
-    /// on.
-    pub fn poke(&self) {
-        let now = now();
-        let was_settled = self.settled(now);
-        self.last_activity.set(now);
-        if was_settled {
-            for instance in self.live() {
-                instance.conditions_changed();
-            }
+    /// The compositor says that nobody can see the window, or that someone
+    /// can again (GtkWindow's `suspended`).
+    pub fn set_suspended(&self, suspended: bool) {
+        if self.suspended.replace(suspended) != suspended {
+            self.conditions_changed();
+        }
+    }
+
+    fn conditions_changed(&self) {
+        for instance in self.live() {
+            instance.conditions_changed();
         }
     }
 
@@ -801,7 +802,6 @@ impl Layers {
     /// its own coordinates (of a press whose button isn't on screen, those
     /// that ask), then sound.
     pub fn emit(&self, happened: &Happened) {
-        self.poke();
         self.count(|s| s.events += 1);
         if happened.kind == EventKind::Press {
             let cause = Cause::of_press(happened.action, happened.key.map(|(_, kind)| kind));
@@ -980,12 +980,12 @@ fn left(frame: f64, seconds: f64, now: f64) -> f64 {
 }
 
 impl Instance {
-    fn conditions(&self, layers: &Layers, now: f64) -> Conditions {
+    fn conditions(&self, layers: &Layers) -> Conditions {
         Conditions {
             mapped: self.widget.upgrade().is_some_and(|w| w.is_mapped()),
             active: layers.active(),
+            suspended: layers.suspended.get(),
             motion: layers.motion(),
-            settled: layers.settled(now),
         }
     }
 
@@ -1060,7 +1060,7 @@ impl Instance {
             if st.timer.take().is_some() {
                 layers.count(|s| s.armed = s.armed.saturating_sub(1));
             }
-            let c = self.conditions(&layers, now);
+            let c = self.conditions(&layers);
             st.clock.fire(now, c)
         };
         if matches!(fire, Fire::Draw | Fire::NotYet) {
@@ -1075,7 +1075,7 @@ impl Instance {
         };
         let fire = {
             let mut st = self.state.borrow_mut();
-            let c = self.conditions(&layers, now);
+            let c = self.conditions(&layers);
             st.clock.fire(now, c)
         };
         match fire {
@@ -1140,7 +1140,7 @@ impl Instance {
         };
         let change = {
             let mut st = self.state.borrow_mut();
-            let c = self.conditions(&layers, now());
+            let c = self.conditions(&layers);
             let change = st.clock.conditions(c);
             if change == Change::Disarm {
                 self.disarm(&mut st);
@@ -1260,7 +1260,7 @@ impl Instance {
         // animation woken for its next frame would else find that frame
         // not yet due, and wait a thirtieth of a second more.
         let now = st.woken.take().map_or(now, |woken| now.max(woken));
-        let c = self.conditions(&layers, now);
+        let c = self.conditions(&layers);
         let timing = st.clock.begin(now, c);
         let drawn = {
             let State {
@@ -1276,7 +1276,6 @@ impl Instance {
                 dt: timing.dt,
                 play: Some((timing.play, timing.play_dt)),
                 motion: c.motion,
-                settled: c.settled,
                 active: c.active,
                 pointer: pointer.filter(|_| *wants_pointer),
                 // Under reduced motion there are no events.
@@ -1506,8 +1505,8 @@ mod tests {
         let run = Conditions {
             mapped: true,
             active: true,
+            suspended: false,
             motion: true,
-            settled: false,
         };
         let mut clock = Clock::default();
         let mut at = 100.0;

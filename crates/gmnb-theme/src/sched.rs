@@ -11,9 +11,6 @@
 //! A layer whose `draw` returns `nil` leaves nothing behind: `end`
 //! answers [`Wait::None`] and no source is asked for.
 
-/// Seconds without anything happening after which the app stops the
-/// clock.
-pub const SETTLE: f64 = 45.0;
 /// The most `frame.dt` ever is. (The layer's animations are played by a
 /// clock of their own, which a longer wait asked for moves on the whole
 /// wait: [`Timing::play`].)
@@ -29,23 +26,29 @@ pub const MAX_RATE: f64 = 120.0;
 /// display's frames are not exactly 1/120 s apart.
 const SLACK: f64 = 0.0005;
 
-/// What the window is doing, as far as animating goes.
+/// What the window is doing, as far as animating goes. (How long it has
+/// been left alone is no part of it: a layer goes on moving for as long as
+/// the window is in use and seen, docs/directions.md.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Conditions {
     /// The layer's widget is on screen.
     pub mapped: bool,
     /// The window is the one in use.
     pub active: bool,
+    /// The compositor says nobody can see the window (xdg_toplevel's
+    /// `suspended`). KWin says so of a locked screen, a display asleep,
+    /// another desktop and a minimised window, GNOME of any window hidden
+    /// or covered for 3 s, sway and weston never: there, and for what KWin
+    /// doesn't say, the display's frames are all that stops a layer.
+    pub suspended: bool,
     /// The desktop allows motion (and `GMNB_STILL` isn't set).
     pub motion: bool,
-    /// Nothing has happened for [`SETTLE`] seconds.
-    pub settled: bool,
 }
 
 impl Conditions {
     /// Whether requests for frames are honoured now.
     pub fn run(&self) -> bool {
-        self.mapped && self.active && self.motion && !self.settled
+        self.mapped && self.active && !self.suspended && self.motion
     }
 }
 
@@ -67,7 +70,7 @@ pub enum Fire {
     Draw,
     /// Too early (a display faster than [`MAX_RATE`]): keep watching.
     NotYet,
-    /// The request waits (the window went idle or inactive): disarm.
+    /// The request waits (the window isn't in use, or isn't seen): disarm.
     Hold,
     /// Nothing is pending: disarm.
     Idle,
@@ -256,8 +259,8 @@ mod tests {
     const RUN: Conditions = Conditions {
         mapped: true,
         active: true,
+        suspended: false,
         motion: true,
-        settled: false,
     };
 
     #[test]
@@ -436,34 +439,115 @@ mod tests {
     }
 
     #[test]
-    fn settling_holds_the_request_and_waking_draws_once_with_no_dt() {
+    fn a_layer_left_alone_goes_on_moving() {
+        // Ten minutes in which nothing happens but the layer's own
+        // frames: a slow drift on a timer, and a layer drawn at each of a
+        // 60 Hz display's frames. (Until 0.5 both stopped after 45 s.)
         let mut c = Clock::new();
-        c.begin(0.0, RUN);
-        assert_eq!(c.end(0.0, Some(0.066), RUN), Wait::Timer(0.066));
-        // 45 s on, the timer comes round with nothing having happened.
-        let settled = Conditions {
-            settled: true,
-            ..RUN
-        };
-        assert_eq!(c.fire(45.0, settled), Fire::Hold);
-        assert!(c.held());
-        // It stays disarmed however often it is asked.
-        assert_eq!(c.fire(46.0, settled), Fire::Hold);
-        assert_eq!(c.conditions(settled), Change::Nothing);
-        // A frame drawn meanwhile (a resize) is told no time passes, and
-        // its request waits too.
-        assert_eq!(c.begin(50.0, settled).dt, 0.0);
-        assert_eq!(c.end(50.0, Some(0.066), settled), Wait::None);
-        assert!(c.held());
-        // Something happens: one frame with dt 0, and it carries on.
-        assert_eq!(c.conditions(RUN), Change::Draw);
-        assert_eq!(c.begin(60.0, RUN).dt, 0.0);
-        assert_eq!(c.end(60.0, Some(0.066), RUN), Wait::Timer(0.066));
-        assert!((c.begin(60.066, RUN).dt - 0.066).abs() < 1e-9);
+        let mut now = 0.0;
+        while now < 600.0 {
+            c.begin(now, RUN);
+            assert_eq!(c.end(now, Some(2.0), RUN), Wait::Timer(2.0), "at {now}");
+            now += 2.0;
+            assert_eq!(c.fire(now, RUN), Fire::Draw, "at {now}");
+        }
+        let mut c = Clock::new();
+        for tick in 0..36_000 {
+            let now = f64::from(tick) / 60.0;
+            assert!(tick == 0 || c.fire(now, RUN) == Fire::Draw, "at {now}");
+            c.begin(now, RUN);
+            assert_eq!(c.end(now, Some(0.0), RUN), Wait::Frame, "at {now}");
+        }
+        assert!((c.time() - 35_999.0 / 60.0).abs() < 1e-6, "{}", c.time());
     }
 
     #[test]
-    fn an_inactive_or_unmapped_window_disarms() {
+    fn a_window_nobody_sees_holds_the_request_and_being_seen_draws_once_with_no_dt() {
+        let hidden = Conditions {
+            suspended: true,
+            ..RUN
+        };
+        for (again, wait) in [(0.066, Wait::Timer(0.066)), (0.0, Wait::Frame)] {
+            let mut c = Clock::new();
+            c.begin(0.0, RUN);
+            assert_eq!(c.end(0.0, Some(again), RUN), wait);
+            assert_eq!(c.conditions(hidden), Change::Disarm);
+            assert!(c.held());
+            // It stays disarmed however often it is asked.
+            assert_eq!(c.fire(46.0, hidden), Fire::Hold);
+            assert_eq!(c.conditions(hidden), Change::Nothing);
+            // A frame drawn meanwhile (a resize) is told no time passes,
+            // and its request waits too.
+            assert_eq!(c.begin(50.0, hidden).dt, 0.0);
+            assert_eq!(c.end(50.0, Some(again), hidden), Wait::None);
+            assert!(c.held());
+            // It is seen again: one frame with dt 0, and it carries on.
+            assert_eq!(c.conditions(RUN), Change::Draw);
+            assert_eq!(c.conditions(RUN), Change::Nothing);
+            let t = c.begin(3600.0, RUN);
+            assert_eq!((t.dt, t.play_dt, t.time), (0.0, 0.0, 0.0));
+            assert_eq!(c.end(3600.0, Some(again), RUN), wait);
+            assert!((c.begin(3600.066, RUN).dt - 0.066).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_window_seen_but_not_in_use_goes_on_only_when_it_is_both() {
+        // Coming back from a locked screen: seen again, then the one in
+        // use again (or the other way round). One frame, at the second.
+        let locked = Conditions {
+            active: false,
+            suspended: true,
+            ..RUN
+        };
+        for first in [
+            Conditions {
+                active: true,
+                ..locked
+            },
+            Conditions {
+                suspended: false,
+                ..locked
+            },
+        ] {
+            let mut c = Clock::new();
+            c.begin(0.0, RUN);
+            c.end(0.0, Some(0.0), RUN);
+            assert_eq!(c.conditions(locked), Change::Disarm);
+            assert_eq!(c.conditions(first), Change::Nothing);
+            assert_eq!(c.conditions(RUN), Change::Draw);
+            assert_eq!(c.begin(9.0, RUN).dt, 0.0);
+        }
+    }
+
+    #[test]
+    fn frames_held_back_without_a_word_wake_a_drift_once_and_come_back_a_quarter_second_on() {
+        // sway and weston say nothing of a window covered, on another
+        // workspace or on a display asleep: they send it no frames. A
+        // drift's timer comes round once, asking for a frame that isn't
+        // painted, and nothing is armed after it.
+        let mut c = Clock::new();
+        c.begin(0.0, RUN);
+        assert_eq!(c.end(0.0, Some(2.0), RUN), Wait::Timer(2.0));
+        assert_eq!(c.fire(2.0, RUN), Fire::Draw);
+        // An hour on that frame is painted: a stall's `dt`, the most there
+        // is, and its animations on by the wait it asked for.
+        let t = c.begin(3600.0, RUN);
+        assert_eq!((t.dt, t.play_dt), (MAX_DT, 2.0));
+        assert_eq!(c.end(3600.0, Some(2.0), RUN), Wait::Timer(2.0));
+        // A layer drawn at every frame is asked at the first one there is.
+        let mut c = Clock::new();
+        c.begin(0.0, RUN);
+        assert_eq!(c.end(0.0, Some(0.0), RUN), Wait::Frame);
+        assert_eq!(c.fire(3600.0, RUN), Fire::Draw);
+        let t = c.begin(3600.0, RUN);
+        assert_eq!((t.dt, t.play_dt), (MAX_DT, MAX_DT));
+        assert_eq!(c.end(3600.0, Some(0.0), RUN), Wait::Frame);
+        assert!((c.begin(3600.0 + 1.0 / 60.0, RUN).dt - 1.0 / 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_inactive_unmapped_or_unseen_window_disarms() {
         for off in [
             Conditions {
                 active: false,
@@ -471,6 +555,10 @@ mod tests {
             },
             Conditions {
                 mapped: false,
+                ..RUN
+            },
+            Conditions {
+                suspended: true,
                 ..RUN
             },
         ] {

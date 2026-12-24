@@ -434,7 +434,7 @@ pub mod color {
 }
 
 #[cfg(target_arch = "wasm32")]
-/// The frame being drawn (a draw hook's `frame`).
+/// The frame being drawn (a draw hook's `frame`; `settled()` is always false since GMNB 0.5).
 pub mod frame {
     use super::sys;
 

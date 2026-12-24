@@ -50,6 +50,10 @@ owner's rulings after it, which are kept outside this repository.
     take turns.
 - An ordinary error or trap fails that hook, with a note, and switches
   nothing off. Only an internal error of the engine unloads a theme.
+- **A theme moves for as long as GMNB is the window in use**, touched or not.
+  It stops when nobody can see it (locked, asleep, covered, minimised or on
+  another workspace, as far as the desktop tells), when another window is in
+  use, under reduced motion, and with the motion switch off.
 - **Two routes, never both in one folder:** `theme.luau`, which may call
   WebAssembly helper modules, and `theme.wasm`. A helper for one or two
   themes belongs in a module; a Rust crate is for what themes in general need

@@ -145,7 +145,7 @@ due on the layer's own clock:
 | The layer | The animation |
 |---|---|
 | is being animated | plays |
-| waits: the window is hidden or not the active one, or the app has settled | stands on the frame it reached |
+| waits: the window is hidden or not the active one | stands on the frame it reached |
 | `frame.motion == false` (reduced motion), and in a `preview` tile | shows its first frame |
 
 **The next frame.** A layer that drew an animation this way is drawn

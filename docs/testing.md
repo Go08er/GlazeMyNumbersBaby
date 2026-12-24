@@ -210,7 +210,8 @@ A lean smoke and contract suite, in the workspace tests:
   load, style, draw and reload; a folder with both files doesn't load; a
   `theme.wasm` importing what `gmnb` doesn't offer is refused, and a
   theme's module importing anything is left out; the globals a theme's Luau
-  has; a built-in theme's folder from 0.4, updated as written, kept when
+  has; `frame.settled`, still there and always false; a built-in theme's
+  folder from 0.4, updated as written, kept when
   changed, and left as it is while a file in it can't be read, then
   updated; one made read-only (`0555`) is updated all the same; one in a
   themes folder made read-only is left as it is, its record too, while

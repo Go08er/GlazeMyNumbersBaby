@@ -163,7 +163,6 @@ pub struct Frame<'a> {
     /// 0.3 (a frame made without a [`crate::sched::Clock`]).
     pub play: Option<(f64, f64)>,
     pub motion: bool,
-    pub settled: bool,
     pub active: bool,
     /// For layers that asked for the pointer, while it is over them.
     pub pointer: Option<(f32, f32)>,
@@ -186,7 +185,6 @@ impl Frame<'_> {
             dt: 0.0,
             play: None,
             motion: true,
-            settled: false,
             active: true,
             pointer: None,
             events: Vec::new(),
@@ -336,7 +334,9 @@ impl Frames {
             t.raw_set("time", frame.time)?;
             t.raw_set("dt", frame.dt)?;
             t.raw_set("motion", frame.motion)?;
-            t.raw_set("settled", frame.settled)?;
+            // (Until 0.5: 45 seconds without use, after which the app
+            // stopped the clock. A theme that reads it still does.)
+            t.raw_set("settled", false)?;
             t.raw_set("active", frame.active)?;
             t.raw_set("ctx", ctx)?;
             match frame.pointer {
