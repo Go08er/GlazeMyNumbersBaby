@@ -189,13 +189,14 @@ fn is_thin_strip(area: &[Point], size: (f64, f64), vp: &Viewport) -> bool {
     (w < size.0 || h < size.1) && (w / vp.x_per_px()).max(h / vp.y_per_px()) > UNNOTICED_PX
 }
 
-/// Whether a line is as long as a 64th of the `size` of the smallest cells.
-/// An unknown strip beside a jump has hardly a width, and nor has what is
-/// guessed in it (`y = (y−x)·sign(x)` at x = 0).
+/// Whether a line is as long as a quarter of the `size` of the smallest cells,
+/// which are no larger than a pixel. An unknown strip beside a jump is an 8th
+/// of one wide, and what is guessed across it hardly longer
+/// (`y = (y−x)·sign(x)` at x = 0).
 fn is_seen(line: &[Point], size: (f64, f64)) -> bool {
     line.iter().any(|p| {
         let (x, y) = ((p.x - line[0].x) / size.0, (p.y - line[0].y) / size.1);
-        x.abs().max(y.abs()) >= 1.0 / 64.0
+        x.abs().max(y.abs()) >= 0.25
     })
 }
 

@@ -79,8 +79,9 @@ const DEEPER: i32 = 3;
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
 
-/// How many times more a cell is halved beside an edge where a field jumps
-/// or has a pole. (`x!` is 10! within a 3,628,800th of a pole.)
+/// How many times more a cell is halved beside an edge where a field has a
+/// pole. (`x!` is 10! within a 3,628,800th of one.) Where it only jumps, the
+/// curve is about as steep there as elsewhere, and [`DEEPER`] does.
 const THIN: i32 = 32;
 
 /// The width and height of the smallest cells of a view. Every cell's edges
@@ -605,7 +606,7 @@ impl<'a> Search<'a> {
             Found::Is(s) => self.settle(c, s),
             Found::Arc(arc) => tile.waiting = Some(arc),
             Found::Open(axis) => self.halve(c, self.halves(c, axis), tile),
-            Found::AtEdge(axis) => self.halve(c, self.thin_halves(c, axis), tile),
+            Found::AtEdge(axis) => self.halve(c, self.thin_halves(c, axis, THIN), tile),
         }
     }
 
@@ -862,8 +863,15 @@ impl<'a> Search<'a> {
                 if field.enclose(&r.without_ends(across)).dec < Dec::Dac {
                     continue;
                 }
-                let is_narrowest = self.thin_halves(c, across).is_none();
-                return if is_narrowest && self.ends_at_edge(c, condition, across) {
+                self.spend(field.costs().enclosure);
+                let has_pole = !field.enclose(&r).iv.is_bounded();
+                let is_narrowest = if has_pole {
+                    self.thin_halves(c, across, THIN).is_none()
+                        && self.ends_at_pole(c, condition, across)
+                } else {
+                    self.thin_halves(c, across, DEEPER).is_none()
+                };
+                return if is_narrowest {
                     Found::Open(Some(other(across)))
                 } else {
                     Found::AtEdge(across)
@@ -873,16 +881,13 @@ impl<'a> Search<'a> {
         Found::Open(None)
     }
 
-    /// Whether what is open in a cell as narrow as they get, beside an edge
-    /// `across` a variable, seems to be a curve that ends there. Divided along
-    /// the edge, all of it but a speck is decided. Along a pole a curve may go
-    /// on as far as the pole does, and every part is as open as the whole.
-    fn ends_at_edge(&mut self, c: Cell, condition: usize, across: Axis) -> bool {
+    /// Whether what is open in a cell as narrow as they get, beside a pole at
+    /// an edge `across` a variable, seems to be a curve that ends there, as
+    /// one does at a jump. Divided along the edge, all of it but a speck is
+    /// decided. But a curve may go on as far as the pole does, and every part
+    /// is as open as the whole then.
+    fn ends_at_pole(&mut self, c: Cell, condition: usize, across: Axis) -> bool {
         let one = &self.all[condition];
-        self.spend(one.field.costs().enclosure);
-        if one.field.enclose(&c.rect()).iv.is_bounded() {
-            return true;
-        }
         let halves = self.halves(c, Some(other(across)));
         halves.into_iter().flatten().any(|half| {
             let r = half.rect();
@@ -1018,13 +1023,14 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The halves of a cell in `axis`, however small, down to [`THIN`].
-    fn thin_halves(&self, c: Cell, axis: Axis) -> Option<[Cell; 2]> {
+    /// The halves of a cell in `axis`, down to `more` times below the size
+    /// of the smallest cells.
+    fn thin_halves(&self, c: Cell, axis: Axis, more: i32) -> Option<[Cell; 2]> {
         // (The halves' numbers are to be exact as doubles.)
         let has_room = |n: i64| n.unsigned_abs() < 1 << 51;
         match axis {
-            Axis::X if c.kx > self.floor.0 - THIN && has_room(c.i) => Some(c.split_x()),
-            Axis::Y if c.ky > self.floor.1 - THIN && has_room(c.j) => Some(c.split_y()),
+            Axis::X if c.kx > self.floor.0 - more && has_room(c.i) => Some(c.split_x()),
+            Axis::Y if c.ky > self.floor.1 - more && has_room(c.j) => Some(c.split_y()),
             _ => None,
         }
     }
