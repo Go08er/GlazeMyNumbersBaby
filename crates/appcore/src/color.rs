@@ -120,29 +120,59 @@ fn from_linear(v: f32) -> f32 {
     }
 }
 
-/// `c` with three quarters of its colourfulness gone, as light as it was and
-/// of the same hue: what is only a guess of a graph in that colour. (In
-/// OKLab, B. Ottosson, 2020, where a colour's cones respond alike if it is
-/// grey: to its lightness.)
-pub fn greyed(c: Rgb) -> Rgb {
-    const KEPT: f32 = 0.25;
+fn times(m: &[Rgb; 3], v: Rgb) -> Rgb {
+    m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+}
+
+/// OKLab (B. Ottosson, 2020): lightness, green to red, blue to yellow. Equal
+/// steps in it look about equally large.
+fn to_oklab(c: Rgb) -> Rgb {
     const CONES: [Rgb; 3] = [
         [0.412_221_46, 0.536_332_55, 0.051_445_995],
         [0.211_903_5, 0.680_699_5, 0.107_396_96],
         [0.088_302_46, 0.281_718_85, 0.629_978_7],
     ];
-    const LIGHTNESS: Rgb = [0.210_454_26, 0.793_617_8, -0.004_072_047];
-    const BACK: [Rgb; 3] = [
+    const LAB: [Rgb; 3] = [
+        [0.210_454_26, 0.793_617_8, -0.004_072_047],
+        [1.977_998_5, -2.428_592_2, 0.450_593_7],
+        [0.025_904_037, 0.782_771_77, -0.808_675_77],
+    ];
+    times(&LAB, times(&CONES, c.map(to_linear)).map(f32::cbrt))
+}
+
+/// And back; `None` if sRGB lacks the colour.
+fn from_oklab(lab: Rgb) -> Option<Rgb> {
+    const CONES: [Rgb; 3] = [
+        [1.0, 0.396_337_78, 0.215_803_76],
+        [1.0, -0.105_561_346, -0.063_854_17],
+        [1.0, -0.089_484_18, -1.291_485_5],
+    ];
+    const RGB: [Rgb; 3] = [
         [4.076_741_7, -3.307_711_6, 0.230_969_94],
         [-1.268_438, 2.609_757_4, -0.341_319_38],
         [-0.004_196_086_3, -0.703_418_6, 1.707_614_7],
     ];
-    let sum = |a: Rgb, b: Rgb| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let c = c.map(to_linear);
-    let cones = CONES.map(|row| sum(row, c).cbrt());
-    let lightness = sum(LIGHTNESS, cones);
-    let cones = cones.map(|v| (lightness + KEPT * (v - lightness)).powi(3));
-    BACK.map(|row| from_linear(sum(row, cones)))
+    let c = times(&RGB, times(&CONES, lab).map(|v| v * v * v));
+    let is_srgb = c.iter().all(|v| (-1e-3..=1.001).contains(v));
+    is_srgb.then(|| c.map(from_linear))
+}
+
+/// What is only a guess of a graph in the colour `c`, on a canvas of the
+/// colour `canvas`: of the same hue with less colour, and further from the
+/// canvas in lightness, for its line is thinner.
+pub fn guessed(c: Rgb, canvas: Rgb) -> Rgb {
+    /// How much of its colour is left, and how far its lightness moves: not
+    /// all the way to white or black, which would leave no colour.
+    const COLOR: f32 = 0.7;
+    const LIGHTNESS: f32 = 0.1;
+    const ENDS: (f32, f32) = (0.04, 0.96);
+    let [l, a, b] = to_oklab(c);
+    let away = LIGHTNESS.copysign(l - to_oklab(canvas)[0]);
+    let l = (l + away).clamp(ENDS.0.min(l), ENDS.1.max(l));
+    let at = |color: f32| from_oklab([l, color * a, color * b]);
+    // (As much as sRGB has there.)
+    let mut less = (0..=20).map(|k| COLOR * (1.0 - k as f32 / 20.0));
+    less.find_map(at).unwrap_or(c)
 }
 
 /// WCAG relative luminance.
@@ -266,29 +296,52 @@ mod tests {
     }
 
     /// Whatever accent the desktop has, a guess in any of the six colours
-    /// that follow from it is much greyer, not paler, and is seen on the
-    /// canvas.
+    /// that follow from it, on the base look's canvas and on the darkest and
+    /// lightest of the themes', stands out more in lightness, is of the same
+    /// hue with less colour, and isn't another equation's.
     #[test]
-    fn a_greyed_colour_is_as_light_and_is_seen() {
+    fn a_guess_is_told_from_what_is_certain_and_from_another() {
         use crate::palette::Palette;
-        let spread =
-            |c: Rgb| c.iter().fold(0.0, |m, v| v.max(m)) - c.iter().fold(1.0, |m, v| v.min(m));
-        for dark in [false, true] {
-            for hue in (0..360).step_by(5) {
-                let palette = Palette::new(dark, Some(from_hsl(hue as f32, 0.7, 0.5)));
-                let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
-                for c in palette.series.map(rgb) {
-                    let grey = greyed(c);
-                    let at = format!("{} to {}", to_hex(c), to_hex(grey));
-                    assert!(spread(grey) < 0.4 * spread(c), "{at}");
-                    assert!(contrast(grey, c) < 1.4, "{at}");
-                    assert!(contrast(grey, rgb(palette.surface)) >= UI_CONTRAST, "{at}");
+        let chroma = |lab: Rgb| lab[1].hypot(lab[2]);
+        for (dark, hue) in [false, true].into_iter().flat_map(|dark| {
+            let hues = (0..360).step_by(5);
+            hues.map(move |hue| (dark, hue as f32))
+        }) {
+            let palette = Palette::new(dark, Some(from_hsl(hue, 0.7, 0.5)));
+            let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
+            let themes = match dark {
+                true => [hex(0x020507), hex(0x2b3d42)],
+                false => [hex(0xf6f7f6), WHITE],
+            };
+            for canvas in [rgb(palette.surface), themes[0], themes[1]] {
+                let guesses = palette.series.map(|c| {
+                    let (c, guess) = (rgb(c), guessed(rgb(c), canvas));
+                    let at = format!("{} to {}", to_hex(c), to_hex(guess));
+                    let [c, guess, canvas] = [c, guess, canvas].map(to_oklab);
+                    let off = |lab: Rgb| (lab[0] - canvas[0]).abs();
+                    let at_end = !(0.041..0.959).contains(&guess[0]);
+                    assert!(off(guess) > off(c) + 0.08 || at_end, "{at}");
+                    assert!(chroma(guess) < 0.75 * chroma(c), "{at}");
+                    let turned = c[1] * guess[2] - c[2] * guess[1];
+                    assert!(turned.abs() < 0.03 * chroma(c) * chroma(guess), "{at}");
+                    guess
+                });
+                for (i, a) in guesses.iter().enumerate() {
+                    for b in &guesses[..i] {
+                        let apart = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+                        assert!(apart > 0.04, "{hue} {dark}: {a:?} {b:?}");
+                    }
                 }
             }
         }
-        for v in [0.0, 0.2, 0.6, 1.0] {
-            assert!(greyed([v; 3]).iter().all(|g| (g - v).abs() < 0.002));
-        }
+        // A bright green stays one, beside white.
+        let green = to_oklab(guessed(hex(0x8dff7a), BLACK));
+        assert!(chroma(green) > 0.05 && green[1] < 0.0, "{green:?}");
+        // A grey has only its lightness, and white on black not even that.
+        let grey = guessed([0.6; 3], BLACK);
+        assert!(grey[0] > 0.7 && grey.iter().all(|v| (v - grey[0]).abs() < 0.002));
+        assert!(guessed(WHITE, BLACK).iter().all(|v| *v > 0.999));
+        assert!(guessed(BLACK, WHITE).iter().all(|v| *v < 0.001));
     }
 
     #[test]
