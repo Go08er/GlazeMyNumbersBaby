@@ -1560,27 +1560,29 @@ impl Stop for Asked {
     }
 }
 
+/// The shape of a picture, stopped at a question, how many it asked, and how
+/// many of those since work was last done.
+fn stopped(p: &Picture, stop_at: Option<usize>) -> (Shape, usize, usize) {
+    let asked = Asked {
+        stop_at,
+        ..Asked::default()
+    };
+    let s = shape(
+        std::slice::from_ref(&p.all),
+        vec![p.cells.clone()],
+        &viewport(&p.x),
+        &PlotOptions::default(),
+        usize::MAX,
+        &Cancel(Some(&asked)),
+    );
+    let (all, last) = (asked.questions.into_inner(), asked.since_work.into_inner());
+    (s, all, last)
+}
+
 #[test]
 fn a_cancelled_shape_stops_at_every_stage() {
     let p = picture_with("sin(4x)*sin(4y) < 0.1", SMALLEST, -8..8);
-    let draw = |stop_at: Option<usize>| {
-        let asked = Asked {
-            stop_at,
-            ..Asked::default()
-        };
-        let opts = PlotOptions::default();
-        let cancel = Cancel(Some(&asked));
-        let s = shape(
-            std::slice::from_ref(&p.all),
-            vec![p.cells.clone()],
-            &viewport(&p.x),
-            &opts,
-            usize::MAX,
-            &cancel,
-        );
-        let (all, last) = (asked.questions.into_inner(), asked.since_work.into_inner());
-        (s, all, last)
-    };
+    let draw = |stop_at: Option<usize>| stopped(&p, stop_at);
     let (s, all, last) = draw(None);
     assert!(!s.curves.is_empty() && !s.fill.is_empty());
     // Joining the cells evaluates nothing, and asks all the same.
@@ -1592,6 +1594,17 @@ fn a_cancelled_shape_stops_at_every_stage() {
         assert!(s.curves.is_empty() && s.fill.is_empty() && s.unknown.is_empty());
         // (One question more for each stage left, at most.)
         assert!(asked <= at + 16, "{asked} questions, set at {at} of {all}");
+    }
+}
+
+/// Stopped while its arcs were listed, a plot looked for the edges that the
+/// list then lacked, and panicked.
+#[test]
+fn a_shape_can_be_cancelled_while_its_arcs_are_listed() {
+    let p = picture_with("sin(4x)*sin(4y) < 0.1", SMALLEST, -2..2);
+    // (There are fewer questions than that before the first arc is drawn.)
+    for at in (0..p.cells.cells.len() / 16).step_by(23) {
+        assert!(stopped(&p, Some(at)).0.curves.is_empty(), "{at}");
     }
 }
 

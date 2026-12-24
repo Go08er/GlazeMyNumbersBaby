@@ -805,3 +805,27 @@ fn the_switches_and_the_calendar_take_windows_keys() {
     let decade = today.format("%Y").to_string()[..3].to_string() + "0";
     assert_eq!(got[3][0], format!("focus {decade}"));
 }
+
+/// A relation too dense for the work of a first picture (`MAX_RELATION_WORK`)
+/// is partly a guess, until the second picture replaces the first and leaves
+/// none. The key, and assistive technology with it, says nothing of what goes
+/// again.
+#[test]
+fn a_guess_goes_with_the_second_picture() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let more = [("GMNB_EQUATIONS", "sin(x^2+y^2)=cos(x*y)")];
+    let said = stepped(&display, "second", "guess:on;guess:off", &more);
+    let lines = said.lines().filter(|l| l.starts_with("GMNB_STEPS: guess "));
+    let lines: Vec<_> = lines.map(str::trim_end).collect();
+    assert_eq!(
+        lines,
+        [
+            "GMNB_STEPS: guess on, more to come; key",
+            "GMNB_STEPS: guess off; key"
+        ],
+        "{said}"
+    );
+}

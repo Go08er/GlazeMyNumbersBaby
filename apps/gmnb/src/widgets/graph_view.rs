@@ -58,7 +58,8 @@ mod imp {
         pub jobs: RefCell<PlotJobs>,
         /// What `jobs` shows, as paths on the canvas.
         pub paths: KeptPaths,
-        /// The equations of which not all is certain.
+        /// The equations of which not all is certain: what the key explains,
+        /// and assistive technology is told.
         pub left_out: RefCell<LeftOut>,
         /// The key as last drawn, and what its rows stand for.
         pub key: RefCell<Option<(KeyLayout, Vec<Known>)>>,
@@ -87,6 +88,8 @@ mod imp {
         pub drag_origin: Cell<Option<Viewport>>,
         pub zoom_origin: Cell<Option<(Viewport, f64, f64)>>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// The window asked whether it can be seen.
+        pub suspended: RefCell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>,
         pub on_viewport: RefCell<Vec<ViewportFn>>,
         pub fitted: Cell<bool>,
     }
@@ -119,6 +122,7 @@ mod imp {
                 drag_origin: Cell::new(None),
                 zoom_origin: Cell::new(None),
                 tick: RefCell::new(None),
+                suspended: RefCell::default(),
                 on_viewport: RefCell::default(),
                 fitted: Cell::new(false),
             }
@@ -191,9 +195,35 @@ mod imp {
         fn unmap(&self) {
             self.parent_unmap();
             self.paths.forget();
-            if self.jobs.borrow_mut().cancel() {
-                self.dirty.set(true);
+            self.obj().stop_plotting();
+        }
+
+        /// Nor does it while its window can't be seen.
+        fn root(&self) {
+            self.parent_root();
+            let window = self.obj().root().and_downcast::<gtk::Window>();
+            let graph = self.obj().downgrade();
+            let id = window.map(|window| {
+                let id = window.connect_suspended_notify(move |window| {
+                    let Some(graph) = graph.upgrade() else { return };
+                    if window.is_suspended() {
+                        graph.stop_plotting();
+                    } else {
+                        graph.queue_draw();
+                    }
+                });
+                (window.downgrade(), id)
+            });
+            self.suspended.replace(id);
+        }
+
+        fn unroot(&self) {
+            if let Some((window, id)) = self.suspended.take()
+                && let Some(window) = window.upgrade()
+            {
+                window.disconnect(id);
             }
+            self.parent_unroot();
         }
 
         fn snapshot(&self, s: &gtk::Snapshot) {
@@ -287,6 +317,18 @@ impl GraphView {
             self.imp().draw_in.borrow_mut().insert(id, Instant::now());
             self.ensure_ticking();
         }
+    }
+
+    /// Whether some of the plots shown is a guess, a second picture is to
+    /// come, and what the key says.
+    pub fn certainty(&self) -> (bool, bool, String) {
+        let imp = self.imp();
+        let jobs = imp.jobs.borrow();
+        let guess = imp
+            .vp
+            .get()
+            .is_some_and(|vp| !jobs.left_out(&vp).is_empty());
+        (guess, !jobs.is_settled(), imp.left_out.borrow().spoken())
     }
 
     /// Calls `f` when tracing starts or ends and when the view becomes
@@ -677,16 +719,14 @@ impl GraphView {
         match plan {
             Plan::Shown => self.plots_changed(),
             Plan::Wait => {}
-            Plan::Worker(job, cancel) => {
+            Plan::Worker(job, cancel, pass) => {
                 // Heavy graph: plot on a worker and keep drawing the last
                 // result (curves are in graph coordinates, so they still
                 // line up while panning).
                 let graph = graph.borrow().clone();
                 let weak = self.downgrade();
                 glib::spawn_future_local(async move {
-                    let plots =
-                        gio::spawn_blocking(move || graph.plot_parallel_cancellable(&vp, &cancel))
-                            .await;
+                    let plots = gio::spawn_blocking(move || pass.plot(&graph, &vp, &cancel)).await;
                     let Some(this) = weak.upgrade() else { return };
                     let imp = this.imp();
                     if imp.jobs.borrow_mut().finish(job, plots.ok().flatten()) {
@@ -700,12 +740,23 @@ impl GraphView {
         }
     }
 
-    /// Other plots are shown: their paths are to be made, and assistive
-    /// technology is told of which equations not all is certain.
+    /// Nobody sees it: the plot under way is made again when it is next drawn.
+    fn stop_plotting(&self) {
+        if self.imp().jobs.borrow_mut().cancel() {
+            self.imp().dirty.set(true);
+        }
+    }
+
+    /// Other plots are shown: their paths are to be made, and the key shows,
+    /// and assistive technology is told, of which equations not all is certain,
+    /// once that is settled.
     fn plots_changed(&self) {
         let imp = self.imp();
         imp.paths.forget();
         let Some(vp) = imp.vp.get() else { return };
+        if !imp.jobs.borrow().is_settled() {
+            return;
+        }
         let left_out = imp.jobs.borrow().left_out(&vp);
         let before = imp.left_out.replace(left_out.clone());
         if before == left_out {

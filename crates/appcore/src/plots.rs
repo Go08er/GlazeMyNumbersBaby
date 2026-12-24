@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use graphing::graph::{EquationPlot, INLINE_WORK, is_quick};
+use graphing::plot::total_area;
 use graphing::{EquationId, Graph, Point, Polyline, Viewport};
 
 use crate::graph::{Known, striped};
@@ -20,6 +21,11 @@ use crate::metrics::graph::KEY_EQUATIONS;
 /// on the way. A graph that changed cancels the job, and a cancelled job's
 /// plots are never shown (R12-M-06: an old worker finishing after a quick
 /// plot put its old graph's curves back).
+///
+/// Relations that ran out of work are plotted once more, with more of it
+/// ([`Graph::plot_again_cancellable`]), and those plots replace the first in
+/// one step. Nothing waits for that second picture: whatever would make
+/// another first one cancels it.
 #[derive(Default)]
 pub struct PlotJobs {
     /// The plots shown.
@@ -35,6 +41,11 @@ pub struct PlotJobs {
     /// The graph took too much work to plot at once when last plotted or
     /// tried, and hasn't changed since: it goes straight to a worker.
     too_long: bool,
+    /// The view the plots shown were made for, if the graph hasn't changed
+    /// since.
+    of: Option<Viewport>,
+    /// They are a first picture that a second would tell more than.
+    unfinished: bool,
 }
 
 type Texts = Vec<(EquationId, String)>;
@@ -43,15 +54,47 @@ struct Job {
     number: u64,
     cancel: Arc<AtomicBool>,
     texts: Texts,
+    vp: Viewport,
+    second: bool,
 }
+
+/// What a worker job plots.
+pub enum Pass {
+    First,
+    /// These relations again, with more work.
+    Second(Vec<EquationId>),
+}
+
+impl Pass {
+    /// On the worker: `None` if it was cancelled.
+    pub fn plot(
+        &self,
+        graph: &Graph,
+        vp: &Viewport,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<EquationPlot>> {
+        match self {
+            Pass::First => graph.plot_parallel_cancellable(vp, cancel),
+            Pass::Second(ids) => graph.plot_again_cancellable(vp, ids, cancel),
+        }
+    }
+}
+
+/// How much of the view may still be open in a relation that ran out of work
+/// for a second plot to be worth its seconds. Eight times the work decides
+/// about eight times as much of it or more: what is 96 to 97 % open is 0 to
+/// 81 % open then (`sin(5(x²+y²)) = cos(5xy)`, `sin(40x) sin(40y) = 0.1`), what
+/// is 99 % open mostly 80 to 99 % (`sin(x²+y²) = cos(xy)` at ±30), and what is
+/// finer than a pixel stays all open (`sin(1000(x+y)) < 0`).
+const WORTH_MORE: f64 = 0.98;
 
 /// How a plot request is answered.
 pub enum Plan {
     /// Plotted: [`PlotJobs::plots`] are the new ones.
     Shown,
-    /// Plot on a worker, polling the flag, then [`PlotJobs::finish`] with
-    /// this job's number.
-    Worker(u64, Arc<AtomicBool>),
+    /// Plot on a worker ([`Pass::plot`]), polling the flag, then
+    /// [`PlotJobs::finish`] with this job's number.
+    Worker(u64, Arc<AtomicBool>, Pass),
     /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
     /// request to be made again.
     Wait,
@@ -63,25 +106,46 @@ impl PlotJobs {
     /// is an older graph.
     pub fn graph_changed(&mut self) {
         self.too_long = false;
+        self.of = None;
         self.cancel();
     }
 
     /// Cancels the running job, whose plots then won't be shown. True if
     /// there was one: make the request again when the graph is next seen.
     pub fn cancel(&mut self) -> bool {
-        if let Some(job) = &self.running {
-            job.cancel.store(true, Ordering::Relaxed);
+        let Some(job) = &self.running else {
+            return false;
+        };
+        job.cancel.store(true, Ordering::Relaxed);
+        if job.second {
+            self.running = None;
         }
-        self.running.is_some()
+        true
+    }
+
+    /// Whether the plots shown are the last ones of their view, as far as is
+    /// known. Until then the key and a screen reader say nothing new: what a
+    /// first picture leaves out may be gone in a second or two, and the key
+    /// would come and go at each move.
+    pub fn is_settled(&self) -> bool {
+        !self.unfinished
     }
 
     /// A new request: `graph` as `vp` shows it.
     pub fn request(&mut self, graph: &Graph, vp: &Viewport) -> Plan {
+        let here = self.of == Some(*vp);
+        if self.running.as_ref().is_some_and(|job| job.second) {
+            if here {
+                return Plan::Wait;
+            }
+            self.cancel();
+        }
         if !self.too_long {
             if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
                 self.again = false;
                 self.plots = plots;
                 self.texts = texts(graph);
+                (self.of, self.unfinished) = (Some(*vp), false);
                 return Plan::Shown;
             }
             self.too_long = true;
@@ -90,32 +154,70 @@ impl PlotJobs {
             self.again = true;
             return Plan::Wait;
         }
+        if here && !self.unfinished {
+            return Plan::Shown;
+        }
+        let pass = if here {
+            Pass::Second(self.worth_more(vp))
+        } else {
+            Pass::First
+        };
         self.latest += 1;
         let cancel = Arc::new(AtomicBool::new(false));
         self.running = Some(Job {
             number: self.latest,
             cancel: cancel.clone(),
             texts: texts(graph),
+            vp: *vp,
+            second: here,
         });
-        Plan::Worker(self.latest, cancel)
+        Plan::Worker(self.latest, cancel, pass)
     }
 
     /// The worker job `number` reported back with its plots (`None`:
     /// cancelled or failed). They are shown unless it was cancelled, even
-    /// if it finished before it saw that. True if a request is waiting:
-    /// make it again.
+    /// if it finished before it saw that. True if a request is waiting, or a
+    /// second picture is to follow: make the request again.
     pub fn finish(&mut self, number: u64, plots: Option<Vec<EquationPlot>>) -> bool {
         let Some(job) = self.running.take_if(|j| j.number == number) else {
             return false;
         };
-        if !job.cancel.load(Ordering::Relaxed)
+        if job.second {
+            // (If it failed, it isn't tried again.)
+            self.unfinished = false;
+            for new in plots.into_iter().flatten() {
+                if let Some(old) = self.plots.iter_mut().find(|old| old.id == new.id) {
+                    *old = new;
+                }
+            }
+        } else if !job.cancel.load(Ordering::Relaxed)
             && let Some(plots) = plots
         {
             self.too_long = !is_quick(&plots);
             self.plots = plots;
             self.texts = job.texts;
+            self.of = Some(job.vp);
+            self.unfinished = !self.worth_more(&job.vp).is_empty();
+            self.again |= self.unfinished;
         }
         std::mem::take(&mut self.again)
+    }
+
+    /// The relations that show a guess in `view` because they ran out of
+    /// work, but for those that would still be nearly all guessed with more.
+    /// (What can't be decided for another reason stays so with any work.)
+    fn worth_more(&self, view: &Viewport) -> Vec<EquationId> {
+        let left_out = self.left_out(view);
+        let all = (view.x_max - view.x_min) * (view.y_max - view.y_min);
+        let ran_out = self.plots.iter().filter(|p| {
+            // (Unknown areas are a relation's alone.)
+            let open = &p.plot.unknown;
+            p.plot.has_missing_data
+                && !open.is_empty()
+                && left_out.0.iter().any(|left| left.equation.0 == p.id)
+                && area_in(open, view) <= WORTH_MORE * all
+        });
+        ran_out.map(|p| p.id).collect()
     }
 
     /// The plots of which `view` shows something that isn't proven.
@@ -150,6 +252,18 @@ fn has_line(lines: &[Polyline], view: &Viewport) -> bool {
 /// Whether `view` shows some of `areas`, or of the boxes around them.
 fn has_area(areas: &[Polyline], view: &Viewport) -> bool {
     areas.iter().any(|area| is_in(area, view))
+}
+
+/// How much of `view` those `areas` cover. (Their sides are upright and
+/// level, or nearly all: moved to the view's edge, what is beyond it has no
+/// area.)
+fn area_in(areas: &[Polyline], view: &Viewport) -> f64 {
+    let inside = |p: &Point| {
+        let x = p.x.clamp(view.x_min, view.x_max);
+        Point::new(x, p.y.clamp(view.y_min, view.y_max))
+    };
+    let areas = areas.iter().map(|area| area.iter().map(inside).collect());
+    total_area(&areas.collect::<Vec<_>>())
 }
 
 fn is_in(points: &[Point], view: &Viewport) -> bool {
@@ -270,7 +384,7 @@ mod tests {
 
     fn worker(plan: Plan) -> (u64, Arc<AtomicBool>) {
         match plan {
-            Plan::Worker(job, cancel) => (job, cancel),
+            Plan::Worker(job, cancel, _) => (job, cancel),
             Plan::Shown => panic!("plotted at once"),
             Plan::Wait => panic!("it waits"),
         }
@@ -348,7 +462,7 @@ mod tests {
     /// goes to the next worker without being tried.
     #[test]
     fn a_graph_comes_back_from_the_worker_after_a_quick_job() {
-        let vp = view();
+        let mut vp = view();
         let mut graph = Graph::new();
         let id = graph.add_equation(&heavy());
         let mut jobs = PlotJobs::default();
@@ -356,6 +470,7 @@ mod tests {
         jobs.finish(job, Some(graph.plot_parallel(&vp)));
         // (A light graph the jobs weren't told of: it isn't tried.)
         graph.set_equation_text(id, "y=x");
+        vp.pan_pixels(3.0, 1.0);
         let (job, _) = worker(jobs.request(&graph, &vp));
         jobs.finish(job, Some(graph.plot_parallel(&vp)));
         assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
@@ -479,5 +594,195 @@ mod tests {
             assert_eq!(of.len(), KEY_EQUATIONS);
             assert!(of.iter().any(Option::is_some), "{known:?}");
         }
+    }
+
+    /// A worker's graph of a circle, another and a curve, what a job reports
+    /// of them, and the equations.
+    fn circles() -> (Graph, Vec<EquationPlot>, [EquationId; 3]) {
+        let mut graph = Graph::new();
+        let texts = ["x^2+y^2=9", "x^2+y^2=25", &heavy()];
+        let ids = texts.map(|text| graph.add_equation(text));
+        let plots = graph.plot_parallel(&view());
+        (graph, plots, ids)
+    }
+
+    /// `plot` as if its relation had run out of work with that share of the
+    /// view open, the lower part of it, and a line guessed in that.
+    fn ran_out(plot: &mut Plot, share: f64) {
+        let v = view();
+        // (It goes on out of the view, as the outermost cells do.)
+        let (top, far) = (v.y_max - (1.0 - share) * (v.y_max - v.y_min), 2.0 * v.y_min);
+        let at = |x, y| Point::new(x, y);
+        plot.unknown = vec![vec![
+            at(2.0 * v.x_min, far),
+            at(2.0 * v.x_max, far),
+            at(2.0 * v.x_max, top),
+            at(2.0 * v.x_min, top),
+        ]];
+        let y = top.min(v.y_min);
+        plot.guess.curves = vec![vec![at(v.x_min, y), at(v.x_max, y)]];
+        plot.guess.work = 1;
+        plot.has_missing_data = true;
+    }
+
+    fn second(plan: Plan) -> (u64, Arc<AtomicBool>, Vec<EquationId>) {
+        match plan {
+            Plan::Worker(job, cancel, Pass::Second(ids)) => (job, cancel, ids),
+            _ => panic!("no second picture"),
+        }
+    }
+
+    fn is_first(plan: &Plan) -> bool {
+        matches!(plan, Plan::Worker(_, _, Pass::First))
+    }
+
+    /// A relation that ran out of work is plotted once more, alone, and its
+    /// new plot takes the old one's place. Until then what is a guess is
+    /// shown as one, and isn't told. There is no third picture, whatever the
+    /// second leaves.
+    #[test]
+    fn what_ran_out_of_work_is_plotted_once_more() {
+        let vp = view();
+        let (graph, whole, [_, b, _]) = circles();
+        let mut first = whole.clone();
+        ran_out(&mut first[1].plot, 0.5);
+        for still_open in [false, true] {
+            let mut jobs = PlotJobs::default();
+            let (job, _) = worker(jobs.request(&graph, &vp));
+            assert!(jobs.is_settled());
+            assert!(jobs.finish(job, Some(first.clone())), "more is to come");
+            assert_eq!(geometry(&jobs.plots), geometry(&first));
+            assert!(!jobs.is_settled() && !jobs.left_out(&vp).is_empty());
+
+            let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+            assert_eq!(ids, [b]);
+            // Drawn meanwhile for another reason.
+            assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
+            assert!(!cancel.load(Ordering::Relaxed) && !jobs.is_settled());
+            assert_eq!(geometry(&jobs.plots), geometry(&first));
+
+            let mut last = whole.clone();
+            if still_open {
+                ran_out(&mut last[1].plot, 0.1);
+            }
+            assert!(!jobs.finish(job, Some(vec![last[1].clone()])), "no third");
+            assert_eq!(geometry(&jobs.plots), geometry(&last));
+            assert!(jobs.is_settled());
+            let left = jobs.left_out(&vp).0;
+            assert_eq!(left.iter().any(|l| l.equation.0 == b), still_open);
+            assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+            assert_eq!(geometry(&jobs.plots), geometry(&last));
+        }
+    }
+
+    /// There is no second picture where it would show no more: of what can't
+    /// be decided, of what is nearly all open after the first, of a guess
+    /// that isn't in view, and of an explicit curve, which has a budget of
+    /// another kind. Nor another after one that failed.
+    #[test]
+    fn nothing_is_plotted_again_in_vain() {
+        let vp = view();
+        let (graph, whole, _) = circles();
+        let finished = |change: &dyn Fn(&mut [EquationPlot])| {
+            let mut plots = whole.clone();
+            change(&mut plots);
+            let mut jobs = PlotJobs::default();
+            let (job, _) = worker(jobs.request(&graph, &vp));
+            let more = jobs.finish(job, Some(plots));
+            assert_eq!(more, !jobs.is_settled());
+            (more, jobs)
+        };
+        assert!(finished(&|p| ran_out(&mut p[0].plot, 0.95)).0);
+        assert!(!finished(&|p| ran_out(&mut p[0].plot, 0.99)).0);
+        assert!(!finished(&|p| ran_out(&mut p[0].plot, -0.1)).0);
+        let undecided = |p: &mut [EquationPlot]| {
+            ran_out(&mut p[0].plot, 0.5);
+            p[0].plot.has_missing_data = false;
+        };
+        assert!(!finished(&undecided).0);
+        let explicit = |p: &mut [EquationPlot]| {
+            ran_out(&mut p[2].plot, 0.5);
+            p[2].plot.unknown.clear();
+        };
+        assert!(!finished(&explicit).0);
+
+        let (_, mut jobs) = finished(&|p| ran_out(&mut p[0].plot, 0.5));
+        let (job, ..) = second(jobs.request(&graph, &vp));
+        assert!(!jobs.finish(job, None));
+        assert!(jobs.is_settled() && !jobs.left_out(&vp).is_empty());
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+    }
+
+    /// A view that moves, a graph that changes and a page that is left stop
+    /// the second picture, and the next first one doesn't wait for its worker
+    /// to say so. What that reports is dropped. Back at the same view, the
+    /// first picture is still there, and only the second is made again.
+    #[test]
+    fn nothing_waits_for_a_second_picture() {
+        let vp = view();
+        let mut moved = vp;
+        moved.pan_pixels(3.0, 1.0);
+        let (mut graph, whole, [a, ..]) = circles();
+        let mut first = whole.clone();
+        ran_out(&mut first[0].plot, 0.5);
+        let mut jobs = PlotJobs::default();
+        let at_second = |jobs: &mut PlotJobs, graph: &Graph, vp| {
+            let plan = jobs.request(graph, vp);
+            assert!(is_first(&plan));
+            assert!(jobs.finish(worker(plan).0, Some(first.clone())));
+            let (job, cancel, _) = second(jobs.request(graph, vp));
+            (job, cancel)
+        };
+        let is_set = |cancel: &AtomicBool| cancel.load(Ordering::Relaxed);
+
+        let (job, cancel) = at_second(&mut jobs, &graph, &vp);
+        let plan = jobs.request(&graph, &moved);
+        assert!(is_set(&cancel) && is_first(&plan), "moved");
+        assert!(!jobs.is_settled(), "what is shown is still a first picture");
+        assert!(!jobs.finish(job, Some(whole[..1].to_vec())));
+        assert_eq!(geometry(&jobs.plots), geometry(&first), "stale");
+        assert!(!jobs.finish(worker(plan).0, Some(whole.clone())));
+        assert!(jobs.is_settled());
+
+        // A move before the second has begun: there is none.
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        assert!(jobs.finish(job, Some(first.clone())));
+        assert!(is_first(&jobs.request(&graph, &moved)));
+        jobs = PlotJobs::default();
+
+        let (job, cancel) = at_second(&mut jobs, &graph, &vp);
+        assert!(jobs.cancel(), "to be made again");
+        assert!(is_set(&cancel), "left");
+        assert!(!jobs.finish(job, None));
+        let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+        assert_eq!(ids, [a]);
+
+        graph.set_line_enabled(a, false);
+        jobs.graph_changed();
+        assert!(is_set(&cancel), "changed");
+        let plan = jobs.request(&graph, &vp);
+        assert!(is_first(&plan), "of the same view");
+        assert!(!jobs.finish(job, None));
+        assert_eq!(geometry(&jobs.plots), geometry(&first));
+        jobs.finish(worker(plan).0, Some(whole));
+        assert!(jobs.is_settled());
+    }
+
+    /// The two pictures as a worker makes them: more work leaves no guess.
+    #[test]
+    fn a_dense_relation_is_whole_the_second_time() {
+        let vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("sin(x^2+y^2)=cos(x*y)");
+        let mut jobs = PlotJobs::default();
+        let mut left = Vec::new();
+        for _ in 0..2 {
+            let Plan::Worker(job, cancel, pass) = jobs.request(&graph, &vp) else {
+                panic!("a worker's");
+            };
+            let more = jobs.finish(job, pass.plot(&graph, &vp, &cancel));
+            left.push((more, jobs.left_out(&vp).is_empty()));
+        }
+        assert_eq!(left, [(true, false), (false, true)]);
     }
 }

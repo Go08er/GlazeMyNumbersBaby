@@ -11,7 +11,7 @@ use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::GRAPH_PAD;
 use appcore::metrics::{graph as mg, shape, text as txt};
-use appcore::plots::{LeftOut, Plan, PlotJobs};
+use appcore::plots::{LeftOut, Pass, Plan, PlotJobs};
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -89,6 +89,7 @@ struct HeldJob {
     graph: Graph,
     vp: Viewport,
     cancel: Arc<AtomicBool>,
+    pass: Pass,
 }
 
 pub struct GraphPage {
@@ -1132,14 +1133,15 @@ impl GraphPage {
         match self.jobs.request(&self.graph, &vp) {
             Plan::Shown => self.update_trace(),
             Plan::Wait => {}
-            Plan::Worker(seq, cancel) => self.start_worker(seq, vp, cancel),
+            Plan::Worker(seq, cancel, pass) => self.start_worker(seq, vp, cancel, pass),
         }
     }
 
     /// Heavy graph: plot on a worker and keep drawing the last result
     /// (curves are in graph coordinates, so they still line up while
     /// panning).
-    fn start_worker(&mut self, seq: u64, vp: Viewport, cancel: Arc<AtomicBool>) {
+    fn start_worker(&mut self, seq: u64, vp: Viewport, cancel: Arc<AtomicBool>, pass: Pass) {
+        let first = matches!(pass, Pass::First);
         let graph = self.graph.clone();
         #[cfg(test)]
         if let Some(held) = &mut self.held_jobs {
@@ -1148,6 +1150,7 @@ impl GraphPage {
                 graph,
                 vp,
                 cancel,
+                pass,
             });
             return;
         }
@@ -1155,7 +1158,7 @@ impl GraphPage {
             std::thread::Builder::new()
                 .name("plot".into())
                 .spawn(move || {
-                    let plots = graph.plot_parallel_cancellable(&vp, &cancel);
+                    let plots = pass.plot(&graph, &vp, &cancel);
                     let _ = proxy.send_event(UserEvent::Plot(seq, plots));
                 })
                 .is_ok()
@@ -1163,8 +1166,13 @@ impl GraphPage {
         if !spawned {
             // No thread to be had (or a test's page, with no app to report
             // to): plot here, one equation after another (plot_parallel
-            // would need threads too), rather than wait.
-            self.jobs.finish(seq, Some(self.graph.plot(&vp)));
+            // would need threads too), rather than wait. (A second picture
+            // would hold the window up for seconds: there is none.)
+            let plots = first.then(|| self.graph.plot(&vp));
+            if self.jobs.finish(seq, plots) {
+                self.dirty = true;
+                self.replot();
+            }
             self.update_trace();
         }
     }
@@ -1922,11 +1930,16 @@ impl GraphPage {
         vp: &Viewport,
         colors: &[(EquationId, Color)],
     ) {
-        let left_out = self.jobs.left_out(vp);
-        if left_out != self.noted.0 {
-            let news = left_out.is_news(&self.noted.0);
-            self.noted = (left_out.clone(), news);
+        // (Until a second picture has come, or it is known that none does, it
+        // stays as it is: it would come and go again at each move.)
+        if self.jobs.is_settled() {
+            let left_out = self.jobs.left_out(vp);
+            if left_out != self.noted.0 {
+                let news = left_out.is_news(&self.noted.0);
+                self.noted = (left_out, news);
+            }
         }
+        let left_out = self.noted.0.clone();
         if left_out.is_empty() {
             return;
         }
@@ -3535,5 +3548,38 @@ mod tests {
         g.view(&mut f, body);
         g.overlay(&mut f, body);
         assert_eq!(live(&f.take_nodes().unwrap()).len(), 1);
+    }
+
+    /// A relation too dense for the work of a first picture is partly a
+    /// guess, until the second replaces it and leaves none. The key, which a
+    /// screen reader reads out, says nothing of what goes again.
+    #[test]
+    fn a_guess_goes_with_the_second_picture() {
+        let mut g = GraphPage::for_test(session::from_list("sin(x^2+y^2)=cos(x*y)"));
+        g.held_jobs = Some(Vec::new());
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        // Whether it is dirty after each picture, has a guess, and a key.
+        let mut seen = Vec::new();
+        frame_nodes(&mut g);
+        for _ in 0..2 {
+            let job = g.held_jobs.as_mut().unwrap().pop().expect("a picture");
+            let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
+            g.plot_done(job.seq, plots, &mut cx);
+            let more = g.dirty;
+            let key = frame_nodes(&mut g)
+                .iter()
+                .any(|n| n.role == accesskit::Role::Status);
+            let guess = !g.jobs.left_out(&g.vp.unwrap()).is_empty();
+            seen.push((more, guess, key));
+        }
+        assert_eq!(seen, [(true, true, false), (false, false, false)]);
+        assert!(g.held_jobs.as_ref().unwrap().is_empty(), "no third");
     }
 }
