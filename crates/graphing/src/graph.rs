@@ -37,6 +37,10 @@ pub const LINE_WIDTHS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 /// [`PlotOptions::relation_max_work`], which is the most one of them gets.
 pub const MAX_RELATION_WORK: usize = 600_000_000;
 
+/// The same for those that ran out of it, plotted once more
+/// ([`Graph::plot_again_cancellable`]).
+pub const MAX_RELATION_WORK_AGAIN: usize = 8 * MAX_RELATION_WORK;
+
 /// Refinement budget shared by the implicit relations and inequality
 /// regions plotted together, in fine cells × field evaluation cost
 /// ([`crate::compile::Program::cost`]). A relation that changes sign almost
@@ -631,6 +635,24 @@ impl Graph {
     ) -> Option<Vec<EquationPlot>> {
         let c = Cancel(Some(cancel));
         let plots = self.plot_parallel_with(vp, &c);
+        (!c.is_set()).then_some(plots)
+    }
+
+    /// The plots of `ids` alone, from the start, with
+    /// [`MAX_RELATION_WORK_AGAIN`] to share instead of [`MAX_RELATION_WORK`]:
+    /// for the relations that ran out of that. Else as
+    /// [`Graph::plot_parallel_cancellable`].
+    pub fn plot_again_cancellable(
+        &self,
+        vp: &Viewport,
+        ids: &[EquationId],
+        cancel: &AtomicBool,
+    ) -> Option<Vec<EquationPlot>> {
+        let mut graph = self.clone();
+        graph.entries.retain(|e| ids.contains(&e.id));
+        graph.plot_options.relation_max_work = MAX_RELATION_WORK_AGAIN;
+        let c = Cancel(Some(cancel));
+        let plots = graph.plot_each(vp, MAX_RELATION_WORK_AGAIN, &c, true);
         (!c.is_set()).then_some(plots)
     }
 

@@ -109,6 +109,9 @@
 //! - `value`: what each readout on screen shows, a line `GMNB_STEPS: value
 //!   <text> | <text>`, one too long for its place with ` from <px>`: how
 //!   far it is scrolled from its start;
+//! - `guess:<on|off>`: a pause until some of the graph is a guess, or none
+//!   is, 60 s at most, then a line `GMNB_STEPS: guess on, more to come;
+//!   key <what it says>` (`guess off; key …`);
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
 //! - `mode`: the mode showing, a line `GMNB_STEPS: mode <mode>` (as
@@ -238,6 +241,8 @@ enum Step {
     State,
     FocusRow(String),
     FocusedRow,
+    /// Whether there is to be one, and until when it is waited for.
+    Guess(bool, Option<std::time::Instant>),
     Sidebar,
     Slide(String, Vec<f64>),
     HoldSwitch(String),
@@ -357,6 +362,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "holdswitch" => Step::HoldSwitch(arg.trim().to_string()),
                 "untilshown" => Step::UntilShown(arg.trim().to_string(), None),
                 "setheldswitch" => Step::SetHeldSwitch(arg.trim() == "on"),
+                "guess" => Step::Guess(arg.trim() == "on", None),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "slide" => {
                     let (class, values) = arg.split_once(':')?;
@@ -1063,6 +1069,23 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     );
                 }
                 _ => eprintln!("GMNB_STEPS: no colour button held, or no colour {hex:?}"),
+            }
+        }
+        Step::Guess(on, until) => {
+            let until =
+                until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(60));
+            let graph = widgets(&win.widget().upcast())
+                .into_iter()
+                .find_map(|w| w.downcast::<crate::widgets::graph_view::GraphView>().ok());
+            let Some((guess, more, key)) = graph.map(|g| g.certainty()) else {
+                return;
+            };
+            if guess == on || std::time::Instant::now() >= until {
+                let guess = if guess { "on" } else { "off" };
+                let more = if more { ", more to come" } else { "" };
+                eprintln!("GMNB_STEPS: guess {guess}{more}; key {key}");
+            } else {
+                steps.borrow_mut().push_front(Step::Guess(on, Some(until)));
             }
         }
         Step::UntilShown(id, until) => {
