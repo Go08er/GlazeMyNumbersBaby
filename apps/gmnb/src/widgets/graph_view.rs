@@ -29,7 +29,7 @@ use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use std::collections::BTreeMap;
 
-use appcore::color::{greyed, over};
+use appcore::color::{guessed, over};
 use appcore::graph::{
     KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, striped, trace_cursor,
     trace_ticks,
@@ -999,7 +999,11 @@ impl GraphView {
             let drawn = self.drawn_in(p.id);
             for (part, color, opacity) in [
                 (&p.certain, color, look.fill_opacity),
-                (&p.guess, greyed(color), look.fill_opacity * mg::GUESS_FILL),
+                (
+                    &p.guess,
+                    look.guessed(color),
+                    look.fill_opacity * mg::GUESS_FILL,
+                ),
             ] {
                 if let Some(fill) = &part.fill {
                     let color = rgba3(color, opacity * drawn);
@@ -1038,7 +1042,7 @@ impl GraphView {
             dashes(p.dashed, self.line_style(p.id))
         };
         for (part, color, width) in [
-            (&p.guess, greyed(color), guess_width(width)),
+            (&p.guess, look.guessed(color), guess_width(width)),
             (&p.certain, color, width),
         ] {
             if part.curve.is_empty() {
@@ -1117,7 +1121,7 @@ impl GraphView {
         let (color, opacity, width) = match known {
             Known::Certain => (color, look.fill_opacity, width),
             Known::Guess => (
-                greyed(color),
+                look.guessed(color),
                 look.fill_opacity * mg::GUESS_FILL,
                 guess_width(width),
             ),
@@ -1468,6 +1472,11 @@ fn border(v: Option<&Value>) -> Option<Border> {
 }
 
 impl Look {
+    /// The colour of what is a guess of a plot whose own is `color`.
+    fn guessed(&self, color: [f32; 3]) -> [f32; 3] {
+        guessed(color, rgb3(self.key.background))
+    }
+
     fn of(style: &Style) -> Look {
         let c = &style.tokens.colors;
         let axis = parts(style, "graph.canvas.axis");
