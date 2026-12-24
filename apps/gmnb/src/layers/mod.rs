@@ -16,13 +16,15 @@
 //! look, a theme with no layers and a theme whose hooks return `nil` never
 //! get there.
 //!
-//! **Nor while nobody sees it.** A compositor that stops asking for frames
-//! stops the layers with it, without a word: a frame callback isn't called,
-//! and a timer comes round once, has the layer drawn at a frame that isn't
-//! painted, and is armed again only by that drawing. That needs the last
-//! frame to have changed something on screen, though: GTK's Vulkan and GL
-//! renderers commit nothing for one that didn't, wait for no answer, and
-//! the next comes all the same. So the window's `suspended` stops them too
+//! **Nor while nobody sees it**, as far as the compositor lets it be known.
+//! One that stops asking for frames (sway, weston) stops the layers with
+//! it, without a word: a frame callback isn't called, and a timer comes
+//! round once, has the layer drawn at a frame that isn't painted, and is
+//! armed again only by that drawing. One that then asks for about a frame a
+//! second (niri) slows them to that. Either needs the last frame to have
+//! changed something on screen, though: GTK's Vulkan and GL renderers
+//! commit nothing for one that didn't, wait for no answer, and the next
+//! comes all the same. So the window's `suspended` stops them too
 //! ([`Layers::set_suspended`]).
 //!
 //! Events are funnelled through [`Layers::emit`]: every layer that

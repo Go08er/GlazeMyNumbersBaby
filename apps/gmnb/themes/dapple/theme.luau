@@ -180,13 +180,14 @@ local function shade(draw: Draw, frame: Frame): Again
 	local shadow = gmnb.color(here.shade)
 	local dark = (if ctx.dark then 0.95 else 0.62) * strength
 	-- (Where it stands still, it stands as the wind left it: at first, unmoved.)
-	push = push or 0
+	local blown = push or 0
+	push = blown
 	local key = `{pw} {ph} {kind} {gmnb.to_hex(shadow)} {dark}`
 	if again or key ~= held or picture.width == 0 then
 		for i, part in { shadow.r, shadow.g, shadow.b, dark } do buffer.writef32(ink_buffer, (i - 1) * 4, part) end
 		tree:write(tree:call("ink") :: number, ink_buffer)
 		if leaves > 0 then tree:write(tree:call("falling") :: number, fall_buffer) end
-		local at = tree:call("shade", pw, ph, scale, kind, phase % ROUND, push or 0, leaves)
+		local at = tree:call("shade", pw, ph, scale, kind, phase % ROUND, blown, leaves)
 		if type(at) == "number" and at ~= 0 and picture:take(tree, at, pw, ph) then
 			held = if again then "" else key
 		end

@@ -16,8 +16,8 @@
 //! Being the window's content, the backdrop is also where the window's
 //! doings are watched for the layers: where the pointer is over it, what is
 //! pressed in it, whether it is the one in use (which a layer is told) and
-//! whether it can be seen (which lets layers animate). What watches them runs nothing of its own: no
-//! timer, no frame callback.
+//! whether it can be seen (which lets layers animate). What watches them
+//! runs nothing of its own: no timer, no frame callback.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

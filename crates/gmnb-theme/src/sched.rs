@@ -36,8 +36,10 @@ pub struct Conditions {
     /// The compositor says nobody can see the window (xdg_toplevel's
     /// `suspended`). KWin says so of a locked screen, a display asleep,
     /// another desktop and a minimised window, GNOME of any window hidden
-    /// or covered for 3 s, sway and weston never: there, and for what KWin
-    /// doesn't say, the display's frames are all that stops a layer.
+    /// or covered for 3 s, sway, weston and niri never. There, and for what
+    /// KWin doesn't say, it goes by the display's frames: sway and weston
+    /// send a hidden window none, and a layer stops; niri sends it about one
+    /// a second, and a layer goes on at that rate.
     pub suspended: bool,
     /// The desktop allows motion (and `GMNB_STILL` isn't set).
     pub motion: bool,
@@ -517,6 +519,37 @@ mod tests {
         assert_eq!((t.dt, t.play_dt), (MAX_DT, MAX_DT));
         assert_eq!(c.end(3600.0, Some(0.0), RUN), Wait::Frame);
         assert!((c.begin(3600.0 + 1.0 / 60.0, RUN).dt - 1.0 / 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_frame_a_second_moves_a_layer_a_quarter_second_each_and_then_as_before() {
+        // niri says nothing of a hidden window either, and sends it about
+        // one frame a second. Ten of those, then a 60 Hz display's again: a
+        // layer drawn at every frame, and one that waits an eighth of a
+        // second.
+        for again in [0.0, 0.125] {
+            let mut c = Clock::new();
+            c.begin(0.0, RUN);
+            c.end(0.0, Some(again), RUN);
+            for tick in 1..=10 {
+                let now = f64::from(tick);
+                assert_eq!(c.fire(now, RUN), Fire::Draw, "at {now}");
+                let t = c.begin(now, RUN);
+                assert_eq!((t.dt, t.play_dt), (MAX_DT, MAX_DT), "at {now}");
+                c.end(now, Some(again), RUN);
+            }
+            let mut last = 10.0;
+            for frame in 1..=60 {
+                let now = 10.0 + f64::from(frame) / 60.0;
+                if c.fire(now, RUN) == Fire::Draw {
+                    assert!((c.begin(now, RUN).dt - (now - last)).abs() < 1e-9);
+                    c.end(now, Some(again), RUN);
+                    last = now;
+                }
+            }
+            assert!((c.time() - (10.0 * MAX_DT + last - 10.0)).abs() < 1e-9);
+            assert!(last > 10.8, "{last}");
+        }
     }
 
     #[test]
