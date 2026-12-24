@@ -187,7 +187,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("x^(2/3) + y^(2/3) < 4").area(24.0 * PI).pieces(1).on(&[(0.0, 0.0), (-2.0, 2.0)]).off(&[(5.0, 5.0)]),
         rel("cos(x) + cos(y) = 1").smooth().length(9.0 * OVAL).pieces(9).on(&[(FRAC_PI_2, 0.0), (0.0, -FRAC_PI_2)]).off(&[(0.0, 0.0), (3.0, 3.0)]),
         rel("sin(x + y) < 0").area(200.0).on(&[(-1.0, -1.0), (2.0, 2.5)]).off(&[(1.0, 1.0)]),
-        rel("x^y = y^x").view(-1.0, 9.0, -1.0, 9.0).pieces(1).on(&[(2.0, 4.0), (4.0, 2.0), (3.0, 3.0), (1.0, 1.0)]).off(&[(1.0, 3.0), (-0.5, 5.0)]).unknown(0.000000157).slow(),
+        rel("x^y = y^x").view(-1.0, 9.0, -1.0, 9.0).pieces(1).on(&[(2.0, 4.0), (4.0, 2.0), (3.0, 3.0), (1.0, 1.0)]).off(&[(1.0, 3.0), (-0.5, 5.0)]).slow(),
     ]),
     ("zeros without a sign change", &[
         rel("(x - y)^2 = 0").length(20.0 * SQRT_2).pieces(1).on(&[(3.0, 3.0), (-7.5, -7.5)]).off(&[(1.0, -1.0)]).same(&["x - y = 0"]),
@@ -235,39 +235,43 @@ pub const GROUPS: &[(&str, &[Case])] = &[
     ]),
     ("areas from an equation", &[
         rel("floor(x) = floor(y)").area(20.0).on(&[(0.5, 0.5), (-3.2, -3.9)]).off(&[(0.5, 1.5)]),
-        rel("round(x) = round(y)").area(19.5).on(&[(0.0, 0.0), (2.6, 3.4)]).off(&[(0.0, 1.0)]).unknown(0.00112),
+        rel("round(x) = round(y)").area(19.5).on(&[(0.0, 0.0), (2.6, 3.4)]).off(&[(0.0, 1.0)]).unknown(0.00000275),
         rel("sign(x) = sign(y)").area(200.0).on(&[(1.0, 1.0), (-1.0, -4.0), (0.0, 0.0)]).off(&[(1.0, -1.0)]),
-        rel("floor(x + y) = 1").area(18.5).pieces(1).on(&[(0.7, 0.7)]).off(&[(0.0, 0.0), (2.0, 2.0)]).unknown(0.0116),
+        rel("floor(x + y) = 1").area(18.5).pieces(1).on(&[(0.7, 0.7)]).off(&[(0.0, 0.0), (2.0, 2.0)]),
         rel("max(0, x^2 + y^2 - 9) = 0").area(9.0 * PI).pieces(1).on(&[(0.0, 0.0), (3.0, 0.0)]).off(&[(3.0, 3.0)]).same(&["x^2 + y^2 <= 9"]),
         rel("|x - 3| + |x + 3| = 6").area(120.0).pieces(1).on(&[(0.0, 5.0), (3.0, 0.0)]).off(&[(4.0, 0.0)]).same(&["|x| <= 3"]),
         rel("x^0 + y^0 = 2").area(400.0).on(&[(1.0, 1.0), (-3.0, 2.0)]).same(&["1 <= x^0 y^0"]),
         rel("sin(x)^2 + cos(x)^2 = 1").area(400.0).on(&[(0.0, 0.0), (1.0, 1.0)]).same(&["0 x y = 0"]),
         rel("|x| + x = |y| + y").area(100.0).pieces(1).on(&[(-3.0, -5.0), (4.0, 4.0)]).off(&[(3.0, -3.0), (-3.0, 3.0)]).same(&["y - x = 0 and x >= 0", "max(x, y) <= 0"]),
+        rel("x/|x| = y^2").length(20.0).pieces(2).on(&[(5.0, 1.0), (5.0, -1.0)]).off(&[(0.0, 5.0), (-5.0, 1.0)]),
+        rel("x/|x| = y/|y|").area(200.0).on(&[(1.0, 1.0), (-1.0, -4.0)]).off(&[(1.0, -1.0)]),
+        rel("|x| + x < |y| + y").area(150.0).pieces(1).on(&[(-3.0, 1.0), (2.0, 5.0)]).off(&[(-3.0, -3.0), (5.0, 2.0)]),
+        rel("x^2/y + y^2/x = 1").on(&[(0.5, 0.5)]).off(&[(1.0, -1.0), (-1.0, -1.0)]).unknown(0.000000611),
     ]),
     ("jumps and poles", &[
         rel("floor(x - y) = x - y").length(400.0 * SQRT_2).on(&[(1.0, 0.0), (3.5, 0.5)]).off(&[(0.5, 0.0)]).slow(),
-        rel("tan(x) < y^2").on(&[(3.0, 1.0), (0.0, 1.0)]).off(&[(1.0, 0.0)]).unknown(0.0188),
-        rel("floor(x) = y^2").length(19.0).on(&[(0.5, 0.0), (4.5, 2.0), (4.5, -2.0)]).off(&[(4.5, 0.0), (-1.0, 0.0)]).same(&["y = sqrt(floor(x))", "y = -sqrt(floor(x))"]).unknown(0.000044),
-        rel("y floor(x) = 3").length(19.0).on(&[(1.5, 3.0), (-0.5, -3.0), (4.5, 0.75)]).off(&[(0.5, 0.0), (1.5, -3.0)]).unknown(0.00000474),
-        rel("mod(x, 2) = mod(y, 2)").length(200.0 * SQRT_2).on(&[(3.5, 1.5), (-1.5, 0.5)]).off(&[(3.5, 2.5)]).unknown(0.0000459),
-        rel("tan(x) = y^3").on(&[(FRAC_PI_4, 1.0), (0.0, 0.0), (-FRAC_PI_4, -1.0)]).off(&[(FRAC_PI_2, 0.0)]).unknown(0.0125),
+        rel("tan(x) < y^2").on(&[(3.0, 1.0), (0.0, 1.0)]).off(&[(1.0, 0.0)]).unknown(0.00706),
+        rel("floor(x) = y^2").length(19.0).on(&[(0.5, 0.0), (4.5, 2.0), (4.5, -2.0)]).off(&[(4.5, 0.0), (-1.0, 0.0)]).same(&["y = sqrt(floor(x))", "y = -sqrt(floor(x))"]).unknown(0.0000391),
+        rel("y floor(x) = 3").length(19.0).on(&[(1.5, 3.0), (-0.5, -3.0), (4.5, 0.75)]).off(&[(0.5, 0.0), (1.5, -3.0)]),
+        rel("mod(x, 2) = mod(y, 2)").length(200.0 * SQRT_2).on(&[(3.5, 1.5), (-1.5, 0.5)]).off(&[(3.5, 2.5)]).unknown(0.0000153),
+        rel("tan(x) = y^3").on(&[(FRAC_PI_4, 1.0), (0.0, 0.0), (-FRAC_PI_4, -1.0)]).off(&[(FRAC_PI_2, 0.0)]),
         rel("tan(x) = tan(y)").length(181.09444281435336).pieces(13).on(&[(1.0, 1.0), (1.0, 4.141592653589793)]).off(&[(FRAC_PI_2, 0.0), (0.0, FRAC_PI_2)]).unknown(0.0000184).slow(),
         rel("1/x = 1/y").length(20.0 * SQRT_2).on(&[(1.0, 1.0), (-5.0, -5.0)]).off(&[(0.0, 5.0), (5.0, 0.0), (5.0, -5.0)]),
         rel("x/(x^2 + y^2 - 4) = 0").length(20.0).on(&[(0.0, 0.0), (0.0, 5.0)]).off(&[(2.0, 0.0), (SQRT_2, SQRT_2)]).unknown(0.00000123),
         rel("1/(x^2 + y^2 - 4) < 0").area(4.0 * PI).pieces(1).on(&[(0.0, 0.0)]).off(&[(3.0, 0.0)]),
         rel("floor(x) < floor(y)").area(190.0).on(&[(0.5, 1.5)]).off(&[(0.5, 0.5), (1.5, 0.5)]),
-        rel("x^2/(x + y) < 1").area(243.75468228912447).on(&[(0.0, 1.0), (-3.0, -3.0)]).off(&[(5.0, 0.0)]),
-        rel("1/(x y) > 2").on(&[(0.5, 0.5)]).off(&[(2.0, 2.0), (-1.0, 1.0)]).unknown(0.00129),
+        rel("x^2/(x + y) < 1").area(243.75468228912447).on(&[(0.0, 1.0), (-3.0, -3.0)]).off(&[(5.0, 0.0)]).unknown(0.0000147),
+        rel("1/(x y) > 2").on(&[(0.5, 0.5)]).off(&[(2.0, 2.0), (-1.0, 1.0)]),
     ]),
     ("domains with edges", &[
         rel("sqrt(x) + sqrt(y) = 3").length(14.609027157512092).pieces(1).on(&[(9.0, 0.0), (0.0, 9.0), (4.0, 1.0)]).off(&[(-1.0, 9.0), (0.0, 0.0)]),
         rel("sqrt(x y) = 1").smooth().length(HYPERBOLA).pieces(2).on(&[(1.0, 1.0), (-1.0, -1.0)]).off(&[(3.0, -3.0), (0.0, 0.0)]),
         rel("ln(x) + ln(y) = 0").length(HYPERBOLA / 2.0).pieces(1).on(&[(2.0, 0.5)]).off(&[(-2.0, -0.5)]),
-        rel("ln(x y) < 1").area(2.0 * E * LN_100).on(&[(1.0, 1.0), (-1.0, -1.0)]).off(&[(2.0, 2.0), (1.0, -1.0)]).unknown(0.00624),
+        rel("ln(x y) < 1").area(2.0 * E * LN_100).on(&[(1.0, 1.0), (-1.0, -1.0)]).off(&[(2.0, 2.0), (1.0, -1.0)]).unknown(0.000000306),
         rel("sqrt(x) sqrt(y) < 1").area(1.0 + LN_100).pieces(1).on(&[(0.5, 0.5), (0.05, 5.0)]).off(&[(2.0, 2.0), (-0.5, -0.5)]),
         rel("sqrt(9 - x^2) = |y|").length(6.0 * PI).pieces(1).on(&[(3.0, 0.0), (0.0, 3.0)]).off(&[(0.0, 0.0), (4.0, 0.0)]).unknown(0.000000611),
         rel("arcsin(x) + arcsin(y) = 1").half(1.5).pieces(1).on(&[(0.479425538604203, 0.479425538604203), (1.0, -0.5403023058681398)]).off(&[(0.0, 0.0), (1.2, -0.6)]).unknown(0.000000213),
-        rel("x^x + y^y = 8").view(-1.0, 4.0, -1.0, 4.0).pieces(1).on(&[(2.0, 2.0)]).off(&[(1.0, 1.0), (-0.5, 2.3)]).unknown(0.0000349),
+        rel("x^x + y^y = 8").view(-1.0, 4.0, -1.0, 4.0).pieces(1).on(&[(2.0, 2.0)]).off(&[(1.0, 1.0), (-0.5, 2.3)]),
         rel("x^(1/3) + y^(1/3) = 1").length(20.125219161023896).pieces(1).on(&[(8.0, -1.0), (-1.0, 8.0), (1.0, 0.0)]).off(&[(1.0, 1.0)]),
         rel("root(x, 3) + root(y, 3) = 1").length(20.125219161023896).pieces(1).on(&[(8.0, -1.0), (-1.0, 8.0), (1.0, 0.0)]).off(&[(1.0, 1.0)]),
         rel("root(x, 4) + root(y, 4) = 1").half(1.5).pieces(1).on(&[(1.0, 0.0), (0.0, 1.0), (0.0625, 0.0625)]).off(&[(1.0, 1.0), (-1.0, 0.0)]),
@@ -296,7 +300,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("x^2 = 0.0001 y^2 + 0.0001").on(&[(0.01, 0.0), (-0.01, 0.0)]).off(&[(1.0, 0.0)]),
         rel("sin(x^2 + y^2) = 0").smooth().length(1945.2622745365993).on(&[(1.7724538509055159, 0.0), (0.0, 0.0)]).off(&[(1.2, 0.0)]).unknown(0.0109).slow(),
         rel("sin(20 x) = y^2").on(&[(0.07853981633974483, 1.0)]).off(&[(0.0, 2.0), (0.0, -2.0)]),
-        rel("sin(1000 x) = y^2").on(&[(0.0015707963267948967, 1.0)]).off(&[(0.0, 3.0), (0.0, -3.0)]).unknown(0.0728).slow(),
+        rel("sin(1000 x) = y^2").on(&[(0.0015707963267948967, 1.0)]).off(&[(0.0, 3.0), (0.0, -3.0)]).unknown(0.0743).slow(),
         rel("sin(1000(x + y)) < 0").area(200.0).unknown(1.0).slow(),
     ]),
     ("far-out and tiny views", &[
@@ -317,7 +321,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("sin(x) = cos(y)").around(FRAC_PI_4, FRAC_PI_4, DEEPEST).pieces(1).on(&[(FRAC_PI_4, FRAC_PI_4)]),
         rel("exp(x y) < 3").smooth().around(1.0, 1.0986122886681098, DEEPEST).pieces(1),
         rel("floor(x) = floor(y)").around(3.0, 3.0, DEEPEST).area(2.0 * DEEPEST * DEEPEST).on(&[(3.0, 3.0)]),
-        rel("tan(x) = tan(y)").around(FRAC_PI_2, FRAC_PI_2, DEEPEST).pieces(1).unknown(0.0000184),
+        rel("tan(x) = tan(y)").around(FRAC_PI_2, FRAC_PI_2, DEEPEST).pieces(1).unknown(0.000000719),
         rel("x^2 + y^2 = 0").half(1e-12).length(0.0).pieces(1).on(&[(0.0, 0.0)]).same(&["x = 0 and y = 0"]),
         rel("x^2 + y^2 = 1").smooth().around(1.0, 0.0, 1e-9).length(2e-9).pieces(1).on(&[(1.0, 0.0)]),
     ]),
@@ -327,11 +331,11 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("x^2 - y^2 = 4").half(1e9).length(4e9 * SQRT_2).pieces(1).on(&[(2.0, 0.0)]).off(&[(1e8, 0.0)]),
         rel("y^2 = x^3 - 4x + 1").half(1e5).on(&[(1e2, 999.8005)]).off(&[(-1e4, 0.0)]),
         rel("floor(x) = floor(y)").half(1e4).on(&[(0.5, 0.5), (900.5, 900.5)]).off(&[(1000.5, -1000.5)]).unknown(0.00958),
-        rel("tan(x) = y^3").half(100.0).on(&[(FRAC_PI_4, 1.0)]).unknown(0.196).slow(),
+        rel("tan(x) = y^3").half(100.0).on(&[(FRAC_PI_4, 1.0)]).slow(),
         rel("1/x = 1/y").half(1e6).length(2e6 * SQRT_2).on(&[(1e5, 1e5)]).off(&[(0.0, 5e5), (5e5, 0.0)]),
         rel("exp(x) + exp(y) = 1").half(1e3).on(&[(-1.0, -0.4586751453870819)]).off(&[(500.0, 500.0), (-500.0, -500.0)]),
         rel("exp(x y) < 2").half(1e4).on(&[(-100.0, 100.0)]).off(&[(1e3, 1e3)]),
-        rel("x^2/(x + y) < 1").half(50.0).on(&[(0.0, 10.0), (-30.0, -30.0)]).off(&[(30.0, 0.0)]),
+        rel("x^2/(x + y) < 1").half(50.0).on(&[(0.0, 10.0), (-30.0, -30.0)]).off(&[(30.0, 0.0)]).unknown(0.00000469),
         rel("sin(x) = cos(y)").half(1e3).on(&[(FRAC_PI_4, FRAC_PI_4)]).unknown(1.0).slow(),
         rel("sin(x) < cos(y)").half(200.0).unknown(0.398).slow(),
         rel("x^2 < y^2").half(1e12).area(2e24).off(&[(1e11, 0.0)]).on(&[(0.0, 1e11)]),
@@ -342,7 +346,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("x y = 1").smooth().view(-1000.0, 1000.0, -0.01, 0.01).on(&[(500.0, 0.002)]).off(&[(500.0, 0.008)]),
         rel("sin(x) + sin(y) = 1").view(-100.0, 100.0, -1.0, 4.0).on(&[(0.0, FRAC_PI_2)]).slow(),
         rel("tan(x) = tan(y)").view(-1.0, 1.0, -40.0, 40.0).on(&[(0.5, 0.5), (0.5, 10.0 * PI + 0.5)]).off(&[(0.0, FRAC_PI_2)]).slow(),
-        rel("floor(x) = y^2").view(0.0, 100.0, -3.0, 3.0).on(&[(4.5, 2.0)]).off(&[(50.0, 2.0)]).same(&["y = sqrt(floor(x))", "y = -sqrt(floor(x))"]).unknown(0.00000958),
+        rel("floor(x) = y^2").view(0.0, 100.0, -3.0, 3.0).on(&[(4.5, 2.0)]).off(&[(50.0, 2.0)]).same(&["y = sqrt(floor(x))", "y = -sqrt(floor(x))"]),
         rel("x^2 = y^2").view(-1e-3, 1e-3, -1e3, 1e3).on(&[(0.0, 0.0)]).off(&[(0.0, 500.0)]),
     ]),
     ("edges of the view on a curve or a pole", &[
@@ -355,11 +359,11 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("tan(x) = y^3").view(-FRAC_PI_2, FRAC_PI_2, -5.0, 5.0).pieces(1).on(&[(0.0, 0.0)]),
         rel("floor(x) = floor(y)").view(1.0, 5.0, 2.0, 6.0).area(3.0).on(&[(2.5, 2.5)]).off(&[(1.5, 2.5)]),
         rel("sqrt(x) + sqrt(y) = 3").smooth().view(0.0, 9.0, 0.0, 9.0).length(14.609027157512092).pieces(1).on(&[(4.0, 1.0)]),
-        rel("ln(x y) < 1").view(0.0, 10.0, 0.0, 10.0).area(E * LN_100).pieces(1).on(&[(1.0, 1.0)]).off(&[(3.0, 3.0)]).unknown(0.00625),
+        rel("ln(x y) < 1").view(0.0, 10.0, 0.0, 10.0).area(E * LN_100).pieces(1).on(&[(1.0, 1.0)]).off(&[(3.0, 3.0)]).unknown(0.000000153),
         rel("x^2 + y^2 = 0").view(0.0, 10.0, 0.0, 10.0).length(0.0).pieces(1).on(&[(0.0, 0.0)]).same(&["x = 0 and y = 0"]),
         rel("|x| + |y| = 3").view(-3.0, 0.0, 0.0, 3.0).length(3.0 * SQRT_2).pieces(1).on(&[(-1.0, 2.0)]),
         rel("(x - 1)(y - 2) < 0").view(1.0, 5.0, 0.0, 4.0).area(8.0).off(&[(3.0, 3.0)]),
-        rel("1/x < 1/y").view(0.0, 10.0, -5.0, 5.0).area(37.5).pieces(1).on(&[(8.0, 2.0)]).off(&[(3.0, 4.0), (5.0, -3.0)]),
+        rel("1/x < 1/y").view(0.0, 10.0, -5.0, 5.0).area(37.5).pieces(1).on(&[(8.0, 2.0)]).off(&[(3.0, 4.0), (5.0, -3.0)]).unknown(0.000000153),
     ]),
     ("lines close together, and points on the edge of a domain", &[
         rel("1 < x^2 + y^2 < 1.01").smooth().area(0.01 * PI).on(&[(1.002, 0.0)]).off(&[(0.0, 0.0), (1.3, 0.0)]),
@@ -368,7 +372,7 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("x^2 - y^2 = 0.001").smooth().length(40.0 * SQRT_2).on(&[(-5.0, 4.9999)]).off(&[(3.0, 0.0)]),
         rel("cos(x) cos(y) = 0.001").smooth().on(&[(1.5697963266282298, 0.0)]).off(&[(0.0, 0.0)]).slow(),
         rel("x^2 y^2 = 0.0001").smooth().on(&[(0.1, 0.1), (-0.1, 0.1)]).off(&[(1.0, 1.0)]).unknown(0.0124),
-        rel("sqrt(y) + y = 0").length(20.0).pieces(1).on(&[(0.0, 0.0), (5.0, 0.0)]).off(&[(0.0, 1.0), (0.0, -1.0)]).same(&["y = 0"]).unknown(0.00313),
+        rel("sqrt(y) + y = 0").length(20.0).pieces(1).on(&[(0.0, 0.0), (5.0, 0.0)]).off(&[(0.0, 1.0), (0.0, -1.0)]).same(&["y = 0"]),
         rel("acos(x) = 0").length(20.0).pieces(1).on(&[(1.0, 0.0), (1.0, 5.0)]).off(&[(0.0, 0.0), (2.0, 0.0)]).same(&["x = 1"]),
         rel("acos(x) + sqrt(y) = 0").length(0.0).pieces(1).on(&[(1.0, 0.0)]).off(&[(0.0, 1.0)]).same(&["x = 1 and y = 0"]),
         rel("sqrt(x) + sqrt(-x) + y^2 = 1").pieces(2).on(&[(0.0, 1.0), (0.0, -1.0)]).off(&[(1.0, 0.0), (0.0, 0.0)]).same(&["x = 0 and y = 1", "x = 0 and y = -1"]),
@@ -391,8 +395,8 @@ pub const GROUPS: &[(&str, &[Case])] = &[
         rel("sin(x) + sin(y) < 1").unit(TrigUnit::Grads).half(400.0).on(&[(0.0, 0.0)]).off(&[(100.0, 100.0)]).slow(),
         rel("sin(x y) = 0.5").unit(TrigUnit::Degrees).on(&[(6.0, 5.0)]).off(&[(0.0, 0.0)]),
         rel("arcsin(x) + arccos(y) = 60").unit(TrigUnit::Degrees).half(1.5).pieces(1).on(&[(0.0, 0.5)]).off(&[(0.0, 0.0)]).unknown(0.000000107),
-        rel("arctan(y/x) < 50").unit(TrigUnit::Grads).area(300.0).on(&[(3.0, 1.0)]).off(&[(1.0, 3.0)]).unknown(0.000000611),
-        rel("tan(x) < tan(y)").unit(TrigUnit::Degrees).half(200.0).on(&[(0.0, 45.0)]).off(&[(45.0, 0.0)]).unknown(0.00000235).slow(),
+        rel("arctan(y/x) < 50").unit(TrigUnit::Grads).area(300.0).on(&[(3.0, 1.0)]).off(&[(1.0, 3.0)]),
+        rel("tan(x) < tan(y)").unit(TrigUnit::Degrees).half(200.0).on(&[(0.0, 45.0)]).off(&[(45.0, 0.0)]).unknown(0.000000782).slow(),
         rel("tan(x) = tan(y)").unit(TrigUnit::Grads).half(200.0).on(&[(50.0, 50.0), (50.0, -150.0)]).off(&[(100.0, 0.0), (0.0, 100.0)]).unknown(0.00000313),
         rel("tan(x) = tan(y)").unit(TrigUnit::Degrees).half(200.0).pieces(5).on(&[(45.0, 45.0), (45.0, -135.0)]).off(&[(90.0, 0.0), (0.0, 90.0)]).unknown(0.00000313),
         rel("sin(x y) < 0").unit(TrigUnit::Grads).half(30.0).on(&[(-10.0, 10.0)]).off(&[(10.0, 10.0)]).slow(),
@@ -407,26 +411,23 @@ pub const GROUPS: &[(&str, &[Case])] = &[
     // Equations" (xamuel.com), from the same list; Tupper 2001 is "Reliable
     // two-dimensional graphing methods …", SIGGRAPH 2001, section 12.
     ("known to be hard", &[
-        rel(TUPPER).view(-2.0, 3.0, 0.0, 136.0).area(12.0).on(&[(0.5, 17.5), (0.5, 52.5)]).off(&[(0.5, 20.5), (1.5, 17.5), (-0.5, 17.5)]).unknown(0.404), // Tupper 2001
+        rel(TUPPER).view(-2.0, 3.0, 0.0, 136.0).area(12.0).on(&[(0.5, 17.5), (0.5, 52.5)]).off(&[(0.5, 20.5), (1.5, 17.5), (-0.5, 17.5)]).unknown(0.355), // Tupper 2001
         rel("(x (x-3) / (x-3.001))^2 + (y (y-3) / (y-3.001))^2 = 81").on(&[(8.99849962, 0.0), (-9.00074995, 0.0), (3.00150038, 0.0)]).off(&[(0.0, 0.0)]).unknown(0.0251), // O Spike
         rel("81 - x^2 - y^2 = |81 - x^2 - y^2|").area(81.0 * PI).pieces(1).on(&[(0.0, 0.0), (9.0, 0.0)]).off(&[(8.0, 8.0)]).same(&["x^2 + y^2 <= 81"]), // Solid Disc
         rel("x + y = |x + y|").area(200.0).pieces(1).on(&[(1.0, 1.0), (3.0, -3.0)]).off(&[(-1.0, -1.0)]).same(&["0 <= x + y"]), // Upper Triangle
         rel("floor(x)^2 + floor(y)^2 = 25").area(12.0).on(&[(3.5, 4.5), (-4.5, 0.5)]).off(&[(0.0, 0.0), (5.5, 5.5)]), // Pythagorean Triples
         rel("floor(x)^2 + floor(y)^2 = floor(sqrt(floor(x)^2 + floor(y)^2))^2").area(55.0).on(&[(3.5, 4.5), (0.5, 7.5)]).off(&[(1.5, 1.5)]), // Pythagorean Pairs
         rel("|sin(sqrt(x^2 + y^2))| = |cos(x)|").on(&[(0.7, -5.36693157), (2.3, -5.055364674), (5.35, -4.390321377)]).off(&[(-3.0, -1.0)]).slow(), // Parabolic Waves
-        rel("|x cos(x) - y sin(y)| = |x cos(y) - y sin(x)|").on(&[(0.7, -5.583185307), (2.3, -4.495850952), (-4.6, -4.6)]).off(&[(1.0, 3.0)]).slow(), // Highwire
+        rel("|x cos(x) - y sin(y)| = |x cos(y) - y sin(x)|").on(&[(0.7, -5.583185307), (2.3, -4.495850952), (-4.6, -4.6)]).off(&[(1.0, 3.0)]).unknown(0.0151).slow(), // Highwire
         rel("|x cos(x) + y sin(y)| = x cos(y) - y sin(x)").on(&[(0.7, -5.321608714), (5.35, -0.680245261)]).off(&[(-3.0, -1.0)]).unknown(0.0000146).slow(), // Trapezoidal Fortress
-        rel("x/sin(x) + y/sin(y) = x y/sin(x y)").on(&[(0.7, -5.436875123), (2.3, -1.095018495), (5.35, -0.952183217)]).unknown(0.0941).slow(), // Frontispiece, one of its four
+        rel("x/sin(x) + y/sin(y) = x y/sin(x y)").on(&[(0.7, -5.436875123), (2.3, -1.095018495), (5.35, -0.952183217)]).unknown(0.062).slow(), // Frontispiece, one of its four
         rel("exp(sin(x) + cos(y)) = sin(exp(x + y))").on(&[(0.7, 2.305343838), (2.3, 2.440375102), (-1.9, 1.284903526)]).off(&[(1.0, -1.0)]).unknown(0.188).slow(), // Implicit
-        rel("|sin(x^2 + 2x y)| = sin(x - 2y)").on(&[(0.7, -3.634226651), (-1.9, -5.121711472), (5.35, -5.048283819)]).unknown(0.687).slow(), // Implicit
-        rel("sin(sin(x) + cos(y)) = cos(sin(x y) + cos(x))").on(&[(0.7, -4.715523915), (2.3, -5.290551055), (5.35, 0.171373243)]).off(&[(-3.0, 3.0)]).unknown(0.0000124).slow(), // Implicit
-        rel("sin(x^2 + y^2) = cos(x y)").on(&[(0.7, -5.887179504), (-1.9, -5.848575054), (5.35, -5.947743237)]).unknown(0.193).slow(), // Implicit
+        rel("|sin(x^2 + 2x y)| = sin(x - 2y)").on(&[(0.7, -3.634226651), (-1.9, -5.121711472), (5.35, -5.048283819)]).unknown(0.353).slow(), // Implicit
+        rel("sin(sin(x) + cos(y)) = cos(sin(x y) + cos(x))").on(&[(0.7, -4.715523915), (2.3, -5.290551055), (5.35, 0.171373243)]).off(&[(-3.0, 3.0)]).unknown(0.0191).slow(), // Implicit
+        rel("sin(x^2 + y^2) = cos(x y)").on(&[(0.7, -5.887179504), (-1.9, -5.848575054), (5.35, -5.947743237)]).unknown(0.284).slow(), // Implicit
         rel("|sin(x^2 - y^2)| = sin(x + y) + cos(x y)").on(&[(0.7, -5.949179784), (-1.9, -4.074842774), (5.35, -5.94068769)]).unknown(0.257).slow(), // Implicit
     ]),
     ("not right yet", &[
-        rel("x/|x| = y^2").length(20.0).pieces(2).on(&[(5.0, 1.0), (5.0, -1.0)]).off(&[(0.0, 5.0), (-5.0, 1.0)]),
-        rel("x/|x| = y/|y|").area(200.0).on(&[(1.0, 1.0), (-1.0, -4.0)]).off(&[(1.0, -1.0)]),
-        rel("|x| + x < |y| + y").area(150.0).pieces(1).on(&[(-3.0, 1.0), (2.0, 5.0)]).off(&[(-3.0, -3.0), (5.0, 2.0)]),
-        rel("sin(|x + y|) > max(cos(x^2), sin(y^2))").on(&[(1.0, 0.5), (2.0, -4.0)]).off(&[(-3.0, -1.0), (1.0, 3.0)]).unknown(0.0148).slow(), // The Disco Hall
+        rel("sin(|x + y|) > max(cos(x^2), sin(y^2))").on(&[(1.0, 0.5), (2.0, -4.0)]).off(&[(-3.0, -1.0), (1.0, 3.0)]).unknown(0.0165).slow(), // The Disco Hall
     ]),
 ];

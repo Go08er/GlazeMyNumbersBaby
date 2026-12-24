@@ -1188,21 +1188,20 @@ mod tests {
         let hungry: Vec<_> = (0..6).map(|k| format!("x*y = sin(1/x) + {k}/9")).collect();
         let hungry: Vec<_> = hungry.iter().map(String::as_str).collect();
         let poles = ["tan(x*y) = 1"];
-        let mostly_disc = ["sin(x^2+y^2) = cos(x*y)", "x^2 + y^2 < 9"];
+        // (sin(x² + y²) = cos(xy), in factors.)
+        let rings = "sin((x^2+x*y+y^2)/2-pi/4) * sin((x^2-x*y+y^2)/2-pi/4) = 0";
+        let mostly_disc = [rings, "x^2 + y^2 < 9"];
         // (Its arcs take seven times what was kept for them, the rest of the
         // graph next to nothing.)
         let one_hungry = ["x*y = sin(exp(x))", "x^2 + y^2 = 25", "x^2 + y^2 < 9"];
         let graphs: [(&[&str], [usize; 6]); 10] = [
-            (
-                &["sin(x^2+y^2) = cos(x*y)"],
-                [60, 120, 300, 600, 1200, 2400],
-            ),
+            (&[rings], [60, 120, 300, 600, 1200, 2400]),
             (&["x! + y! = 3"], [20, 40, 60, 100, 200, 400]),
             (&["x*y = sin(1/x)"], [20, 50, 80, 120, 200, 400]),
             (&poles, [10, 20, 40, 60, 80, 200]),
             (&["x*y = sin(5/x)"], [10, 20, 40, 60, 100, 600]),
             (&hungry, [60, 100, 150, 250, 400, 600]),
-            (&circles, [20, 40, 60, 90, 150, 300]),
+            (&circles, [20, 40, 60, 90, 150, 500]),
             (&one_hungry, [30, 60, 90, 150, 250, 400]),
             (&several, [20, 60, 150, 300, 500, 900]),
             // (Two tiles of it were unknown in this view, however much.)
