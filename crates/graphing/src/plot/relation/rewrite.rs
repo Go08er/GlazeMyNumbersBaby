@@ -97,7 +97,7 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     let mut r = Rewriter::new(opts);
     let domain = r.conditions(&f)?;
     r.learn(&domain);
-    r.zero(&f)?;
+    r.zero(&f).or_else(|| r.equal_waves(&f))?;
     let any = r.expand(vec![Claim::Zero(f)], MOST_ALTERNATIVES)?;
     let mut settled = Any::new();
     for all in any {
@@ -418,7 +418,10 @@ impl<'a> Rewriter<'a> {
             }
             let others = open.len() + done.len();
             let step = (from..all.len()).find_map(|n| {
-                let any = self.step(&all[n])?;
+                let any = self.step(&all[n]).or_else(|| match &all[..] {
+                    [Claim::Zero(e)] => self.equal_waves(e),
+                    _ => None,
+                })?;
                 let few = any.len() <= 1 || others + any.len() <= most;
                 few.then_some((n, any))
             });

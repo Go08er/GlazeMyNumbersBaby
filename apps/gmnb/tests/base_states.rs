@@ -816,9 +816,7 @@ fn a_guess_goes_with_the_second_picture() {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    // (sin(x² + y²) = cos(xy), in factors.)
-    let dense = "sin((x^2+x*y+y^2)/2-pi/4)*sin((x^2-x*y+y^2)/2-pi/4)=0";
-    let more = [("GMNB_EQUATIONS", dense)];
+    let more = [("GMNB_EQUATIONS", "sin(x^2+y^2)=cos(x*y)")];
     let said = stepped(&display, "second", "guess:on;guess:off", &more);
     let lines = said.lines().filter(|l| l.starts_with("GMNB_STEPS: guess "));
     let lines: Vec<_> = lines.map(str::trim_end).collect();

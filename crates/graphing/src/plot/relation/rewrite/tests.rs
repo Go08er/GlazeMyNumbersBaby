@@ -185,6 +185,34 @@ const REWRITTEN: &[(&str, &str)] = &[
     ),
     // An identity.
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
+    // Two sines or cosines as large as each other.
+    (
+        "sin(x)=sin(y)",
+        "sin(0.5*x-0.5*y) = 0 or sin(-(0.5*x)-0.5*y+0.5*π) = 0",
+    ),
+    (
+        "2sin(x)=2cos(y)",
+        "sin(0.5*x+0.5*y-0.25*π) = 0 or sin(-(0.5*x)+0.5*y+0.25*π) = 0",
+    ),
+    (
+        "cos(x)+cos(y)=0",
+        "sin(0.5*x+0.5*y-0.5*π) = 0 or sin(-(0.5*x)+0.5*y+0.5*π) = 0",
+    ),
+    (
+        "sin(x^2+y^2)=cos(x*y)",
+        "sin(0.5*x^2+0.5*x*y+0.5*y^2-0.25*π) = 0 or \
+         sin(-(0.5*x^2)+0.5*x*y-0.5*y^2+0.25*π) = 0",
+    ),
+    // Only where the two are defined, though half their sum is everywhere.
+    (
+        "sin(x+1/y)=sin(x-1/y)",
+        "sin(1/y) = 0 or sin(-x+0.5*π) = 0, [y != 0]",
+    ),
+    (
+        "(sin(x)-sin(y))*sqrt(x)=0",
+        "sin(0.5*x-0.5*y) = 0, [-x <= 0] or \
+         sin(-(0.5*x)-0.5*y+0.5*π) = 0, [-x <= 0] or x = 0",
+    ),
     // tan, cot, sec and csc beside something else.
     ("tan(x)=y^3+y", "(-y^3-y)*cos(x)+sin(x) = 0"),
     (
@@ -274,7 +302,12 @@ const TYPED: &[&str] = &[
     "sign(x)*y=x*sign(y)",
     "x^2=y^2",
     "ln(x)=ln(y)",
-    "sin(x)=sin(y)",
+    "sin(x)=2sin(y)",
+    "sin(x)+sin(y)=1",
+    "abs(sin(x))=sin(y)",
+    "sin(1)=cos(y)",
+    "sin(x)=cos(floor(y))",
+    "sin(x)<sin(y)",
     "x/y<0",
     "(x^2-4)/(x-2)<y",
     "x^2*y<=0",
@@ -1146,6 +1179,19 @@ mod oracle {
         "cos(x)*tan(x)=0",
         "sin(x)=1",
         "cos(x)=-1",
+        "sin(x)=cos(y)",
+        "sin(x)+cos(y)=0",
+        "sin(x)+sin(y)=0",
+        "cos(x)=cos(y)",
+        "sin(x/3)=sin(y)",
+        "sin(2x+2y)=sin(x*y)",
+        "sin(x)=cos(x)",
+        "sin(x)=-sin(-x)",
+        "y*sin(x)=y*cos(y)",
+        "sin(ln(x))=cos(1/y)",
+        "sin(sqrt(x)+y)=sin(y-sqrt(x))",
+        "(sin(x)-cos(y))^2=0",
+        "abs(sin(x)-cos(y))=sin(x)-cos(y)",
         "sin(x)+cos(y)=2",
         "sin(x)+cos(y)=-2",
         "x^2-cos(y)=-1",
@@ -1593,6 +1639,9 @@ mod oracle {
             // One of two solutions, or one too many.
             ("x*y=x", &[&["y=1"]]),
             ("sin(x)=1", &[&["cos(x)=0"]]),
+            ("sin(x)=sin(y)", &[&["x=y"]]),
+            ("sin(x)=sin(y)", &[&["sin(x-y)=0"]]),
+            ("sin(1/x+y)=sin(1/x-y)", &[&["sin(y)=0"], &["cos(1/x)=0"]]),
             ("x*y=2x", &[&["y=2"]]),
             // A line at a pole.
             ("0<1/(x-y)^2", &[&["x<y"], &["y<x"]]),

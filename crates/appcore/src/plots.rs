@@ -769,12 +769,11 @@ mod tests {
     }
 
     /// The two pictures as a worker makes them: more work leaves no guess.
-    /// (The relation is sin(x² + y²) = cos(xy), in factors.)
     #[test]
     fn a_dense_relation_is_whole_the_second_time() {
         let vp = view();
         let mut graph = Graph::new();
-        graph.add_equation("sin((x^2+x*y+y^2)/2-pi/4)*sin((x^2-x*y+y^2)/2-pi/4)=0");
+        graph.add_equation("sin(x^2+y^2)=cos(x*y)");
         let mut jobs = PlotJobs::default();
         let mut left = Vec::new();
         for _ in 0..2 {

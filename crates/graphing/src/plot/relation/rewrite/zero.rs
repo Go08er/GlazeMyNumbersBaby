@@ -1,6 +1,7 @@
 //! The rules for e = 0.
 
 use super::poly::{Mono, Poly};
+use super::settle::is_step;
 use super::{Any, Choice, Claim, End, Head, MOST_CHOICES, Parity, Rewriter};
 use super::{none_of, number, truth, zero_at};
 use crate::ast::{Constant, Expr, Func};
@@ -131,6 +132,35 @@ impl Rewriter<'_> {
                     truth(false)
                 })
             })
+    }
+
+    /// c·f(a) ± c·g(b) = 0, f and g each a sine or a cosine. cos A = cos B
+    /// where A − B or A + B is a number of whole turns: two families of
+    /// smooth curves that cross, where the difference has saddles.
+    ///
+    /// Asked for only of an equation that stands alone: no line is told from
+    /// the edge of an area by a sine of half its angles, as in
+    /// `max(sin(x), cos(x)) = sin(x)`. And only where both angles vary and
+    /// neither has steps: else there are no saddles, and `sin(1) = cos(⌊y⌋)`
+    /// would be two areas.
+    pub(super) fn equal_waves(&mut self, e: &Expr) -> Option<Any> {
+        let p = self.read(e, false)?;
+        let mut terms = p.terms();
+        let ((m, c), (n, d)) = (terms.next()?, terms.next()?);
+        let is_sum = c == d;
+        if terms.next().is_some() || !(is_sum || *c == d.clone().neg()) {
+            return None;
+        }
+        let angle = |n: &Mono, minus: bool| match &self.atoms[n.single()?].e {
+            Expr::Call(f, u) if Self::varies(&u[0]) && !u[0].any(&is_step) => {
+                self.as_cosine(*f, &u[0], minus)
+            }
+            _ => None,
+        };
+        let (a, b) = (angle(m, false)?, angle(n, is_sum)?);
+        let differ = self.half_sine(sub(a.clone(), b.clone()));
+        let add_up = self.half_sine(add(a, b));
+        Some([zero_at(differ), zero_at(add_up)].concat())
     }
 
     /// The angle whose cosine is sin u or cos u, or (`minus`) its opposite:

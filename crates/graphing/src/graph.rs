@@ -1210,8 +1210,7 @@ mod tests {
         let hungry: Vec<_> = (0..6).map(|k| format!("x*y = sin(1/x) + {k}/9")).collect();
         let hungry: Vec<_> = hungry.iter().map(String::as_str).collect();
         let poles = ["tan(x*y) = 1"];
-        // (sin(x² + y²) = cos(xy), in factors.)
-        let rings = "sin((x^2+x*y+y^2)/2-pi/4) * sin((x^2-x*y+y^2)/2-pi/4) = 0";
+        let rings = "sin(x^2+y^2) = cos(x*y)";
         let mostly_disc = [rings, "x^2 + y^2 < 9"];
         // (Its arcs take seven times what was kept for them, the rest of the
         // graph next to nothing.)

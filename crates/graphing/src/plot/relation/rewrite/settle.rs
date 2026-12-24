@@ -440,7 +440,7 @@ impl Rewriter<'_> {
     }
 }
 
-fn is_step(e: &Expr) -> bool {
+pub(super) fn is_step(e: &Expr) -> bool {
     use Func::{Ceil, Floor, Mod, Round};
     matches!(e, Expr::Call(Floor | Ceil | Round | Func::Sign | Mod, _))
 }
