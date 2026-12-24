@@ -409,6 +409,10 @@ impl<'a> Tracer<'a> {
     /// a smaller one does, and goes on.
     pub(super) fn go_on(mut self, list: &mut List, out: &mut Arcs, cancel: &Cancel<'_>) {
         while let Some(&k) = list.open.last() {
+            // (Cancelled on the way, the list may lack edges.)
+            if cancel.is_set() {
+                return;
+            }
             let arc = &list.arcs[k];
             self.find_edges(arc, &mut list.edges);
             let end = self.grid.end();
