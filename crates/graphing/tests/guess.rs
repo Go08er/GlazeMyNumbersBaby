@@ -2,6 +2,7 @@
 //! may be, where there is none, and that nothing takes it for proven. Each
 //! check is also given a fault that it must find.
 
+use graphing::graph::MAX_RELATION_WORK;
 use graphing::plot::{PlotOptions, Relations};
 use graphing::{Graph, Plot, Point, Polyline, Viewport};
 
@@ -149,7 +150,10 @@ fn there_is_no_guess_where_nothing_visible_is_unknown() {
         "mod(x,1)*mod(y,1)=0.1",
         "floor(x)*y=1",
     ] {
-        let mut p = graph(&[text], 300_000_000).plot(&view()).remove(0).plot;
+        let mut p = graph(&[text], MAX_RELATION_WORK)
+            .plot(&view())
+            .remove(0)
+            .plot;
         assert!(!p.leaves_out(&view()), "{text}: {:?}", p.unknown.len());
         assert!(!needless(&p), "{text}");
         specks += p.unknown.len();

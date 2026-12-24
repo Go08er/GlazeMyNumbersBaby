@@ -3555,7 +3555,9 @@ mod tests {
     /// screen reader reads out, says nothing of what goes again.
     #[test]
     fn a_guess_goes_with_the_second_picture() {
-        let mut g = GraphPage::for_test(session::from_list("sin(x^2+y^2)=cos(x*y)"));
+        // (sin(x² + y²) = cos(xy), in factors.)
+        let dense = "sin((x^2+x*y+y^2)/2-pi/4)*sin((x^2-x*y+y^2)/2-pi/4)=0";
+        let mut g = GraphPage::for_test(session::from_list(dense));
         g.held_jobs = Some(Vec::new());
         let (mut toasts, mut focus) = (Vec::new(), None);
         let mut cx = Cx {
