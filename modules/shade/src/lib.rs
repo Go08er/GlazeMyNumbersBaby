@@ -410,50 +410,112 @@ struct Bough {
     id: u32,
 }
 
-fn bough(wall: &mut Wall, tree: u32, b: &Bough, phase: f32, push: f32, young: bool) {
-    let me = chance(b.id, 7) * 6.0;
-    let sway = push * (0.05 + 0.055 * sin(phase * 1.1 + me)) * if young { 1.6 } else { 1.0 };
-    let mut angle = b.angle + sway;
-    let bend = b.bend + push * 0.16 * sin(phase * 0.8 + me * 2.0);
-    // Leaves stand closer on an olive, further apart on a plum in flower.
-    let gap = b.size * [0.46, 0.40, 0.62, 0.60][tree.min(3) as usize];
-    let n = (b.long / gap) as u32;
-    let (mut x, mut y) = (b.x, b.y);
-    for i in 0..n {
+/// A twig as far as it is drawn.
+struct Drawn {
+    b: Bough,
+    /// Grown from another, and without any of its own.
+    young: bool,
+    me: f32,
+    bend: f32,
+    gap: f32,
+    /// How many leaves it has room for, and at which it is.
+    n: u32,
+    i: u32,
+    /// Where it has got to, and which way it goes on.
+    x: f32,
+    y: f32,
+    angle: f32,
+}
+
+impl Drawn {
+    fn begin(tree: u32, b: Bough, young: bool, phase: f32, push: f32) -> Drawn {
+        let me = chance(b.id, 7) * 6.0;
+        let sway = push * (0.05 + 0.055 * sin(phase * 1.1 + me)) * if young { 1.6 } else { 1.0 };
+        // Leaves stand closer on an olive, further apart on a plum in flower.
+        let gap = b.size * [0.46, 0.40, 0.62, 0.60][tree.min(3) as usize];
+        Drawn {
+            me,
+            bend: b.bend + push * 0.16 * sin(phase * 0.8 + me * 2.0),
+            gap,
+            n: (b.long / gap) as u32,
+            i: 0,
+            x: b.x,
+            y: b.y,
+            angle: b.angle + sway,
+            young,
+            b,
+        }
+    }
+}
+
+fn bough(wall: &mut Wall, tree: u32, b: Bough, phase: f32, push: f32) {
+    let mut twig = Drawn::begin(tree, b, false, phase, push);
+    // The one that waits while a twig of its own is drawn. There is never more
+    // than one: a young twig has none.
+    let mut waits: Option<Drawn> = None;
+    loop {
+        let Drawn {
+            me,
+            bend,
+            gap,
+            n,
+            i,
+            young,
+            ..
+        } = twig;
+        let b = &twig.b;
+        if i == n {
+            // One leaf at the end.
+            let end = Leaf {
+                x: twig.x,
+                y: twig.y,
+                angle: twig.angle + push * 0.2 * sin(phase * 2.2 + me),
+                long: b.size * 0.8,
+                turned: 0.85,
+                soft: b.soft,
+                dark: b.dark,
+            };
+            wall.leaf(tree, end);
+            match waits.take() {
+                Some(older) => twig = older,
+                None => return,
+            }
+            continue;
+        }
+        twig.i += 1;
         let own = b.id * 97 + i;
         let r = chance(own, 1);
         let s = i as f32 / n as f32;
         let step = gap * (0.7 + 0.6 * chance(own, 5));
-        let (nx, ny) = (x + cos(angle) * step, y + sin(angle) * step);
+        let (x, y) = (
+            twig.x + cos(twig.angle) * step,
+            twig.y + sin(twig.angle) * step,
+        );
         let thick = (if tree == 3 { 2.4 } else { 1.4 })
             * (1.0 - 0.7 * s)
             * (b.size / 44.0)
             * if young { 0.6 } else { 1.0 };
-        wall.twig((x, y), (nx, ny), thick, b.soft, b.dark);
-        (x, y) = (nx, ny);
+        wall.twig((twig.x, twig.y), (x, y), thick, b.soft, b.dark);
+        (twig.x, twig.y) = (x, y);
         // A twig is a little crooked at every leaf.
-        angle += bend / n as f32 + 0.24 * (chance(own, 6) - 0.5);
+        twig.angle += bend / n as f32 + 0.24 * (chance(own, 6) - 0.5);
+        let angle = twig.angle;
         // Now and then one of its own, shorter.
         if !young && i > 0 && s < 0.72 && chance(own, 8) < 0.36 {
             let side = if chance(own, 9) < 0.5 { 1.0 } else { -1.0 };
-            bough(
-                wall,
-                tree,
-                &Bough {
-                    x,
-                    y,
-                    angle: angle + side * (0.55 + 0.4 * chance(own, 10)),
-                    bend: -side * 0.35,
-                    long: b.long * (0.24 + 0.22 * chance(own, 11)),
-                    soft: b.soft * (0.8 + 0.9 * chance(own, 12)),
-                    dark: b.dark,
-                    size: b.size * 0.88,
-                    id: own + 500,
-                },
-                phase,
-                push,
-                true,
-            );
+            let shorter = Bough {
+                x,
+                y,
+                angle: angle + side * (0.55 + 0.4 * chance(own, 10)),
+                bend: -side * 0.35,
+                long: b.long * (0.24 + 0.22 * chance(own, 11)),
+                soft: b.soft * (0.8 + 0.9 * chance(own, 12)),
+                dark: b.dark,
+                size: b.size * 0.88,
+                id: own + 500,
+            };
+            let next = Drawn::begin(tree, shorter, true, phase, push);
+            waits = Some(core::mem::replace(&mut twig, next));
             continue;
         }
         // And here and there a leaf has gone.
@@ -490,17 +552,6 @@ fn bough(wall: &mut Wall, tree: u32, b: &Bough, phase: f32, push: f32, young: bo
             );
         }
     }
-    // One at the end.
-    let end = Leaf {
-        x,
-        y,
-        angle: angle + push * 0.2 * sin(phase * 2.2 + me),
-        long: b.size * 0.8,
-        turned: 0.85,
-        soft: b.soft,
-        dark: b.dark,
-    };
-    wall.leaf(tree, end);
 }
 
 /// Lays a coarser wall's light, smoothed, over a finer one of twice its size.
@@ -619,7 +670,7 @@ pub extern "C" fn shade(
         bough(
             &mut softest,
             if flower { 0 } else { tree },
-            &Bough {
+            Bough {
                 x,
                 y: -30.0,
                 angle: 1.95 + 0.5 * chance(i, 31),
@@ -632,7 +683,6 @@ pub extern "C" fn shade(
             },
             phase * 0.8,
             push * 0.7,
-            false,
         );
     }
     // Twigs nearer the wall, reaching in from the right and from above. No
@@ -654,7 +704,7 @@ pub extern "C" fn shade(
             bough(
                 if b[5] < 4.0 { &mut wall } else { &mut softer },
                 tree,
-                &Bough {
+                Bough {
                     x: ww + b[0] * k - copy as f32 * 330.0,
                     y: b[1] * wh,
                     angle: b[2],
@@ -667,7 +717,6 @@ pub extern "C" fn shade(
                 },
                 phase,
                 push,
-                false,
             );
         }
     }
