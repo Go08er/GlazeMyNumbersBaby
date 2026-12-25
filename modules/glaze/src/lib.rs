@@ -1000,7 +1000,8 @@ static mut TONE: [u32; STILL] = [0; STILL];
 #[unsafe(no_mangle)]
 pub extern "C" fn tones(w: u32, h: u32, n: u32, s: f32, r: f32, g: f32, b: f32) -> u32 {
     let (w, h, n) = ((w as usize + 3) & !3, h as usize, (n as usize).min(KEYS));
-    if w < 8 || h < 8 || w * h > STILL {
+    // (Divided: 32 bits don't hold every `w * h`.)
+    if w < 8 || h < 8 || h > STILL / w {
         return 0;
     }
     unsafe {

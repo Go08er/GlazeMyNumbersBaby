@@ -616,7 +616,8 @@ pub extern "C" fn shade(
     falling: u32,
 ) -> u32 {
     let (w, h) = (w as usize, h as usize);
-    if w == 0 || h == 0 || w > MAX || h > MAX || w * h > MAX || !(scale > 0.0) {
+    // (Divided: 32 bits don't hold every `w * h`, and `MAX * MAX` would be 0.)
+    if w == 0 || h == 0 || h > MAX / w || !(scale > 0.0) {
         return 0;
     }
     // One call at a time, and nothing else holds these.

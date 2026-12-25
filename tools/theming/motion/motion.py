@@ -59,7 +59,7 @@ class App:
             GMNB_SIZE="600x500",
         )
         if kind in THEMES:
-            # GMNB says ten times a second how many frames each layer has drawn.
+            # GMNB says every 350 ms how many frames each layer has drawn.
             clean["GMNB_THEME_DIR"] = str(REPO / "apps/gmnb/themes" / kind)
             clean["GMNB_STEPS"] = "wait:100;stats;" * 6000
         else:
@@ -188,7 +188,7 @@ class Compositor:
         for child in reversed(self.children):
             stop(child)
 
-    def goes_on(self, case, kind):
+    def goes_on(self, case, kind, renderer):
         """Whether motion is known to go on there: README.md says why."""
         return False
 
@@ -244,8 +244,9 @@ class Sway(Compositor):
             "frozen": frozen,
         }
 
-    def goes_on(self, case, kind):
-        return kind == "same" and case != "frozen"
+    def goes_on(self, case, kind, renderer):
+        # (Not `inactive`: there it must go on, and nothing excuses a stop.)
+        return kind == "same" and renderer != "cairo" and case not in ("inactive", "frozen")
 
 
 class Weston(Compositor):
@@ -266,8 +267,8 @@ class Weston(Compositor):
     def cases(self):
         return {"behind": hidden_by("window", "full"), "frozen": frozen}
 
-    def goes_on(self, case, kind):
-        return kind == "same" and case == "behind"
+    def goes_on(self, case, kind, renderer):
+        return kind == "same" and renderer != "cairo" and case == "behind"
 
 
 class Mutter(Compositor):
@@ -364,7 +365,7 @@ class KWin(Compositor):
             "frozen": frozen,
         }
 
-    def goes_on(self, case, kind):
+    def goes_on(self, case, kind, renderer):
         return case in ("covered", "behind")
 
 
@@ -401,7 +402,7 @@ def run(args, home):
             try:
                 app.moving()
                 for case, hide in cases.items():
-                    known = compositor.goes_on(case, kind)
+                    known = compositor.goes_on(case, kind, args.renderer)
                     good &= one(app, args, kind, case, hide, known, compositor.grace)
             finally:
                 # (Let go on first, if a case stopped it.)
