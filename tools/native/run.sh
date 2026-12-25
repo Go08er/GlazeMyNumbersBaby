@@ -129,7 +129,9 @@ pids+=($!)
 sleep 0.5
 
 # The compositor: wlroots' headless backend, no libinput, software rendering.
+# No X: its sockets would be in /tmp/.X11-unix, beside those of your desktop.
 cat > "$rt/sway.conf" <<EOF
+xwayland disable
 output HEADLESS-1 resolution 1280x1024
 default_border none
 focus_follows_mouse no

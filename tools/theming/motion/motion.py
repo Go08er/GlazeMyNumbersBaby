@@ -199,7 +199,9 @@ class Sway(Compositor):
 
     def command(self):
         config = self.home / "sway.conf"
+        # No X: its sockets would be in /tmp/.X11-unix, beside the desktop's own.
         config.write_text(
+            "xwayland disable\n"
             "output HEADLESS-1 resolution 1000x800\n"
             "default_border none\n"
             "focus_follows_mouse no\n"

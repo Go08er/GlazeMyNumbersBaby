@@ -57,7 +57,9 @@ trap 'exit 130' INT TERM HUP
 ip link set lo up 2>/dev/null
 
 cfg="$SW_RT/sway.conf"
+# No X: its sockets would be in /tmp/.X11-unix, beside those of your desktop.
 cat > "$cfg" <<CFG
+xwayland disable
 output HEADLESS-1 resolution $res
 default_border none
 focus_follows_mouse no
