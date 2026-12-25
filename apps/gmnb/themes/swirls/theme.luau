@@ -1444,7 +1444,7 @@ local STILL = 0
 
 -- How far the swirl has turned, in radians, since the theme was loaded:
 -- where the later of the two snapshots in use is. It runs on while the
--- window is in use, at the `speed` chosen, and faster for a moment after
+-- window can be seen, at the `speed` chosen, and faster for a moment after
 -- every press.
 local turned = 0
 

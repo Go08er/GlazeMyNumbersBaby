@@ -1031,7 +1031,7 @@ layers = {
 | `dt` | Seconds since this layer's previous frame, if that frame asked for another and the clock has run since; else 0. Never more than 0.25, however long the wait. Add it up to run your own clock. |
 | `motion` | `false`: the desktop asked for reduced motion. Draw a still picture. There are no events, `dt` is 0 and what you return is ignored. |
 | `settled` | Always `false` since 0.5. (Until then `true` once nothing had happened for 45 seconds, when the app stopped the clock.) |
-| `active` | The window is the one in use. |
+| `active` | The window is the one in use. It stops nothing: when it changes, every layer is drawn once more. |
 | `pointer` | `{ x, y }` while the pointer is over the layer, for layers with `pointer = true`. |
 | `events` | What happened recently, newest last. |
 | `ctx` | The same `ctx` as `style` gets. |
@@ -1058,30 +1058,42 @@ What `draw` returns decides when it runs again:
   animating doesn't redraw the others.
 - A layer has at most one request pending; each frame's return value
   replaces it.
-- Requests are honoured only while the window is shown and active, can be
-  seen as far as the desktop says, and motion is allowed. Otherwise they
-  wait; when the wait ends the layer is drawn once with `dt = 0` and
-  carries on.
+- Requests are honoured while the window is on screen, can be seen as far
+  as the desktop says, and motion is allowed, whether or not it is the
+  window in use. Otherwise they wait; when the wait ends the layer is drawn
+  once with `dt = 0` and carries on.
+- When reduced motion is switched off again, `time` goes on from where it
+  stood, and an animation the app plays (a GIF:
+  [Animated pictures](theming-media.md#animated-pictures)) goes on from
+  its first frame, which is what the still picture showed.
 - "Next frame" is the display's refresh, at most 120 a second. A wait of
   1/30 s or more uses a plain timer, which is not in step with the screen:
   a layer that returns exactly `1 / 30` on a 60 Hz screen can get 20
   pictures a second instead of 30. For steady motion at such a rate,
   return a little less than `1 / 30`.
-- While the window is active and seen, nothing else stops a layer that
-  keeps asking: it moves for as long as GMNB is open, whether anyone
-  touches it or not. What it costs is what GMNB uses at rest, so ask for as
-  few frames as the motion needs: a slow drift may need no more than one
+- While the window can be seen, nothing else stops a layer that keeps
+  asking: it moves for as long as GMNB is open, whether or not it is the
+  window in use and however long nobody touches it. What it costs is what
+  GMNB uses for as long as it is open and seen, so ask for as few frames as
+  the motion needs: a slow drift may need no more than one
   every 0.1 s, a fraction of the work of the display's rate, and a layer
   with nothing to move for a while returns `nil` or that wait.
 - A locked screen, a display asleep, another workspace and a minimised or
-  covered window stop a layer in one of two ways. The desktop says that
-  nobody sees the window (KDE, GNOME), or that another is in use, and the
-  requests wait as above. Or it only stops asking the window for frames
-  (sway): the frame that comes when it is seen again then has the `dt` of
-  any long wait, 0.25 at most. While the computer sleeps the clock stands
-  still. So run your clock on `dt`, never on `os.clock()`, and nothing
-  jumps. (KDE says nothing of a window that is only covered: while it is
-  still the one in use, under a window kept above, its layers go on.)
+  covered window stop a layer as far as the desktop lets GMNB know:
+  - KDE (KWin) says that nobody sees the window when the screen is locked,
+    the display is asleep, another desktop is shown or the window is
+    minimised, and the requests wait as above. It says nothing of a window
+    that is only covered: there the layers go on.
+  - GNOME says so of any window hidden or covered, after 3 seconds.
+  - sway and weston say nothing, but send a hidden window no more frames,
+    and its layers stop with them. The first frame when it is seen again
+    has the `dt` of any long wait, 0.25 at most.
+  - niri says nothing, and sends a hidden window about one frame a second:
+    its layers go on at about one picture a second, each with a `dt` of
+    0.25.
+
+  While the computer sleeps the clock stands still. So run your clock on
+  `dt`, never on `os.clock()`, and nothing jumps.
 
 ### Events
 
@@ -1628,9 +1640,11 @@ changing the saved choice.
   bit-toggling keypad, and a layer's `unseen = true`, which tells it of
   unseen presses too ([Events](#events)). A theme that looks at `source`
   or `key` before `event.key.kind`, as Events says, needs no change.
-- 0.5 took out the stop after 45 seconds without use: a theme moves for as
-  long as the window is in use and seen ([Asking for the next frame](#asking-for-the-next-frame)).
-  `frame.settled` is still there, always `false`.
+- **0.5 took out the stops** after 45 seconds without use and while another
+  window is in use: a theme moves for as long as its window can be seen
+  ([Asking for the next frame](#asking-for-the-next-frame)).
+  `frame.settled` is still there, always `false`, and `frame.active` only
+  says whether the window is the one in use.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 
@@ -1655,4 +1669,4 @@ Variables for a run (none is saved):
 | `GMNB_SOUND=0` | No sound, and nothing sound-related is made. |
 | `GMNB_SOUND_DUMP=<folder>` | Every sound the theme makes is written there as a WAV file. |
 | `GMNB_SOUND_TRACE=1` | A line on stderr for each event the sound code hears, and what it played or why nothing. |
-| `GMNB_THEME_STATS` | Once the window has settled, the theme engine's counters on stderr: `style` calls, frames drawn and the time their hooks took, timers armed, presses told to a layer and presses heard only, modules compiled. |
+| `GMNB_THEME_STATS` | 1.2 seconds after start (or as many milliseconds as its value says), the theme engine's counters on stderr: `style` calls, frames drawn and the time their hooks took, timers armed, presses told to a layer and presses heard only, modules compiled. |

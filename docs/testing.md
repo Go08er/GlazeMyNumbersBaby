@@ -237,6 +237,10 @@ A lean smoke and contract suite, in the workspace tests:
     load, and GMNB starts in its base look and says why, in an error that
     names the call; called in a hook, only that hook fails. Its folder and
     the choice are left as they are;
+  - a theme's layer that moves by itself, from its first picture on, in a
+    window that isn't the one in use (a headless weston has no keyboard,
+    so no window ever is) and with nobody touching anything; and
+    `frame.active` says that it isn't;
   - Glaze loaded under German, which writes decimals with a comma (skipped,
     with a note, without de_DE.UTF-8; the dev shell's `LOCALE_ARCHIVE` has
     it).

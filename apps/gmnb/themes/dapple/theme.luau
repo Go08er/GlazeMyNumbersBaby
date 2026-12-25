@@ -488,7 +488,7 @@ local options: { Option } = {
 		visible = own,
 	},
 	{ id = "strength", type = "slider", group = "Shade", label = "Shade", description = "How dark the tree's shadow is", min = 0, max = 1, step = 0.05, default = 0.6, format = "percent" },
-	{ id = "breeze", type = "toggle", group = "Shade", label = "Breeze", description = "Keys stir the leaves, and a result shakes one loose", default = true },
+	{ id = "breeze", type = "toggle", group = "Shade", label = "Breeze", description = "A gentle breeze in the leaves; keys stir them, and a result shakes one loose", default = true },
 }
 
 ---------------------------------------------------------------------------
@@ -566,7 +566,7 @@ local sounds: Sounds = {
 return {
 	api = 1,
 	name = "Dapple",
-	description = "A calculator in the shade of a tree. Keys stir the leaves, and a result shakes one loose. Only their shadow is ever seen, always behind the numbers.",
+	description = "A calculator in the shade of a tree, its leaves in a gentle breeze. Keys stir them, and a result shakes one loose. Only their shadow is ever seen, always behind the numbers.",
 	author = "GMNB",
 	version = "1.2",
 	fonts = { "fonts/YsabeauOffice.ttf" },

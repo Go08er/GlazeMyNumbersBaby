@@ -1763,7 +1763,7 @@ local options: { Option } = {
 		type = "toggle",
 		group = "Shop",
 		label = "Falling sprinkles",
-		description = "Sprinkles drift down the wall, and the doughnut blinks. Pauses whenever the window is in the background",
+		description = "Sprinkles drift down the wall, and the doughnut blinks",
 		default = true,
 	},
 	{

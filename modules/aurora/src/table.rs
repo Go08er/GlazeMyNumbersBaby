@@ -797,7 +797,7 @@ fn options(e: &mut Encoder) {
         .key("label")
         .str("Living background")
         .key("description")
-        .str("Let the aurora drift. Pauses whenever the window is in the background")
+        .str("Let the aurora drift")
         .key("default")
         .bool(true)
         .end();
