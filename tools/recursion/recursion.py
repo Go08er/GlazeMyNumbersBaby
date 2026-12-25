@@ -90,7 +90,7 @@ TRAITS = r"(?:Clone|PartialEq|Eq|Debug|Hash|PartialOrd|Ord|Default)"
 
 def cargo(folder, *args):
     # (The dependencies aren't optimised either: nothing here is run.)
-    config = ('profile.dev.opt-level=0', 'profile.dev.package."*".opt-level=0', 'profile.dev.debug="line-tables-only"')
+    config = ('profile.dev.opt-level=0', 'profile.dev.package."*".opt-level=0', 'profile.dev.debug=false')
     return ["cargo", *args, "--locked", *(f"--config={c}" for c in config)]
 
 
@@ -183,6 +183,8 @@ def read_ir(paths):
     calls, holds, tables, where = defaultdict(set), defaultdict(set), defaultdict(set), {}
     with Pool() as pool:
         for c, h, t, w in pool.imap_unordered(read_file, sorted(paths, key=os.path.getsize, reverse=True), 1):
+            if c and not w:
+                sys.exit("A file of the compiler's doesn't say where its functions are written: this check is broken.")
             # (A table that one file fills is named, empty, in others.)
             for whole, part in ((calls, c), (holds, h), (tables, t)):
                 for n, v in part.items():
@@ -336,7 +338,7 @@ def luau(path, text):
     for m in LUAU.finditer(text):
         w = m.group(0)
         if w.startswith("`"):  # what stands in {…} in such a string is code
-            words += [(n, line) for part in re.findall(r"\{([^}]*)\}", w) for n in re.findall(r"[A-Za-z_][\w.:]*", part)]
+            words += [(n.group(0), line) for part in re.findall(r"\{([^}]*)\}", w) for n in LUAU.finditer(f"({part})")]
         if w.startswith(("`", "[[", "[=", '"', "'")):
             words.append(('""', line))
         elif not w.startswith(("--", "\n")):
@@ -385,7 +387,7 @@ def luau(path, text):
             named = [name for name in inside if name in defs]
             if named and not any(w in own[name] for name in inside):
                 # (Without a call, `self.x` is a field as a rule.)
-                uses[named[-1]].add(re.sub(r"^.*(?=[.:])", "", w).replace(":", ".") if word(i + 1) == "(" else w)
+                uses[named[-1]].add(re.sub(r"^.*(?=[.:])", "", w).replace(":", ".") if word(i + 1) in ("(", "{", '""') else w)
     if open_:
         sys.exit(f"{path}: this reader lost count of the blocks: {len(open_)} still open at the end")
     return {n: (line, {d for d in defs if called[d] in uses[n]}) for n, line in defs.items()}
@@ -395,7 +397,7 @@ def luau(path, text):
 SHELL = re.compile(r"(?m)^([ \t]*)(?:(?:function[ \t]+)?([A-Za-z_][\w-]*)[ \t]*\(\)\s*([{(])"
                    r"|function[ \t]+([A-Za-z_][\w-]*)\s*(\{))(.*)$")
 # Where a command stands: there, after a word or a sign, and after `NAME=value`.
-COMMAND = r"(?m)(?:^|[;&|(){!`]|\b(?:if|then|elif|else|while|until|do)\b)\s*(?:\w+=\S*\s+)*%s(?=[\s;&|)`]|$)"
+COMMAND = r'(?m)(?:^|[;&|(){!`]|\b(?:if|then|elif|else|while|until|do)\b)\s*(?:\w+=(?:"[^"]*"|[^\s"])*\s+)*%s(?=[\s;&|<>)`]|$)'
 
 
 def shell(path, text):
@@ -403,7 +405,8 @@ def shell(path, text):
     for m in SHELL.finditer(text):
         indent, body = m.group(1), m.group(6)
         name, close = m.group(2) or m.group(4), "\\}" if "{" in m.group(3, 5) else "\\)"
-        if not re.search(close + r"\s*(#.*)?$", body):
+        # (On its own line it ends with `; }`, not with the `}` of a `${…}`.)
+        if not re.search((r"[\s;]" if close == "\\}" else "") + close + r"\s*(#.*)?$", body):
             end = re.compile(rf"(?m)^{indent}{close}(?!\w)").search(text, m.end())
             body = text[m.start(6):end.start() if end else len(text)]
         defs[name] = text.count("\n", 0, m.start()) + 1
@@ -434,7 +437,7 @@ def planted():
     """Whether what is planted is found, and nothing else there."""
     os.makedirs(TARGET, exist_ok=True)
     ir = f"{TARGET}/planted.ll"
-    subprocess.run([f"{HERE}/ir.sh", "rustc", "--edition=2024", "--crate-name=planted", "--crate-type=lib", "-Cdebuginfo=1",
+    subprocess.run([f"{HERE}/ir.sh", "rustc", "--edition=2024", "--crate-name=planted", "--crate-type=lib",
                     "--emit=llvm-ir", "-o", ir, f"{PLANTED}planted.rs"], cwd=ROOT, check=True)
     found = rust({"planted"}, [ir]) + scripts(files(f"{PLANTED}*.py", f"{PLANTED}*.luau", f"{PLANTED}*.sh"))
     # (A type is found without a file.)

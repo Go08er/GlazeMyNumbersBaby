@@ -19,6 +19,9 @@ bad_case() {
 bad_pipe() {
   bad_pipe|cat
 }
+bad_first() { local n=${1:-0}
+  A="1 2" bad_first>/dev/null
+}
 bad_below()
 {
   echo "$(bad_below)"

@@ -17,6 +17,8 @@ function M:bad_method(n: number)
 end
 M.fields = {
 	bad_field = function(n: number) M.fields.bad_field(n - 1) end,
+	bad_listed = function(list) M.fields.bad_listed { list } end,
+	bad_told = function(self): string return `{if self then self:bad_told() else ""} and more` end,
 	good_size = function(self): number return self.good_size end,
 }
 local bad_typed: (number) -> number = function(n: number): number
