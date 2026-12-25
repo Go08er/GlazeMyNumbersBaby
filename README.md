@@ -144,8 +144,8 @@ everywhere. What still differs is in [differences.md](docs/differences.md).
 
 | App (760×700 at 1× scale, idle) | RSS | PSS | Idle CPU |
 | --- | --- | --- | --- |
-| GMNB, default (Vulkan) | 329 MiB | 252 MiB | 0.1–0.3% |
-| GMNB, software renderer (`GSK_RENDERER=cairo`) | 70 MiB | 58 MiB | 0% |
+| GMNB, default (Vulkan) | 258 MiB | 179 MiB | 0% |
+| GMNB, software renderer (`GSK_RENDERER=cairo`) | 69 MiB | 54 MiB | 0% |
 | GMNB with a theme, default (Vulkan) | 281–308 MiB | 199–220 MiB | 1.5–15% |
 | GMNB with a theme, software renderer | 73–97 MiB | 60–86 MiB | 6–37% |
 | **DGMNB** | **11.7 MiB** | **8.6 MiB** | **0%** |
@@ -158,15 +158,15 @@ session, on NixOS with an RTX 3070. Idle CPU is of one processor thread.
 The theme rows are Aurora, Dapple and Glaze, and Sprinkles and Swirls,
 which GMNB came with up to 0.4.1, one at a time. They aren't 0% because a
 theme's picture keeps moving for as long as its window can be seen, and
-GMNB's own look doesn't move. Swirls is the top of each range; the other
-four use at most 8% with Vulkan and 11% in software. A theme's motion
-switch brings it back to 0% (Dapple's Breeze, for one). RSS counts shared
-libraries in full; PSS splits them between the processes using them.
-Numbers differ with other GPUs, drivers and fonts, the Vulkan rows most of
-all: they are mostly the driver's own memory (205 to 329 MiB RSS on that
-machine). DGMNB's toolkit was picked by measuring a
-bare window with keys in each candidate (winit + softbuffer + tiny-skia
-9 MB, iced 14 MB, Slint 21 MB, GTK 4 without libadwaita 50 MB); it draws
+GMNB's own look doesn't move. Of the processor time, Swirls is the top of
+each range; the other four use at most 8% with Vulkan and 11% in software.
+A theme's motion switch brings it back to 0% (Dapple's Breeze, for one).
+RSS counts shared libraries in full; PSS splits them between the processes
+using them. Numbers differ with other GPUs, drivers and fonts, the Vulkan
+rows most of all: they are mostly the driver's own memory, and the same
+program has taken between 205 and 329 MiB RSS there at different times.
+DGMNB's toolkit was picked by measuring a bare window with keys in each
+candidate (winit + softbuffer + tiny-skia 9 MB, iced 14 MB, Slint 21 MB, GTK 4 without libadwaita 50 MB); it draws
 straight into the compositor's shared-memory buffer and only redraws
 when something changes.
 
