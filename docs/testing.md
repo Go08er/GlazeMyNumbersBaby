@@ -283,6 +283,29 @@ nix build -L .#gmnb .#dgmnb
 nix flake check
 ```
 
+[`tools/recursion/recursion.py`](../tools/recursion/recursion.py) checks for
+functions that call themselves and types that contain themselves, and
+compares what it finds with
+[`tools/recursion/known.txt`](../tools/recursion/known.txt): it fails on a
+new one, and on one that is gone and still listed. `--show` prints everything
+it finds with its line numbers. It is a gate in `tools/gates.sh` and a job
+of its own in CI (`ci.yml`):
+
+```sh
+nix develop -c python3 -I tools/recursion/recursion.py
+```
+
+It compiles every Rust workspace once more without optimising, into
+`target/recursion` (3.5 GB), reading calls from the compiler's own output,
+and reads Python, Luau and shell scripts by name from their source. Once the
+dependencies are built it takes about a minute (around six minutes the first
+time on a busy laptop, longer when throttled; not yet measured on GitHub).
+It can't see functions reached through a value from elsewhere (such as a
+trait object's method), generic functions or default trait methods that
+nothing compiles, or C and C++. It also doesn't check optional features of
+the themes' modules, private compile-time `const fn`s, or what no name shows
+in a script (such as a Python `lambda`).
+
 CI also checks that DGMNB links none of GMNB's theme crates (Luau, the
 media and sound crates, wasmtime), that the workspace builds with the
 minimum supported Rust (1.92), and that no crate the apps or the built-in

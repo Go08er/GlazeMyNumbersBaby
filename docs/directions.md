@@ -134,6 +134,21 @@ owner's rulings after it, which are kept outside this repository.
 
 ## Working rules
 
+- **No recursion in code written for this project.** Libraries may still use
+  it inside themselves, and so may what a base project already had before we
+  changed it; our Rust port of Windows Calculator's engine is ours. What
+  counts is any function that calls itself, directly or through others,
+  closures included — in the apps, tests, tools, scripts, and themes' Luau
+  and modules — and any type that contains itself, because copying,
+  comparing and dropping it is recursion written by the compiler. Use a loop
+  with a list of its own instead, with the same results and the same limits
+  on depth and size — limits people meet today stay or get higher, never
+  lower. Handlers and timers don't count if the call that set them up has
+  returned by the time they run; a handler that sets off its own signal
+  while it is still running does count. What was already here is listed in
+  [`tools/recursion/known.txt`](../tools/recursion/known.txt), and that list
+  only gets shorter: new code follows the rule, 0.5.0 still carries what is
+  listed, and 0.5.1 empties the list.
 - Never add a limit, a lock protocol or a defensive subsystem, or make an
   architectural ruling, without the owner's approval. Ask instead.
 - Run or measure every example and side effect before offering the owner a
