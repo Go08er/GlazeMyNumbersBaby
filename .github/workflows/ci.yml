@@ -123,6 +123,21 @@ jobs:
           nix develop -c cargo clippy -p graphing --all-targets --features mpfr-oracle \
             --locked -- -D warnings
 
+  recursion:
+    name: No function written here calls itself
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
+      - name: What calls itself is in tools/recursion/known.txt, and nothing in there is gone
+        run: |
+          # Every crate of the repository, its tests and its themes' modules,
+          # compiled without optimising: the calls are read from the
+          # compiler's own output, and those of the scripts from their
+          # source. First it must find what is planted for it
+          # (tools/recursion/planted). The list only gets shorter.
+          nix develop -c python3 -I tools/recursion/recursion.py
+
   nix:
     name: Nix packages, flake check
     runs-on: ubuntu-latest

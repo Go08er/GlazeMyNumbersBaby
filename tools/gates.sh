@@ -149,6 +149,7 @@ if [ -z "$quick" ]; then
   gate modules nix develop -c modules/build.sh --check
   gate clippy clippy &
   gate tests-build nix develop -c cargo test --workspace --locked --no-run &
+  gate recursion nix develop -c python3 -I tools/recursion/recursion.py &
   wait
   gate tests tests
   [ -s "$logs/counts" ] && cat "$logs/counts"
