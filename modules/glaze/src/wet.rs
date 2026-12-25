@@ -208,7 +208,10 @@ impl Wet {
                 }
             }
         }
-        self.pace = most / dt.max(1.0e-4);
+        // (The first picture after a pause has no time in it: how fast it went before still holds.)
+        if dt >= 1.0e-4 {
+            self.pace = most / dt;
+        }
         self.volume = sum * CELL * CELL;
         self.across = far * CELL * CELL;
         if self.age > 1.0 && self.owed < 2.0 && self.top() < 0.78 {

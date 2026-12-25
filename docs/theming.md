@@ -1061,7 +1061,7 @@ What `draw` returns decides when it runs again:
 - Requests are honoured while the window is on screen, can be seen as far
   as the desktop says, and motion is allowed, whether or not it is the
   window in use. Otherwise they wait; when the wait ends the layer is drawn
-  once with `dt = 0` and carries on.
+  with `dt = 0` and carries on.
 - When reduced motion is switched off again, `time` goes on from where it
   stood, and an animation the app plays (a GIF:
   [Animated pictures](theming-media.md#animated-pictures)) goes on from

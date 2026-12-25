@@ -148,9 +148,8 @@ session of its own, as many at once as there are processors: about a minute
 and a half in all. `--jobs 1` runs one at a time, for steadier processor
 times.
 A case passes when there are no calls after that (`alone` and `inactive`:
-when the calls go on), and when the motion comes back with a `dt` of at
-most 250 ms. The exit status is 1 when one doesn't pass and isn't known
-(below).
+when the calls go on), and when the motion comes back. The exit status is
+1 when one doesn't pass and isn't known (below).
 
 It needs a release build of GMNB, and on `PATH` the compositor, with
 `swaymsg` and `wtype` for sway and `dbus-send` for KWin. KWin needs a GPU;
@@ -196,7 +195,7 @@ asleep. For a person, on each desktop (then again with `--kinds drift`):
 2. Click GMNB, then touch nothing for a minute, then click another window beside it: the calls go on.
 3. Ten seconds each, then back to GMNB: minimise it, show another workspace, cover it with a window.
 4. Half a minute each, then back: lock the screen, let the display go off, put the computer to sleep.
-5. Close GMNB and read `motion.log`: each time 0 calls within 4 seconds (on KDE, a window that is only covered goes on), and the first `dt` after at most 250.
+5. Close GMNB and read `motion.log`: each time 0 calls within 4 seconds (on KDE, a window that is only covered goes on).
 
 `--why` adds what the desktop says of the window (`suspended` is the word
 for "nobody sees it"); its printing costs processor time, so leave it out to

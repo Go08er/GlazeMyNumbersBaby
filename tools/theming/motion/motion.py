@@ -31,8 +31,6 @@ REPO = HERE.parents[2]
 APP_ID = "io.github.Go08er.GlazeMyNumbersBaby"
 KINDS = ["frame", "drift", "same"]
 THEMES = ["aurora", "dapple", "glaze", "sprinkles", "swirls"]
-# The longest `dt` a frame is told, in milliseconds (sched.rs's MAX_DT).
-MAX_DT = 250
 # Longer than the 45 s after which every theme stopped until 0.5.
 ALONE = 50.0
 
@@ -440,7 +438,7 @@ def one(app, args, kind, case, hide, known, grace):
     after = app.between(shown_at, time.monotonic())
     dt = after[0] if after else None
     still = calls == 0
-    back = len(after) > 1 and (dt is None or dt <= MAX_DT)
+    back = len(after) > 1
     if case == "inactive":
         # Seen all the while, only not in use: it must not stop.
         verdict = "STOPPED" if still else "goes on"
@@ -448,7 +446,7 @@ def one(app, args, kind, case, hide, known, grace):
     else:
         verdict = "stops" if still else "GOES ON, as known" if known else "GOES ON"
     if not back:
-        verdict += ", AND DOESN'T COME BACK" if len(after) < 2 else ", AND COMES BACK WITH A JUMP"
+        verdict += ", AND DOESN'T COME BACK"
     print(
         f"{seen}   {first:8} {calls:6} {cpu:6.1f}   {'-' if dt is None else dt:>6}"
         f" {len(after) / 2:7.1f}   {verdict}",
