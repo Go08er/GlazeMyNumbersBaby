@@ -316,7 +316,6 @@ type graphing::plot::relation::field::Field
 # looked at one by one; what is fine stays here, with a word on why.
 may apps/gmnb/src/bench.rs Bench::next
 may apps/gmnb/src/compile.rs arrived
-may apps/gmnb/src/layers/mod.rs Layers::emit
 may apps/gmnb/src/main.rs focus_now
 may apps/gmnb/src/main.rs take_screenshot
 may apps/gmnb/src/menu.rs attach_to
@@ -330,7 +329,6 @@ may apps/gmnb/src/steps.rs next
 may apps/gmnb/src/watch.rs Watch::settle
 may apps/gmnb/src/watch.rs Watch::sync
 may apps/gmnb/src/widgets/graph_view.rs GraphView::replot_if_dirty
-may apps/gmnb/src/widgets/keypad.rs Keypad as ObjectImpl::constructed
 may crates/gmnb-theme/src/module.rs Job::spawn
 may crates/graphing/src/ast.rs Expr as Display::fmt
 may crates/graphing/src/certify/fun.rs exact_exponents
