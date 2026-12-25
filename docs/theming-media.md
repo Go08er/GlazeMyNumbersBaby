@@ -76,8 +76,8 @@ What this shows:
 
 - A picture, moving or not, is loaded once at the top of the file and
   drawn with `draw:image`.
-- An animation needs no clock of your own. It moves while the window is
-  in use and stands still otherwise, like everything else a layer draws.
+- An animation needs no clock of your own. It moves for as long as the
+  window can be seen, like everything else a layer draws.
 - A sound is **text**: a recipe the app renders once into samples. There
   is no sound file to record, license or ship (though `gmnb.sound` loads
   one if you have it).
@@ -145,8 +145,8 @@ due on the layer's own clock:
 | The layer | The animation |
 |---|---|
 | is being animated | plays |
-| waits: the window is hidden or not the active one | stands on the frame it reached |
-| `frame.motion == false` (reduced motion), and in a `preview` tile | shows its first frame |
+| waits: nobody can see the window | stands on the frame it reached |
+| `frame.motion == false` (reduced motion), and in a `preview` tile | shows its first frame, and plays on from it when motion comes back |
 
 **The next frame.** A layer that drew an animation this way is drawn
 again when the animation's next frame is due, as if `draw` had returned

@@ -42,7 +42,8 @@ of its own. GMNB comes with three:
   glass keys, in seven palettes. It is the look GMNB was born with, seen
   from close by since 0.4.2.
 - **Dapple**: a calculator in the shade of a tree. The leaves are never
-  drawn, only their shadow: keys stir them, and a result shakes one loose.
+  drawn, only their shadow, in a gentle breeze: keys stir them, and a
+  result shakes one loose.
   Four trees, plus System (your desktop's accent colour) and Custom
   (colours you pick).
 - **Glaze**: your numbers in wet ceramic glaze, thick as syrup. It gathers
@@ -145,19 +146,25 @@ everywhere. What still differs is in [differences.md](docs/differences.md).
 | --- | --- | --- | --- |
 | GMNB, default (Vulkan) | 329 MiB | 252 MiB | 0.1–0.3% |
 | GMNB, software renderer (`GSK_RENDERER=cairo`) | 70 MiB | 58 MiB | 0% |
-| GMNB with a built-in theme, software renderer, once it settles | 80–92 MiB | 52–73 MiB | 0% |
+| GMNB with a theme, default (Vulkan) | 281–308 MiB | 199–220 MiB | 1.5–15% |
+| GMNB with a theme, software renderer | 73–97 MiB | 60–86 MiB | 6–37% |
 | **DGMNB** | **11.7 MiB** | **8.6 MiB** | **0%** |
 | DGMNB, Graphing with three equations | 13.7 MiB | 9.5 MiB | 0% |
 | DGMNB at 2× scale (the window buffer quadruples) | 21.1 MiB | 12.8 MiB | 0% |
 | *KCalc 26.08.1, for reference (Qt 6)* | *79 MiB* | *36 MiB* | |
 
 Measured with [`tools/bench/mem.sh`](tools/bench) in a headless weston
-session, on NixOS with an RTX 3070. The built-in themes' row was measured
-on a virtual machine without a GPU, where GMNB's own look takes 64 MiB
-RSS. RSS counts shared libraries in full; PSS splits them between the
-processes using them. Numbers differ with other GPUs, drivers and fonts,
-the Vulkan row most of all: it is mostly the driver's own memory (205 to
-329 MiB RSS on that machine). DGMNB's toolkit was picked by measuring a
+session, on NixOS with an RTX 3070. Idle CPU is of one processor thread.
+The theme rows are Aurora, Dapple and Glaze, and Sprinkles and Swirls,
+which GMNB came with up to 0.4.1, one at a time. They aren't 0% because a
+theme's picture keeps moving for as long as its window can be seen, and
+GMNB's own look doesn't move. Swirls is the top of each range; the other
+four use at most 8% with Vulkan and 11% in software. A theme's motion
+switch brings it back to 0% (Dapple's Breeze, for one). RSS counts shared
+libraries in full; PSS splits them between the processes using them.
+Numbers differ with other GPUs, drivers and fonts, the Vulkan rows most of
+all: they are mostly the driver's own memory (205 to 329 MiB RSS on that
+machine). DGMNB's toolkit was picked by measuring a
 bare window with keys in each candidate (winit + softbuffer + tiny-skia
 9 MB, iced 14 MB, Slint 21 MB, GTK 4 without libadwaita 50 MB); it draws
 straight into the compositor's shared-memory buffer and only redraws

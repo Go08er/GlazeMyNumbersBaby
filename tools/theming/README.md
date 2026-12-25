@@ -126,14 +126,16 @@ border shift passes, a recoloured text box fails the text rule).
 
 ## Does motion stop? (`motion/`)
 
-A theme moves for as long as GMNB is the window in use, and stops while
-nobody can see it. `motion/motion.py` measures that with a theme that prints
-a line each time it is drawn (`motion/theme`), in three kinds of motion:
-`frame` (every frame), `drift` (a timer, each half second) and `same` (every
-frame, the picture never changing).
+A theme moves for as long as its window can be seen, in use or not, and
+stops while nobody can see it. `motion/motion.py` measures that with a theme
+that prints a line each time it is drawn (`motion/theme`), in three kinds of
+motion: `frame` (every frame), `drift` (a timer, each half second) and
+`same` (every frame, the picture never changing). A built-in theme's id
+(`aurora`, `dapple`, `glaze`, `sprinkles`, `swirls`) is a kind too: GMNB
+counts that theme's frames.
 
     python3 -I tools/theming/motion/motion.py sway|weston|kwin|mutter
-            [--kinds K,...] [--cases C,...] [--renderer R] [--in-use]
+            [--kinds K,...] [--cases C,...] [--renderer R]
             [--bin GMNB] [--jobs N]
 
 It starts that compositor headless, on a D-Bus and in folders of its own,
@@ -145,12 +147,16 @@ hidden only after 3). Each kind, and the 50 seconds of `alone`, has a
 session of its own, as many at once as there are processors: about a minute
 and a half in all. `--jobs 1` runs one at a time, for steadier processor
 times.
-A case passes when there are no calls after that, and when the motion comes
-back with a `dt` of at most 250 ms. The exit status is 1 when one doesn't
-pass and isn't known (below).
+A case passes when there are no calls after that (`alone` and `inactive`:
+when the calls go on), and when the motion comes back with a `dt` of at
+most 250 ms. The exit status is 1 when one doesn't pass and isn't known
+(below).
 
 It needs a release build of GMNB, and on `PATH` the compositor, with
-`swaymsg` and `wtype` for sway and `dbus-send` for KWin:
+`swaymsg` and `wtype` for sway and `dbus-send` for KWin. KWin needs a GPU;
+Mutter, on a machine without GL, needs Mesa's software rendering
+(`LIBGL_ALWAYS_SOFTWARE=1`, and the variables that say where Mesa is, which
+`motion.py` passes on):
 
     nix shell --inputs-from . nixpkgs#sway nixpkgs#wtype -c python3 -I \
         tools/theming/motion/motion.py sway
@@ -158,7 +164,7 @@ It needs a release build of GMNB, and on `PATH` the compositor, with
 | Case | What is done | sway | weston | kwin | mutter |
 |---|---|---|---|---|---|
 | `alone` | nothing for 50 s: it must still move | x | x | x | x |
-| `inactive` | a small window beside it takes the focus | x | | x | |
+| `inactive` | a small window beside it takes the focus: it must go on | x | | x | |
 | `behind` | a full-screen window opens over it | x | x | x | x |
 | `covered` | a layer covers it and leaves it the focus | x | | x | |
 | `workspace` | another workspace is shown | x | | x | |
@@ -167,17 +173,17 @@ It needs a release build of GMNB, and on `PATH` the compositor, with
 | `asleep` | the display is off | x | | x | |
 | `frozen` | GMNB's process is stopped, and let go on | x | x | x | x |
 
-Weston and Mutter have no keyboard when headless, so there GMNB is told that
-it is in use (`GMNB_ACTIVE`), as `--in-use` does on the others: that shows
-what stops it without the stop for a window not in use.
+Weston and Mutter have no keyboard when headless, so no window there is
+ever the one in use, and they have no `inactive` case. niri isn't among
+them: it says nothing of a hidden window and sends it about one frame a
+second, so a theme there goes on at about one picture a second.
 
 Known to go on ("GOES ON, as known"):
 
-- KWin, `covered`: it neither says that a covered window is hidden nor holds
-  its frames back.
-- sway and weston, `same`, where GMNB is still taken to be in use: they only
-  hold back the answer to a new picture, and GTK's `gl` and `vulkan`
-  renderers send none when nothing changed. (`cairo`, the default here,
+- KWin, `covered` and `behind`: it neither says that a covered window is
+  hidden nor holds its frames back.
+- sway and weston, `same`: they only hold back the answer to a new picture,
+  and GTK's `gl` and `vulkan` renderers send none when nothing changed. (`cairo`, the default here,
   always sends one; `--renderer` picks.)
 
 ### On a real desktop
@@ -187,10 +193,10 @@ GNOME, GNOME's display asleep, workspaces and minimising, and the computer
 asleep. For a person, on each desktop (then again with `--kinds drift`):
 
 1. Run `python3 -I tools/theming/motion/motion.py here --why | tee motion.log`; bars move, and it prints a line a second with the calls.
-2. Click GMNB, then touch nothing for a minute: the calls go on.
+2. Click GMNB, then touch nothing for a minute, then click another window beside it: the calls go on.
 3. Ten seconds each, then back to GMNB: minimise it, show another workspace, cover it with a window.
 4. Half a minute each, then back: lock the screen, let the display go off, put the computer to sleep.
-5. Close GMNB and read `motion.log`: each time 0 calls within 4 seconds, and the first `dt` after at most 250.
+5. Close GMNB and read `motion.log`: each time 0 calls within 4 seconds (on KDE, a window that is only covered goes on), and the first `dt` after at most 250.
 
 `--why` adds what the desktop says of the window (`suspended` is the word
 for "nobody sees it"); its printing costs processor time, so leave it out to
