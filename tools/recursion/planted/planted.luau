@@ -11,6 +11,21 @@ bad_two = function(n: number)
 	for _ = 1, n do bad_one(n - 1) end
 end
 
+local M = {}
+function M:bad_method(n: number)
+	if not if n == 0 then true else false then self:bad_method(n - 1) end
+end
+M.fields = {
+	bad_field = function(n: number) M.fields.bad_field(n - 1) end,
+	good_size = function(self): number return self.good_size end,
+}
+local bad_typed: (number) -> number = function(n: number): number
+	return bad_typed(n - 1)
+end
+local function bad_within(n: number, _: bad_within)
+	pcall(function() bad_within(n - 1) end)
+end
+
 local function good_type(good_later: number): good_type
 	local word = "a"
 	if good_later > 2 then if good_later > 3 then return good_later end end

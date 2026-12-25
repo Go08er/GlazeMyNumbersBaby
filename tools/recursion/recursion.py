@@ -16,8 +16,11 @@ taken (a closure, a trait object) may be called later: a cycle that needs such
 a step is one that MAY call itself, for a person to look at.
 Python, Luau and shell scripts: by the names in their source.
 
-It can't see a function that is reached through a value from elsewhere, and
-nothing of C or C++ (the two drivers in tools/oracle).
+It can't see a function that is reached through a value from elsewhere, a
+generic one that nothing here uses, the themes' modules with their optional
+features, and nothing of C or C++. In a script, what no name shows (a lambda
+that calls itself) isn't seen, and a method that calls another object's of the
+same name is taken for one that calls itself.
 
 Each run first finds what is planted in planted/: the functions and types there
 whose names begin with "bad", those with "bad_may" as ones that may, and none
@@ -92,23 +95,26 @@ def cargo(folder, *args):
 
 
 def workspaces():
-    """(folder, its crates' names in Rust) for each workspace in the repository."""
+    """{folder: its packages}: every workspace, and every crate outside of one."""
+    found, seen = {}, set()
     for manifest in files("*Cargo.toml"):
-        with open(f"{ROOT}/{manifest}", encoding="utf-8") as text:
-            if re.search(r"^\[workspace\]", text.read(), re.M):
-                folder = os.path.dirname(manifest)
-                run = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version=1", "--locked"],
-                                     cwd=f"{ROOT}/{folder}", capture_output=True, text=True, check=True)
-                yield folder, json.loads(run.stdout)["packages"]
+        if manifest not in seen:
+            run = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version=1", "--locked"],
+                                 cwd=os.path.dirname(f"{ROOT}/{manifest}"), capture_output=True, text=True, check=True)
+            its = json.loads(run.stdout)
+            found[os.path.relpath(its["workspace_root"], ROOT)] = its["packages"]
+            seen |= {os.path.relpath(p["manifest_path"], ROOT) for p in its["packages"]}
+    return found
 
 
 def build():
     """Compiles all of it, and returns the names of the crates and the IR's files."""
-    crates, runs = set(), []
+    crates, packed, runs = set(), set(), []
     env = os.environ | {"RUSTC_WORKSPACE_WRAPPER": f"{HERE}/ir.sh", "CARGO_INCREMENTAL": "0"}
     env.pop("CARGO_TARGET_DIR", None)
-    for folder, packages in workspaces():
+    for folder, packages in workspaces().items():
         crates |= {t["name"].replace("-", "_") for p in packages for t in p["targets"]}
+        packed |= {p["name"] for p in packages}
         wasm = {t["name"] for p in packages for t in p["targets"] if "cdylib" in t["crate_types"]}
         options = {p["name"]: list(p["features"]) for p in packages}
         flags = [f"--features={p}/{f}" for p, fs in options.items() for f in fs if f != "default"]
@@ -121,19 +127,21 @@ def build():
         else:
             runs.append((folder, ["build", "--workspace", "--all-targets", *flags], env))
     # Ours are compiled anew, so that no file is from an earlier state.
-    names = "|".join(sorted(crates))
-    for old in glob.glob(f"{TARGET}/*/**/deps/*.ll", recursive=True):
+    # (Cargo keeps its record of a crate under the package's name.)
+    for old in glob.glob(f"{TARGET}/*/**/*.ll", recursive=True):
         os.remove(old)
     for i, (folder, args, its) in enumerate(runs):
         target = f"{TARGET}/{i}"
         for old in glob.glob(f"{target}/**/.fingerprint/*", recursive=True):
-            crate, _, _ = os.path.basename(old).rpartition("-")
-            if re.fullmatch(names, crate.replace("-", "_")):
+            if os.path.basename(old).rpartition("-")[0] in packed:
                 for part in glob.glob(f"{old}/*"):
                     os.remove(part)
-        print(f"compiling {folder or 'the workspace'} ({' '.join(args)})", file=sys.stderr)
+        print(f"compiling {folder} ({' '.join(args)})", file=sys.stderr)
         subprocess.run(cargo(folder, *args, f"--target-dir={target}", "--quiet"), cwd=f"{ROOT}/{folder}", env=its, check=True)
-    return crates, glob.glob(f"{TARGET}/*/**/deps/*.ll", recursive=True)
+    ir = glob.glob(f"{TARGET}/*/**/*.ll", recursive=True)
+    if unread := crates - {re.sub(r"(-[0-9a-f]{16})?\.ll$", "", os.path.basename(file)) for file in ir}:
+        sys.exit(f"The compiler left nothing to read of {', '.join(sorted(unread))}: this check is broken.")
+    return crates, ir
 
 
 def read_file(path):
@@ -215,6 +223,10 @@ def rust(crates, paths):
     names = sorted(set(calls).union(*calls.values()))
     plain = subprocess.run(["c++filt"], input="\n".join(names), capture_output=True, text=True, check=True).stdout
     plain = {n: re.sub(r"\[[0-9a-f]+\]", "", p) for n, p in zip(names, plain.split("\n"))}
+    # GTK's macro registers a type once, and only tells GTK its functions.
+    for n in calls:
+        if re.search(r"(?: as [\w:]*ObjectSubclassType>::type_|::register_type)(?:$|::\{)", plain[n]):
+            calls[n], holds[n] = set(), set()
     ours_type = re.compile(rf"(?:{'|'.join(sorted(crates))})::[\w:]+$")
     sources, known = {}, {}
 
@@ -256,10 +268,8 @@ def rust(crates, paths):
             if kind == "may":
                 # The functions that hold the next step or hand it to a
                 # library, if nothing here is known to call itself already.
-                # (What GTK's macro writes to register a type isn't ours.)
                 members = {n for n in group if ours(n) and any(m in holds[n] or not ours(m) for m in edges[n] & members)}
             mine = {m for m in map(ours, members) if m} - (certain if kind == "may" else set())
-            mine = {m for m in mine if not (m[2] or "").endswith(("ObjectSubclassType::type_", "::register_type"))}
             if kind == "calls":
                 certain |= {m for m in map(ours, group) if m}
             cycle = sorted({m[2] for m in map(ours, group) if m and m[2]})
@@ -272,7 +282,7 @@ def rust(crates, paths):
     out = {}
     for (kind, file, name), (line, cycle) in sorted(found.items(), key=lambda f: (len(f[0][2]), f[0])):
         if kind != "may" or ("calls", file, name) not in found:
-            out.setdefault((kind, file, line if file else name), (kind, file, name, line, cycle))
+            out.setdefault((kind, file, line, name.rpartition("::")[2]) if file else name, (kind, file, name, line, cycle))
     return list(out.values())
 
 
@@ -281,8 +291,10 @@ def rust(crates, paths):
 
 def python(path, text):
     """{function: (line, what it may call)}. `x()` is a function of the file or
-    of the function it stands in, `self.x()` and `y.x()` a method."""
-    defs, uses, todo = {}, defaultdict(set), [(ast.parse(text), "", "", frozenset())]
+    of the function it stands in, `self.x()` and `y.x()` a method, if y isn't a
+    module."""
+    defs, uses, classes, todo = {}, defaultdict(set), set(), [(ast.parse(text), "", "", frozenset())]
+    modules = {a.asname or a.name for n in ast.walk(todo[0][0]) if isinstance(n, ast.Import) for a in n.names}
     while todo:
         node, scope, inside, local = todo.pop()
         for child in ast.iter_child_nodes(node):
@@ -293,18 +305,18 @@ def python(path, text):
                 here |= {n.id for n in ast.walk(child) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
                 todo.append((child, name + ".", name, frozenset(here)))
             elif isinstance(child, ast.ClassDef):
+                classes.add(scope + child.name)
                 todo.append((child, f"{scope}{child.name}.", inside, local))
             else:
                 if isinstance(child, ast.Name) and child.id not in local:
                     uses[inside].add(child.id)
-                elif isinstance(child, ast.Attribute) and "super" not in ast.dump(child.value):
+                elif isinstance(child, ast.Attribute) and ast.unparse(child.value) not in {"super()", *modules}:
                     uses[inside].add("." + child.attr)
                 todo.append((child, scope, inside, local))
     called = {}
     for name in defs:
         outer, _, last = name.rpartition(".")
-        method = outer.rpartition(".")[2][:1].isupper()
-        called[name] = "." + last if method else last
+        called[name] = "." + last if outer in classes else last
     return {n: (line, {d for d in defs if called[d] in uses[n]}) for n, line in defs.items()}
 
 
@@ -312,10 +324,14 @@ LUAU = re.compile(r"--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|\"(?:\\.|[^\"
                   r"|`(?:\\.|[^`\\])*`|[A-Za-z_]\w*(?:[.:][A-Za-z_]\w*)*|\S|\n", re.S)
 # An `if` after one of these is a value: it has no `end`, but always an `else`.
 # (After `then` and `else` it is what the `if` they belong to is.)
-VALUE = ("=", "(", ",", "return", "{", "+", "-", "*", "/", ".", "and", "or", "elseif", "in", "[", "<", ">")
+VALUE = ("=", "(", ",", "return", "{", "+", "-", "*", "/", "%", "^", "#", ".", "[", "<", ">",
+         "and", "or", "not", "if", "elseif", "while", "until", "in")
 
 
 def luau(path, text):
+    """{function: (line, what it may call)}. `x()` is a function, `y.x()` and
+    `y:x()` one of a table. What a function without a name does, the one
+    around it does."""
     words, line = [], 1
     for m in LUAU.finditer(text):
         w = m.group(0)
@@ -327,7 +343,7 @@ def luau(path, text):
             words.append((w, line))
         line += w.count("\n")
     # `open_`: a function's name, "" for another block, "?" for such an `if`.
-    defs, uses, open_, own, value = {}, defaultdict(set), [], {}, False
+    defs, called, uses, open_, own, value = {}, {}, defaultdict(set), [], {}, False
     word = lambda i: words[i][0] if 0 <= i < len(words) else ""
     for i, (w, line) in enumerate(words):
         if w == "if":
@@ -339,13 +355,24 @@ def luau(path, text):
             if value:
                 open_.pop()
         elif w == "function":
-            name = word(i + 1) if word(i + 1) != "(" else word(i - 2) if word(i - 1) == "=" else f"(line {line})"
-            defs[name] = line
+            name, field = word(i + 1), False
+            if name == "(" and word(i - 1) == "=":
+                # `local name: its type = function`, or `name = function`.
+                at = i - 2
+                while at >= 0 and words[at][1] == line and word(at) not in ("local", "="):
+                    at -= 1
+                name = word(at + 1) if word(at) == "local" else word(i - 2)
+                field = word(at) != "local" and word(i - 3) in ("{", ",", ";")
+            if re.match(r"[A-Za-z_]", name):
+                defs[name] = line
+                called[name] = "." + re.split("[.:]", name)[-1] if field or re.search("[.:]", name) else name
+            else:
+                name = f"(line {line})"
             open_.append(name)
             first = last = next((j for j in range(i, len(words)) if word(j) == "("), i)
             while word(last) not in (")", ""):
                 last += 1
-            own[name] = {word(j) for j in range(first, last)}
+            own[name] = {word(j) for j in range(first, last) if word(j - 1) != ":"}
         elif w in ("do", "repeat"):
             open_.append("")
         elif w in ("end", "until"):
@@ -355,28 +382,33 @@ def luau(path, text):
         elif word(i - 1) not in ("function", ":") and not (word(i + 1) == "=" and word(i - 1) in ("{", ",", ";")):
             # (Not the name a function is given, a type, or a table's field.)
             inside = [name for name in open_ if name not in ("", "?")]
-            if inside and not any(w in own[name] for name in inside):
-                uses[inside[-1]].add(w)
+            named = [name for name in inside if name in defs]
+            if named and not any(w in own[name] for name in inside):
+                # (Without a call, `self.x` is a field as a rule.)
+                uses[named[-1]].add(re.sub(r"^.*(?=[.:])", "", w).replace(":", ".") if word(i + 1) == "(" else w)
     if open_:
         sys.exit(f"{path}: this reader lost count of the blocks: {len(open_)} still open at the end")
-    return {n: (line, uses[n] & set(defs)) for n, line in defs.items()}
+    return {n: (line, {d for d in defs if called[d] in uses[n]}) for n, line in defs.items()}
+
+
+# `name() {`, `name() (` and `function name {`, the bracket also on the next line.
+SHELL = re.compile(r"(?m)^([ \t]*)(?:(?:function[ \t]+)?([A-Za-z_][\w-]*)[ \t]*\(\)\s*([{(])"
+                   r"|function[ \t]+([A-Za-z_][\w-]*)\s*(\{))(.*)$")
+# Where a command stands: there, after a word or a sign, and after `NAME=value`.
+COMMAND = r"(?m)(?:^|[;&|(){!`]|\b(?:if|then|elif|else|while|until|do)\b)\s*(?:\w+=\S*\s+)*%s(?=[\s;&|)`]|$)"
 
 
 def shell(path, text):
-    defs, uses, lines, i = {}, {}, text.split("\n"), 0
-    while i < len(lines):
-        if m := re.match(r"(\s*)(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*([{(])(.*)$", lines[i]):
-            indent, name, bracket, body = m.groups()
-            close = {"{": "}", "(": ")"}[bracket]
-            defs[name] = i + 1
-            if not re.search(re.escape(close) + r"\s*(#.*)?$", body):
-                while i + 1 < len(lines) and not re.match(re.escape(indent + close) + r"(\W|$)", lines[i + 1]):
-                    i += 1
-                    body += "\n" + lines[i]
-            uses[name] = re.sub(r"(^|\s)#.*", "", body)
-        i += 1
-    command = r"(?m)(?:^|[;&|({!]|\bthen|\bdo|\belse)\s*%s(?=\s|;|$|\))"
-    return {n: (line, {d for d in defs if re.search(command % re.escape(d), uses[n])}) for n, line in defs.items()}
+    defs, uses = {}, {}
+    for m in SHELL.finditer(text):
+        indent, body = m.group(1), m.group(6)
+        name, close = m.group(2) or m.group(4), "\\}" if "{" in m.group(3, 5) else "\\)"
+        if not re.search(close + r"\s*(#.*)?$", body):
+            end = re.compile(rf"(?m)^{indent}{close}(?!\w)").search(text, m.end())
+            body = text[m.start(6):end.start() if end else len(text)]
+        defs[name] = text.count("\n", 0, m.start()) + 1
+        uses[name] = re.sub(r"(^|\s)#.*", "", body)
+    return {n: (line, {d for d in defs if re.search(COMMAND % re.escape(d), uses[n])}) for n, line in defs.items()}
 
 
 def scripts(paths):
@@ -404,12 +436,13 @@ def planted():
     ir = f"{TARGET}/planted.ll"
     subprocess.run([f"{HERE}/ir.sh", "rustc", "--edition=2024", "--crate-name=planted", "--crate-type=lib", "-Cdebuginfo=1",
                     "--emit=llvm-ir", "-o", ir, f"{PLANTED}planted.rs"], cwd=ROOT, check=True)
-    found = {(name, kind == "may") for kind, _, name, _, _ in rust({"planted"}, [ir]) + scripts(files(f"{PLANTED}*.py", f"{PLANTED}*.luau", f"{PLANTED}*.sh"))}
-    found = {(re.split(r"::|\.", name)[-1], may) for name, may in found}
+    found = rust({"planted"}, [ir]) + scripts(files(f"{PLANTED}*.py", f"{PLANTED}*.luau", f"{PLANTED}*.sh"))
+    # (A type is found without a file.)
+    found = {(file or f"{PLANTED}planted.rs", re.split("[.:]+", name)[-1], kind == "may") for kind, file, name, _, _ in found}
     there = set()
     for path in files(f"{PLANTED}*"):
         with open(f"{ROOT}/{path}", encoding="utf-8") as text:
-            there |= {(name, name.startswith("bad_may")) for name in re.findall(r"\b(?:bad_|Bad)\w+", text.read())}
+            there |= {(path, name, name.startswith("bad_may")) for name in re.findall(r"\b(?:bad_|Bad)\w+", text.read())}
     if found != there:
         print(f"planted: not found {sorted(there - found)}, and found {sorted(found - there)}")
     return found == there and bool(there)

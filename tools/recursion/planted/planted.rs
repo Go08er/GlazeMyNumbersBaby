@@ -92,3 +92,18 @@ pub fn good_walk(t: &[Vec<usize>]) -> usize {
 pub fn bad_may_timer(n: u32) {
     let _ = std::thread::Builder::new().spawn(move || bad_may_timer(n + 1));
 }
+
+/// Two on one line.
+#[rustfmt::skip]
+pub fn bad_line_one(n: u32) -> u32 { bad_line_one(n + 1) } pub fn bad_line_two(n: u32) -> u32 { bad_line_two(n + 1) }
+
+/// GTK's macro registers a type like this: it only tells GTK its functions.
+pub struct GoodWidget;
+impl GoodWidget {
+    pub fn register_type() {
+        std::hint::black_box(GoodWidget::good_draw as fn());
+    }
+    pub fn good_draw() {
+        GoodWidget::register_type();
+    }
+}
