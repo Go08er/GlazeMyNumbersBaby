@@ -792,8 +792,11 @@ impl<'a> Tracer<'a> {
                 || self.probe.condition.strict_as_typed
                 || self.others_hold(&Rect::point(p.x, p.y))
         };
+        // At a domain edge F can have an unbounded slope. Moving
+        // several nearby zeros there would flatten a tip into a line
+        // on the edge (√(4−y) = x²).
         for end in [a.t, b.t] {
-            if (t - end).abs() <= place / 64.0 {
+            if t == end || slope.is_bounded() && (t - end).abs() <= place / 64.0 {
                 if allowed(end) {
                     t = end;
                 } else if t == end {
