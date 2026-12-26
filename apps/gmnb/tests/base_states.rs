@@ -895,11 +895,7 @@ fn a_function_key_reads_over_a_themes_own_background() {
         draw = function(draw, frame)
             draw:rect(0, 0, frame.width, frame.height, '#10131c')
         end } } }";
-    let p = themed(&display, "night", night, "standard", "360x600");
-    // Inside CE, left of its label.
-    let under = pixel(&p, 108, 235);
-    let (l, _, r, _) = ink(&p, under, (110, 220, 164, 250));
-    assert!(r > l, "nothing of CE is seen on {under:?}");
+    ce_is_read(&themed(&display, "night", night, "standard", "360x600"));
 }
 
 /// The least of CE that must be seen: something, on what it lies on.
@@ -911,8 +907,8 @@ fn ce_is_read(p: &Pixbuf) {
 }
 
 /// In 0.4 the function keys' tile was `surface2`: a theme could make it
-/// dark there and give the labels a light colour. The tile is gone and the
-/// colour is kept, light on the light window.
+/// dark there and give the labels a light colour. Without the tile, the
+/// labels disappear on a light window.
 #[test]
 fn a_function_key_reads_with_the_tile_colour_a_theme_gives() {
     let Some(display) = display() else {
