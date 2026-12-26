@@ -274,16 +274,6 @@ calls crates/graphing/tests/replay_fuzz.rs Truth::judge_list_periodic::search
 calls crates/graphing/tests/replay_fuzz.rs matched::assign
 calls crates/graphing/tests/review11_primitives.py F
 calls crates/graphing/tests/simplify_rules.rs sample
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::localize
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::on_currency_data_load_finished
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::on_unit_changed
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::paste
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::process_events
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::reset_category
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::send_command
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::set_selected_currency_units
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::set_selected_units
-calls crates/unitconv/src/view_model.rs UnitConverterViewModel::update_currency_formatter
 
 # Types that contain themselves.
 type appcore::dbus::Value

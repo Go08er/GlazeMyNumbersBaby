@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use crate::converter::{
-    Category, Command, CurrencyConverterDataLoader, SuggestedValue, Unit, UnitConverter,
-    UnitConverterVmCallback, ViewModelCurrencyCallback,
+    Category, CategorySelectionInitializer, Command, CurrencyConverterDataLoader, SuggestedValue,
+    Unit, UnitConverter, UnitConverterVmCallback, ViewModelCurrencyCallback,
 };
 use crate::currency::{
     CURRENCY_CATEGORY_ID, Clock, CurrencyDataLoader, CurrencyDataLoaderConfig, CurrencyDataSource,
@@ -261,32 +261,38 @@ enum Event {
     Display(String, String),
     Suggested(Vec<SuggestedValue>),
     MaxDigitsReached,
-    CurrencyDataLoadFinished(bool),
     CurrencyTimestamp(String, bool),
     NetworkBehaviorChanged(NetworkAccessBehavior),
 }
 
 #[derive(Default)]
-struct EventQueue(VecDeque<Event>);
+struct EventQueue {
+    waiting: VecDeque<Event>,
+    /// Set as the currency data has been loaded: whether that worked. Not an
+    /// event, since what follows from it makes events of its own: what asks
+    /// for a load looks here afterwards ([`UnitConverterViewModel::finished_load`]).
+    load_finished: Option<bool>,
+}
 
 impl UnitConverterVmCallback for EventQueue {
     fn display_callback(&mut self, from: &str, to: &str) {
-        self.0.push_back(Event::Display(from.into(), to.into()));
+        self.waiting
+            .push_back(Event::Display(from.into(), to.into()));
     }
 
     fn suggested_value_callback(&mut self, suggested_values: &[SuggestedValue]) {
-        self.0
+        self.waiting
             .push_back(Event::Suggested(suggested_values.to_vec()));
     }
 
     fn max_digits_reached(&mut self) {
-        self.0.push_back(Event::MaxDigitsReached);
+        self.waiting.push_back(Event::MaxDigitsReached);
     }
 }
 
 impl ViewModelCurrencyCallback for EventQueue {
     fn currency_data_load_finished(&mut self, did_load: bool) {
-        self.0.push_back(Event::CurrencyDataLoadFinished(did_load));
+        self.load_finished = Some(did_load);
     }
 
     fn currency_symbols_callback(&mut self, _from_symbol: &str, _to_symbol: &str) {}
@@ -294,12 +300,12 @@ impl ViewModelCurrencyCallback for EventQueue {
     fn currency_ratios_callback(&mut self, _ratio_equality: &str, _acc_ratio_equality: &str) {}
 
     fn currency_timestamp_callback(&mut self, timestamp: &str, is_week_old_data: bool) {
-        self.0
+        self.waiting
             .push_back(Event::CurrencyTimestamp(timestamp.into(), is_week_old_data));
     }
 
     fn network_behavior_changed(&mut self, new_behavior: NetworkAccessBehavior) {
-        self.0
+        self.waiting
             .push_back(Event::NetworkBehaviorChanged(new_behavior));
     }
 }
@@ -459,6 +465,9 @@ impl UnitConverterViewModel {
             loader.load_data();
         }
         vm.process_events();
+        if let Some(did_load) = vm.finished_load() {
+            vm.on_currency_data_load_finished(did_load);
+        }
         vm
     }
 
@@ -987,6 +996,9 @@ impl UnitConverterViewModel {
             Some(FetchKind::Automatic) | None => {
                 self.currency_loader_mut().finish_web_load(result);
                 self.process_events();
+                if let Some(did_load) = self.finished_load() {
+                    self.on_currency_data_load_finished(did_load);
+                }
             }
         }
     }
@@ -1021,15 +1033,12 @@ impl UnitConverterViewModel {
 
     fn process_events(&mut self) {
         loop {
-            let event = lock(&self.events).0.pop_front();
+            let event = lock(&self.events).waiting.pop_front();
             let Some(event) = event else { break };
             match event {
                 Event::Display(from, to) => self.update_display(&from, &to),
                 Event::Suggested(values) => self.update_supplementary_results(values),
                 Event::MaxDigitsReached => self.max_digits_reached_count += 1,
-                Event::CurrencyDataLoadFinished(did_load) => {
-                    self.on_currency_data_load_finished(did_load)
-                }
                 Event::CurrencyTimestamp(timestamp, is_week_old) => {
                     self.currency_data_is_week_old = is_week_old;
                     self.currency_timestamp = timestamp;
@@ -1040,6 +1049,12 @@ impl UnitConverterViewModel {
                 }
             }
         }
+    }
+
+    /// Whether the currency data was loaded and whether that worked, once
+    /// after each load.
+    fn finished_load(&mut self) -> Option<bool> {
+        lock(&self.events).load_finished.take()
     }
 
     fn populate_data(&mut self) {
@@ -1076,9 +1091,44 @@ impl UnitConverterViewModel {
         self.reset_category();
     }
 
+    /// Shows the current category anew: its units, the units selected and
+    /// the values.
     fn reset_category(&mut self) {
+        let selection = self.tell_category();
+        // Telling the model of Currency loads the rates, if nothing has yet.
+        if let Some(did_load) = self.finished_load() {
+            self.on_currency_data_load_finished(did_load);
+        }
+        self.show_category(selection);
+    }
+
+    /// The first half of [`reset_category`](Self::reset_category): the model
+    /// is told of the category, and says which units it has.
+    fn tell_category(&mut self) -> Option<CategorySelectionInitializer> {
         self.is_input_blocked = false;
-        self.set_selected_units();
+        // (The original skips this after a failed refresh; here a failed
+        // refresh keeps the previous rates, which are still valid.)
+        if self.is_currency_current_category
+            && self.is_currency_data_loaded
+            && !self.currency_loader().currency_units().is_empty()
+        {
+            self.model.reset_categories_and_ratios();
+        }
+        // (Currency too: the original relied on Currency being the engine's
+        // first category.)
+        let category = self.current_category.as_ref()?.to_category();
+        let selection = self.model.set_current_category(&category);
+        self.process_events();
+        Some(selection)
+    }
+
+    /// The second half: `selection`'s units are shown, or Currency's.
+    fn show_category(&mut self, selection: Option<CategorySelectionInitializer>) {
+        if self.is_currency_current_category {
+            self.set_selected_currency_units();
+        } else if let Some(selection) = selection {
+            self.set_selected_units(selection);
+        }
 
         self.is_currency_loading_visible =
             self.is_currency_current_category && !self.is_currency_data_loaded;
@@ -1095,27 +1145,7 @@ impl UnitConverterViewModel {
         self.on_unit_changed();
     }
 
-    fn set_selected_units(&mut self) {
-        if self.is_currency_current_category {
-            // (The original skips this after a failed refresh; here a failed
-            // refresh keeps the previous rates, which are still valid.)
-            if self.is_currency_data_loaded && !self.currency_loader().currency_units().is_empty() {
-                self.model.reset_categories_and_ratios();
-            }
-            self.set_selected_currency_units();
-            return;
-        }
-
-        let Some(category) = self
-            .current_category
-            .as_ref()
-            .map(CategoryInfo::to_category)
-        else {
-            return;
-        };
-        let (units, from_unit, to_unit) = self.model.set_current_category(&category);
-        self.process_events();
-
+    fn set_selected_units(&mut self, (units, from_unit, to_unit): CategorySelectionInitializer) {
         self.build_unit_list(&units);
         let from = self.find_unit_in_list(&from_unit);
         let to = self.find_unit_in_list(&to_unit);
@@ -1124,17 +1154,6 @@ impl UnitConverterViewModel {
     }
 
     fn set_selected_currency_units(&mut self) {
-        // Make sure the engine treats Currency as the current category (the
-        // original relied on Currency being its first category).
-        if let Some(category) = self
-            .current_category
-            .as_ref()
-            .map(CategoryInfo::to_category)
-        {
-            self.model.set_current_category(&category);
-            self.process_events();
-        }
-
         let mut units = Vec::new();
         let mut from_unit = None;
         let mut to_unit = None;
@@ -1420,7 +1439,10 @@ impl UnitConverterViewModel {
         if did_load && self.is_currency_current_category {
             self.model.calculate();
             self.process_events();
-            self.reset_category();
+            // As `reset_category`, but the rates are there: telling the
+            // model of Currency loads nothing.
+            let selection = self.tell_category();
+            self.show_category(selection);
         }
         self.is_currency_loading_visible = false;
         self.currency_data_load_failed = !did_load;
@@ -1458,28 +1480,39 @@ impl UnitConverterViewModel {
         allow_partial_strings: bool,
         last_currency_fraction_digits: u32,
     ) -> String {
-        if s.is_empty() {
-            return "0".into();
-        }
-        if !is_parsable_double(s) {
-            return self.localize_display_value(s);
-        }
-
         // Handle scientific notation
-        if let Some(pos_of_e) = s.find(['e', 'E']) {
+        if let Some(pos_of_e) = s.find(['e', 'E'])
+            && is_parsable_double(s)
+        {
             let rest = &s[pos_of_e + 1..];
             let sign_of_e = rest.chars().next().filter(|c| *c == '+' || *c == '-');
             let exponent = match sign_of_e {
                 Some(sign) => &rest[sign.len_utf8()..],
                 None => rest,
             };
-            // The formatter's fraction digits are temporarily 0 while recursing.
+            // The formatter's fraction digits are 0 for both parts.
             return format!(
                 "{}e{}{}",
-                self.localize(&s[..pos_of_e], allow_partial_strings, 0),
+                self.localize_decimal(&s[..pos_of_e], allow_partial_strings, 0),
                 sign_of_e.unwrap_or('+'),
-                self.localize(exponent, allow_partial_strings, 0)
+                self.localize_decimal(exponent, allow_partial_strings, 0)
             );
+        }
+        self.localize_decimal(s, allow_partial_strings, last_currency_fraction_digits)
+    }
+
+    /// [`localize`](Self::localize) for a number without an exponent.
+    fn localize_decimal(
+        &self,
+        s: &str,
+        allow_partial_strings: bool,
+        last_currency_fraction_digits: u32,
+    ) -> String {
+        if s.is_empty() {
+            return "0".into();
+        }
+        if !is_parsable_double(s) {
+            return self.localize_display_value(s);
         }
 
         let (negative, unsigned) = match s.as_bytes()[0] {
