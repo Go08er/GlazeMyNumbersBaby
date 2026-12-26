@@ -3425,6 +3425,42 @@ mod tests {
         plots.iter().map(|p| (p.id, &p.plot)).collect()
     }
 
+    #[test]
+    fn releasing_or_recolouring_a_drag_drops_the_picture_before_the_worker_replies() {
+        let (mut g, _) = heavy_page();
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        frame_nodes(&mut g);
+        let first = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        g.plot_done(first.seq, Some(first.graph.plot(&first.vp)), &mut cx);
+        let draw = |page: &mut GraphPage| {
+            let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+            draw_into(page, &mut pm);
+            pm
+        };
+        let id = g.rows[0].id;
+        for colour in [false, true] {
+            g.drag(canvas_id(), g.canvas, 0.0, 0.0, 7.4, -3.2, true, &mut cx);
+            let moved = draw(&mut g);
+            assert!(g.picture.is_some());
+            if colour {
+                g.update(Msg::Color(id, 2), &mut cx);
+            } else {
+                g.drag(canvas_id(), g.canvas, 0.0, 0.0, 0.0, 0.0, false, &mut cx);
+            }
+            let fresh = draw(&mut g);
+            assert!(g.picture.is_none());
+            assert!(moved.data() != fresh.data());
+            assert!(fresh.data() == draw(&mut g).data());
+        }
+    }
+
     /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
     /// is plotted inline and cancels it; the worker's report, arriving
     /// after (it finished before it saw the flag), is dropped: it plotted
