@@ -12,9 +12,8 @@
 //! think of it. Numbers are the rationals typed ([`Rat`]), sliders too;
 //! doubles only prove the sign of a constant like π − 3, by an enclosure.
 //!
-//! **Regions** are as easily proven as typed, but where F is 0 without
-//! changing sign. So one is rewritten only where its sign is then settled,
-//! all over or all but where F is 0: `(x − y)² > 0`, `x ≤ |x|`.
+//! **Regions** are rewritten where a sign is settled, or a repeated
+//! factor hides a change of sign or a line of zeros.
 //!
 //! **Lines.** The edge of a region is drawn where F as typed is 0, and not
 //! where the fill just ends, as F's domain does. So each claim of a sign
@@ -120,27 +119,33 @@ fn region_claims(
     opts: &CompileOptions<'_>,
 ) -> Option<Any> {
     let mut r = Rewriter::new(opts);
-    let (mut all, mut domain, mut typed) = (All::new(), All::new(), All::new());
+    let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
     let mut helped = false;
     for c in conditions {
         let Some(new) = r.condition(c) else {
             typed.push(Claim::sign(c.g.clone(), c.strict));
             continue;
         };
-        let Some(claims) = new.claims else {
+        if new.claims.is_empty() {
             return Some(truth(false));
-        };
-        all.extend(claims);
+        }
+        any = both(&any, &new.claims)?;
         domain.extend(new.domain);
         helped |= new.helped;
     }
-    let settled = r.settle(all, &domain);
+    let settled: Any = any
+        .into_iter()
+        .filter_map(|all| r.settle(all, &domain))
+        .collect();
     // (0 ≤ xy ≤ 0 is xy = 0, though neither half is anything else.)
     let is_zero = |c: &Claim| matches!(c, Claim::Zero(_));
     if !helped && !settled.iter().flatten().any(is_zero) {
         return None;
     }
-    let lines = settled.map_or_else(Any::new, |all| r.lines_of(all));
+    let lines = settled
+        .into_iter()
+        .flat_map(|all| r.lines_of(all))
+        .collect();
     let mut any = r.parted(lines);
     for all in &mut any {
         all.extend(typed.iter().cloned());
@@ -154,8 +159,8 @@ fn region_claims(
 
 /// What the rules make of one condition of a region.
 struct Rewritten {
-    /// `None`: it holds nowhere.
-    claims: Option<All>,
+    /// No alternatives: it holds nowhere.
+    claims: Any,
     /// Where it is defined.
     domain: All,
     /// Whether it isn't as it was typed.
@@ -463,8 +468,18 @@ impl<'a> Rewriter<'a> {
         let domain = self.conditions(&g)?;
         self.learn(&domain);
         let claim = Claim::sign(g, c.strict);
-        let claims = self.expand(vec![claim.clone()], 1)?.pop();
-        let helped = claims.as_deref() != Some(&[claim]);
+        // A sign may have two disjoint cases. Leave any further splitting
+        // of zeros to lines_of, which checks that no areas overlap.
+        let first = self.step(&claim);
+        let helped = first.is_some();
+        let mut claims = Any::new();
+        if let Some(any) = first {
+            for all in any {
+                claims.extend(self.expand(all, 1)?);
+            }
+        } else {
+            claims.push(vec![claim]);
+        }
         // (As typed it is its own domain: said twice, both would be open at
         // its edge.)
         (helped || domain.is_empty()).then_some(Rewritten {

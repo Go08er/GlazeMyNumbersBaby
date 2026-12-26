@@ -243,6 +243,10 @@ const REWRITTEN: &[(&str, &str)] = &[
     // ≠ 0 as < 0 or > 0: with a line (once) where F is 0, without one at a
     // pole.
     ("0<(x-y)^2", "x-y < 0 or [-(x-y) < 0]"),
+    ("0<x^3", "-x < 0"),
+    ("x^2*(x-3)<0", "x-3 < 0, x < 0 or x-3 < 0, [-x < 0]"),
+    ("x^2*y<=0", "y <= 0 or x = 0, [-y < 0]"),
+    ("0<=x^2*y", "-y <= 0 or x = 0, [y < 0]"),
     ("0<(x^2+y^2-1)^2", "x^2+y^2-1 < 0 or [-(x^2+y^2-1) < 0]"),
     ("0<1/(x-y)^2", "[x-y < 0] or [-(x-y) < 0]"),
     ("2x^2*y<x^4+y^2", "x^2-y < 0 or [-(x^2-y) < 0]"),
@@ -310,7 +314,6 @@ const TYPED: &[&str] = &[
     "sin(x)<sin(y)",
     "x/y<0",
     "(x^2-4)/(x-2)<y",
-    "x^2*y<=0",
     "max(x,y)<0",
     "abs(x)+x<abs(y)+y",
 ];
@@ -393,6 +396,10 @@ fn areas_open_where_they_meet_stay_as_typed() {
 fn regions_have_their_lines_and_no_others() {
     let wrong = drawn_otherwise(&[
         ("(x-y)^2>0", 256.0, DIAGONAL),
+        ("x^2*y<0", 128.0, 24.0),
+        ("x^2*y<=0", 128.0, 24.0),
+        ("(x-2)^2*(x+1)>0", 144.0, 32.0),
+        ("(x-2)^2*(x+1)>=0", 144.0, 16.0),
         ("(x^2+y^2-1)^2>0", 256.0, 2.0 * std::f64::consts::PI),
         ("1/(x-y)^2>0", 256.0, 0.0),
         ("x^4+y^4<=2x^2*y^2", 0.0, 2.0 * DIAGONAL),
@@ -1121,6 +1128,14 @@ mod oracle {
     const MORE: &[&str] = &[
         // Powers and roots, by what the exponent is.
         "x^(2/3)=0",
+        "0<(x-2)^2*(x+1)",
+        "y*(x+y)^2<0",
+        "(x+y)*y*(x+y)<=0",
+        "0<=x^4*y^3",
+        "0<x^2*(x-1)^2*y",
+        "(x-1)^4*ln(y)^3<=0",
+        "(x-1)^2*(1/y+1)^3<=0",
+        "x^2*y<=0<=x^2*y",
         "x^(-2)*y=0",
         "x^0=1",
         "x^y=0",
