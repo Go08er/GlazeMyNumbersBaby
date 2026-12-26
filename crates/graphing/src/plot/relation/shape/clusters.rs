@@ -330,6 +330,11 @@ impl Group<'_> {
         let Some(line) = lines.find(|r| self.all.iter().all(|p| p.holds_on(r))) else {
             return false;
         };
+        // A whole area may be zero beside the strip. Its edge is no
+        // line of its own (x = 0 in max(x, 0)² |y − 1| ≤ 0).
+        if !self.sides().is_empty() {
+            return false;
+        }
         let a = Point::new(line.x.lo(), line.y.lo());
         let b = Point::new(line.x.hi(), line.y.hi());
         let ends = [pen.point(a), pen.point(b)];
