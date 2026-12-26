@@ -27,8 +27,6 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
-use std::collections::BTreeMap;
-
 use appcore::color::{guessed, over};
 use appcore::graph::{
     KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, striped, trace_cursor,
@@ -1588,14 +1586,6 @@ impl Bubble {
     }
 }
 
-/// The parts of the record at `path`.
-fn parts<'a>(style: &'a Style, path: &str) -> Option<&'a BTreeMap<&'static str, Value>> {
-    match style.get(path) {
-        Some(Value::Record(r)) => Some(r),
-        _ => None,
-    }
-}
-
 fn number(v: Option<&Value>) -> f32 {
     match v {
         Some(Value::Number(n)) => *n as f32,
@@ -1625,8 +1615,8 @@ impl Look {
 
     fn of(style: &Style) -> Look {
         let c = &style.tokens.colors;
-        let axis = parts(style, "graph.canvas.axis");
-        let glow = parts(style, "graph.canvas.glow").map(|g| {
+        let axis = style.parts("graph.canvas.axis");
+        let glow = style.parts("graph.canvas.glow").map(|g| {
             (
                 number(g.get("blur")),
                 number(g.get("width")),
@@ -1637,7 +1627,7 @@ impl Look {
             Some(Value::Numbers(n)) if n.len() == 2 => Some((n[0] as f32, n[1] as f32)),
             _ => None,
         };
-        let halo = parts(style, "graph.canvas.trace.halo").map(|h| {
+        let halo = style.parts("graph.canvas.trace.halo").map(|h| {
             let color = match h.get("color") {
                 Some(Value::Color(c)) => Some(*c),
                 // "series": the curve's own.
@@ -1645,7 +1635,7 @@ impl Look {
             };
             (number(h.get("grow")), color, number(h.get("opacity")))
         });
-        let b = parts(style, "graph.canvas.trace.bubble");
+        let b = style.parts("graph.canvas.trace.bubble");
         let bubble = Bubble {
             background: b.map_or(c.surface, |b| color(b.get("background"))),
             color: b.map_or(c.fg, |b| color(b.get("color"))),

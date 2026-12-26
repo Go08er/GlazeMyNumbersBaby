@@ -6,9 +6,6 @@ calls apps/dgmnb/src/graph.rs GraphPage::replot
 calls apps/dgmnb/src/graph.rs GraphPage::start_worker
 calls apps/gmnb/src/prefs.rs find_by_class
 calls apps/gmnb/src/window.rs exact_text
-calls crates/gmnb-theme/src/css.rs emit
-calls crates/gmnb-theme/src/schema.rs check
-calls crates/gmnb-theme/src/schema.rs neutral
 calls crates/gmnb-theme/src/value.rs ThemeValue as Drop::drop
 calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants
@@ -263,8 +260,6 @@ calls crates/graphing/tests/simplify_rules.rs sample
 
 # Types that contain themselves.
 type crossfuzz::generate::T
-type gmnb_theme::schema::Node
-type gmnb_theme::types::Value
 type gmnb_theme::value::ThemeValue
 type graphing::ast::Expr
 type graphing::plot::relation::cuts::Cuts

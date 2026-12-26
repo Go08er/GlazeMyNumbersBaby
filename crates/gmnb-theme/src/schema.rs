@@ -8,7 +8,9 @@
 //! [`Scope`] (the merged tokens, `ctx`, and the rows resolved before it).
 //! Everything else follows from the kind: the checks, the merge with what
 //! a theme returns, and the custom properties written
-//! ([`crate::css::emit`]). Rows marked `todo(path, kind)` are accepted (a
+//! ([`crate::css::emit`]). A table of named parts, each a value of a kind of
+//! its own, is `table(path, parts, base)`, or `optional(path, parts, base)`
+//! if a theme can clear it. Rows marked `todo(path, kind)` are accepted (a
 //! theme returning them is checked, not warned about) but have no base
 //! value yet: they resolve to nothing and emit nothing. To take one over,
 //! give it a base, and read its properties in `apps/gmnb/src/style.css`
@@ -18,7 +20,7 @@
 //! Base values come from `appcore::metrics` and the tokens, never from
 //! numbers copied here: DGMNB draws with the same constants.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use appcore::metrics;
@@ -72,40 +74,61 @@ pub enum Kind {
     ColorOr(&'static str),
     /// A border.
     Border,
-    /// The kind, or `false` for none.
+    /// The kind (not an `Opt` itself), or `false` for none.
     Opt(&'static Kind),
-    /// A table of named parts.
-    Record(&'static [(&'static str, Kind)]),
 }
 
-/// A row's base value.
-#[derive(Clone, Copy)]
-pub enum Base {
+/// The parts of a table: each one's name and kind.
+pub type PartKinds = &'static [(&'static str, Kind)];
+
+/// A table of named parts.
+pub struct Table {
+    pub parts: PartKinds,
+    /// `false` in a theme clears it.
+    pub optional: bool,
+    /// `None`: the base look has none.
+    pub base: Option<fn(&Scope) -> Parts>,
+}
+
+/// What a row's path holds, and its base.
+pub enum Holds {
     /// Not taken over yet: see the module docs.
-    Todo,
-    Is(fn(&Scope) -> Value),
+    Todo(Kind),
+    Value(Kind, fn(&Scope) -> Value),
+    Table(Table),
 }
 
 pub struct Row {
     pub path: &'static str,
-    pub kind: Kind,
-    pub base: Base,
+    pub holds: Holds,
 }
 
 const fn row(path: &'static str, kind: Kind, base: fn(&Scope) -> Value) -> Row {
-    Row {
-        path,
-        kind,
-        base: Base::Is(base),
-    }
+    let holds = Holds::Value(kind, base);
+    Row { path, holds }
 }
 
 const fn todo(path: &'static str, kind: Kind) -> Row {
-    Row {
-        path,
-        kind,
-        base: Base::Todo,
-    }
+    let holds = Holds::Todo(kind);
+    Row { path, holds }
+}
+
+const fn table(path: &'static str, parts: PartKinds, base: fn(&Scope) -> Parts) -> Row {
+    let holds = Holds::Table(Table {
+        parts,
+        optional: false,
+        base: Some(base),
+    });
+    Row { path, holds }
+}
+
+const fn optional(path: &'static str, parts: PartKinds, base: Option<fn(&Scope) -> Parts>) -> Row {
+    let holds = Holds::Table(Table {
+        parts,
+        optional: true,
+        base,
+    });
+    Row { path, holds }
 }
 
 /// What a base value is worked out from.
@@ -117,7 +140,8 @@ pub struct Scope<'a> {
     pub theme: &'a ThemeValue,
     /// The theme draws a background layer.
     pub layer: bool,
-    /// The rows above this one, resolved (the theme's values merged in).
+    /// The rows above this one, resolved (the theme's values merged in),
+    /// but for the tables of parts.
     pub done: &'a BTreeMap<&'static str, Value>,
 }
 
@@ -411,24 +435,17 @@ fn px(n: f32) -> Value {
 }
 
 /// One number for each of the calculator's modes a readout is sized for.
-fn modes(standard: f32, scientific: f32, programmer: f32, compact: f32) -> Value {
-    Value::Record(
-        [
-            ("standard", px(standard)),
-            ("scientific", px(scientific)),
-            ("programmer", px(programmer)),
-            ("compact", px(compact)),
-        ]
-        .into(),
-    )
+fn modes(standard: f32, scientific: f32, programmer: f32, compact: f32) -> Parts {
+    Parts::from([
+        ("standard", px(standard)),
+        ("scientific", px(scientific)),
+        ("programmer", px(programmer)),
+        ("compact", px(compact)),
+    ])
 }
 
 fn spacing(top: f32, right: f32, bottom: f32, left: f32) -> Value {
     Value::Spacing(Spacing::trbl(top, right, bottom, left))
-}
-
-fn record(parts: &[(&'static str, Value)]) -> Value {
-    Value::Record(parts.iter().cloned().collect())
 }
 
 // ---- Kinds the rows share --------------------------------------------------
@@ -442,16 +459,15 @@ const NONNEGATIVE: Kind = Kind::Num(0.0, f64::INFINITY);
 const ANY: Kind = Kind::Num(f64::NEG_INFINITY, f64::INFINITY);
 const REVEAL: Kind = Kind::Word(&["always", "hover"]);
 const HEIGHT: Kind = Kind::PxOr("auto", 0.0, f64::INFINITY);
-const SIZE_FONT: Kind = Kind::Record(&[("size", FONT_SIZE), ("font", Kind::Font)]);
-const SLIDER_TRACK: Kind =
-    Kind::Record(&[("height", SIZE), ("color", Kind::Color), ("radius", SIZE)]);
-const SLIDER_KNOB: Kind = Kind::Record(&[
+const SIZE_FONT: PartKinds = &[("size", FONT_SIZE), ("font", Kind::Font)];
+const SLIDER_TRACK: PartKinds = &[("height", SIZE), ("color", Kind::Color), ("radius", SIZE)];
+const SLIDER_KNOB: PartKinds = &[
     ("size", SIZE),
     ("color", Kind::Color),
     ("halo", Kind::Color),
     ("halo_size", SIZE),
-]);
-const SWITCH: Kind = Kind::Record(&[
+];
+const SWITCH: PartKinds = &[
     ("width", SIZE),
     ("height", SIZE),
     ("knob_size", SIZE),
@@ -459,28 +475,28 @@ const SWITCH: Kind = Kind::Record(&[
     ("on", Kind::Color),
     ("knob", Kind::Color),
     ("knob_on", Kind::Color),
-]);
-const TOAST: Kind = Kind::Record(&[
+];
+const TOAST: PartKinds = &[
     ("background", Kind::Fill),
     ("color", Kind::Color),
     ("radius", Kind::Radius),
     ("font", Kind::Font),
     ("min_height", SIZE),
     ("padding", Kind::Spacing),
-]);
-const TOOLTIP: Kind = Kind::Record(&[
+];
+const TOOLTIP: PartKinds = &[
     ("background", Kind::Fill),
     ("color", Kind::Color),
     ("radius", Kind::Radius),
     ("font", Kind::Font),
     ("padding", Kind::Spacing),
-]);
-const KEYS_PAD: Kind = Kind::Record(&[
+];
+const KEYS_PAD: PartKinds = &[
     ("gap", SIZE),
     ("radius", Kind::Radius),
     ("min_height", SIZE),
     ("font", Kind::Font),
-]);
+];
 /// A radius that rounds a control's ends fully (CSS shrinks it to half the
 /// shorter side).
 const ROUND: f32 = 999.0;
@@ -501,18 +517,18 @@ pub const NATIVE_FAMILIES: [&str; 11] = [
 ];
 
 /// The calculator's modes a readout is sized for.
-const MODES_HEIGHT: Kind = Kind::Record(&[
+const MODES_HEIGHT: PartKinds = &[
     ("standard", HEIGHT),
     ("scientific", HEIGHT),
     ("programmer", HEIGHT),
     ("compact", HEIGHT),
-]);
-const MODES_SIZE: Kind = Kind::Record(&[
+];
+const MODES_SIZE: PartKinds = &[
     ("standard", FONT_SIZE),
     ("scientific", FONT_SIZE),
     ("programmer", FONT_SIZE),
     ("compact", FONT_SIZE),
-]);
+];
 
 // ---- The table ---------------------------------------------------------------
 
@@ -829,29 +845,29 @@ pub static ROWS: &[Row] = &[
     row("section", Kind::Text, |s| {
         s.raised_text(&s.t.text.caption, s.t.colors.fg_dim)
     }),
-    row("slider.track", SLIDER_TRACK, |s| {
+    table("slider.track", SLIDER_TRACK, |s| {
         use metrics::controls::{SLIDER_TRACK_H, SLIDER_TRACK_RADIUS};
-        record(&[
+        Parts::from([
             ("height", px(SLIDER_TRACK_H)),
             ("color", color(s.t.colors.border)),
             ("radius", px(SLIDER_TRACK_RADIUS)),
         ])
     }),
     row("slider.fill", Kind::Color, |s| color(s.t.colors.accent)),
-    row("slider.knob", SLIDER_KNOB, |s| {
+    table("slider.knob", SLIDER_KNOB, |s| {
         use metrics::controls::{SLIDER_HALO_ALPHA, SLIDER_HALO_RADIUS, SLIDER_KNOB_RADIUS};
         let a = s.t.colors.accent;
-        record(&[
+        Parts::from([
             ("size", px(SLIDER_KNOB_RADIUS * 2.0)),
             ("color", color(a)),
             ("halo", color(alpha(a, SLIDER_HALO_ALPHA))),
             ("halo_size", px(SLIDER_HALO_RADIUS * 2.0)),
         ])
     }),
-    row("switch", SWITCH, |s| {
+    table("switch", SWITCH, |s| {
         use metrics::controls::{SWITCH_H, SWITCH_KNOB_RADIUS, SWITCH_W};
         let c = &s.t.colors;
-        record(&[
+        Parts::from([
             ("width", px(SWITCH_W)),
             ("height", px(SWITCH_H)),
             ("knob_size", px(SWITCH_KNOB_RADIUS * 2.0)),
@@ -862,22 +878,22 @@ pub static ROWS: &[Row] = &[
         ])
     }),
     // The thumb, `inset` in from the view's edge (to its outer side).
-    row(
+    table(
         "scrollbar",
-        Kind::Record(&[
+        &[
             ("width", SIZE),
             ("color", Kind::Color),
             ("radius", SIZE),
             ("inset", SIZE),
-        ]),
+        ],
         |s| {
             use metrics::controls::{SCROLLBAR_INSET, SCROLLBAR_RADIUS, SCROLLBAR_W};
-            Value::Record(BTreeMap::from([
+            Parts::from([
                 ("width", px(SCROLLBAR_W)),
                 ("color", color(s.t.colors.fg_faint)),
                 ("radius", px(SCROLLBAR_RADIUS)),
                 ("inset", px(SCROLLBAR_INSET)),
-            ]))
+            ])
         },
     ),
     row("card", Kind::Surface, |s| {
@@ -911,10 +927,10 @@ pub static ROWS: &[Row] = &[
             ..popover
         })
     }),
-    row("toast", TOAST, |s| {
+    table("toast", TOAST, |s| {
         use metrics::toast;
         let c = &s.t.colors;
-        record(&[
+        Parts::from([
             (
                 "background",
                 Value::Fill(Fill::color(alpha(c.fg, toast::ALPHA))),
@@ -929,9 +945,9 @@ pub static ROWS: &[Row] = &[
             ("padding", spacing(0.0, toast::PAD_X, 0.0, toast::PAD_X)),
         ])
     }),
-    row("tooltip", TOOLTIP, |s| {
+    table("tooltip", TOOLTIP, |s| {
         let c = &s.t.colors;
-        record(&[
+        Parts::from([
             (
                 "background",
                 Value::Fill(Fill::color(alpha(c.fg, metrics::toast::ALPHA))),
@@ -954,7 +970,7 @@ pub static ROWS: &[Row] = &[
     }),
     // The readout sizes itself from these (DGMNB's); the calculator page
     // holds it at the height.
-    row("display.heights", MODES_HEIGHT, |_| {
+    table("display.heights", MODES_HEIGHT, |_| {
         use metrics::calc::*;
         modes(
             DISPLAY_H_STANDARD,
@@ -963,7 +979,7 @@ pub static ROWS: &[Row] = &[
             DISPLAY_H_COMPACT,
         )
     }),
-    row("display.sizes", MODES_SIZE, |_| {
+    table("display.sizes", MODES_SIZE, |_| {
         let (full, compact) = (
             metrics::text::DISPLAY_VALUE.size,
             metrics::text::DISPLAY_VALUE_COMPACT.size,
@@ -987,13 +1003,10 @@ pub static ROWS: &[Row] = &[
         Value::Paint(Paint::Color(s.t.colors.fg))
     }),
     row("display.value.error_scale", ANY, |_| px(1.0)),
-    row(
+    optional(
         "display.value.glow",
-        Kind::Opt(&Kind::Record(&[
-            ("color", Kind::Color),
-            ("blur", NONNEGATIVE),
-        ])),
-        |_| Value::Absent,
+        &[("color", Kind::Color), ("blur", NONNEGATIVE)],
+        None,
     ),
     row("display.expression", Kind::Text, |s| {
         Value::Text(Text {
@@ -1115,11 +1128,11 @@ pub static ROWS: &[Row] = &[
     row("keys.short.equals", Kind::KeyControl, |s| {
         s.short_key("keys.equals")
     }),
-    row("keys.pad", KEYS_PAD, |s| {
+    table("keys.pad", KEYS_PAD, |s| {
         // The pad's keys are set in their classes' own fonts; a theme's
         // font here (anything other than this) is used for all of them.
         let font = s.control_at("keys.func").font;
-        record(&[
+        Parts::from([
             ("gap", px(metrics::graph::PAD_GAP)),
             ("radius", Value::Radius(Radius::all(s.t.shape.radius))),
             ("min_height", px(0.0)),
@@ -1281,13 +1294,13 @@ pub static ROWS: &[Row] = &[
     row("date.result_panel", Kind::Surface, |s| {
         Value::Surface(s.bare())
     }),
-    row("date.result", SIZE_FONT, |s| {
+    table("date.result", SIZE_FONT, |s| {
         let font = s.sized(metrics::text::DATE_RESULT);
-        record(&[("size", px(font.size)), ("font", Value::Font(font))])
+        Parts::from([("size", px(font.size)), ("font", Value::Font(font))])
     }),
-    row("date.add_result", SIZE_FONT, |s| {
+    table("date.add_result", SIZE_FONT, |s| {
         let font = s.sized(metrics::text::DATE_RESULT);
-        record(&[("size", px(font.size)), ("font", Value::Font(font))])
+        Parts::from([("size", px(font.size)), ("font", Value::Font(font))])
     }),
     row("date.subresult", Kind::Text, |s| {
         s.text(&s.t.text.body, s.t.colors.fg_dim)
@@ -1328,30 +1341,26 @@ pub static ROWS: &[Row] = &[
             ..s.control(&s.t.text.body)
         }))
     }),
-    row(
+    optional(
         "converter.marker",
-        Kind::Opt(&Kind::Record(&[
-            ("color", Kind::Color),
-            ("width", SIZE),
-            ("height", SIZE),
-        ])),
-        |s| {
+        &[("color", Kind::Color), ("width", SIZE), ("height", SIZE)],
+        Some(|s| {
             use metrics::converter::{MARKER_H, MARKER_W};
-            record(&[
+            Parts::from([
                 ("color", color(s.t.colors.accent)),
                 ("width", px(MARKER_W)),
                 ("height", px(MARKER_H)),
             ])
-        },
+        }),
     ),
-    row(
+    table(
         "converter.value",
-        Kind::Record(&[
+        &[
             ("size", FONT_SIZE),
             ("font", Kind::Font),
             ("checked_weight", ANY),
             ("focus", Kind::FocusRing),
-        ]),
+        ],
         |s| {
             use metrics::text::{CONVERTER_VALUE, CONVERTER_VALUE_CHECKED_WEIGHT};
             let font = Font {
@@ -1359,7 +1368,7 @@ pub static ROWS: &[Row] = &[
                 ..s.sized(CONVERTER_VALUE)
             }
             .with_features(&metrics::text::VALUE_FEATURES);
-            record(&[
+            Parts::from([
                 ("size", px(font.size)),
                 ("font", Value::Font(font)),
                 ("checked_weight", px(CONVERTER_VALUE_CHECKED_WEIGHT)),
@@ -1453,13 +1462,13 @@ pub static ROWS: &[Row] = &[
     row("graph.swatch.hidden_opacity", UNIT, |_| {
         px(metrics::graph::SWATCH_HIDDEN_ALPHA)
     }),
-    row(
+    optional(
         "graph.swatch.glow",
-        Kind::Opt(&Kind::Record(&[
+        &[
             ("blur", SIZE),
             ("spread", Kind::Px(f64::NEG_INFINITY, f64::INFINITY)),
-        ])),
-        |_| Value::Absent,
+        ],
+        None,
     ),
     row("graph.swatch.active_scale", NONNEGATIVE, |_| px(1.0)),
     row("graph.swatch.transition", Kind::Transition, |_| {
@@ -1561,12 +1570,12 @@ pub static ROWS: &[Row] = &[
         let (dark, light) = metrics::graph::GRID_MAJOR_ALPHA;
         color(alpha(s.t.colors.fg, if s.ctx.dark { dark } else { light }))
     }),
-    row(
+    table(
         "graph.canvas.axis",
-        Kind::Record(&[("color", Kind::Color), ("width", SIZE)]),
+        &[("color", Kind::Color), ("width", SIZE)],
         |s| {
             use metrics::graph::{AXIS_ALPHA, AXIS_WIDTH};
-            record(&[
+            Parts::from([
                 ("color", color(alpha(s.t.colors.fg, AXIS_ALPHA))),
                 ("width", px(AXIS_WIDTH)),
             ])
@@ -1578,14 +1587,10 @@ pub static ROWS: &[Row] = &[
     row("graph.canvas.fill_opacity", UNIT, |_| {
         px(metrics::graph::FILL_OPACITY)
     }),
-    row(
+    optional(
         "graph.canvas.glow",
-        Kind::Opt(&Kind::Record(&[
-            ("blur", SIZE),
-            ("width", NONNEGATIVE),
-            ("opacity", UNIT),
-        ])),
-        |_| Value::Absent,
+        &[("blur", SIZE), ("width", NONNEGATIVE), ("opacity", UNIT)],
+        None,
     ),
     row("graph.canvas.trace.hair_opacity", UNIT, |_| {
         px(metrics::graph::HAIR_OPACITY)
@@ -1595,37 +1600,37 @@ pub static ROWS: &[Row] = &[
         Kind::Opt(&Kind::Dash),
         |_| Value::Absent,
     ),
-    row(
+    optional(
         "graph.canvas.trace.halo",
-        Kind::Opt(&Kind::Record(&[
+        &[
             ("grow", SIZE),
             ("color", Kind::ColorOr("series")),
             ("opacity", UNIT),
-        ])),
-        |s| {
-            record(&[
+        ],
+        Some(|s| {
+            Parts::from([
                 ("grow", px(metrics::graph::TRACE_HALO_GROW)),
                 ("color", color(s.t.colors.surface)),
                 ("opacity", px(1.0)),
             ])
-        },
+        }),
     ),
     row("graph.canvas.trace.ring", Kind::Opt(&Kind::Border), |_| {
         Value::Absent
     }),
-    row(
+    table(
         "graph.canvas.trace.bubble",
-        Kind::Record(&[
+        &[
             ("background", Kind::Color),
             ("color", Kind::Color),
             ("radius", SIZE),
             ("font", Kind::Font),
             ("border", Kind::Opt(&Kind::Border)),
             ("shadow", Kind::Shadows),
-        ]),
+        ],
         |s| {
             let c = &s.t.colors;
-            record(&[
+            Parts::from([
                 ("background", color(c.surface)),
                 ("color", color(c.fg)),
                 ("radius", px(metrics::shape::BUBBLE_RADIUS)),
@@ -1643,44 +1648,41 @@ pub static ROWS: &[Row] = &[
     ),
 ];
 
-// ---- The tree ----------------------------------------------------------------
+// ---- The paths ---------------------------------------------------------------
 
-/// The rows by path: a node may be a row, have rows under it, or both
+/// A path of the schema: a row, the start of other rows' paths, or both
 /// (`panel` is a surface, and `panel.row` a control).
 #[derive(Default)]
-pub struct Node {
-    pub row: Option<&'static Row>,
-    pub children: BTreeMap<&'static str, Node>,
+pub struct Place {
+    pub is_row: bool,
+    /// The names that can follow it.
+    pub children: BTreeSet<&'static str>,
 }
 
-pub fn tree() -> &'static Node {
-    static TREE: OnceLock<Node> = OnceLock::new();
-    TREE.get_or_init(|| {
-        let mut root = Node::default();
+/// Every place, by its whole path. The empty path is the style itself.
+pub fn places() -> &'static BTreeMap<&'static str, Place> {
+    static PLACES: OnceLock<BTreeMap<&str, Place>> = OnceLock::new();
+    PLACES.get_or_init(|| {
+        let mut places: BTreeMap<&str, Place> = BTreeMap::new();
         for row in ROWS {
-            let mut node = &mut root;
-            for part in row.path.split('.') {
-                node = node.children.entry(part).or_default();
+            places.entry(row.path).or_default().is_row = true;
+            let mut path = row.path;
+            while !path.is_empty() {
+                let (parent, name) = path.rsplit_once('.').unwrap_or(("", path));
+                places.entry(parent).or_default().children.insert(name);
+                path = parent;
             }
-            node.row = Some(row);
         }
-        root
+        places
     })
-}
-
-/// The node at `path`, if the schema has one.
-pub fn node(path: &str) -> Option<&'static Node> {
-    let mut node = tree();
-    for part in path.split('.') {
-        node = node.children.get(part)?;
-    }
-    Some(node)
 }
 
 /// The names of `path`'s children that are rows of their own (so a check
 /// of `path`'s value leaves them alone).
 pub fn child_names(path: &str) -> Vec<&'static str> {
-    node(path).map_or_else(Vec::new, |n| n.children.keys().copied().collect())
+    places()
+        .get(path)
+        .map_or_else(Vec::new, |p| p.children.iter().copied().collect())
 }
 
 // ---- Checking by kind ----------------------------------------------------------
@@ -1786,9 +1788,49 @@ pub fn neutral(kind: &Kind) -> Value {
             color: TRANSPARENT,
         }),
         Kind::Opt(_) => Value::Absent,
-        Kind::Record(parts) => {
-            Value::Record(parts.iter().map(|(name, k)| (*name, neutral(k))).collect())
+    }
+}
+
+impl Table {
+    /// The table with nothing in its parts.
+    pub fn neutral(&self) -> Parts {
+        let part = |(name, kind): &(&'static str, Kind)| (*name, neutral(kind));
+        self.parts.iter().map(part).collect()
+    }
+
+    /// `v`, what a theme gave at `path`, checked part by part onto `base`.
+    /// `also`: keys of `v` that are rows of their own.
+    pub fn check(
+        &self,
+        v: &ThemeValue,
+        base: Option<&Parts>,
+        path: &str,
+        also: &[&str],
+        notes: &mut Notes,
+    ) -> Option<Parts> {
+        if self.optional && *v == ThemeValue::Bool(false) {
+            return None;
         }
+        let ThemeValue::Map(given) = v else {
+            notes.push(path, format!("expected a table, got {}", v.type_name()));
+            return base.cloned();
+        };
+        let onto = base.cloned().unwrap_or_else(|| self.neutral());
+        let before = notes.list.len();
+        let mut out = onto.clone();
+        for (key, value) in given {
+            let at = join(path, key);
+            match self.parts.iter().find(|(name, _)| name == key) {
+                Some((name, kind)) => {
+                    out.insert(name, check(kind, value, &onto[name], &at, &[], notes));
+                }
+                None if also.contains(&key.as_str()) => {}
+                None => notes.push(&at, "unknown key"),
+            }
+        }
+        // Wrong, and nothing to fall back on: stay absent.
+        let noted = notes.list.len() > before;
+        (base.is_some() || !noted || out != onto).then_some(out)
     }
 }
 
@@ -1796,6 +1838,35 @@ pub fn neutral(kind: &Kind) -> Value {
 /// stays wherever `v` is wrong). `also`: keys of `v` that are rows of
 /// their own.
 pub fn check(
+    kind: &Kind,
+    v: &ThemeValue,
+    base: &Value,
+    path: &str,
+    also: &[&str],
+    notes: &mut Notes,
+) -> Value {
+    let Kind::Opt(inner) = kind else {
+        return check_present(kind, v, base, path, also, notes);
+    };
+    if *v == ThemeValue::Bool(false) {
+        return Value::Absent;
+    }
+    let onto = match base {
+        Value::Absent => neutral(inner),
+        present => present.clone(),
+    };
+    let before = notes.list.len();
+    let checked = check_present(inner, v, &onto, path, also, notes);
+    // Wrong, and nothing to fall back on: stay absent.
+    let noted = notes.list.len() > before;
+    if *base == Value::Absent && noted && checked == onto {
+        return Value::Absent;
+    }
+    checked
+}
+
+/// [`check`], for a kind that isn't an `Opt`.
+fn check_present(
     kind: &Kind,
     v: &ThemeValue,
     base: &Value,
@@ -1871,24 +1942,6 @@ pub fn check(
             Some(s) if s == *word => Value::Word(word),
             _ => check::color(v, path, notes).map_or_else(keep, Value::Color),
         },
-        Kind::Opt(inner) => {
-            if *v == ThemeValue::Bool(false) {
-                return Value::Absent;
-            }
-            let onto = match base {
-                Value::Absent => neutral(inner),
-                present => present.clone(),
-            };
-            // Wrong, and nothing to fall back on: stay absent.
-            let before = notes.list.len();
-            let checked = check(inner, v, &onto, path, also, notes);
-            let noted = notes.list.len() > before;
-            if *base == Value::Absent && noted && checked == onto {
-                Value::Absent
-            } else {
-                checked
-            }
-        }
         // The kinds that merge, part by part.
         Kind::Font => match base {
             Value::Font(b) => Value::Font(check::font(v, b, path, notes)),
@@ -1921,24 +1974,7 @@ pub fn check(
             Value::Field(b) => Value::Field(Box::new(check::field(v, b, path, also, notes))),
             _ => keep(),
         },
-        Kind::Record(parts) => {
-            let (ThemeValue::Map(m), Value::Record(b)) = (v, base) else {
-                notes.push(path, format!("expected a table, got {}", v.type_name()));
-                return keep();
-            };
-            let mut out = b.clone();
-            for (key, value) in m {
-                let kpath = join(path, key);
-                match parts.iter().find(|(name, _)| name == key) {
-                    Some((name, k)) => {
-                        let onto = b.get(name).cloned().unwrap_or_else(|| neutral(k));
-                        out.insert(name, check(k, value, &onto, &kpath, &[], notes));
-                    }
-                    None if also.contains(&key.as_str()) => {}
-                    None => notes.push(&kpath, "unknown key"),
-                }
-            }
-            Value::Record(out)
-        }
+        // (No `Opt` holds another.)
+        Kind::Opt(_) => keep(),
     }
 }

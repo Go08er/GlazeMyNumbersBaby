@@ -675,11 +675,8 @@ impl ConverterPage {
         // page's margin (and of the gap before the keypad) is inside the
         // view instead, where the ring isn't cut, the values and the
         // keypad staying put.
-        let ring = match style.get("converter.value") {
-            Some(Value::Record(r)) => match r.get("focus") {
-                Some(Value::FocusRing(f)) => (f.width + f.offset).max(0.0),
-                _ => 0.0,
-            },
+        let ring = match style.part("converter.value", "focus") {
+            Some(Value::FocusRing(f)) => (f.width + f.offset).max(0.0),
             _ => 0.0,
         };
         let wide = w as f32 >= mc::WIDE;
@@ -1021,9 +1018,7 @@ impl Page for ConverterHandle {
 /// The values' font at their largest, and its weight in the field typed
 /// into (`converter.value`).
 fn value_font(style: &Style) -> Option<(Font, f32)> {
-    let Some(Value::Record(r)) = style.get("converter.value") else {
-        return None;
-    };
+    let r = style.parts("converter.value")?;
     let (Some(Value::Number(size)), Some(Value::Font(font)), Some(Value::Number(weight))) =
         (r.get("size"), r.get("font"), r.get("checked_weight"))
     else {

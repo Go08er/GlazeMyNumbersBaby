@@ -453,6 +453,9 @@ pub struct Field {
     pub error: State,
 }
 
+/// The values of a table of named parts (`display.sizes`), by name.
+pub type Parts = BTreeMap<&'static str, Value>;
+
 /// One resolved value of the style, of whichever kind its row of the
 /// schema says ([`crate::schema::Kind`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -483,7 +486,6 @@ pub enum Value {
     Numbers(Vec<f64>),
     /// A border, or anything else that can be absent (`false` in a theme).
     Border(Border),
-    Record(BTreeMap<&'static str, Value>),
     /// Cleared by the theme with `false`, or absent in the base look.
     Absent,
 }

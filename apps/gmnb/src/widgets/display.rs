@@ -151,11 +151,9 @@ impl Look {
     fn of(style: &Style) -> Look {
         let t = &style.tokens;
         let value = metrics::text::DISPLAY_VALUE;
-        let glow = match style.get("display.value.glow") {
-            Some(Value::Record(parts)) => match (parts.get("color"), parts.get("blur")) {
-                (Some(Value::Color(c)), Some(Value::Number(blur))) => Some((*c, *blur as f32)),
-                _ => None,
-            },
+        let glow = |part: &str| style.part("display.value.glow", part);
+        let glow = match (glow("color"), glow("blur")) {
+            (Some(Value::Color(c)), Some(Value::Number(blur))) => Some((*c, *blur as f32)),
             _ => None,
         };
         let expression = style.text("display.expression");

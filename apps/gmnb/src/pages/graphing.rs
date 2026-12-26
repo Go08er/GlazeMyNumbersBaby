@@ -123,15 +123,15 @@ fn colour_provider(widget: &impl IsA<gtk::Widget>) -> gtk::CssProvider {
 fn load_colour(css: &gtk::CssProvider, c: Rgba, style: Option<&Style>) {
     use gmnb_theme::css;
     let rgb = css::color(c);
-    let glow = match style.and_then(|s| s.get("graph.swatch.glow")) {
-        Some(Value::Record(g)) => {
+    let glow = match style.and_then(|s| s.parts("graph.swatch.glow")) {
+        Some(g) => {
             let n = |k: &str| match g.get(k) {
                 Some(Value::Number(n)) => *n as f32,
                 _ => 0.0,
             };
             format!("0 0 {} {} {rgb}", css::px(n("blur")), css::px(n("spread")))
         }
-        _ => "none".to_string(),
+        None => "none".to_string(),
     };
     css.load_from_string(&format!(
         "box.wc-swatch-dot {{ background-color: {rgb}; box-shadow: {glow}; }}"
@@ -547,20 +547,15 @@ impl GraphingPage {
                     p.side
                         .set_width_request(style.number("layout.graph.side_width").round() as i32);
                 }
-                let (gap, pad_font) = match style.get("keys.pad") {
-                    Some(Value::Record(r)) => (
-                        match r.get("gap") {
-                            Some(Value::Number(n)) => *n as u32,
-                            _ => 0,
-                        },
-                        // The pad's keys in their classes' fonts unless the
-                        // theme gives one (anything but the base's).
-                        match (r.get("font"), style.control("keys.func")) {
-                            (Some(Value::Font(f)), Some(func)) => *f != func.font,
-                            _ => false,
-                        },
-                    ),
-                    _ => (0, false),
+                let gap = match style.part("keys.pad", "gap") {
+                    Some(Value::Number(n)) => *n as u32,
+                    _ => 0,
+                };
+                // The pad's keys in their classes' fonts unless the theme
+                // gives one (anything but the base's).
+                let pad_font = match (style.part("keys.pad", "font"), style.control("keys.func")) {
+                    (Some(Value::Font(f)), Some(func)) if *f != func.font => Some(f),
+                    _ => None,
                 };
                 p.pad.set_row_spacing(gap);
                 p.pad.set_column_spacing(gap);
@@ -568,13 +563,7 @@ impl GraphingPage {
                     let own = style
                         .control(if number { "keys.number" } else { "keys.func" })
                         .map(|c| c.font.clone());
-                    match (pad_font, style.get("keys.pad")) {
-                        (true, Some(Value::Record(r))) => match r.get("font") {
-                            Some(Value::Font(f)) => Some(f.clone()),
-                            _ => own,
-                        },
-                        _ => own,
-                    }
+                    pad_font.cloned().or(own)
                 };
                 for (label, number) in p.pad_labels.borrow().iter() {
                     if let Some(f) = font(*number) {

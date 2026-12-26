@@ -305,9 +305,7 @@ fn result_panel(parts: &[&gtk::Widget]) -> gtk::Box {
 
 /// The `{ size, font }` at `path`.
 fn sized_font(style: &Style, path: &str) -> Option<gmnb_theme::types::Font> {
-    let Some(Value::Record(r)) = style.get(path) else {
-        return None;
-    };
+    let r = style.parts(path)?;
     let (Some(Value::Number(size)), Some(Value::Font(font))) = (r.get("size"), r.get("font"))
     else {
         return None;
