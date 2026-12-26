@@ -46,7 +46,7 @@ pub struct PlotJobs {
     of: Option<Viewport>,
     /// They are a first picture that a second would tell more than.
     unfinished: bool,
-    /// A different graph has replaced the one the key described.
+    /// The next picture after an edit needs its own key.
     key_due: bool,
 }
 
@@ -108,6 +108,9 @@ impl PlotJobs {
     /// is an older graph.
     pub fn graph_changed(&mut self) {
         self.too_long = false;
+        // An empty picture counts too. Only on first opening the graph
+        // can the key wait for a second picture after loading equations.
+        self.key_due |= self.of.is_some();
         self.of = None;
         self.cancel();
     }
@@ -135,6 +138,7 @@ impl PlotJobs {
     /// doesn't come and go at each move. After an edit (a slider too), the
     /// old key and description must go with the picture they describe.
     pub fn key_update(&mut self, view: &Viewport, before: &LeftOut) -> Option<LeftOut> {
+        self.of?;
         if !std::mem::take(&mut self.key_due) && self.unfinished {
             return None;
         }
@@ -205,7 +209,6 @@ impl PlotJobs {
             && let Some(plots) = plots
         {
             self.too_long = !is_quick(&plots);
-            self.key_due |= self.of.is_none() && !self.plots.is_empty();
             self.plots = plots;
             self.texts = job.texts;
             self.of = Some(job.vp);
@@ -838,6 +841,7 @@ mod tests {
         assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
         let empty = jobs.left_out(&vp);
         assert!(empty.is_empty());
+        assert_eq!(jobs.key_update(&vp, &empty), None);
 
         graph.add_equation("sin(x^2+y^2)=cos(x*y)");
         jobs.graph_changed();
