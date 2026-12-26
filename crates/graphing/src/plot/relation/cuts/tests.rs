@@ -32,7 +32,12 @@ fn field_of(text: &str) -> Expr {
 fn condition(text: &str, line: bool) -> Condition {
     let (f, want) = parse(text);
     let field = Field::new(&f, &CompileOptions::default()).expect("it compiles");
-    Condition { field, want, line }
+    Condition {
+        field,
+        want,
+        line,
+        strict_as_typed: false,
+    }
 }
 
 /// The same with its literals folded, as [`Cuts::new`] takes it.
@@ -396,6 +401,7 @@ fn a_rectangle_without_width_is_all_there() {
                     field,
                     want,
                     line: true,
+                    strict_as_typed: false,
                 };
                 let on = c.on(&rect((x, x), y), &mut Vec::new());
                 assert_ne!(on, wrong, "{text} at {x} is {}", v + k);

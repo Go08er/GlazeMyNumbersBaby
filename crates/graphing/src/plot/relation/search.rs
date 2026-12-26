@@ -669,6 +669,7 @@ impl<'a> Search<'a> {
         // There are none beside a jump or a pole.)
         let (mut open, mut alone, mut told_apart) = (None, true, false);
         let mut cuts = 0;
+        let mut closed = true;
         for (n, cond) in all.iter().enumerate() {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
             let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
@@ -679,7 +680,7 @@ impl<'a> Search<'a> {
             self.spend(known.work + slopes.map_or(costs.enclosure, |_| costs.slopes));
             match truth {
                 Truth::False => return Found::Outside,
-                Truth::True => {}
+                Truth::True => closed &= cond.of(&v) == Truth::True,
                 Truth::Unknown => {
                     let is_outside = |p| cond.of(p) == Truth::False;
                     if let Some(across) = known.edge
@@ -707,12 +708,54 @@ impl<'a> Search<'a> {
                         return self.look_at_edge(c, across);
                     }
                 }
+                if one.line && !closed {
+                    return self.at_boundary(c, n, v.iv, &slopes);
+                }
                 self.look_for_arc(c, (n, one), v.iv, &slopes)
             }
             Some((n, v, None)) if small && alone && told_apart => self.look_for_cut(c, n, &v),
             Some((n, _, None)) if small && alone => self.at_edge(c, n),
             Some(_) => Found::Open(None),
         }
+    }
+
+    /// Another condition was proven only in the interior. If the field
+    /// vanishes along an entire edge, strict monotonicity across it puts
+    /// every zero there. Check the other conditions on that edge itself.
+    fn at_boundary(&mut self, c: Cell, n: usize, values: Interval, slopes: &FieldSlopes) -> Found {
+        let all = self.all;
+        let one = &all[n];
+        let Some(along) = arc_along(c, &slopes.gradient) else {
+            return Found::Open(steeper(c, &slopes.gradient));
+        };
+        let across = match along {
+            Axis::X => slopes.gradient[1],
+            Axis::Y => slopes.gradient[0],
+        };
+        for (i, edge) in c.rect().sides(along).iter().enumerate() {
+            self.spend(one.field.costs().enclosure);
+            let v = one.field.enclose(edge);
+            if v.lo() != 0.0 || v.hi() != 0.0 {
+                continue;
+            }
+            let inside = one.want != Want::Zero && (i == 0) == across.lt0();
+            if !one.strict_as_typed {
+                for (k, other) in all.iter().enumerate() {
+                    if k == n {
+                        continue;
+                    }
+                    self.spend(other.field.costs().enclosure);
+                    match other.of(&other.field.enclose(edge)) {
+                        Truth::True => {}
+                        Truth::False if inside => return Found::Is(State::Inside),
+                        Truth::False => return Found::Outside,
+                        Truth::Unknown => return Found::Open(None),
+                    }
+                }
+            }
+            return self.look_for_arc(c, (n, one), values, slopes);
+        }
+        Found::Open(None)
     }
 
     /// Looks at a cell in which only `condition` is open, whose field isn't
@@ -1386,6 +1429,7 @@ mod tests {
             field: Field::new(g, &opts).expect("it compiles"),
             want,
             line: true,
+            strict_as_typed: want == Want::Negative,
         };
         if let Some(f) = eq.implicit() {
             return vec![condition(f, Want::Zero)];

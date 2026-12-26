@@ -15,7 +15,11 @@ fn a_zero_of_max_on_the_denominator_is_excluded() {
     // The only solutions are y = 0, x < 0. At x = 0 even the half of
     // the axis on which max(0, y) vanishes is outside the domain.
     let p = plot("max(x,y)/x=0");
-    let extra = p.curves.iter().flatten().find(|q| (-9.0..-1.0).contains(&q.y));
+    let extra = p
+        .curves
+        .iter()
+        .flatten()
+        .find(|q| (-9.0..-1.0).contains(&q.y));
     assert!(extra.is_none(), "proven point {extra:?}");
 }
 
@@ -53,4 +57,41 @@ fn powers_do_not_lose_a_zero_when_the_combined_exponent_overflows() {
     // The first term is x to the power 2^32. The sum vanishes at (0, 0).
     let p = plot("(((((x^64)^64)^64)^64)^64)^4+y^2=0");
     assert!(!p.curves.is_empty() || !p.unknown.is_empty());
+}
+
+#[test]
+fn a_line_must_belong_to_the_domain_along_its_length() {
+    // Put a pole or a domain end at u = 0. In particular (u-1)! is Γ(u).
+    // The other factor may have zeros of its own away from that line.
+    for (u, v, vertical) in [("(2*x-3)", "y", true), ("(-4*y-1)", "x", false)] {
+        for text in [
+            format!("max({u},{v})/{u}=0"),
+            format!("min({u},{v})/{u}=0"),
+            format!("{u}*({u}-1)! = 0"),
+            format!("{u}*ln({u})=0"),
+            format!("max({u},{v})/sqrt({u})=0"),
+            format!("{u}*tan(pi/2+{u})=0"),
+            format!("{u}*nCr({u}-1,2)=0"),
+            format!("max({u},{v})*{u}^(-2)=0"),
+        ] {
+            let p = plot(&text);
+            let excluded = p
+                .curves
+                .iter()
+                .flatten()
+                .find(|q| if vertical { q.x == 1.5 } else { q.y == -0.25 });
+            assert!(excluded.is_none(), "{text} at {excluded:?}");
+        }
+    }
+}
+
+#[test]
+fn excluding_one_edge_keeps_the_other_zeros() {
+    let p = plot("max(x,y)/x=0");
+    for x in [-12.0, -1.0] {
+        assert!(p.curves.iter().any(|line| line.windows(2).any(|ends| {
+            let [a, b] = [ends[0], ends[1]];
+            a.x.min(b.x) <= x && x <= a.x.max(b.x) && a.y == 0.0 && b.y == 0.0
+        })));
+    }
 }

@@ -66,7 +66,7 @@ impl Spot {
         if !self.beside.iter().all(is_defined) {
             return None;
         }
-        // (A hole is guarded, [`Rewriter::guard_holes`]: another check's.)
+        // (The search checks the domain on the line itself.)
         if !is_defined(&self.on) {
             return None;
         }

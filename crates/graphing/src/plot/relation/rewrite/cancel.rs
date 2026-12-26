@@ -7,12 +7,12 @@
 //! division: `x + 2 = y`.
 
 use super::poly::{Mono, Poly};
-use super::{All, Any, Claim, Head, Rewriter, number};
-use crate::ast::{BinOp, Expr, Func};
+use super::{Head, Rewriter, number};
+use crate::ast::{BinOp, Expr};
 use crate::big::Rat;
 use crate::compile::fold_literals;
 use crate::interval::DecInterval;
-use crate::simplify::{add, div, mul, neg, pow_rat, sub};
+use crate::simplify::{add, div, mul};
 
 /// over·m, the atoms below the line those with exponents below 0 in `m`.
 struct Fraction {
@@ -133,112 +133,6 @@ impl Rewriter<'_> {
         }
         f.times(&self.as_factor(q)?, 1, self)?;
         Some(false)
-    }
-
-    /// Keeps a line of an alternative from being drawn along a hole that no
-    /// division takes away: sin(x)/x = y² is sin(x) = xy² where x isn't 0,
-    /// and that is 0 = 0 all along x = 0. A cell beside it, [0, w), has x ≠ 0
-    /// but on its edge ([`super::super::Truth::True`]), and the line would be
-    /// an arc on that edge. Of x² > 0, the same, that isn't proven there, so
-    /// the cells beside the hole are unknown, a pixel wide.
-    ///
-    /// The line of `< 0` goes only at a hole of its own condition. Where it
-    /// is another that isn't defined, it is an edge of the region, dashed.
-    pub(super) fn guard_holes(&mut self, any: &mut Any) {
-        for all in any {
-            let lines = all.iter().filter(|c| c.has_line());
-            let is_strict = |c: &Claim| matches!(c, Claim::Sign(_, s) if s.strict);
-            let lines: Vec<(Expr, bool)> =
-                lines.map(|c| (c.expr().clone(), is_strict(c))).collect();
-            for c in all.iter_mut() {
-                let beside = match c {
-                    Claim::NonZero(e, false) => neg(pow_rat(e.clone(), 2, 1)),
-                    Claim::Sign(e, s) if s.strict && !s.line => {
-                        mul(e.clone(), Expr::call1(Func::Abs, e.clone()))
-                    }
-                    _ => continue,
-                };
-                let edges = self.edges(c.expr());
-                let mut pairs = lines.iter().flat_map(|e| edges.iter().map(move |q| (e, q)));
-                if pairs.any(|((e, strict), q)| {
-                    (!strict || self.is_hole(q)) && self.is_zero_along(e, q)
-                }) {
-                    *c = Claim::bound(beside, true);
-                }
-            }
-        }
-    }
-
-    /// Whether a condition may have a hole of its own where `q` is 0.
-    pub(super) fn is_hole(&self, q: &Poly) -> bool {
-        let same = |h: &Poly| q.multiple_of(h, &self.work).is_some();
-        self.holes.as_ref().is_none_or(|all| all.iter().any(same))
-    }
-
-    /// Notes where a condition of a region isn't defined though the `claims`
-    /// it is rewritten to are 0 there.
-    pub(super) fn note_holes(&mut self, claims: &All, domain: &All) {
-        if self.holes.is_none() {
-            return;
-        }
-        let lines = claims.iter().filter(|c| c.has_line());
-        let lines: Vec<&Expr> = lines.map(Claim::expr).collect();
-        for c in claims.iter().chain(domain) {
-            let leaves_out = match c {
-                Claim::NonZero(_, line) => !line,
-                Claim::Sign(_, s) => s.strict && !s.line,
-                _ => false,
-            };
-            if !leaves_out {
-                continue;
-            }
-            for q in self.edges(c.expr()) {
-                if !self.is_hole(&q) && lines.iter().any(|e| self.is_zero_along(e, &q)) {
-                    self.holes.get_or_insert_default().push(q);
-                }
-            }
-        }
-    }
-
-    /// What is 0 where `e` is: its factors, and the angle of a sine.
-    fn edges(&mut self, e: &Expr) -> Vec<Poly> {
-        let Some(p) = self.read(e, false) else {
-            return Vec::new();
-        };
-        let factors: Vec<usize> = match p.only_term() {
-            Some((m, _)) => m.factors().map(|(n, _)| n).collect(),
-            None => return vec![p],
-        };
-        let mut all = Vec::new();
-        for n in factors {
-            all.extend(match self.atoms[n].e.clone() {
-                Expr::Call(Func::Sin, u) => self.read(&u[0], true),
-                Expr::Call(Func::Cos, u) => {
-                    let quarter = div(self.half_turn(), number(2));
-                    self.read(&sub(u[0].clone(), quarter), true)
-                }
-                _ => Some(self.inside(n)),
-            });
-        }
-        all
-    }
-
-    /// Whether `e` seems to be 0 wherever `q` is. By division for a
-    /// polynomial; for anything else at a few points, where x or y can be
-    /// worked out from q = 0: a guess, but no proof rests on it.
-    fn is_zero_along(&mut self, e: &Expr, q: &Poly) -> bool {
-        let p = self.read(e, true);
-        if p.is_some_and(|p| p.divided(q, &self.work).is_some()) {
-            return true;
-        }
-        let is_plain = !e.any(&|n| matches!(n, Expr::Call(..)) || is_exponential(n));
-        !is_plain
-            && [Expr::X, Expr::Y].iter().any(|v| {
-                let values = self.along(e, q, v, &[0.375, 1.625, 4.25]);
-                let values = values.unwrap_or_default();
-                let mut defined = values.iter().filter(|v| !v.is_empty()).peekable();
-                defined.peek().is_some() && defined.all(|v| !v.ne0())
-            })
     }
 
     /// `e` on q = 0 with the other coordinate `at` these, if `v`, x or y, can
@@ -394,9 +288,4 @@ fn is_divided(e: &Expr, factor: bool) -> bool {
         Expr::Bin(BinOp::Pow, a, _) => is_divided(a, true),
         _ => false,
     }
-}
-
-/// Whether `e` is a power with x or y in its exponent.
-fn is_exponential(e: &Expr) -> bool {
-    matches!(e, Expr::Bin(BinOp::Pow, _, k) if Rewriter::varies(k))
 }

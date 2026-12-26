@@ -177,11 +177,11 @@ const REWRITTEN: &[(&str, &str)] = &[
     // No line at a hole that nothing divides away.
     (
         "sin(x)/x*(y-1)=0",
-        "sin(x) = 0, [-x^2 < 0] or y-1 = 0, [x != 0]",
+        "sin(x) = 0, [x != 0] or y-1 = 0, [x != 0]",
     ),
     (
         "sin(x)/sin(-x)=y",
-        "-(sin(-x)*y)+sin(x) = 0, [-sin(-x)^2 < 0]",
+        "-(sin(-x)*y)+sin(x) = 0, [sin(-x) != 0]",
     ),
     // An identity.
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
@@ -270,7 +270,7 @@ const REWRITTEN: &[(&str, &str)] = &[
     ),
     (
         "(e^x-1)*y<=0<1/x^2",
-        "(e^x-1)*y <= 0, [x*abs(x) < 0] or (e^x-1)*y <= 0, [-x*abs(-x) < 0]",
+        "(e^x-1)*y <= 0, [x < 0] or (e^x-1)*y <= 0, [-x < 0]",
     ),
     // Neither above 0 nor below it, by one condition or by two.
     ("sqrt(x)*sqrt(y)<=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
