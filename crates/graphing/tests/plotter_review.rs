@@ -161,6 +161,10 @@ fn crossings_at_corners_and_beside_an_edge_stay_certain() {
         "x^3+0.1*x=27.3",
     ] {
         let p = plot(text);
-        assert!(!p.curves.is_empty() && p.unknown.is_empty(), "{text}: {} unknown", p.unknown.len());
+        assert!(
+            !p.curves.is_empty() && p.unknown.is_empty(),
+            "{text}: {} unknown",
+            p.unknown.len()
+        );
     }
 }
