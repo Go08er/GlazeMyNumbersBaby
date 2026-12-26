@@ -1767,11 +1767,15 @@ impl GraphPage {
                 );
             }
             // A line of one point is a point alone (x² + y² = 0): a dot the
-            // size of the trace's.
+            // size of the trace's. One winding fill keeps overlaps solid.
             let dot_r = graphing::graph::trace_point_radius(self.line_width) as f32;
+            let mut dots = PathBuilder::new();
             for p in ep.plot.curves.iter().filter(|line| line.len() == 1) {
                 let (sx, sy) = vp.to_screen(p[0].x, p[0].y);
-                cv.circle(r.x + sx as f32, r.y + sy as f32, dot_r, color);
+                dots.push_circle(r.x + sx as f32, r.y + sy as f32, dot_r);
+            }
+            if let Some(dots) = dots.finish() {
+                cv.fill_path(&dots, color);
             }
             // Proven holes ((x²−1)/(x−1) at 1): open circles over the gap.
             let hole_r = dot_r + 1.0;
