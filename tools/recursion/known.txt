@@ -2,8 +2,6 @@
 # written without recursion, and what is gone is taken out.
 #
 # Functions that call themselves, directly or through others.
-calls apps/dgmnb/src/graph.rs GraphPage::replot
-calls apps/dgmnb/src/graph.rs GraphPage::start_worker
 calls crates/gmnb-theme/src/value.rs ThemeValue as Drop::drop
 calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants

@@ -1138,14 +1138,14 @@ impl GraphPage {
 
     fn replot(&mut self) {
         let Some(vp) = self.vp else { return };
-        if !std::mem::take(&mut self.dirty) {
-            return;
+        // (Again if a worker's plot was made here and isn't the last.)
+        while std::mem::take(&mut self.dirty) {
+            match self.jobs.request(&self.graph, &vp) {
+                Plan::Shown | Plan::Wait => {}
+                Plan::Worker(seq, cancel, pass) => self.start_worker(seq, vp, cancel, pass),
+            }
+            self.update_trace();
         }
-        match self.jobs.request(&self.graph, &vp) {
-            Plan::Shown | Plan::Wait => {}
-            Plan::Worker(seq, cancel, pass) => self.start_worker(seq, vp, cancel, pass),
-        }
-        self.update_trace();
     }
 
     /// Heavy graph: plot on a worker and keep drawing the last result
@@ -1181,11 +1181,7 @@ impl GraphPage {
             // would hold the window up for seconds: there is none.)
             self.picture = None;
             let plots = first.then(|| self.graph.plot(&vp));
-            if self.jobs.finish(seq, plots) {
-                self.dirty = true;
-                self.replot();
-            }
-            self.update_trace();
+            self.dirty = self.jobs.finish(seq, plots);
         }
     }
 
@@ -3689,6 +3685,18 @@ mod tests {
         }
         assert_eq!(seen, [(true, true, false), (false, false, false)]);
         assert!(g.held_jobs.as_ref().unwrap().is_empty(), "no third");
+    }
+
+    /// With no thread to plot on, a page plots by itself: the first picture is
+    /// shown and the second, which would hold the window up, is given up, all
+    /// within the one frame.
+    #[test]
+    fn a_page_without_threads_settles_at_once() {
+        let mut g = GraphPage::for_test(session::from_list("sin(x^2+y^2)=cos(x*y)"));
+        frame_nodes(&mut g);
+        assert_eq!(g.jobs.plots.len(), 1);
+        assert!(!g.dirty, "nothing is left to plot");
+        assert!(g.jobs.is_settled());
     }
 
     /// Waiting to announce the second picture must not leave the first
