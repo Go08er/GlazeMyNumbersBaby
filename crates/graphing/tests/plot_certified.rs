@@ -342,3 +342,20 @@ fn rounding_at_an_ordinary_hole_needs_no_guess() {
         assert_eq!(p.holes.len(), 1, "{text}");
     }
 }
+
+/// A logarithm keeps falling towards its pole. Its height a little
+/// farther away need not be possible at the end of the stroke.
+#[test]
+fn an_ordinary_logarithm_needs_no_guess_beside_its_pole() {
+    let default = Viewport::default_for_size(640.0, 400.0);
+    let tall = Viewport::new(-16.0, 16.0, -50.0, 50.0, 640.0, 400.0);
+    for (text, view) in [
+        ("y=log(abs(x-1.1))", default),
+        ("y=log(x^2-1)", default),
+        ("y=ln(abs(x-1.1))", tall),
+    ] {
+        let p = geometry(text, &view);
+        assert_eq!(p.curves.len(), 2, "{text}");
+        assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+    }
+}
