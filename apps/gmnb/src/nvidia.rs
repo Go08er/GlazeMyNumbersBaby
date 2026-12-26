@@ -12,9 +12,9 @@ use gtk::{gdk, gsk};
 
 /// Whether `win`, on screen, is drawn with OpenGL by NVIDIA's own driver.
 /// (Not by nouveau, whose vendor is Mesa.)
-pub fn draws_with_opengl(win: &impl IsA<gtk::Native>) -> bool {
+pub fn draws_with_opengl(win: &adw::ApplicationWindow) -> bool {
     win.renderer().is_some_and(|r| r.is::<gsk::GLRenderer>())
-        && egl_vendor(&win.display()).as_deref() == Some("NVIDIA")
+        && egl_vendor(&WidgetExt::display(win)).as_deref() == Some("NVIDIA")
 }
 
 /// Whose OpenGL `display` draws with, as EGL has it.
