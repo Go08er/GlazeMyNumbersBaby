@@ -41,7 +41,7 @@ impl Rewriter<'_> {
         if m.is_one() {
             return self.zero_of_sum(&p);
         }
-        let rest = p.over(&m);
+        let rest = p.over(&m)?;
         let constant = rest.as_constant();
         if let Some(n) = m.single()
             && constant.as_ref().is_some_and(|c| *c == Rat::int(1))

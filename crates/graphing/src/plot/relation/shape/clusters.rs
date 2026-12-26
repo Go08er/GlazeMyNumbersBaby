@@ -261,8 +261,11 @@ impl Group<'_> {
         let each: usize = self.all.iter().map(|p| p.costs.enclosure).sum();
         let values = |e: &End| 4 * self.all[e.condition].costs.value;
         let ways: usize = self.ends.iter().map(values).sum();
-        if !self.all[0].budget.has(self.cells.len() * each + ways) || !self.is_continuous() {
+        if !self.all[0].budget.has(self.cells.len() * each + ways) {
             return false;
+        }
+        if !self.is_continuous() {
+            return !fills && sides.is_empty() && self.covered();
         }
         let ways: Vec<Way> = self.ends.iter().map(|e| self.way(e)).collect();
         let mut lines = self.pair_up(&ways);
@@ -442,11 +445,31 @@ impl Group<'_> {
         out
     }
 
+    /// Do not join across a hole. A cell needs nothing more drawn
+    /// when all of it is within tolerance of an end already on the plot.
+    /// Check its farthest corner from that end, including both axes.
+    fn covered(&self) -> bool {
+        self.cells.iter().all(|u| {
+            let r = u.cell.rect();
+            self.ends.iter().any(|e| {
+                let far = |t: f64, v: Interval| (t - v.lo()).abs().max((t - v.hi()).abs());
+                let x = far(e.at.x, r.x) / self.scale.x_per_px;
+                let y = far(e.at.y, r.y) / self.scale.y_per_px;
+                self.all[e.condition].condition.line && length(x, y) <= self.scale.tolerance_px
+            })
+        })
+    }
+
     /// Whether every field is defined and continuous on each of the cells.
+    /// A continuous strict domain condition can still have a hole.
     fn is_continuous(&self) -> bool {
         let is = |u: &&Unknown| {
             let r = u.cell.rect();
-            self.all.iter().all(|p| p.enclose(&r).dec >= Dec::Dac)
+            self.all.iter().all(|p| {
+                let v = p.enclose(&r);
+                let c = p.condition;
+                v.dec >= Dec::Dac && (c.line || c.want != Want::Negative || v.lt0())
+            })
         };
         self.cells.iter().all(is)
     }

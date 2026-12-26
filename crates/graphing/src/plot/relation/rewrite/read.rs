@@ -84,7 +84,7 @@ impl Rewriter<'_> {
             let mut t = Poly::term(c.clone(), m.clone());
             for (n, k, (u, power)) in found {
                 let square = self.factor(&u, deep)?.powi(power, &self.work)?;
-                let less = Poly::term(Rat::int(1), Mono::atom(n).pow(k % 2 - k));
+                let less = Poly::term(Rat::int(1), Mono::atom(n).pow(k % 2 - k)?);
                 t = t.mul(&less, &self.work)?.mul(&square, &self.work)?;
             }
             sum = sum.add(&t, &self.work)?;
@@ -160,7 +160,7 @@ impl Rewriter<'_> {
                 let under = of(under, -k)?;
                 let over = over.map_or(Some(Poly::constant(Rat::int(1))), |f| of(f, k))?;
                 let quotient = over.mul(&under, &self.work)?;
-                let gone = Poly::term(Rat::int(1), Mono::atom(n).pow(-k));
+                let gone = Poly::term(Rat::int(1), Mono::atom(n).pow(-k)?);
                 t = t.mul(&gone, &self.work)?.mul(&quotient, &self.work)?;
             }
             sum = sum.add(&t, &self.work)?;

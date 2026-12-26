@@ -45,6 +45,9 @@ pub(crate) struct Field {
 pub(crate) struct Parts {
     /// How many cover the cell without its edges. They come first.
     pub inner: usize,
+    /// Closed edges possibly left out of the interior cover, in the
+    /// order x low, x high, y low, y high. Each includes both corners.
+    pub omitted: [bool; 4],
     /// The variable that the edge is across which all the others are on, if
     /// it is one edge.
     pub edge: Option<Axis>,
@@ -57,6 +60,7 @@ impl Parts {
     pub(super) fn one(work: usize) -> Parts {
         Parts {
             inner: 1,
+            omitted: [false; 4],
             edge: None,
             work,
         }
@@ -314,7 +318,6 @@ impl Field {
     ///
     /// Costs two enclosures at points, one where neither derivative keeps
     /// its sign, and none where nothing bounds a derivative that doesn't.
-    #[cfg_attr(not(any(test, feature = "mpfr-oracle")), allow(dead_code))]
     pub(crate) fn tighten(
         &self,
         r: &Rect,
@@ -326,7 +329,7 @@ impl Field {
         if rest.iv.is_entire() {
             return *v;
         }
-        let at = |x: f64, y: f64| self.tape.enclose(&Rect::point(x, y));
+        let at = |x: f64, y: f64| self.enclose(&Rect::point(x, y));
         let low = at(x.least, y.least);
         let high = if (x.most, y.most) == (x.least, y.least) {
             low

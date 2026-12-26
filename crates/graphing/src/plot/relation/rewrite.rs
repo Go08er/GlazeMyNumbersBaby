@@ -79,7 +79,7 @@ const MOST_CHOICES: usize = 3;
 /// alternative at all: no point is on it. In each, `= 0` comes first.
 pub(super) fn curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Vec<Vec<Condition>>> {
     let any = curve_claims(f, opts)?;
-    any.iter().map(|all| lower(all, opts)).collect()
+    any.iter().map(|all| lower(all, opts, &[])).collect()
 }
 
 /// The region where all of `conditions` hold as alternatives, or `None` to
@@ -89,7 +89,7 @@ pub(super) fn region(
     opts: &CompileOptions<'_>,
 ) -> Option<Vec<Vec<Condition>>> {
     let any = region_claims(conditions, opts)?;
-    any.iter().map(|all| lower(all, opts)).collect()
+    any.iter().map(|all| lower(all, opts, conditions)).collect()
 }
 
 fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
@@ -110,8 +110,7 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
         }
         settled.push(all);
     }
-    let mut settled = r.uncovered(settled);
-    r.guard_holes(&mut settled);
+    let settled = r.uncovered(settled);
     // (Past its work a rule may have looked at less than it had to.)
     (r.fills_once(&settled) && !r.work.is_out()).then_some(settled)
 }
@@ -123,7 +122,6 @@ fn region_claims(
     let mut r = Rewriter::new(opts);
     let (mut all, mut domain, mut typed) = (All::new(), All::new(), All::new());
     let mut helped = false;
-    r.holes = (conditions.len() > 1).then(Vec::new);
     for c in conditions {
         let Some(new) = r.condition(c) else {
             typed.push(Claim::sign(c.g.clone(), c.strict));
@@ -132,7 +130,6 @@ fn region_claims(
         let Some(claims) = new.claims else {
             return Some(truth(false));
         };
-        r.note_holes(&claims, &new.domain);
         all.extend(claims);
         domain.extend(new.domain);
         helped |= new.helped;
@@ -145,7 +142,6 @@ fn region_claims(
     }
     let lines = settled.map_or_else(Any::new, |all| r.lines_of(all));
     let mut any = r.parted(lines);
-    r.guard_holes(&mut any);
     for all in &mut any {
         all.extend(typed.iter().cloned());
         // Everywhere: 0 ≤ 0.
@@ -179,18 +175,34 @@ fn readable(e: &Expr, opts: &CompileOptions<'_>) -> Option<Expr> {
     (!inexact).then_some(e)
 }
 
-fn lower(all: &All, opts: &CompileOptions<'_>) -> Option<Vec<Condition>> {
+fn lower(
+    all: &All,
+    opts: &CompileOptions<'_>,
+    typed: &[crate::equation::Condition],
+) -> Option<Vec<Condition>> {
     let condition = |c: &Claim| {
         let (e, want) = match c {
             Claim::Zero(e) => (e.clone(), Want::Zero),
             Claim::Sign(e, s) if s.strict => (e.clone(), Want::Negative),
             Claim::Sign(e, _) => (e.clone(), Want::NotPositive),
+            // Their many zeros would give the reciprocal a cut at each.
+            // The negative square is continuous there and just as strict.
+            Claim::NonZero(e @ Expr::Call(Func::Sin | Func::Cos, _), false) => (
+                crate::simplify::neg(crate::simplify::pow_rat(e.clone(), 2, 1)),
+                Want::Negative,
+            ),
             Claim::NonZero(e, _) => (div(number(1), e.clone()), Want::Defined),
             Claim::Defined(e) => (e.clone(), Want::Defined),
         };
         let field = Field::new(&e, opts).ok()?;
         let line = c.has_line();
-        Some(Condition { field, want, line })
+        let strict_as_typed = want == Want::Negative && typed.iter().any(|c| c.strict && c.g == e);
+        Some(Condition {
+            field,
+            want,
+            line,
+            strict_as_typed,
+        })
     };
     all.iter().map(condition).collect()
 }
@@ -360,10 +372,6 @@ struct Rewriter<'a> {
     atoms: Vec<Atom>,
     /// What isn't 0 wherever F is defined (for a region, its condition).
     nonzero: Vec<Poly>,
-    /// What is 0 where one condition of several has a hole and would get a
-    /// line along it ([`Rewriter::guard_holes`]). `None` of a single one:
-    /// every hole is its own.
-    holes: Option<Vec<Poly>>,
     /// The ends of each sine and cosine asked for so far, by its atom: where
     /// they are taken is long to work out, and every rule asks.
     waves: Vec<(usize, Ends)>,
@@ -377,7 +385,6 @@ impl<'a> Rewriter<'a> {
             opts,
             atoms: Vec::new(),
             nonzero: Vec::new(),
-            holes: None,
             waves: Vec::new(),
             depth: 0,
             work: Work::new(MOST_WORK),

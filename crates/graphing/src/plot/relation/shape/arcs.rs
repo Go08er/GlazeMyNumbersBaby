@@ -14,10 +14,10 @@
 //! corner has one side for all the cells around it, so the sides alternate
 //! round every cell and the lines meet.
 //!
-//! **Doubt.** Where an enclosure holds values of both signs, a side is
-//! taken all the same, as if F were 0 there, and the largest |F| it may have
-//! is kept as the doubt. That moves the curve by no more than |F| / |∂F/∂
-//! across|: a cell where this isn't far below the tolerance isn't proven.
+//! A crossing needs two proven sides. A small value of F can locate a
+//! zero between them, but cannot establish one at a minimum. When a
+//! corner's enclosure straddles zero, try bracketing a crossing before leaving
+//! the cell unknown.
 //!
 //! **Chords.** How far the curve may be from the chord between two of its
 //! points follows from its slopes, if they are bounded; if they aren't
@@ -52,11 +52,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// What a line may be off the curve by, in parts of the tolerance: the
-/// chord between two points of it, the place of a point along an edge, and
-/// what doubt moves it. (Together less than 1: the rest is for rounding.)
+/// chord between two points of it and the place of a point along an edge.
+/// (Together less than 1: the rest is for rounding.)
 const CHORD: f64 = 0.75;
 const PLACE: f64 = 1.0 / 16.0;
-const DOUBT: f64 = 1.0 / 16.0;
 
 /// Where slopes prove nothing, [`CHORD`] is made up of how wide or high a
 /// piece may be, and how far the curve may go past its ends.
@@ -128,11 +127,10 @@ pub(super) struct Edge {
     pub condition: usize,
     /// F's slopes along it, as far as they are known.
     slope: Interval,
-    /// The largest doubt its cells can do with.
-    enough: f64,
     /// Its zeros, from the first end to the second.
     pub zeros: Range<u32>,
-    doubt: f64,
+    /// All crossings on it were proven.
+    proven: bool,
     /// F may be 0 between its ends where the curve doesn't cross it.
     touched: bool,
     /// Its zeros were looked for.
@@ -143,30 +141,31 @@ pub(super) struct Edge {
 #[derive(Clone, Copy)]
 pub(super) struct Side {
     inside: bool,
-    doubt: f64,
     /// F may be 0.
     zero: bool,
+    /// A nearby crossing was proven. Its place is this point within PLACE.
+    snapped: bool,
 }
 
 impl Side {
     /// The side of all the points where F's values are `v`.
-    fn of(v: &DecInterval, want: Want) -> Side {
-        let (inside, sure) = match want {
-            Want::NotPositive => (!v.gt0(), v.gt0() || v.hi() <= 0.0),
-            _ => (v.lt0(), v.lt0() || v.lo() >= 0.0),
-        };
-        let doubt = if v.is_empty() {
-            f64::INFINITY
-        } else if sure {
-            0.0
-        } else {
-            v.iv.mig_mag().1
-        };
-        Side {
-            inside,
-            doubt,
-            zero: v.iv.contains_zero(),
+    fn of(v: &DecInterval, want: Want) -> Option<Side> {
+        if v.is_empty() || v.dec < Dec::Def {
+            return None;
         }
+        let inside = match want {
+            Want::NotPositive if v.hi() <= 0.0 => true,
+            Want::NotPositive if v.gt0() => false,
+            Want::NotPositive => return None,
+            _ if v.lt0() => true,
+            _ if v.lo() >= 0.0 => false,
+            _ => return None,
+        };
+        Some(Side {
+            inside,
+            zero: v.iv.contains_zero(),
+            snapped: false,
+        })
     }
 }
 
@@ -191,6 +190,8 @@ impl Line {
 /// A point of a [`Line`], and the side it is on.
 #[derive(Clone, Copy)]
 struct Mark {
+    /// A nearby crossing was proven. Its place is this point within PLACE.
+    snapped: bool,
     t: f64,
     inside: bool,
 }
@@ -207,8 +208,6 @@ struct Arc {
     by_across: Interval,
     /// The curve's slopes, across by along. (Unbounded where F's are.)
     slope: Interval,
-    /// The largest doubt that moves the curve little enough.
-    doubt: f64,
 }
 
 impl Arc {
@@ -497,7 +496,6 @@ impl<'a> Tracer<'a> {
             by_across,
             // (No end of it is ∞/∞ alone: `by_across` has a finite one.)
             slope: -(by_along / by_across),
-            doubt: self.tolerance(DOUBT, other(along)) * by_across.mig_mag().0,
         };
         if by_across.contains_zero() {
             Err(arc.unproven(None))
@@ -530,9 +528,8 @@ impl<'a> Tracer<'a> {
                     } else {
                         arc.by_across
                     },
-                    enough: arc.doubt,
                     zeros: 0..0,
-                    doubt: f64::INFINITY,
+                    proven: false,
                     touched: false,
                     known: false,
                 });
@@ -545,7 +542,6 @@ impl<'a> Tracer<'a> {
             let same = e.ends == kept.ends;
             if same {
                 kept.slope = kept.slope.intersect(e.slope);
-                kept.enough = kept.enough.min(e.enough);
             }
             same
         });
@@ -573,94 +569,161 @@ impl<'a> Tracer<'a> {
             if !e.known {
                 let end = self.grid.end();
                 self.looks = LOOKS;
-                self.find_zeros(e);
+                e.proven = self.find_zeros(e) && !self.exhausted;
                 e.known = !self.exhausted;
-                if self.exhausted {
+                if !e.proven {
                     self.grid.cut_back(end);
                     e.zeros = end..end;
-                    e.doubt = f64::INFINITY;
                 }
             }
-            if e.doubt.is_infinite() {
+            if !e.proven {
                 break;
             }
         }
     }
 
-    /// (Its doubt stays infinite where they can't all be told.)
-    fn find_zeros(&mut self, e: &mut Edge) {
+    fn find_zeros(&mut self, e: &mut Edge) -> bool {
         if !self.may_look() {
-            return;
+            return false;
         }
         self.touched = false;
         let line = self.line(e.ends);
-        let [(a, from), (b, to)] = [e.ends.0, e.ends.1].map(|id| {
+        let [Some(a), Some(b)] = [e.ends.0, e.ends.1].map(|id| {
             let t = coordinate(self.grid.at(id), line.runs);
-            let side = self.corner(id);
-            let inside = side.inside;
-            (Mark { t, inside }, side.doubt)
-        });
+            let side = self.corner(id)?;
+            Some(Mark {
+                t,
+                inside: side.inside,
+                snapped: side.snapped,
+            })
+        }) else {
+            return false;
+        };
         let first = self.grid.end();
-        let doubt = self.zeros_between(line, a, b, e.slope, e.enough);
-        e.zeros = first..self.grid.end();
-        e.doubt = doubt.max(from).max(to);
-        e.touched = self.touched;
-    }
-
-    fn corner(&mut self, id: u32) -> Side {
-        if let Some(side) = self.known(id) {
-            return side;
+        if self.zeros_between(line, a, b, e.slope).is_none() {
+            return false;
         }
-        let side = self.side(self.grid.at(id));
+        e.zeros = first..self.grid.end();
+        e.touched = self.touched;
+        true
+    }
+
+    fn corner(&mut self, id: u32) -> Option<Side> {
+        if let Some(side) = self.known(id) {
+            return Some(side);
+        }
+        let side = self.at_grid(self.grid.at(id))?;
         self.sides.insert(id, side);
-        side
+        Some(side)
     }
 
-    fn side(&self, p: Point) -> Side {
-        Side::of(&self.probe.enclose(&Rect::point(p.x, p.y)), self.want)
+    fn side(&self, p: Point) -> Option<Side> {
+        let v = self.probe.enclose(&Rect::point(p.x, p.y));
+        Side::of(&v, self.want)
     }
 
-    /// Adds the zeros between two points, in order, and returns the largest
-    /// doubt met: infinite where they can't all be told.
-    ///
-    /// `slope`: F's slopes along it, as far as they are known. Unless they
-    /// have one sign, the stretch is halved until F is monotone on each part,
-    /// or on one side, or so near 0 that the doubt is no more than `enough`.
-    /// (The curve may then cross the part twice more, but only as far as
-    /// doubt moves it.)
-    fn zeros_between(
-        &mut self,
-        line: Line,
-        a: Mark,
-        b: Mark,
-        mut slope: Interval,
-        enough: f64,
-    ) -> f64 {
-        let mut doubt = 0.0;
-        if !one_sign(slope) {
-            let r = line.rect(Interval::new(a.t, b.t));
-            let want = self.want;
-            let (all, own) = self
-                .probe
-                .enclose_with_slopes(&r, |v| Side::of(v, want).doubt > enough);
-            let all = Side::of(&all, want);
-            if all.doubt <= enough {
-                doubt = all.doubt;
-                self.touched |=
-                    all.zero && a.inside == b.inside && self.may_touch(line, a.t, b.t, TOUCHES);
-            } else {
-                slope = own.map_or(slope, |s| turned(s.gradient, line.runs).0);
-                if !one_sign(slope) {
-                    return self.zeros_in_halves(line, a, b, enough);
+    /// A crossing can be too near a grid corner to tell its side. Use
+    /// the corner as the crossing's place only with a bracket around it.
+    fn at_grid(&self, p: Point) -> Option<Side> {
+        if let Some(side) = self.side(p) {
+            return Some(side);
+        }
+        let r = Rect::point(p.x, p.y);
+        [Axis::X, Axis::Y]
+            .into_iter()
+            .any(|axis| self.crosses(&r, axis))
+            .then_some(Side {
+                inside: self.want == Want::NotPositive,
+                zero: true,
+                snapped: true,
+            })
+    }
+
+    /// Opposite signs on either side of a point or a stretch of edge.
+    /// Every perpendicular through it then meets the curve within PLACE.
+    fn crosses(&self, r: &Rect, across: Axis) -> bool {
+        let t = extent(r, across).lo();
+        let near = self.tolerance(PLACE, across) * 0.5;
+        let along = other(across);
+        let strip = rect(across, Interval::new(t - near, t + near), extent(r, along));
+        let [a, b] = strip.sides(along).map(|end| self.probe.enclose(&end));
+        ((a.lt0() && b.gt0()) || (a.gt0() && b.lt0()))
+            && self.probe.enclose(&strip).dec >= Dec::Dac
+            && self.others_hold(&strip)
+    }
+
+    fn others_hold(&self, r: &Rect) -> bool {
+        self.all.iter().enumerate().all(|(k, c)| {
+            if k == self.condition {
+                return true;
+            }
+            let cost = c.field.costs().enclosure;
+            if !self.probe.budget.has(cost) {
+                return false;
+            }
+            self.probe.budget.spend(cost);
+            c.holds_on(r)
+        })
+    }
+
+    /// Add crossings in order. Halve a stretch until the field is proven
+    /// monotone or on one side throughout. Each split needs the side of
+    /// its new endpoint, even when F there is very close to zero.
+    fn zeros_between(&mut self, line: Line, a: Mark, b: Mark, slope: Interval) -> Option<()> {
+        let mut later = Vec::new();
+        let mut next = Some((a, b, slope));
+        while let Some((a, b, mut slope)) = next {
+            if !one_sign(slope) {
+                let r = line.rect(Interval::new(a.t, b.t));
+                let want = self.want;
+                let (all, own) = self
+                    .probe
+                    .enclose_with_slopes(&r, |v| Side::of(v, want).is_none());
+                if let Some(side) = Side::of(&all, want) {
+                    self.touched |= side.zero && self.may_touch(line, a.t, b.t, TOUCHES);
+                } else {
+                    let (along, across) =
+                        own.map_or((slope, Interval::ENTIRE), |s| turned(s.gradient, line.runs));
+                    slope = along;
+                    // A curve nearly tangent to the edge may cross it
+                    // repeatedly. Stop only if the whole stretch has a
+                    // proven crossing across it. The residual is a hint
+                    // for when to try the proof.
+                    let axis = other(line.runs);
+                    let near = self.tolerance(PLACE, axis) * across.mig_mag().0 * 0.5;
+                    if !one_sign(slope) && all.iv.mig_mag().1 <= near && self.crosses(&r, axis) {
+                        self.touched |= a.inside == b.inside;
+                    } else if !one_sign(slope) {
+                        let t = 0.5 * (a.t + b.t);
+                        if t <= a.t || b.t <= t || !self.may_look() {
+                            return None;
+                        }
+                        let Side {
+                            inside,
+                            zero,
+                            snapped,
+                        } = self.at_grid(line.point(t))?;
+                        self.touched |= zero;
+                        let m = Mark { t, inside, snapped };
+                        later.push((m, b, Interval::ENTIRE));
+                        next = Some((a, m, Interval::ENTIRE));
+                        continue;
+                    }
                 }
             }
+            if a.inside != b.inside {
+                let t = if a.snapped {
+                    a.t
+                } else if b.snapped {
+                    b.t
+                } else {
+                    self.zero(line, a, b, slope)?
+                };
+                self.grid.add(line.point(t));
+            }
+            next = later.pop();
         }
-        if a.inside != b.inside {
-            let (t, unsure) = self.zero(line, a, b, slope);
-            self.grid.add(line.point(t));
-            doubt = doubt.max(unsure);
-        }
-        doubt
+        Some(())
     }
 
     /// Whether F may be 0 between `a` and `b`, where its enclosure has a 0 in it.
@@ -673,7 +736,7 @@ impl<'a> Tracer<'a> {
         if !all.iv.contains_zero() {
             return false;
         }
-        let is_zero = |t: f64| self.side(line.point(t)).zero;
+        let is_zero = |t: f64| self.side(line.point(t)).is_none_or(|s| s.zero);
         // (F is then between its values at the ends.)
         if let Some(slope) = own.map(|s| turned(s.gradient, line.runs).0)
             && (!slope.contains_zero() || one_sign(slope) && !is_zero(a) && !is_zero(b))
@@ -688,74 +751,56 @@ impl<'a> Tracer<'a> {
             || self.may_touch(line, m, b, times - 1)
     }
 
-    /// [`Tracer::zeros_between`], for each half of the stretch.
-    fn zeros_in_halves(&mut self, line: Line, a: Mark, b: Mark, enough: f64) -> f64 {
-        let t = 0.5 * (a.t + b.t);
-        if t <= a.t || b.t <= t || !self.may_look() {
-            return f64::INFINITY;
-        }
-        let Side {
-            inside,
-            doubt,
-            zero,
-        } = self.side(line.point(t));
-        if doubt > enough {
-            return f64::INFINITY;
-        }
-        self.touched |= zero;
-        let m = Mark { t, inside };
-        let before = self.zeros_between(line, a, m, Interval::ENTIRE, enough);
-        if before.is_infinite() {
-            return before;
-        }
-        let after = self.zeros_between(line, m, b, Interval::ENTIRE, enough);
-        doubt.max(before).max(after)
-    }
-
     /// How well a zero's place on `line` is to be known.
     fn place(&self, line: Line) -> f64 {
         self.tolerance(PLACE, line.runs)
     }
 
-    /// Where F passes 0 between two points on different sides: a zero is
-    /// proven to be as near as [`PLACE`] says. The second value is the
-    /// doubt. `slope`: F's slopes between them, as far as they are known.
-    fn zero(&self, line: Line, a: Mark, b: Mark, slope: Interval) -> (f64, f64) {
+    /// The ends prove a zero between them. A residual and a slope clear
+    /// of zero can locate it. Otherwise keep both sides of the bracket.
+    fn zero(&self, line: Line, a: Mark, b: Mark, slope: Interval) -> Option<f64> {
         let place = self.place(line);
         let mut t = self.guess(line, a.t, b.t);
-        // (Onto a corner that near: lines then have one point there.)
+        // Snap to a corner only if it belongs to the domain too.
+        // A steep curve may run closer to its own pole than this.
+        let allowed = |end| {
+            let p = line.point(end);
+            !self.line
+                || self.probe.condition.strict_as_typed
+                || self.others_hold(&Rect::point(p.x, p.y))
+        };
         for end in [a.t, b.t] {
             if (t - end).abs() <= place / 64.0 {
-                t = end;
+                if allowed(end) {
+                    t = end;
+                } else if t == end {
+                    return None;
+                }
             }
         }
         if self.is_near(line, t, slope) {
-            return (t, 0.0);
+            return Some(t);
         }
-        let on = |t: f64, inside: bool| {
-            let side = self.side(line.point(t));
-            side.doubt == 0.0 && side.inside == inside
-        };
+        let on =
+            |t: f64, inside: bool| self.side(line.point(t)).is_some_and(|s| s.inside == inside);
         let (mut lo, mut hi) = ((t - place).max(a.t), (t + place).min(b.t));
         if (lo == a.t || on(lo, a.inside)) && (hi == b.t || on(hi, b.inside)) {
-            return (t, 0.0);
+            return Some(t);
         }
         (lo, hi) = (a.t, b.t);
-        let mut doubt: f64 = 0.0;
         for _ in 0..HALVINGS {
             let m = 0.5 * (lo + hi);
             if hi - lo <= place || m <= lo || hi <= m {
-                return (m, doubt);
+                return (m != a.t && m != b.t || allowed(m)).then_some(m);
             }
-            let side = self.side(line.point(m));
-            doubt = doubt.max(side.doubt);
+            let side = self.side(line.point(m))?;
             if side.inside == a.inside {
                 lo = m;
             } else {
                 hi = m;
             }
         }
-        (0.5 * (lo + hi), f64::INFINITY)
+        None
     }
 
     /// Whether F is so near 0 at `t`, for how steep it is at least, that the
@@ -779,7 +824,9 @@ impl<'a> Tracer<'a> {
             self.probe.value(p.x, p.y)
         };
         let (mut at_a, mut at_b) = (value(a), value(b));
-        let close = self.place(line) / 1024.0;
+        // Stop well before the step is lost to rounding.
+        // The bracket or residual still has to prove the place.
+        let close = self.place(line) / 512.0;
         let mut best = 0.5 * (a + b);
         let mut moved = 0;
         for _ in 0..GUESSES {
@@ -819,10 +866,7 @@ impl<'a> Tracer<'a> {
     /// The pieces of curve in a cell; `None` where they aren't proven to be
     /// within the tolerance.
     fn pieces(&mut self, arc: &Arc, edges: &[Edge]) -> Option<Vec<Piece>> {
-        let (stops, doubt) = self.stops(arc, edges);
-        if doubt > arc.doubt {
-            return None;
-        }
+        let stops = self.stops(arc, edges)?;
         let zeros = self.in_order(arc, &stops)?;
         let small = self.is_small(&arc.rect);
         let mut pieces = Vec::with_capacity(zeros.len() / 2);
@@ -863,19 +907,20 @@ impl<'a> Tracer<'a> {
         comes_back.then(|| zeros.into_iter().map(|z| z.2).collect())
     }
 
-    /// The way round a cell, corners and zeros, and the largest doubt on it.
-    fn stops(&self, arc: &Arc, edges: &[Edge]) -> (Vec<Stop>, f64) {
+    /// The way round a cell, if every edge has proven crossings.
+    fn stops(&self, arc: &Arc, edges: &[Edge]) -> Option<Vec<Stop>> {
         let mut stops = Vec::with_capacity(arc.ring.len() + 2);
-        let mut doubt: f64 = 0.0;
         for (a, b) in arc.ways() {
-            let mut inside = self.known(a).is_some_and(|s| s.inside);
+            let mut inside = self.known(a)?.inside;
             stops.push(Stop {
                 id: a,
                 zero: None,
                 inside,
             });
             let e = &edges[edge(edges, a, b)];
-            doubt = doubt.max(e.doubt);
+            if !e.proven {
+                return None;
+            }
             let [from, to] = [a, b].map(|id| coordinate(self.grid.at(id), arc.along));
             let starts = from == extent(&arc.rect, arc.along).lo();
             let mut pass = |id: u32| {
@@ -895,7 +940,7 @@ impl<'a> Tracer<'a> {
                 e.zeros.clone().rev().for_each(&mut pass);
             }
         }
-        (stops, doubt)
+        Some(stops)
     }
 
     /// Adds points between `a` and `b`, two points of the curve, until every
@@ -931,10 +976,13 @@ impl<'a> Tracer<'a> {
         let runs = other(arc.along);
         let line = Line { runs, at: t };
         let edges = extent(&arc.rect, runs);
-        let [low, high] = [(edges.lo(), arc.rises()), (edges.hi(), !arc.rises())]
-            .map(|(t, inside)| Mark { t, inside });
-        let (d, doubt) = self.zero(line, low, high, arc.by_across);
-        (doubt <= arc.doubt).then(|| line.point(d))
+        let [low, high] =
+            [(edges.lo(), arc.rises()), (edges.hi(), !arc.rises())].map(|(t, inside)| Mark {
+                t,
+                inside,
+                snapped: false,
+            });
+        Some(line.point(self.zero(line, low, high, arc.by_across)?))
     }
 
     /// How far the curve can be from the chord from `a` to `b`, across, as
@@ -990,8 +1038,7 @@ impl<'a> Tracer<'a> {
         let clear = |at: f64, inside: bool| {
             let runs = arc.along;
             let v = self.probe.enclose(&Line { runs, at }.rect(t));
-            let side = Side::of(&v, self.want);
-            side.doubt == 0.0 && side.inside == inside
+            Side::of(&v, self.want).is_some_and(|s| s.inside == inside)
         };
         let (low, high) = (da.min(db) - past, da.max(db) + past);
         (low <= edges.lo() || clear(low, arc.rises()))

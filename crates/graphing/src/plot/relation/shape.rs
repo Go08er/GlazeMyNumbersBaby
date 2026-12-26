@@ -30,6 +30,9 @@
 //!   a curve's that ends at another condition's edge. By which way it leaves
 //!   isn't proven, nor that nothing else is in there. A dot stands for a
 //!   proven point in the same way, that near it.
+//! * At a hole a curve can stop on both sides. A cell wholly within
+//!   tolerance of a drawn end is already covered, wherever in it the
+//!   curve may be. Nothing is joined across the hole.
 //! * Every other cell that isn't proven is in `unknown`, those too that the
 //!   budget ran out for.
 //!

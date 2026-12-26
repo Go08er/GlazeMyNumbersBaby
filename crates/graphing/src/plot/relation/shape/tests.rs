@@ -81,6 +81,7 @@ fn as_typed(text: &str) -> Vec<Condition> {
         field,
         want: Want::Zero,
         line: true,
+        strict_as_typed: false,
     }]
 }
 

@@ -610,6 +610,7 @@ mod tests {
                 field: field(text).unwrap(),
                 want,
                 line,
+                strict_as_typed: want == Want::Negative,
             })
             .collect()
     }
