@@ -330,5 +330,15 @@ fn a_peak_beside_a_hole_is_drawn_or_left_uncertain() {
     let v = Viewport::default_for_size(640.0, 400.0);
     let p = geometry("y=(1-cos(x))/x^2+1/(1+10^18*x^2)", &v);
     let reached = p.curves.iter().flatten().any(|point| point.y > 1.4);
-    assert!(reached || p.has_missing_data || !p.guess.is_empty());
+    assert!(reached || (p.has_missing_data && !p.guess.curves.is_empty()));
+}
+
+#[test]
+fn rounding_at_an_ordinary_hole_needs_no_guess() {
+    let v = Viewport::default_for_size(640.0, 400.0);
+    for text in ["y=x/x", "y=sin(x)/x", "y=(1-cos(x))/x^2"] {
+        let p = geometry(text, &v);
+        assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+        assert_eq!(p.holes.len(), 1, "{text}");
+    }
 }
