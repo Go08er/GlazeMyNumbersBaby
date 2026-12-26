@@ -309,9 +309,23 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
     out
 }
 
+/// Each of these shows a mistake that no equation in the files does: a sign
+/// lost in a difference in brackets, a logarithm's base and argument taken
+/// for each other, the second operand's error before the first's, a slider's
+/// 0 taken for a typed one.
+const ALSO: [&str; 6] = [
+    "x^2-(x-1)",
+    "log(3,x)",
+    "(x+1/0)*(x+1°)",
+    "x^(1°)+1/0",
+    "x+1/(a*ln(1))",
+    "x+1/(ln(1)*a)",
+];
+
 /// The equations among the texts, one for each that is read alike.
 fn equations(extra: usize) -> Vec<String> {
     let mut texts = in_the_files();
+    texts.extend(ALSO.map(String::from));
     let mut r = Random(20_261_226);
     texts.extend((0..extra).map(|_| made(&mut r, &[String::new()])));
     let mut seen = BTreeSet::new();
