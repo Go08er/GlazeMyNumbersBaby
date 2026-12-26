@@ -649,17 +649,21 @@ impl<'a> Tracer<'a> {
         let [a, b] = strip.sides(along).map(|end| self.probe.enclose(&end));
         ((a.lt0() && b.gt0()) || (a.gt0() && b.lt0()))
             && self.probe.enclose(&strip).dec >= Dec::Dac
-            && self.all.iter().enumerate().all(|(k, c)| {
-                if k == self.condition {
-                    return true;
-                }
-                let cost = c.field.costs().enclosure;
-                if !self.probe.budget.has(cost) {
-                    return false;
-                }
-                self.probe.budget.spend(cost);
-                c.holds_on(&strip)
-            })
+            && self.others_hold(&strip)
+    }
+
+    fn others_hold(&self, r: &Rect) -> bool {
+        self.all.iter().enumerate().all(|(k, c)| {
+            if k == self.condition {
+                return true;
+            }
+            let cost = c.field.costs().enclosure;
+            if !self.probe.budget.has(cost) {
+                return false;
+            }
+            self.probe.budget.spend(cost);
+            c.holds_on(r)
+        })
     }
 
     /// Add crossings in order. Halve a stretch until the field is proven
@@ -757,10 +761,21 @@ impl<'a> Tracer<'a> {
     fn zero(&self, line: Line, a: Mark, b: Mark, slope: Interval) -> Option<f64> {
         let place = self.place(line);
         let mut t = self.guess(line, a.t, b.t);
-        // (Onto a corner that near: lines then have one point there.)
+        // Snap to a corner only if it belongs to the domain too.
+        // A steep curve may run closer to its own pole than this.
+        let allowed = |end| {
+            let p = line.point(end);
+            !self.line
+                || self.probe.condition.strict_as_typed
+                || self.others_hold(&Rect::point(p.x, p.y))
+        };
         for end in [a.t, b.t] {
             if (t - end).abs() <= place / 64.0 {
-                t = end;
+                if allowed(end) {
+                    t = end;
+                } else if t == end {
+                    return None;
+                }
             }
         }
         if self.is_near(line, t, slope) {
@@ -776,7 +791,7 @@ impl<'a> Tracer<'a> {
         for _ in 0..HALVINGS {
             let m = 0.5 * (lo + hi);
             if hi - lo <= place || m <= lo || hi <= m {
-                return Some(m);
+                return (m != a.t && m != b.t || allowed(m)).then_some(m);
             }
             let side = self.side(line.point(m))?;
             if side.inside == a.inside {

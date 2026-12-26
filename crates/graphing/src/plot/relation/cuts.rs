@@ -337,7 +337,7 @@ impl Site {
     /// its values is an edge's: left out for an upper edge, and marked for
     /// a lower one. Without a slope an end may be reached anywhere, and
     /// the piece counts as inside.
-    fn cut(&self, all: &Cover, n: usize, slope: Option<Slope>) -> Cover {
+    fn cut(&self, all: &Cover, n: usize, slope: Option<Slope>, omitted: &mut [bool; 4]) -> Cover {
         let mut out = Cover::new(all.sites);
         let range = all.range();
         for (p, spans) in all.iter() {
@@ -354,6 +354,16 @@ impl Site {
                     Some(_) => (is(range.hi()), is(range.lo())),
                     None => (false, false),
                 };
+                // The interior proof need not cover these points. A
+                // curve may use it if its zeros miss every such edge.
+                if let Some(s) = slope {
+                    let first = match s.variable {
+                        Axis::X => 0,
+                        Axis::Y => 2,
+                    };
+                    omitted[first] |= lower;
+                    omitted[first + 1] |= upper;
+                }
                 if upper {
                     continue;
                 }
@@ -871,7 +881,7 @@ impl Cuts {
     ) -> Option<Cut> {
         let n = self.sites.len();
         let mut all: [Vec<Option<Span>>; 2] = [vec![None; n], vec![None; n]];
-        for (p, spans) in self.cover(r, work).iter() {
+        for (p, spans) in self.cover(r, work, &mut [false; 4]).iter() {
             // (No point has a value outside of `whole`.)
             let Some(v) = within(&p.v, whole.iv) else {
                 continue;
@@ -917,7 +927,8 @@ impl Cuts {
         let first = out.len();
         let mut work = 0;
         if whole.dec > Dec::Ill && !whole.is_empty() {
-            let cover = self.cover(r, &mut work);
+            let mut omitted = [false; 4];
+            let cover = self.cover(r, &mut work, &mut omitted);
             // (Both enclose F there, and so does what they share.)
             let values = |is_inner: bool| {
                 let parts = cover.parts.iter();
@@ -933,7 +944,12 @@ impl Cuts {
                     Some(Place::Edge(across)) => Some(across),
                     _ => None,
                 };
-                return Parts { inner, edge, work };
+                return Parts {
+                    inner,
+                    edge,
+                    omitted,
+                    work,
+                };
             }
         }
         out.push(*whole);
@@ -941,7 +957,7 @@ impl Cuts {
     }
 
     /// (Adds its work to `work`.)
-    fn cover(&self, r: &Rect, work: &mut usize) -> Cover {
+    fn cover(&self, r: &Rect, work: &mut usize, omitted: &mut [bool; 4]) -> Cover {
         let n = self.sites.len();
         let mut done: Vec<Cover> = Vec::with_capacity(self.nodes.len());
         for (i, node) in self.nodes.iter().enumerate() {
@@ -974,7 +990,7 @@ impl Cuts {
             for (k, site) in self.sites.iter().enumerate() {
                 if site.arg == i {
                     *work += site.work() * c.parts.len();
-                    c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)));
+                    c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)), omitted);
                 }
             }
             done.push(c);

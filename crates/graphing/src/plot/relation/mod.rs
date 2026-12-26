@@ -432,10 +432,13 @@ pub(crate) enum State {
     /// without width: its edges ([`Truth::True`]).
     Inside,
     /// Every other condition holds in the interior ([`Truth::True`]). For
-    /// a line it also holds on the closed cell or on the edge containing
-    /// all the zeros. A strict inequality as typed may draw its own dashed
-    /// edge where the fill ends, even if another condition fails there. The
-    /// field of `condition` is defined and continuous on it, its edges
+    /// a line it holds at every zero too. Either the cell is covered
+    /// except for closed edges proven free of zeros, or all the zeros
+    /// lie on an edge checked separately. A strict inequality as typed
+    /// may draw its own dashed edge where the fill ends, even if another
+    /// condition fails there.
+    ///
+    /// The field of `condition` is defined and continuous on it, its edges
     /// included, and strictly monotone in the variable that isn't `along`:
     /// its zeros in the cell are at most one for each value of `along`, a
     /// graph `y = g(x)` (`Axis::X`) or `x = g(y)` (`Axis::Y`). There may be

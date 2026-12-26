@@ -669,7 +669,7 @@ impl<'a> Search<'a> {
         // There are none beside a jump or a pole.)
         let (mut open, mut alone, mut told_apart) = (None, true, false);
         let mut cuts = 0;
-        let mut closed = true;
+        let mut omitted = [false; 4];
         for (n, cond) in all.iter().enumerate() {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
             let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
@@ -680,7 +680,13 @@ impl<'a> Search<'a> {
             self.spend(known.work + slopes.map_or(costs.enclosure, |_| costs.slopes));
             match truth {
                 Truth::False => return Found::Outside,
-                Truth::True => closed &= cond.of(&v) == Truth::True,
+                Truth::True => {
+                    if cond.of(&v) != Truth::True {
+                        for (edge, left_out) in omitted.iter_mut().zip(known.omitted) {
+                            *edge |= left_out;
+                        }
+                    }
+                }
                 Truth::Unknown => {
                     let is_outside = |p| cond.of(p) == Truth::False;
                     if let Some(across) = known.edge
@@ -721,8 +727,21 @@ impl<'a> Search<'a> {
                         return self.look_at_edge(c, across);
                     }
                 }
-                if one.line && !closed {
-                    return self.at_boundary(c, n, v.iv, &slopes);
+                if one.line && omitted.contains(&true) {
+                    // All other points are covered by the interior proofs.
+                    // Check the entire omitted edges, including the corners
+                    // they share with the two edges across the curve.
+                    let edges = r.sides(Axis::Y).into_iter().chain(r.sides(Axis::X));
+                    let misses = edges.zip(omitted).all(|(edge, check)| {
+                        if !check {
+                            return true;
+                        }
+                        self.spend(one.field.costs().enclosure);
+                        one.field.enclose(&edge).ne0()
+                    });
+                    if !misses {
+                        return self.at_boundary(c, n, v.iv, &slopes);
+                    }
                 }
                 self.look_for_arc(c, (n, one), v.iv, &slopes)
             }
@@ -765,16 +784,10 @@ impl<'a> Search<'a> {
                 return Found::Outside;
             }
         }
-        let mut misses_edge = false;
         for (i, edge) in c.rect().sides(along).iter().enumerate() {
             self.spend(one.field.costs().enclosure);
             let v = one.field.enclose(edge);
             if v.lo() != 0.0 || v.hi() != 0.0 {
-                // A curve can run almost parallel to an excluded edge.
-                // In a small group, narrow the cell across it until the
-                // two are apart, as at a pole.
-                misses_edge |=
-                    self.deeper && one.want == Want::Zero && v.ne0() && self.excluded(n, edge);
                 continue;
             }
             let inside = one.want != Want::Zero && (i == 0) == across.lt0();
@@ -794,11 +807,7 @@ impl<'a> Search<'a> {
             }
             return self.look_for_arc(c, (n, one), values, slopes);
         }
-        if misses_edge {
-            Found::AtEdge(other(along))
-        } else {
-            Found::Open(None)
-        }
+        Found::Open(None)
     }
 
     /// A different condition rules out all of an edge or a corner.

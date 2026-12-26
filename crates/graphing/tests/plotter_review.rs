@@ -209,3 +209,35 @@ fn a_line_beside_a_pole_is_drawn_whole() {
         .sum();
     assert!(length > 390.0 && !p.leaves_out(&v), "{length} pixels drawn");
 }
+
+#[test]
+fn a_nearby_crossing_does_not_snap_onto_the_pole() {
+    let v = Viewport::default_for_size(640.0, 400.0);
+    for text in ["y/x=10000", "(y-1)/x=50", "x/y=40", "y/sqrt(x)=12"] {
+        let p = plot(text);
+        assert!(!p.curves.is_empty() && !p.leaves_out(&v), "{text}");
+        for q in p.curves.iter().flatten() {
+            let valid = match text {
+                "x/y=40" => q.y != 0.0,
+                "y/sqrt(x)=12" => q.x > 0.0,
+                _ => q.x != 0.0,
+            };
+            assert!(valid, "{text} at {q:?}");
+        }
+    }
+}
+
+#[test]
+fn both_excluded_edges_are_checked_in_a_wide_view() {
+    let v = Viewport::new(-640.0, 640.0, -400.0, 400.0, 640.0, 400.0);
+    let mut graph = Graph::new();
+    graph.add_equation("1/x+1/y=1");
+    let p = graph.plot(&v).pop().unwrap().plot;
+    assert!(!p.leaves_out(&v));
+    let points = || p.curves.iter().flatten();
+    assert!(points().all(|q| q.x != 0.0 && q.y != 0.0));
+    assert!(points().any(|q| q.x < -600.0));
+    assert!(points().any(|q| q.x > 600.0));
+    assert!(points().any(|q| q.y < -350.0));
+    assert!(points().any(|q| q.y > 350.0));
+}

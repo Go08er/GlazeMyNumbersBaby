@@ -45,6 +45,9 @@ pub(crate) struct Field {
 pub(crate) struct Parts {
     /// How many cover the cell without its edges. They come first.
     pub inner: usize,
+    /// Closed edges possibly left out of the interior cover, in the
+    /// order x low, x high, y low, y high. Each includes both corners.
+    pub omitted: [bool; 4],
     /// The variable that the edge is across which all the others are on, if
     /// it is one edge.
     pub edge: Option<Axis>,
@@ -57,6 +60,7 @@ impl Parts {
     pub(super) fn one(work: usize) -> Parts {
         Parts {
             inner: 1,
+            omitted: [false; 4],
             edge: None,
             work,
         }
