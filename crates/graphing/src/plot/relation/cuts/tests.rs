@@ -746,6 +746,23 @@ fn nesting_costs_once() {
 }
 
 #[test]
+fn nesting_remainders_does_not_double_the_cut_argument_at_each_step() {
+    // Count the trees given to Field::continuous, where sharing in the
+    // list of nodes no longer helps. Each new level needs one more mod.
+    let largest = |n| {
+        let text = format!("{}x{} + y^2 = 0", "mod(".repeat(n), ",2)".repeat(n));
+        let cuts = Cuts::new(&tree(&text), &CompileOptions::default()).unwrap();
+        cuts.sites
+            .iter()
+            .map(|s| cuts.tree(s.arg).depth_and_size().1)
+            .max()
+            .unwrap()
+    };
+    let (four, eight) = (largest(4), largest(8));
+    assert!(eight <= 2 * four, "{four} nodes at four, {eight} at eight");
+}
+
+#[test]
 fn positions_of_steps() {
     let at = |f, p| step(f, &DecInterval::unknown(), Span { lo: p, hi: p }).iv;
     // The numbers −1, (−1, −½), −½, (−½, 0), 0, (0, ½), ½, (½, 1), 1.
