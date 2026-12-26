@@ -162,16 +162,16 @@ fn a_long_history_result_is_shrunk_to_its_row() {
         return;
     };
     let p = pictured(&display, "history", "scientific", "9^99=", "760x640", &[]);
-    let bg = pixel(&p, 750, 125);
-    // The first row's result line, right of the panel's left edge.
-    let (l, t, r, b) = ink(&p, bg, (480, 119, 752, 148));
+    let bg = pixel(&p, 742, 125);
+    // The first row's result line, right of the panel's left edge (460).
+    let (l, t, r, b) = ink(&p, bg, (472, 119, 744, 148));
     assert!(r > l, "no text in the row's result line");
     assert!(
         b - t < 10,
         "the result is {} px high ({l},{t} to {r},{b}): not shrunk to its row",
         b - t + 1
     );
-    assert!(l <= 490, "the result starts at {l}: it is cut at its start");
+    assert!(l <= 482, "the result starts at {l}: it is cut at its start");
 }
 
 /// Programmer, 64 binary digits: DGMNB sets the list's last row at 7 px
@@ -659,11 +659,12 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(got[10][1], "on ");
 
     // Another equation removed by a click, the focus in the field.
-    let typed = "varfocus;vartype:3;clicktip:Remove equation;var";
+    let typed = "landed;varfocus;vartype:3;clicktip:Remove equation;var";
     let more = [("GMNB_EQUATIONS", "x;a*x")];
     assert_eq!(variable_steps(&display, "typed", typed, &more), ["3 3"]);
 
-    let slid = "varfocus;vartype:1.019;varenter;focus:wc-var-slider;focuskeys:{shift+right};var";
+    let slid =
+        "landed;varfocus;vartype:1.019;varenter;focus:wc-var-slider;focuskeys:{shift+right};var";
     assert_eq!(variable_steps(&display, "slid", slid, &[]), ["1.1 1.1"]);
 }
 
@@ -712,7 +713,7 @@ fn settings_closed_over_an_equation_selects_none_of_it() {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let steps = "fieldtext;settings;wait:800;close;wait:800;fieldtext";
+    let steps = "landed;fieldtext;settings;wait:800;close;wait:800;fieldtext";
     let said = stepped(&display, "settings-closed", steps, &[]);
     let fields: Vec<&str> = said
         .lines()

@@ -686,6 +686,9 @@ impl ConvPage {
         f.group(id("conv-pad"), accesskit::Role::Group, "Keypad", r);
         // UnitConverter.xaml:709's XYFocusKeyboardNavigation.
         f.arrows(Some(Arrows::Grid(id("conv-pad"))));
+        let keys = layout.iter().map(|(k, row, col, ..)| (k.kind, *row, *col));
+        let plates = appcore::keys::plates(keys);
+        f.plates(r, (mc::KEY_ROWS, mc::KEY_COLS), mc::KEY_GAP, &plates);
         for (k, row, col, rs, cs) in layout {
             let cell = r.cell_span(
                 mc::KEY_ROWS,

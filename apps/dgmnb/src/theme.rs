@@ -4,7 +4,7 @@
 //! The colours themselves are computed by `appcore::palette`, shared with
 //! GMNB; this wraps them in DGMNB's drawing colour type.
 
-use appcore::palette::Palette;
+use appcore::palette::{self, Palette};
 
 use crate::gfx::Color;
 
@@ -12,10 +12,12 @@ use crate::gfx::Color;
 pub struct Theme {
     pub dark: bool,
     pub bg: Color,
-    /// Raised surfaces: number keys, fields, popups.
+    /// Raised surfaces: the digits' plate, panels, cards, fields, popups.
     pub surface: Color,
-    /// Function keys, the sidebar, cards.
+    /// Quiet fills: chips, date and unit buttons, a chosen tab.
     pub surface2: Color,
+    /// The operators' rail.
+    pub rail: Color,
     pub border: Color,
     pub fg: Color,
     pub fg_dim: Color,
@@ -38,6 +40,7 @@ impl From<Palette> for Theme {
             bg: Color(p.bg),
             surface: Color(p.surface),
             surface2: Color(p.surface2),
+            rail: Color(palette::rail(p.dark, p.bg, p.accent)),
             border: Color(p.border),
             fg: Color(p.fg),
             fg_dim: Color(p.fg_dim),

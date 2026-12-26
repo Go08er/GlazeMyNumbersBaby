@@ -338,7 +338,7 @@ impl Scope<'_> {
 
     /// A key class: `keys`' shared values, with its own fill, text colour
     /// and font.
-    fn key(&self, background: Rgba, color: Rgba, font: Font) -> Value {
+    fn key(&self, background: Fill, color: Rgba, font: Font) -> Value {
         let radius = match self.get("keys.radius") {
             Value::Radius(r) => *r,
             _ => Radius::all(self.t.shape.radius),
@@ -356,7 +356,7 @@ impl Scope<'_> {
             _ => self.icon(metrics::controls::KEY_ICON),
         };
         Value::Control(Box::new(Control {
-            background: Fill::color(background),
+            background,
             color,
             radius,
             padding,
@@ -380,6 +380,14 @@ impl Scope<'_> {
         let mut c = self.control_at(class);
         c.checked = self.state("keys.short.on");
         Value::Control(Box::new(c))
+    }
+
+    /// The fill under the keys of a class that draws none itself.
+    fn plate(&self, class: &str, color: Rgba) -> Value {
+        Value::Fill(match self.control_at(class).background {
+            Fill(own) if own.is_empty() => Fill::color(color),
+            _ => Fill::none(),
+        })
     }
 }
 
@@ -523,11 +531,16 @@ pub static ROWS: &[Row] = &[
     }),
     row("layout.calculator.gap", SIZE, |_| px(0.0)),
     row("layout.calculator.panel_width", SIZE, |_| {
-        px(metrics::calc::PANEL_W - metrics::calc::PANEL_MARGIN_LEFT)
+        px(metrics::calc::PANEL_W - metrics::calc::PANEL_MARGIN_RIGHT)
     }),
     row("layout.calculator.panel_margin", Kind::Spacing, |_| {
-        use metrics::calc::{PANEL_MARGIN_LEFT, PANEL_MARGIN_Y};
-        spacing(PANEL_MARGIN_Y, 0.0, PANEL_MARGIN_Y, PANEL_MARGIN_LEFT)
+        use metrics::calc::{PANEL_MARGIN_BOTTOM, PANEL_MARGIN_RIGHT, PANEL_MARGIN_TOP};
+        spacing(
+            PANEL_MARGIN_TOP,
+            PANEL_MARGIN_RIGHT,
+            PANEL_MARGIN_BOTTOM,
+            0.0,
+        )
     }),
     row("layout.converter.margin", Kind::Spacing, |_| {
         use metrics::converter::{MARGIN_X, MARGIN_Y};
@@ -637,6 +650,7 @@ pub static ROWS: &[Row] = &[
                 width: 1.0,
                 color: bg,
             }),
+            lit_gap: metrics::focus::LIT_GAP,
         })
     }),
     // -- Header and window buttons.
@@ -951,7 +965,8 @@ pub static ROWS: &[Row] = &[
     row("display.value.font", Kind::Font, |s| {
         let value = metrics::text::DISPLAY_VALUE;
         Value::Font(
-            Font::new(&s.t.fonts.display, value.size, value.weight).with_features(&["tnum"]),
+            Font::new(&s.t.fonts.display, value.size, value.weight)
+                .with_features(&metrics::text::VALUE_FEATURES),
         )
     }),
     row("display.value.color", Kind::Paint, |s| {
@@ -1019,24 +1034,37 @@ pub static ROWS: &[Row] = &[
         let mut font = s.t.text.key.clone();
         font.size += metrics::text::NUMBER_KEY_SIZE_ADD;
         font.weight = metrics::text::NUMBER_KEY_WEIGHT;
-        s.key(s.t.colors.surface, s.t.colors.fg, font)
+        let font = font.with_features(&[metrics::text::OPEN_DIGITS]);
+        s.key(Fill::none(), s.t.colors.fg, font)
     }),
     row("keys.func", Kind::KeyControl, |s| {
-        s.key(s.t.colors.surface2, s.t.colors.fg, s.t.text.key.clone())
+        s.key(Fill::none(), s.t.colors.fg, s.t.text.key.clone())
     }),
     row("keys.operator", Kind::KeyControl, |s| {
-        s.key(
-            s.t.colors.surface2,
-            s.t.colors.accent_text,
-            s.t.text.key.clone(),
-        )
+        s.key(Fill::none(), s.t.colors.accent_text, s.t.text.key.clone())
     }),
     row("keys.equals", Kind::KeyControl, |s| {
         s.key(
-            s.t.colors.accent,
+            Fill::color(s.t.colors.accent),
             s.t.colors.on_accent,
             s.t.text.key.clone(),
         )
+    }),
+    // -- The plates its keys sit on (`appcore::keys::plates`), in the keys'
+    // radius: one under each block of number keys, one (the rail) under the
+    // operators and equals. Function keys are bare, on what goes under any
+    // text on a see-through window. A class with a background of its own
+    // has none of these.
+    row("keys.plates.under", Kind::Fill, |s| {
+        s.plate("keys.func", s.text_scrim())
+    }),
+    row("keys.plates.number", Kind::Fill, |s| {
+        s.plate("keys.number", s.t.colors.surface)
+    }),
+    row("keys.plates.operator", Kind::Fill, |s| {
+        let c = &s.t.colors;
+        let rail = appcore::palette::rail(s.ctx.dark, c.bg, c.accent);
+        s.plate("keys.operator", rail)
     }),
     // -- Short keys: a keypad whose keys would be less than
     // `keys.short.below` high takes these instead. Each is what it stands
@@ -1076,7 +1104,7 @@ pub static ROWS: &[Row] = &[
     // -- History and memory panel.
     row("panel", Kind::Surface, |s| {
         Value::Surface(Surface {
-            background: Fill::color(s.t.colors.surface2),
+            background: Fill::color(s.t.colors.surface),
             border: None,
             shadow: Vec::new(),
             radius: Radius::all(s.t.shape.card_radius),
@@ -1108,7 +1136,7 @@ pub static ROWS: &[Row] = &[
         Value::Control(Box::new(Control {
             min_height: metrics::panel::TAB_H,
             padding: Spacing::vh(0.0, metrics::controls::BUTTON_PAD_X),
-            checked: State::filled(c.accent, c.on_accent),
+            checked: State::filled(c.surface2, c.fg),
             ..s.control(&s.t.text.strong)
         }))
     }),
@@ -1133,7 +1161,7 @@ pub static ROWS: &[Row] = &[
     row("panel.result", Kind::Text, |s| {
         let font = s
             .ui_font(metrics::text::PANEL_RESULT)
-            .with_features(&["tnum"]);
+            .with_features(&metrics::text::VALUE_FEATURES);
         s.raised_text(&font, s.t.colors.fg)
     }),
     row("panel.delete", Kind::Control, |s| {
@@ -1180,7 +1208,7 @@ pub static ROWS: &[Row] = &[
     row("programmer.radix.value", Kind::Text, |s| {
         let font = s
             .ui_font(metrics::text::RADIX_VALUE)
-            .with_features(&["tnum"]);
+            .with_features(&metrics::text::VALUE_FEATURES);
         s.text(&font, s.t.colors.fg)
     }),
     row("programmer.bit", Kind::Control, |s| {
@@ -1291,7 +1319,7 @@ pub static ROWS: &[Row] = &[
                 family: s.t.fonts.display.clone(),
                 ..s.sized(CONVERTER_VALUE)
             }
-            .with_features(&["tnum"]);
+            .with_features(&metrics::text::VALUE_FEATURES);
             record(&[
                 ("size", px(font.size)),
                 ("font", Value::Font(font)),
@@ -1676,6 +1704,7 @@ pub fn neutral(kind: &Kind) -> Value {
             offset: 0.0,
             radius: None,
             edge: None,
+            lit_gap: 0.0,
         }),
         Kind::Text => Value::Text(Text {
             color: TRANSPARENT,
