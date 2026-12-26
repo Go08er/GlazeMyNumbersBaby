@@ -830,3 +830,50 @@ fn a_guess_goes_with_the_second_picture() {
         "{said}"
     );
 }
+
+/// Standard at 360 × 600, light, with a theme's `source`.
+fn themed(display: &Path, name: &str, source: &str) -> Pixbuf {
+    let folder = Profile::new(name);
+    std::fs::write(folder.0.join("theme.luau"), source).unwrap();
+    let dir = folder.0.to_string_lossy().to_string();
+    let env = [("GMNB_THEME", "dev"), ("GMNB_THEME_DIR", dir.as_str())];
+    pictured(display, name, "standard", "", "360x600", &env)
+}
+
+/// A theme of 0.4's whose keys are pills (`keys.radius = 999`) and that
+/// says nothing of their backgrounds: 7 and 9 lie on what 8 lies on. The
+/// digits' plate takes the keys' radius, and as one piece it becomes a
+/// circle that leaves its corner digits outside.
+#[test]
+fn the_corner_digits_of_a_theme_with_pill_keys_lie_on_their_plate() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let pills = "return { api = 1, name = 'Pills', style = function()
+        return { keys = { radius = 999 } } end }";
+    let p = themed(&display, "pills", pills);
+    // Above the label, in the middle of each key.
+    let [seven, eight, nine] = [49, 136, 223].map(|x| pixel(&p, x, 350));
+    assert_eq!([seven, nine], [eight, eight]);
+}
+
+/// A theme of 0.4's that paints a dark sky and leaves the keys to the base
+/// look, as the theme guide's own "Night" does, in the light look: CE is
+/// there to be read. Its label is dark, for the tile it had.
+#[test]
+fn a_function_key_reads_over_a_themes_own_background() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let night = "return { api = 1, name = 'Night', layers = { background = {
+        draw = function(draw, frame)
+            draw:rect(0, 0, frame.width, frame.height, '#10131c')
+        end } } }";
+    let p = themed(&display, "night", night);
+    // Inside CE, left of its label.
+    let under = pixel(&p, 108, 235);
+    let (l, _, r, _) = ink(&p, under, (110, 220, 164, 250));
+    assert!(r > l, "nothing of CE is seen on {under:?}");
+}
