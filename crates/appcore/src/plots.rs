@@ -44,8 +44,6 @@ pub struct PlotJobs {
     /// The view the plots shown were made for, if the graph hasn't changed
     /// since.
     of: Option<Viewport>,
-    /// A drag is moving the view. Only then can a picture stand in for paths.
-    panning: bool,
     /// They are a first picture that a second would tell more than.
     unfinished: bool,
     /// The next picture after an edit needs its own key.
@@ -99,8 +97,8 @@ pub enum Plan {
     /// Plot on a worker ([`Pass::plot`]), polling the flag, then
     /// [`PlotJobs::finish`] with this job's number.
     Worker(u64, Arc<AtomicBool>, Pass),
-    /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
-    /// request to be made again.
+    /// Keep showing the same plots. If a job is running, its report
+    /// will say whether another request is needed.
     Wait,
 }
 
@@ -115,39 +113,14 @@ impl PlotJobs {
         self.key_due |= self.of.is_some();
         self.of = None;
         self.cancel();
-        self.drop_old_graph();
-    }
-
-    pub fn set_panning(&mut self, moving: bool) {
-        self.panning = moving;
-        self.drop_old_graph();
-    }
-
-    /// Normally the last plot stays while typing. Don't carry it along
-    /// if the edit and a drag overlap, in either order.
-    fn drop_old_graph(&mut self) {
-        if self.panning && self.of.is_none() {
-            self.plots.clear();
-            self.unfinished = false;
-        }
-    }
-
-    /// A press already repaints DGMNB. Keep that drawing for the first
-    /// move only when the next view won't be plotted inline.
-    pub fn can_prepare_pan(&self, view: &Viewport) -> bool {
-        self.too_long && self.of == Some(*view) && self.running.is_none()
     }
 
     /// The last plot's view and its offset in whole device pixels. Always
     /// translate from the original, so small moves add up without drift.
-    pub fn pan_from(&self, view: &Viewport, scale: f64) -> Option<(Viewport, f64, f64)> {
+    pub fn picture_from(&self, view: &Viewport, scale: f64) -> Option<(Viewport, f64, f64)> {
         let from = self.of?;
-        let job = self.running.as_ref()?;
-        if !self.panning
-            || job.second
-            || job.cancel.load(Ordering::Relaxed)
+        if !self.too_long
             || self.plots.is_empty()
-            || from == *view
             || from.width != view.width
             || from.height != view.height
         {
@@ -219,7 +192,7 @@ impl PlotJobs {
             return Plan::Wait;
         }
         if here && !self.unfinished {
-            return Plan::Shown;
+            return Plan::Wait;
         }
         let pass = if here {
             Pass::Second(self.worth_more(vp))
@@ -451,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_drag_waiting_for_a_plot_can_move_its_picture() {
+    fn a_heavy_plot_keeps_its_picture_at_rest_and_on_the_move() {
         let mut graph = Graph::new();
         let id = graph.add_equation(&heavy());
         let mut jobs = PlotJobs::default();
@@ -460,23 +433,22 @@ mod tests {
         jobs.finish(job, Some(graph.plot(&from)));
         let mut moved = from;
         moved.pan_pixels(3.2, -0.7);
+        assert_eq!(jobs.picture_from(&from, 1.0), Some((from, 0.0, 0.0)));
         let (job, _) = worker(jobs.request(&graph, &moved));
-        assert_eq!(jobs.pan_from(&moved, 1.0), None);
-        jobs.set_panning(true);
         for (scale, x) in [(1.0, 3.0), (1.5, 5.0), (2.0, 6.0)] {
-            assert_eq!(jobs.pan_from(&moved, scale), Some((from, x, -1.0)));
+            assert_eq!(jobs.picture_from(&moved, scale), Some((from, x, -1.0)));
         }
-        assert_eq!(jobs.pan_from(&moved.with_size(700.0, 700.0), 1.0), None);
+        assert_eq!(jobs.picture_from(&moved.with_size(700.0, 700.0), 1.0), None);
         let mut zoom = moved;
         zoom.zoom_in();
-        assert_eq!(jobs.pan_from(&zoom, 1.0), None);
-        jobs.cancel();
-        assert_eq!(jobs.pan_from(&moved, 1.0), None);
-        jobs.finish(job, None);
-        assert_eq!(jobs.pan_from(&moved, 1.0), None);
+        assert_eq!(jobs.picture_from(&zoom, 1.0), None);
+        jobs.finish(job, Some(graph.plot(&moved)));
+        assert_eq!(jobs.picture_from(&moved, 1.0), Some((moved, 0.0, 0.0)));
         graph.set_equation_text(id, "y=x");
         jobs.graph_changed();
-        assert!(jobs.plots.is_empty());
+        assert_eq!(jobs.picture_from(&moved, 1.0), None);
+        assert!(matches!(jobs.request(&graph, &moved), Plan::Shown));
+        assert_eq!(jobs.picture_from(&moved, 1.0), None);
     }
 
     /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
@@ -807,7 +779,7 @@ mod tests {
             assert!(jobs.is_settled());
             let left = jobs.left_out(&vp).0;
             assert_eq!(left.iter().any(|l| l.equation.0 == b), still_open);
-            assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+            assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
             assert_eq!(geometry(&jobs.plots), geometry(&last));
         }
     }
@@ -847,7 +819,7 @@ mod tests {
         let (job, ..) = second(jobs.request(&graph, &vp));
         assert!(!jobs.finish(job, None));
         assert!(jobs.is_settled() && !jobs.left_out(&vp).is_empty());
-        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
     }
 
     /// A view that moves, a graph that changes and a page that is left stop

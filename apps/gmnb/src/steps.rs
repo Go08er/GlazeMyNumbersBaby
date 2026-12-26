@@ -1415,3 +1415,7 @@ fn shown_keypads(root: &gtk::Widget) -> Vec<Keypad> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "../tests/scientific/flyout.rs"]
+mod flyout;

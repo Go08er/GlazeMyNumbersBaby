@@ -78,6 +78,31 @@ pub enum Arrows {
     List(Id),
 }
 
+/// The pointer can reach halfway into each gap on the same plate.
+/// The picture, keyboard navigation and screen reader keep the cell.
+pub struct KeyCell {
+    face: Rect,
+    hit: Rect,
+}
+
+impl KeyCell {
+    pub fn new(face: Rect, plates: &[Plate], row: i32, col: i32, gap: f32) -> Self {
+        let Some(joins) = plates.iter().find_map(|p| p.joins(row, col)) else {
+            return Self { face, hit: face };
+        };
+        // Meet at the midpoint of the painted edges. Keep every
+        // outside edge where it was, even on a fractional cell.
+        let [left, top, right, bottom] = joins;
+        let edge = |pos: f32, joined, by| if joined { pos.round() + by } else { pos };
+        let x = edge(face.x, left, -gap / 2.0);
+        let y = edge(face.y, top, -gap / 2.0);
+        let w = edge(face.right(), right, gap / 2.0) - x;
+        let h = edge(face.bottom(), bottom, gap / 2.0) - y;
+        let hit = Rect::new(x, y, w, h);
+        Self { face, hit }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub id: Id,
@@ -793,8 +818,9 @@ impl<'a, 'p> Frame<'a, 'p> {
                 KeyKind::Number => self.t.surface,
                 _ => self.t.rail,
             };
-            let at = r.cell_span(rows, cols, row, col, high, wide, gap);
-            self.cv.rounded(at.snapped(), RADIUS, bg);
+            let at = r.cell_span(rows, cols, row, col, high, wide, gap).snapped();
+            self.cv
+                .rounded(at, RADIUS.min(p.corner(at.w, at.h, gap)), bg);
         }
     }
 
@@ -805,7 +831,7 @@ impl<'a, 'p> Frame<'a, 'p> {
     pub fn key(
         &mut self,
         id: Id,
-        r: Rect,
+        cell: KeyCell,
         label: &str,
         icon: Option<&'static str>,
         look: KeyLook,
@@ -814,6 +840,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         enabled: bool,
     ) {
         let t = self.t;
+        let r = cell.face;
         let box_ = r.snapped();
         let fg = match look {
             KeyLook::Operator => t.accent_text,
@@ -869,7 +896,10 @@ impl<'a, 'p> Frame<'a, 'p> {
             self.focus_ring(r, RADIUS, lit);
         }
         if enabled {
-            self.hit(id, r, Sense::Click, Some(msg), true);
+            self.hit(id, cell.hit, Sense::Click, Some(msg), true);
+            if let Some(hit) = self.hits.last_mut().filter(|h| h.id == id) {
+                hit.full = r;
+            }
         }
         let toggled = match look {
             KeyLook::Toggle(on) => Some(on),

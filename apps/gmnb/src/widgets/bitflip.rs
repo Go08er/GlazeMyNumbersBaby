@@ -109,7 +109,10 @@ mod imp {
     /// the text would be too large for the cell the widget is drawn smaller.
     fn place(w: &impl IsA<gtk::Widget>, x: f32, y: f32, cw: f32, ch: f32, size: f32, centre: bool) {
         let w = w.as_ref();
-        let scale = (ch * mpg::BIT_TEXT_FILL / size).clamp(0.1, 1.0);
+        // Only shrink. At a tenth of the size even a single pixel
+        // already stands for ten in the allocation below.
+        const MIN_SCALE: f32 = 0.1;
+        let scale = (ch * mpg::BIT_TEXT_FILL / size).clamp(MIN_SCALE, 1.0);
         let least = w.measure(gtk::Orientation::Horizontal, -1).0;
         let width = ((cw / scale).round() as i32).max(least);
         let height = ((ch / scale / 2.0).round() as i32).saturating_mul(2).max(0);

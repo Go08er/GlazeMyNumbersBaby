@@ -81,7 +81,7 @@
           <li>While you drag a graph that takes time to draw, its last picture moves with the pointer until a new one is drawn.</li>
           <li>A theme that moves now does so for as long as its window can be seen, not only for 45 seconds after the last key, and so uses the processor all that time; its motion switch stops it. Dapple always has a gentle breeze.</li>
           <li>A new plain look: the digits on one plate, the operators on another, the function keys on the window, larger digits and rounder corners.</li>
-          <li>A theme that paints behind the keypad and leaves the function keys alone keeps their tiles of 0.4.2.</li>
+          <li>A theme that leaves the function keys alone keeps their tiles of 0.4.2 if it colours the window, the popovers or the tiles itself.</li>
           <li>The Vulkan acceleration setting says that Off turns on software rendering, and, where NVIDIA's driver draws with OpenGL, that keys can turn black there.</li>
           <li>0.2's palette is no longer carried over; a settings file of 0.2 is kept as settings.json.0.2.</li>
         </ul>

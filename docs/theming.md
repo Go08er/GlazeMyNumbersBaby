@@ -885,17 +885,19 @@ In the base look the keys have no tiles of their own: the digits share a
 plate, the operators another, and the function keys lie on the window. A
 class that a theme gives a `background` (a clear one too) has tiles
 instead and no plate, so a theme that wants every key to be a tile writes
-one for `number`, `func` and `operator`. A theme that paints behind the
-keypad (it gives `colors.bg`, `window.background` or `keys.plates.under`,
-or has a `background` layer) and gives `keys.func` no background has a
-`surface2` tile under each function key, as in 0.4.2;
-`keys.func = { background = {} }` leaves them bare. The plates have the
-keys' corners (`keys.radius`; on the graphing page `keys.pad.radius`),
-and lie under what a `keypad` layer draws. A flyout's keypad
-(Scientific's Trigonometry and Function, Programmer's Bitwise and Bit
-shift) has no `keys.plates.under`: behind its keys is the `popover`'s
-background. A state's `brightness` on a key without a background changes
-its label alone.
+one for `number`, `func` and `operator`. The function keys have a
+`surface2` tile each, as in 0.4.2, in a flyout too, if the theme gives
+`keys.func` no background and gives any of `colors.bg`,
+`colors.surface2`, `window.background`, `popover.background` or
+`keys.plates.under`, or has a `background` layer.
+`keys.func = { background = {} }` leaves them bare. A plate has the keys'
+radius (`keys.radius`; on the graphing page `keys.pad.radius`), but no
+more than half the shorter side of a key at its corner, and lies under
+what a `keypad` layer draws. A flyout's keypad (Scientific's Trigonometry
+and Function, Programmer's Bitwise and Bit shift) has no
+`keys.plates.under`: behind its keys is the `popover`'s background. A
+state's `brightness` on a key without a background changes its label
+alone.
 
 Keys shrink with the window, down to the least window, 300×400, where
 Scientific's and Programmer's are some fifteen pixels high in the base
@@ -1147,7 +1149,9 @@ with its `age` growing.
 Every event has `age`, `page` (`"calculator"`, `"converter"`, `"date"`,
 `"graphing"`, `"settings"`), `rect` (the control, readout, keypad or page
 it came from) and `x`, `y`: the point pressed for a pointer press on a
-key, else the middle of `rect`. All in the layer's own coordinates.
+key, else the middle of `rect`. All in the layer's own coordinates. A
+press in the gap between two keys of one plate belongs to the nearer
+key, and `x`, `y` are then the nearest point of that key's `rect`.
 `age` is the seconds since it happened: a `result` or an `error` when the
 readout shows it, which after a long calculation is some time after the
 press that brought it; ages fall in order, newest last.
@@ -1591,7 +1595,7 @@ shown as `�`.
 | The file doesn't load: a syntax error, an error while running, no table returned, `api` missing | The base look, and a toast: "Theme “id” couldn't be loaded". Settings shows the message and the line. |
 | `api` is newer than the app | The same; Settings says the theme needs a newer GMNB. |
 | The folder has both `theme.luau` and `theme.wasm` | It doesn't load: "the folder has both theme.luau and theme.wasm: a theme is one or the other, not both". |
-| `style` fails | The last style that worked, or the base look. A toast, once. |
+| `style` fails | The last style that worked. If none has, the base look, and a `background` layer is still drawn, with the function keys on tiles over it ([Keys](#keys)). A toast, once. |
 | A value is of the wrong type, or a key is unknown | That value's base stays. A note under the theme in Settings; no toast. |
 | A number outside what it means (a colour's part past 1, a negative size) | It is brought into range. A note. |
 | A `draw` fails | Nothing is drawn for that layer that frame (the display paints the base way), and Settings notes why. It is called again the next time the layer is drawn. |
@@ -1683,9 +1687,11 @@ changing the saved choice.
   gets those: other greys, rounder corners, smaller labels on the function
   keys and larger digits, and plates under the digits and the operators
   instead of tiles ([Keys](#keys)). Key classes a theme gives backgrounds
-  keep their tiles. A theme that paints behind the keypad and leaves
-  `keys.func` alone keeps the function keys' tiles too. For every tile as
-  it was in 0.4.2:
+  keep their tiles. A theme that leaves `keys.func` alone keeps the
+  function keys' tiles too if it gives the window, the popovers, what lies
+  under the keys or `colors.surface2` colours of its own, or has a
+  `background` layer ([Keys](#keys) has the list). For every tile as it
+  was in 0.4.2:
   `keys = { number = { background = c.surface }, func = { background =
   c.surface2 }, operator = { background = c.surface2 } }`, with
   `c = ctx.base.colors`.

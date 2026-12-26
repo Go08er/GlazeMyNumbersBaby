@@ -29,7 +29,6 @@ use crate::menu;
 use crate::widgets::fit::{self, Align, FitLabel};
 use crate::widgets::graph_view::GraphView;
 use crate::widgets::icon::{PathIcon, paths};
-use crate::widgets::keypad::plate_widget;
 use crate::widgets::width_bin::WidthBin;
 
 struct Row {
@@ -747,15 +746,17 @@ impl GraphingPage {
     }
 
     fn build_pad(self: &Rc<Self>, pad: &gtk::Grid) {
-        for p in &GRAPH_PAD_PLATES {
-            pad.attach(&plate_widget(p), p.col, p.row, p.cols, p.rows);
-        }
+        let plates = GRAPH_PAD_PLATES.map(|p| {
+            let plate = crate::widgets::plate::widget(&p, true);
+            pad.attach(&plate, p.col, p.row, p.cols, p.rows);
+            (p, plate)
+        });
         for (r, row) in GRAPH_PAD.iter().enumerate() {
             for (c, (label, insert)) in row.iter().enumerate() {
                 // DGMNB's key: its label set with the capitals centred,
                 // shrunk to the key's width less 8 (a FitLabel), or its
                 // icon.
-                let b = gtk::Button::new();
+                let b = crate::widgets::plate::button(&plates, r as i32, c as i32);
                 // A digit or the point is a number key, the rest function
                 // keys: to the stylesheet, and to a theme told of a press.
                 let number = label.chars().all(|ch| ch.is_ascii_digit() || ch == '.');

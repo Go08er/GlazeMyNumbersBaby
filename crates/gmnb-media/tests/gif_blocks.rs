@@ -63,7 +63,9 @@ fn a_gif_of_tiny_blocks_is_walked_within_its_bytes() {
     data.extend([
         0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2,
     ]);
-    let cases: [(&str, &[u8], &[u8], &[u8]); 6] = [
+    /// Its name, the file's start, the block repeated, and what ends it.
+    type Case<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8]);
+    let cases: [Case; 6] = [
         ("comments", &first, &[0x21, 0xFE, 1, b'x', 0], &[]),
         ("a comment's sub-blocks", &comment, &[1, b'x'], &[0]),
         ("an application's sub-blocks", &app, &[1, b'x'], &[0]),

@@ -112,6 +112,7 @@ pub struct Scope<'a> {
     /// `T`: the tokens, the theme's merged over the base ones.
     pub t: &'a Tokens,
     pub ctx: &'a Ctx,
+    pub function_tiles: bool,
     /// The rows above this one, resolved (the theme's values merged in).
     pub done: &'a BTreeMap<&'static str, Value>,
 }
@@ -1038,7 +1039,14 @@ pub static ROWS: &[Row] = &[
         s.key(Fill::none(), s.t.colors.fg, font)
     }),
     row("keys.func", Kind::KeyControl, |s| {
-        s.key(Fill::none(), s.t.colors.fg, s.t.text.key.clone())
+        // A theme can rely on 0.4's tile for contrast, on the window
+        // or in a flyout. Its own key fill still takes precedence.
+        let tile = if s.function_tiles {
+            Fill::color(s.t.colors.surface2)
+        } else {
+            Fill::none()
+        };
+        s.key(tile, s.t.colors.fg, s.t.text.key.clone())
     }),
     row("keys.operator", Kind::KeyControl, |s| {
         s.key(Fill::none(), s.t.colors.accent_text, s.t.text.key.clone())
@@ -1052,7 +1060,7 @@ pub static ROWS: &[Row] = &[
     }),
     // -- The plates its keys sit on (`appcore::keys::plates`), in the keys'
     // radius: one under each block of number keys, one (the rail) under the
-    // operators and equals. Function keys are bare, on what goes under any
+    // operators and equals. Bare function keys have what goes under any
     // text on a see-through window. A class with a background of its own
     // has none of these.
     row("keys.plates.under", Kind::Fill, |s| {

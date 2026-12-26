@@ -167,6 +167,10 @@ fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeValue> {
 /// Nothing a theme returns makes this fail: what is wrong is noted and
 /// its base value stays.
 pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
+    resolve_with_background(ctx, theme, false)
+}
+
+pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool) -> Resolved {
     let mut notes = Notes::default();
     let empty = ThemeValue::Map(BTreeMap::new());
     let theme = match theme {
@@ -183,6 +187,16 @@ pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
         }
     };
     let tokens = Tokens::merged(ctx, theme, &mut notes);
+    let function_tiles = layer
+        || [
+            "colors.bg",
+            "colors.surface2",
+            "window.background",
+            "popover.background",
+            "keys.plates.under",
+        ]
+        .iter()
+        .any(|path| lookup(theme, path).is_some());
     let mut values: BTreeMap<&'static str, Value> = BTreeMap::new();
     for row in ROWS {
         let given = lookup(theme, row.path);
@@ -193,6 +207,7 @@ pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
                     t: &tokens,
                     ctx,
                     done: &values,
+                    function_tiles,
                 });
                 let value = match given {
                     Some(v) => schema::check(&row.kind, v, &base, row.path, &also, &mut notes),
