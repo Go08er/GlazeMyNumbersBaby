@@ -223,8 +223,7 @@ impl Layers {
                     return;
                 };
                 let (layers, dropdown) = (layers.clone(), dropdown.clone());
-                let (own, id) = own_handler();
-                own.set(model.connect_selected_notify(move |m| {
+                model.connect_selected_notify(move |m| {
                     let (Some(layers), Some(dropdown)) = (layers.upgrade(), dropdown.upgrade())
                     else {
                         return;
@@ -235,12 +234,9 @@ impl Layers {
                         let at = want.and_then(|w| {
                             (0..m.n_items()).find(|&i| m.item(i).as_ref() == Some(&w))
                         });
-                        unheard(m, &id, || {
-                            m.set_selected(at.unwrap_or(gtk::INVALID_LIST_POSITION));
-                        });
+                        m.set_selected(at.unwrap_or(gtk::INVALID_LIST_POSITION));
                     }
-                }))
-                .unwrap();
+                });
             }
         };
         hold(&list);
@@ -321,7 +317,9 @@ pub fn own_handler() -> (Rc<OwnHandler>, Rc<OwnHandler>) {
 type OwnHandler = OnceCell<glib::SignalHandlerId>;
 
 /// Does `f`, which sets off on `object` the signal that the handler `own`
-/// is dealing with: without that handler, which would run within itself.
+/// is dealing with: without that handler, which would run within itself. (Not
+/// for a property's `notify` or an adjustment's `value-changed`: GLib lets the
+/// handler end, and then starts the signal again.)
 pub fn unheard(object: &impl IsA<glib::Object>, own: &OwnHandler, f: impl FnOnce()) {
     let id = own.get().expect("a handler runs once it is connected");
     object.block_signal(id);
