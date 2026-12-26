@@ -672,7 +672,7 @@ impl<'a> Search<'a> {
         let mut omitted = [false; 4];
         for (n, cond) in all.iter().enumerate() {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
-            let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
+            let (mut v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
             let costs = cond.field.costs();
             let (truth, known) = cond.decide(&r, &v, &mut self.parts);
             cuts += known.work;
@@ -703,7 +703,10 @@ impl<'a> Search<'a> {
                         && let Some(slopes) = &slopes
                     {
                         self.spend(2 * costs.enclosure);
-                        if cond.field.tighten(&r, &v, slopes.gradient).ne0() {
+                        // Keep the tighter bounds. They can also show that
+                        // the only possible zero is an excluded corner.
+                        v = cond.field.tighten(&r, &v, slopes.gradient);
+                        if v.ne0() {
                             return Found::Outside;
                         }
                     }
