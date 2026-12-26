@@ -29,7 +29,6 @@ use crate::menu;
 use crate::widgets::fit::{self, Align, FitLabel};
 use crate::widgets::graph_view::GraphView;
 use crate::widgets::icon::{PathIcon, paths};
-use crate::widgets::keypad::plate_widget;
 use crate::widgets::width_bin::WidthBin;
 
 struct Row {
@@ -748,7 +747,7 @@ impl GraphingPage {
 
     fn build_pad(self: &Rc<Self>, pad: &gtk::Grid) {
         for p in &GRAPH_PAD_PLATES {
-            pad.attach(&plate_widget(p), p.col, p.row, p.cols, p.rows);
+            pad.attach(&crate::widgets::plate::widget(p, true), p.col, p.row, p.cols, p.rows);
         }
         for (r, row) in GRAPH_PAD.iter().enumerate() {
             for (c, (label, insert)) in row.iter().enumerate() {

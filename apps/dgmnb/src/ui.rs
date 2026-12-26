@@ -793,8 +793,9 @@ impl<'a, 'p> Frame<'a, 'p> {
                 KeyKind::Number => self.t.surface,
                 _ => self.t.rail,
             };
-            let at = r.cell_span(rows, cols, row, col, high, wide, gap);
-            self.cv.rounded(at.snapped(), RADIUS, bg);
+            let at = r.cell_span(rows, cols, row, col, high, wide, gap).snapped();
+            self.cv
+                .rounded(at, RADIUS.min(p.corner(at.w, at.h, gap)), bg);
         }
     }
 

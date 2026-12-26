@@ -103,6 +103,15 @@ pub struct Plate {
     pub cols: i32,
 }
 
+impl Plate {
+    /// The largest corner that still fits one key. With the edges on
+    /// whole pixels some keys get one pixel less than their neighbours.
+    pub fn corner(&self, width: f32, height: f32, gap: f32) -> f32 {
+        let cell = |span: f32, count: i32| ((span + gap) / count as f32 - gap).floor();
+        cell(width, self.cols).min(cell(height, self.rows)).max(0.0) / 2.0
+    }
+}
+
 /// The plates of a keypad: one under each block of number keys, one under
 /// the operators and the equals key that ends them. Each is the largest
 /// rectangle that starts at its first free cell, widest first. Function

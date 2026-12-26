@@ -47,20 +47,6 @@ use crate::theme::Hub;
 /// Visual role of a key; maps onto a CSS class.
 pub use appcore::keys::{Key, KeyKind, Plate};
 
-/// A plate behind a keypad's keys: only drawn, by the stylesheet.
-pub fn plate_widget(plate: &Plate) -> gtk::Widget {
-    let kind = match plate.kind {
-        KeyKind::Number => "wc-plate-num",
-        _ => "wc-plate-op",
-    };
-    gtk::Box::builder()
-        .css_classes([kind])
-        .can_target(false)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .build()
-        .upcast()
-}
-
 fn kind_css(kind: KeyKind) -> &'static str {
     match kind {
         KeyKind::Number => "wc-num",
@@ -728,7 +714,7 @@ impl Keypad {
     /// Lays the plates, behind every key whenever it is added.
     pub fn lay_plates(&self, plates: Vec<Plate>) {
         let laid = plates.into_iter().map(|p| {
-            let widget = plate_widget(&p);
+            let widget = super::plate::widget(&p, false);
             widget.insert_after(self, None::<&gtk::Widget>);
             (p, widget)
         });
