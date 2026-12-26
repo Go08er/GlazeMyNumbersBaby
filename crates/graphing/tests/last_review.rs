@@ -136,6 +136,46 @@ fn a_multiple_zero_is_no_guess() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Regions whose formula touches 0 without changing its sign, where the
+/// square isn't written as one: x³ − x² = x²(x − 1), and x + 1/x − 2 is
+/// (x − 1)² / x. And a power beside a denominator.
+#[test]
+fn a_hidden_square_is_no_guess() {
+    let found = guessed(&[
+        "x^3-x^2<=0",
+        "x^4<=4*x^2",
+        "x^3-3*x+2>=0",
+        "x+1/x>=2",
+        "x/y+y/x>=2",
+        "x^2/(x-1)>=4",
+        "2*x/(x^2+1)<1",
+        "(x-y)^2/(x+y)>0",
+        "x^3/(y-1)>0",
+        "x^2*y/(x-1)>0",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Regions with a line of their own, or a hole, where the formula is 0 on
+/// both sides: x = 0 belongs to x²y ≥ x², x = 1 not to (x² − 1)/(x − 1) > 2.
+#[test]
+fn a_common_factor_leaves_nothing_unknown() {
+    let texts = [
+        "x^2*y>=x^2",
+        "x^2*y<=4*x^2",
+        "x^2*y^2<=4*x^2",
+        "(x^2-1)/(x-1)>2",
+        "(x^2-1)/(x-1)<2",
+    ];
+    let vp = opening_view();
+    let open = texts.into_iter().filter(|text| {
+        let plot = plot(text);
+        plot.has_missing_data || plot.leaves_out(&vp) || !plot.unknown.is_empty()
+    });
+    let open: Vec<&str> = open.collect();
+    assert!(open.is_empty(), "{open:#?}");
+}
+
 /// A circle isn't too fine to draw, nor a curve beside its asymptote.
 #[test]
 fn a_whole_curve_leaves_nothing_out() {
