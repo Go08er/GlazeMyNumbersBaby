@@ -301,26 +301,35 @@ impl Group<'_> {
     }
 
     /// The slopes may say nothing on a whole line of zeros, as at
-    /// x = 0 in √(x²y²) = |x|. A proven line down the middle of a strip
-    /// at most a pixel on either side covers it as in a one-pixel cell.
+    /// x = 0 in √(x²y²) = |x|. The strip beside it may be open on
+    /// one side or both. A proven line within a pixel of every point
+    /// of the strip covers it as in a one-pixel cell.
     fn on_line(&self, pen: &mut Pen) -> bool {
         let Rect { x, y } = self.bounds;
-        let line = if x.width() <= 2.0 * self.scale.x_per_px {
-            Rect {
-                x: Interval::point(x.mid()),
-                y,
-            }
-        } else if y.width() <= 2.0 * self.scale.y_per_px {
-            Rect {
-                x,
-                y: Interval::point(y.mid()),
-            }
+        let vertical = x.width() <= 2.0 * self.scale.x_per_px;
+        let (side, px) = if vertical {
+            (x, self.scale.x_per_px)
         } else {
-            return false;
+            (y, self.scale.y_per_px)
         };
-        if !self.all[0].condition.line || !self.all.iter().all(|p| p.holds_on(&line)) {
+        if side.width() > 2.0 * px || !self.all[0].condition.line {
             return false;
         }
+        let line = |t| {
+            let at = Interval::point(t);
+            if vertical {
+                Rect { x: at, y }
+            } else {
+                Rect { x, y: at }
+            }
+        };
+        let mut lines = [side.mid(), side.lo(), side.hi()]
+            .into_iter()
+            .filter(|t| t - side.lo() <= px && side.hi() - t <= px)
+            .map(line);
+        let Some(line) = lines.find(|r| self.all.iter().all(|p| p.holds_on(r))) else {
+            return false;
+        };
         let a = Point::new(line.x.lo(), line.y.lo());
         let b = Point::new(line.x.hi(), line.y.hi());
         let ends = [pen.point(a), pen.point(b)];
