@@ -111,16 +111,28 @@ impl Mono {
         Mono::of((0..n).map(|i| f(self.exponent(i), o.exponent(i))))
     }
 
-    pub(super) fn times(&self, o: &Mono) -> Mono {
-        self.zip(o, |a, b| a + b)
+    /// Combining small powers can overflow even for short expressions.
+    /// A denominator also needs the opposite exponent to fit.
+    fn checked(exponents: impl Iterator<Item = Option<i32>>) -> Option<Mono> {
+        let mut v = Vec::with_capacity(exponents.size_hint().0);
+        for e in exponents {
+            v.push(e.filter(|&e| e != i32::MIN)?);
+        }
+        Some(Mono::of(v.into_iter()))
     }
 
-    pub(super) fn over(&self, o: &Mono) -> Mono {
-        self.zip(o, |a, b| a - b)
+    pub(super) fn times(&self, o: &Mono) -> Option<Mono> {
+        let n = self.0.len().max(o.0.len());
+        Self::checked((0..n).map(|i| self.exponent(i).checked_add(o.exponent(i))))
     }
 
-    pub(super) fn pow(&self, k: i32) -> Mono {
-        Mono::of(self.0.iter().map(|e| e * k))
+    pub(super) fn over(&self, o: &Mono) -> Option<Mono> {
+        let n = self.0.len().max(o.0.len());
+        Self::checked((0..n).map(|i| self.exponent(i).checked_sub(o.exponent(i))))
+    }
+
+    pub(super) fn pow(&self, k: i32) -> Option<Mono> {
+        Self::checked(self.0.iter().map(|e| e.checked_mul(k)))
     }
 
     /// Its part with exponents above 0.
@@ -130,7 +142,13 @@ impl Mono {
 
     /// The product it is divided by: its part with exponents below 0, over 1.
     pub(super) fn negative(&self) -> Mono {
-        self.pow(-1).positive()
+        Mono::of(self.0.iter().map(|&e| -e.min(0)))
+    }
+
+    /// Each factor of positive exponent once, in the odd or even product.
+    pub(super) fn by_parity(&self) -> (Mono, Mono) {
+        let product = |r| Mono::of(self.0.iter().map(|&k| i32::from(k > 0 && k % 2 == r)));
+        (product(1), product(0))
     }
 
     /// Its k-th root, where every exponent is a multiple of k.
@@ -165,8 +183,8 @@ impl Mono {
         f.next().is_none().then_some(n)
     }
 
-    fn degree(&self) -> i32 {
-        self.0.iter().sum()
+    fn degree(&self) -> i64 {
+        self.0.iter().copied().map(i64::from).sum()
     }
 
     fn has_negative(&self) -> bool {
@@ -334,7 +352,7 @@ impl Poly {
         let mut p = Poly::zero();
         for (m, c) in &self.0 {
             for (n, d) in &o.0 {
-                p.insert(&m.times(n), &c.mul(d)?)?;
+                p.insert(&m.times(n)?, &c.mul(d)?)?;
             }
         }
         Some(p.without_twos())
@@ -356,7 +374,7 @@ impl Poly {
     pub(super) fn powi(&self, k: i32, work: &Work) -> Option<Poly> {
         if let Some((m, c)) = self.only_term() {
             work.spend(4 + c.bits() as usize * k.unsigned_abs() as usize / 32)?;
-            return Some(Poly::term(c.powi(i64::from(k))?, m.pow(k)));
+            return Some(Poly::term(c.powi(i64::from(k))?, m.pow(k)?));
         }
         let mut power = Poly::constant(Rat::int(1));
         let mut all = 0;
@@ -380,8 +398,9 @@ impl Poly {
     }
 
     /// self divided by the product `m`.
-    pub(super) fn over(&self, m: &Mono) -> Poly {
-        Poly(self.0.iter().map(|(n, c)| (n.over(m), c.clone())).collect())
+    pub(super) fn over(&self, m: &Mono) -> Option<Poly> {
+        let terms = self.0.iter().map(|(n, c)| Some((n.over(m)?, c.clone())));
+        Some(Poly(terms.collect::<Option<_>>()?))
     }
 
     /// Its terms parted: those `first` is true of, and the others.
@@ -393,15 +412,15 @@ impl Poly {
     /// What is beside each part of the product `under` that is in it:
     /// `xy + 2y + 3` is `x + 2` times y, and 3, for y; `x³ + 2x²` is `x + 2`
     /// times x², for x².
-    pub(super) fn beside_each(&self, under: &Mono) -> Vec<(Mono, Poly)> {
+    pub(super) fn beside_each(&self, under: &Mono) -> Option<Vec<(Mono, Poly)>> {
         let mut parts: BTreeMap<Mono, Poly> = BTreeMap::new();
         for (m, c) in &self.0 {
             let top = under.factors().last().map_or(0, |(n, _)| n + 1);
             let shared = Mono::of((0..top).map(|n| m.exponent(n).min(under.exponent(n))));
             let part = parts.entry(shared.clone()).or_default();
-            part.0.insert(m.over(&shared), c.clone());
+            part.0.insert(m.over(&shared)?, c.clone());
         }
-        parts.into_iter().rev().collect()
+        Some(parts.into_iter().rev().collect())
     }
 
     /// k with self = k·`o`, for a number k ≠ 0.
@@ -445,7 +464,7 @@ impl Poly {
             ))
         };
         let ((a, b), (c, e)) = (ends(self)?, ends(d)?);
-        if a.over(&c).has_negative() || b.over(&e).has_negative() {
+        if a.over(&c)?.has_negative() || b.over(&e)?.has_negative() {
             return None;
         }
         Some(self.long_division(d, true, work)?.0)
@@ -469,7 +488,7 @@ impl Poly {
             let Some((m, c)) = left.0.pop_last() else {
                 return Some((q.scale(&denominator, work)?, r));
             };
-            let over = m.over(dm);
+            let over = m.over(dm)?;
             if over.has_negative() {
                 if exact {
                     return None;
@@ -505,7 +524,7 @@ impl Poly {
         let mut left = self.scale(&Rat::int(1).div(c)?, work)?.sub(&square, work)?;
         // Each term of s from the first one left: (s + t)² = s² + t(2s + t).
         while let Some((m, c)) = left.0.last_key_value() {
-            let m = m.over(&first);
+            let m = m.over(&first)?;
             let lower = s.0.first_key_value().is_some_and(|(last, _)| m < *last);
             if m.has_negative() || !lower {
                 return None;
@@ -519,10 +538,11 @@ impl Poly {
     }
 
     /// The factor of atom `n` in the terms that hold it once.
-    fn beside(&self, n: usize) -> Poly {
+    fn beside(&self, n: usize) -> Option<Poly> {
         let a = Mono::atom(n);
         let with = self.0.iter().filter(|(m, _)| m.exponent(n) == 1);
-        Poly(with.map(|(m, c)| (m.over(&a), c.clone())).collect())
+        let terms = with.map(|(m, c)| Some((m.over(&a)?, c.clone())));
+        Some(Poly(terms.collect::<Option<_>>()?))
     }
 
     fn is_quadratic(&self) -> bool {
@@ -536,7 +556,7 @@ impl Poly {
     pub(super) fn may_have_least(&self) -> bool {
         let mut atoms = self.0.keys().flat_map(Mono::factors);
         atoms.all(|(n, _)| {
-            let square = self.0.get(&Mono::atom(n).pow(2));
+            let square = Mono::atom(n).pow(2).and_then(|m| self.0.get(&m));
             square.is_some_and(|c| !c.is_negative())
         })
     }
@@ -562,7 +582,7 @@ impl Poly {
             // c·a² + a·L + N = c·(a + L/2c)² + (N − L²/4c)
             let half = Rat::int(1).div(&c.mul(&Rat::int(2))?)?;
             let half = half.without_twos(half.twos());
-            let l = Poly::atom(n).add(&rest.beside(n).scale(&half, work)?, work)?;
+            let l = Poly::atom(n).add(&rest.beside(n)?.scale(&half, work)?, work)?;
             let square = l.mul(&l, work)?.scale(&c, work)?;
             rest = rest.sub(&square, work)?;
             done.push((c, l));

@@ -17,7 +17,7 @@ use crate::layer::{self, Drawn, Failure, Frame, Frames, LayerKind};
 use crate::library::{self, API};
 use crate::module;
 use crate::picture::Pictures;
-use crate::style::{Resolved, resolve};
+use crate::style::{Resolved, resolve_with_background};
 use crate::tokens::{Colors, Ctx, OptionValue, Tokens};
 use crate::{Engine, FunctionHandle, HostTable, ThemeError, ThemeValue};
 
@@ -1602,14 +1602,23 @@ impl Theme {
         })
     }
 
+    fn resolve_style(&self, ctx: &Ctx, value: &ThemeValue) -> Resolved {
+        resolve_with_background(ctx, value, self.draws(LayerKind::Background))
+    }
+
+    /// If the first style fails, its background layer can still be drawn.
+    /// Resolve the base keys over that same background.
+    pub fn fallback_style(&self, ctx: &Ctx) -> Resolved {
+        self.resolve_style(ctx, &ThemeValue::Map(BTreeMap::new()))
+    }
+
     /// The style for `ctx`: `style(ctx)` is run only when `ctx` changed
-    /// since the last call, and its result checked. Without a `style` the
-    /// theme looks like the base. On an error the theme's last style (if
-    /// any) is the caller's to keep.
+    /// since the last call, and its result checked. On an error the
+    /// theme's last style (if any) is the caller's to keep.
     pub fn style(&mut self, ctx: &Ctx) -> Result<&Resolved, ThemeError> {
         let fresh = !matches!(&self.last, Some((last, _)) if last == ctx);
         if fresh {
-            let resolved = resolve(ctx, &self.style_value(ctx)?);
+            let resolved = self.resolve_style(ctx, &self.style_value(ctx)?);
             self.last = Some((ctx.clone(), resolved));
         }
         match &self.last {

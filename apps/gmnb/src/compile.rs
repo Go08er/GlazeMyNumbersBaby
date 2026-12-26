@@ -231,13 +231,21 @@ mod tests {
         stall: Duration,
         wait: Duration,
     ) -> (Handed<u32>, Arc<AtomicUsize>, Arc<Mutex<Option<u32>>>) {
+        run_until(move || std::thread::sleep(stall), wait)
+    }
+
+    /// The same, of work that stalls until `stalled` returns.
+    fn run_until(
+        stalled: impl FnOnce() + Send + 'static,
+        wait: Duration,
+    ) -> (Handed<u32>, Arc<AtomicUsize>, Arc<Mutex<Option<u32>>>) {
         let lates = Arc::new(AtomicUsize::new(0));
         let got = Arc::new(Mutex::new(None));
         let (l, g) = (Arc::clone(&lates), Arc::clone(&got));
         let handed = hand_off(
             move |deliver| {
                 std::thread::spawn(move || {
-                    std::thread::sleep(stall);
+                    stalled();
                     deliver(7);
                 });
                 Ok(())
@@ -264,13 +272,19 @@ mod tests {
         assert!(matches!(handed, Handed::InTime(7)), "{handed:?}");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(lates.load(Ordering::SeqCst), 0);
-        // Well past: the waiter is let go at the deadline, and the late
-        // hand has it when it comes.
-        let start = std::time::Instant::now();
-        let (handed, lates, got) = run(Duration::from_millis(400), Duration::from_millis(50));
-        let waited = start.elapsed();
+        // Well past: the waiter is let go at the deadline, while the work
+        // still runs (it ends once told to, after), and the late hand has it
+        // when it comes.
+        let (end, ends) = std::sync::mpsc::channel();
+        let (handed, lates, got) = run_until(
+            move || {
+                let _ = ends.recv();
+            },
+            Duration::from_millis(50),
+        );
         assert!(matches!(handed, Handed::Late), "{handed:?}");
-        assert!(waited < Duration::from_millis(300), "{waited:?}");
+        assert_eq!(lates.load(Ordering::SeqCst), 0);
+        end.send(()).unwrap();
         assert_eq!(handed_late(&lates), 1);
         assert_eq!(*got.lock().unwrap(), Some(7));
         // At the deadline, many times: once, to one side or the other.

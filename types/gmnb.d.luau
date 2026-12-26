@@ -200,9 +200,10 @@ export type Control = {
 export type Colors = {
 	-- The window.
 	bg: Color?,
-	-- Raised: number keys, fields, cards, popovers, the graph.
+	-- Raised: the digits' plate, the history panel, fields, cards,
+	-- popovers, the graph.
 	surface: Color?,
-	-- Function keys, the history panel, filled buttons, chips.
+	-- Filled buttons, chips, a chosen History or Memory tab.
 	surface2: Color?,
 	border: Color?,
 	fg: Color?,
@@ -214,7 +215,8 @@ export type Colors = {
 	accent: Color?,
 	-- Text on `accent`.
 	on_accent: Color?,
-	-- The accent as text and lines on `bg` and `surface`.
+	-- The accent as text and lines on `bg`, `surface` and the operators'
+	-- rail.
 	accent_text: Color?,
 	-- Laid over a control under the pointer / being pressed.
 	hover: Color?,
@@ -390,6 +392,10 @@ export type KeysStyle = {
 	func: Control?,
 	operator: Control?,
 	equals: Control?,
+	-- What the keys of a class without a background of its own share: one
+	-- piece under each block of number keys, one under the operators and
+	-- equals, and what is under the whole keypad (the function keys').
+	plates: { number: Fill?, operator: Fill?, under: Fill? }?,
 	-- A toggle key that is on (2nd, hyp...).
 	on: State?,
 	-- What every key adds while hovered, pressed or disabled, unless its

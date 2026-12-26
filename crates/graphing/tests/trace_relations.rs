@@ -53,6 +53,78 @@ impl Drawn {
 
 const PLOTTERS: [Relations; 2] = [Relations::Sampled, Relations::Proven];
 
+/// One pixel past the end of a step, the next step is 80 pixels away.
+/// Rounding x up to the jump must not lose the step beside the pointer.
+#[test]
+fn tracing_a_region_near_the_end_of_a_step() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    for text in ["y>=4*floor(x)", "y=4*floor(x)"] {
+        let d = Drawn::new(text, vp, Relations::Proven);
+        for x in [0.999, 1.05] {
+            let point = d.trace_point(x, 0.0).expect("the step at y = 0");
+            assert!(point.distance_px < 2.0, "{point:?}");
+            assert_eq!(point.text(), "(0.999, 0.00)");
+        }
+        // In reach of the step, but just out of reach of x = 0.999.
+        let point = d.trace_point(3.4995, 0.0).expect("the end of the step");
+        assert_eq!(point.text(), "(0.9999, 0.00)");
+    }
+    let d = Drawn::new("x<4*ceil(y)", vp, Relations::Proven);
+    let point = d.trace_point(0.0, -1.05).expect("the step at x = 0");
+    assert_eq!(point.text(), "(0.00, −0.999)");
+}
+
+#[test]
+fn a_steep_semicircle_needs_no_extra_digits() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let d = Drawn::new("y=sqrt(4-x^2)", vp, Relations::Proven);
+    let point = d.trace_point(0.0, 0.0).unwrap();
+    assert_eq!(point.text(), "(1.994, ≈0.15)");
+}
+
+/// A full Newton step has already found a point in reach. Halving
+/// the step here changes the label even though there is no pole.
+#[test]
+fn a_trace_in_reach_needs_no_second_try_on_a_smooth_curve() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let d = Drawn::new("y=ln(x^2+0.00001)", vp, Relations::Proven);
+    let point = d.trace_point(0.0, -10.0).unwrap();
+    assert_eq!(point.text(), "(0.0137, ≈−8.53)");
+}
+
+#[test]
+fn a_farther_line_cannot_hide_the_end_of_a_step() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let mut graph = graphing::Graph::new();
+    let step = graph.add_equation("y>=0.04*floor(x)");
+    graph.add_equation("y=-4.96");
+    let mut plots = graph.plot(&vp);
+    let (px, py) = vp.to_screen(1.1, -2.47);
+
+    // The step just left of x = 1 is 49.44 px away, the line 49.8 px.
+    // Rounding onto the next step puts it outside the 50 px radius.
+    for _ in 0..2 {
+        let (id, point) = graph
+            .trace(&vp, &plots, px, py, DEFAULT_TRACE_RADIUS_PX)
+            .expect("both equations are in reach");
+        assert_eq!(id, step, "{point:?}");
+        assert!(point.x < 1.0 && point.y == 0.0);
+        plots.reverse();
+    }
+}
+
+#[test]
+fn tracing_a_steep_boundary_beside_a_pole() {
+    let mut vp = Viewport::default_for_size(777.0, 555.0);
+    vp.zoom_about(0.0, 0.0, 2.5);
+    for text in ["y=tan(x)", "y>=tan(x)"] {
+        let d = Drawn::new(text, vp, Relations::Proven);
+        let point = d.trace_point(1.8, -23.0).expect("just past π/2");
+        assert!(point.distance_px < 3.0, "{point:?}");
+        assert!((point.x.tan() - point.y).abs() < 1e-10, "{point:?}");
+    }
+}
+
 #[test]
 fn exact_points_read_as_exact() {
     for relations in PLOTTERS {

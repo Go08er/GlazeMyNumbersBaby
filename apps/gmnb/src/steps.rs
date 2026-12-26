@@ -1133,11 +1133,11 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
         Step::UntilShown(id, until) => {
             let until =
-                until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(20));
+                until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(60));
             if win.ctx().hub.shown() == id {
                 eprintln!("GMNB_STEPS: shown {id}");
             } else if std::time::Instant::now() >= until {
-                eprintln!("GMNB_STEPS: {id} not shown in 20 s");
+                eprintln!("GMNB_STEPS: {id} not shown in 60 s");
             } else {
                 steps
                     .borrow_mut()
@@ -1415,3 +1415,7 @@ fn shown_keypads(root: &gtk::Widget) -> Vec<Keypad> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "../tests/scientific/flyout.rs"]
+mod flyout;

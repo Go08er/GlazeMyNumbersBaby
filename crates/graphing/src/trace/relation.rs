@@ -348,10 +348,10 @@ impl<'a> Line<'a> {
         zero
     }
 
-    /// Where F changes sign near `u`, in floating point, and its slopes
-    /// there, from close by and over up to a few pixels: by regula falsi (the Illinois way, which halves the value of
-    /// an end that stays twice) from the nearest points either side of `u`
-    /// where the signs differ.
+    /// Estimate a zero near `u` and two slopes, one close to the zero and
+    /// one across the first interval with opposite signs. Use regula falsi
+    /// with the Illinois adjustment, halving the value at an end that
+    /// stays put twice.
     fn guess(&self, u: f64, px: f64) -> Option<(f64, [f64; 2])> {
         let mut ends = None;
         for r in [0.0625, 0.25, 1.0, 2.0] {
@@ -610,6 +610,7 @@ mod tests {
                 field: field(text).unwrap(),
                 want,
                 line,
+                strict_as_typed: want == Want::Negative,
             })
             .collect()
     }

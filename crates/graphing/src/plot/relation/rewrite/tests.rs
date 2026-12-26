@@ -44,7 +44,9 @@ fn typed(text: &str) -> All {
     let sides: Vec<&str> = text.split('<').collect();
     let claim = |w: &[&str]| {
         let (l, r) = (w[0].trim_start_matches('='), w[1].trim_start_matches('='));
-        Claim::sign(minus(l, r), !w[1].starts_with('='))
+        // Keep both sides, even zero, as equation::condition does.
+        let g = Expr::bin(crate::ast::BinOp::Sub, side(l), side(r));
+        Claim::sign(g, !w[1].starts_with('='))
     };
     sides.windows(2).map(claim).collect()
 }
@@ -165,6 +167,16 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("(x^2-y^2)/(x-y)=1", "x+y-1 = 0, [x-y != 0]"),
     ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
+    ("(x+y)^2=x^2+y^2", "x = 0 or y = 0"),
+    ("x^2+y^2=x^2+4", "y^2-4 = 0"),
+    ("y*(x^2+1)=2*x^2+2", "y-2 = 0"),
+    ("sqrt(x^2*y^2)=abs(x)", "x = 0 or y^2-1 = 0"),
+    ("(x+y)^2<x^2+2*x*y+4", "y^2-4 < 0"),
+    ("log(x)<x/1", "-x+log(x) < 0"),
+    ("5<(x-0.5)^2/1+(y+2.5)^2/1", "-(x-0.5)^2-(y+2.5)^2+5 < 0"),
+    ("ln(x)+y^2<=ln(x)+4", "y^2-4 <= 0, [-x < 0]"),
+    ("x^0=y", "-y+1 = 0, [x != 0]"),
+    ("1^x=y^2+1", "y = 0"),
     ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
     ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
     ("x*y/x=1", "y-1 = 0, [x != 0]"),
@@ -177,11 +189,11 @@ const REWRITTEN: &[(&str, &str)] = &[
     // No line at a hole that nothing divides away.
     (
         "sin(x)/x*(y-1)=0",
-        "sin(x) = 0, [-x^2 < 0] or y-1 = 0, [x != 0]",
+        "sin(x) = 0, [x != 0] or y-1 = 0, [x != 0]",
     ),
     (
         "sin(x)/sin(-x)=y",
-        "-(sin(-x)*y)+sin(x) = 0, [-sin(-x)^2 < 0]",
+        "-(sin(-x)*y)+sin(x) = 0, [sin(-x) != 0]",
     ),
     // An identity.
     ("sin(x)^2+cos(x)^2=1", "[0 = 0]"),
@@ -243,6 +255,15 @@ const REWRITTEN: &[(&str, &str)] = &[
     // ≠ 0 as < 0 or > 0: with a line (once) where F is 0, without one at a
     // pole.
     ("0<(x-y)^2", "x-y < 0 or [-(x-y) < 0]"),
+    ("0<x^3", "-x < 0"),
+    ("x^2*(x-3)<0", "x-3 < 0, x < 0 or x-3 < 0, [-x < 0]"),
+    ("x^2*y<=0", "y <= 0 or x = 0, [-y < 0]"),
+    ("0<=x^2*y", "-y <= 0 or x = 0, [y < 0]"),
+    (
+        "(x+y)/(x-y)<1",
+        "2*y < 0, [-(x-y) < 0] or -(2*y) < 0, [x-y < 0]",
+    ),
+    ("x/(x-y)<=1", "y <= 0, [-(x-y) < 0] or -y <= 0, [x-y < 0]"),
     ("0<(x^2+y^2-1)^2", "x^2+y^2-1 < 0 or [-(x^2+y^2-1) < 0]"),
     ("0<1/(x-y)^2", "[x-y < 0] or [-(x-y) < 0]"),
     ("2x^2*y<x^4+y^2", "x^2-y < 0 or [-(x^2-y) < 0]"),
@@ -261,22 +282,26 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("max(x,y,1)<=1", "[x-1 <= 0], [y-1 <= 0]"),
     ("3-2*max(x,1)<0", "-(2*x)+3 < 0"),
     // Its edge where the other condition isn't defined: dashed or none.
-    ("x<0<=1/x^2", "x < 0"),
-    ("x<=0<=1/x^2", "[x < 0]"),
-    ("x<=0<=1+ln(-x)^2", "[x < 0]"),
+    ("x<0<=1/x^2", "x-0 < 0"),
+    ("x<=0<=1/x^2", "[x-0 < 0]"),
+    ("x<=0<=1+ln(-x)^2", "[x-0 < 0]"),
     (
         "sin(x)<0<1/x^2",
-        "sin(x) < 0, [x < 0] or sin(x) < 0, [-x < 0]",
+        "sin(x)-0 < 0, [x < 0] or sin(x)-0 < 0, [-x < 0]",
     ),
     (
         "(e^x-1)*y<=0<1/x^2",
-        "(e^x-1)*y <= 0, [x*abs(x) < 0] or (e^x-1)*y <= 0, [-x*abs(-x) < 0]",
+        "(e^x-1)*y-0 <= 0, [x < 0] or (e^x-1)*y-0 <= 0, [-x < 0]",
+    ),
+    (
+        "(x^2-4)/(x-2)<y",
+        "x-y+2 < 0, [x-2 < 0] or x-y+2 < 0, [-(x-2) < 0]",
     ),
     // Neither above 0 nor below it, by one condition or by two.
     ("sqrt(x)*sqrt(y)<=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
     ("sqrt(x)*abs(y)<=0", "x = 0 or y = 0, [-x <= 0]"),
     ("0<=x*y<=0", "x = 0 or y = 0"),
-    ("0<=x*y<=0<=x", "x = 0 or y = 0, [-x <= 0]"),
+    ("0<=x*y<=0<=x", "x = 0 or y = 0, [0-x <= 0]"),
     ("0<=abs(x)*y<=0", "x = 0 or y = 0"),
 ];
 
@@ -293,7 +318,6 @@ const TYPED: &[&str] = &[
     "x*y<1",
     "abs(x)+abs(y)<1",
     "0<x*y<1",
-    "x^0=y",
     "root(x,y)=0",
     "log(x,y)=0",
     "y=abs(x)",
@@ -309,8 +333,11 @@ const TYPED: &[&str] = &[
     "sin(x)=cos(floor(y))",
     "sin(x)<sin(y)",
     "x/y<0",
-    "(x^2-4)/(x-2)<y",
-    "x^2*y<=0",
+    "x/y<1",
+    "1/x+1/y<1",
+    "0<x^2*y/x",
+    "0<(x^2+2*x+1)/(y-x)<=(x+1)/(x+2*y)",
+    "abs(x-y)*max(x,y)-y^3<abs(x)*(x^2-y^2)/(x^2-2x*y+y^2)",
     "max(x,y)<0",
     "abs(x)+x<abs(y)+y",
 ];
@@ -393,6 +420,16 @@ fn areas_open_where_they_meet_stay_as_typed() {
 fn regions_have_their_lines_and_no_others() {
     let wrong = drawn_otherwise(&[
         ("(x-y)^2>0", 256.0, DIAGONAL),
+        ("x^2*y<0", 128.0, 24.0),
+        ("x^2*y<=0", 128.0, 24.0),
+        ("x^2*y>=x^2", 112.0, 25.0),
+        ("x^2*y<=4*x^2", 192.0, 20.0),
+        ("x^2*y^2<=4*x^2", 64.0, 44.0),
+        ("y*(x-1)^2<=(x-1)^2", 144.0, 23.0),
+        ("(x-2)^2*(x+1)>0", 144.0, 32.0),
+        ("(x-2)^2*(x+1)>=0", 144.0, 16.0),
+        ("(x+y)/(x-y)>1", 64.0, 16.0),
+        ("(x^2+y^2)/(x^2-y^2)>1", 128.0, 16.0),
         ("(x^2+y^2-1)^2>0", 256.0, 2.0 * std::f64::consts::PI),
         ("1/(x-y)^2>0", 256.0, 0.0),
         ("x^4+y^4<=2x^2*y^2", 0.0, 2.0 * DIAGONAL),
@@ -500,6 +537,7 @@ fn a_decimal_slider_is_rewritten_as_its_number_is() {
         "(x^2-y^2)/(x-d*y)=1",
         "x/(x-d)+y/(y-d)=1",
         "(x+y)/(x^2+y^2-d)=1",
+        "1<(x+d*y)/(x-y)",
     ]
     .into_iter()
     .filter(as_typed)
@@ -1119,8 +1157,27 @@ mod oracle {
     /// Relations for every rule beyond [`REWRITTEN`]'s, their domains' ends
     /// at the points tried.
     const MORE: &[&str] = &[
+        // Terms that cancel, including ones with holes.
+        "(x+y)^2=(x-y)^2",
+        "(x+1)^2=x^2+2*x+y^2",
+        "(x+y)^3=x^3+y^3",
+        "x^2+y^2+1/x=x^2+4+1/x",
+        "y*(x^2-1)=2*x^2-2",
+        "abs(x)<sqrt(x^2*y^2)",
+        "sqrt(x+1)=sqrt(y-2)",
+        "1^(1/x)=y^2+1",
+        "1^ln(x)<=y+1",
+        "(x+d)^2=x^2+2*d*x+y^2",
         // Powers and roots, by what the exponent is.
         "x^(2/3)=0",
+        "0<(x-2)^2*(x+1)",
+        "y*(x+y)^2<0",
+        "(x+y)*y*(x+y)<=0",
+        "0<=x^4*y^3",
+        "0<x^2*(x-1)^2*y",
+        "(x-1)^4*ln(y)^3<=0",
+        "(x-1)^2*(1/y+1)^3<=0",
+        "x^2*y<=0<=x^2*y",
         "x^(-2)*y=0",
         "x^0=1",
         "x^y=0",
@@ -1244,6 +1301,16 @@ mod oracle {
         "sin(x)<=-1",
         "cosh(x)<=1",
         "(x-1)/(x-1)<=1",
+        "1<(x+y)/(x-y)",
+        "x/(x+y)<1",
+        "1<(x+2*y)/(x+y)",
+        "-1<y/(x-y)",
+        "1/x<1/(x-y)",
+        "1<(x^2+y^2)/(x^2-y^2)",
+        "1<(x+d*y)/(x-y)",
+        "(x-y)/(x-y)<=1",
+        "(sqrt(x)+y)/(sqrt(x)-y)<1",
+        "(x+y)/(x-y)<1<=(x-y)/(x+y)",
         // |·|, max, min and sign, in curves and regions.
         "x*abs(x)-x^2<=0<=abs(x)-x",
         "0<=abs(x)-x<=abs(y)-y",
@@ -1574,6 +1641,39 @@ mod oracle {
     }
 
     #[test]
+    fn rewritten_edges_belong_to_the_typed_relation() {
+        for text in [
+            "0<x^2/x",
+            "0<x^3/x^2",
+            "(x^2+x)/x<1",
+            "(x-1)*x/(x-1)<1",
+            "1/x<1/x+x",
+            "ln(x)<ln(x)+2*x",
+            "0<x^2*ln(x)^2*y",
+            "2<(x^2-1)/(x-1)",
+            "(x^2-1)/(x-1)<=x+1",
+            "x<0<1/x^2",
+            "x^2<=x^2*y",
+            "x^2*y<=4*x^2",
+            "x^2*y^2<=4*x^2",
+            "y*(x-1)^2<=(x-1)^2",
+            "y*(x-1)^2<=x^2-2*x+1",
+            "0<(x-y)^2/(x+y)",
+            "0<x^3/(y-1)",
+            "0<x^2*y/(x-1)",
+            "0<(x+y)/(x-y)<5",
+            "0<x/(x+y)<3",
+            "0<(4*x-y)/(x+4*y-0.5)<1.5",
+            "1<=(x+y)/(x-y)<=2",
+        ] {
+            let any = rewritten(text, TrigUnit::Radians).expect(text);
+            assert_eq!(fault(text, &any, TrigUnit::Radians), None, "{text}");
+            let wrong = wrong_lines(text, &any);
+            assert!(wrong.is_empty(), "{text}: {wrong:?}");
+        }
+    }
+
+    #[test]
     fn random_sums_have_their_lines() {
         random_ones_have_their_lines(random_sum);
     }
@@ -1671,4 +1771,15 @@ mod oracle {
         let empty: Vec<_> = MORE.iter().filter(nowhere).collect();
         assert!(empty.len() <= MORE.len() / 12, "{empty:?}");
     }
+}
+
+#[test]
+fn products_and_denominators_also_have_to_fit_their_exponents() {
+    // x^(2^30) is representable. Its square and the difference between
+    // its exponent and that of its reciprocal are not.
+    let p = poly::Mono::atom(0).pow(1 << 30).unwrap();
+    assert!(p.pow(2).is_none());
+    assert!(p.times(&p).is_none());
+    assert!(p.over(&p.pow(-1).unwrap()).is_none());
+    assert!(p.pow(-2).is_none());
 }

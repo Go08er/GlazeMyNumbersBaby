@@ -287,7 +287,10 @@ impl<'a> Happened<'a> {
         if let (Some(w), Some((x, y))) = (self.widget, self.at)
             && let Some(p) = w.compute_point(target, &graphene::Point::new(x, y))
         {
-            (event.x, event.y) = (p.x(), p.y());
+            // A gap on a plate takes clicks too. Tell each layer the
+            // nearest point of the key in the rectangle it receives.
+            event.x = p.x().clamp(rect[0], rect[0] + rect[2]);
+            event.y = p.y().clamp(rect[1], rect[1] + rect[3]);
         }
         event.source = self.source;
         event.via = self.via;
@@ -562,8 +565,9 @@ impl Layers {
         let p = from
             .upgrade()?
             .compute_point(widget, &graphene::Point::new(x, y))?;
-        let (w, h) = (widget.width() as f32, widget.height() as f32);
-        ((0.0..=w).contains(&p.x()) && (0.0..=h).contains(&p.y())).then_some((p.x(), p.y()))
+        widget
+            .contains(p.x().into(), p.y().into())
+            .then_some((p.x(), p.y()))
     }
 
     /// Follows the pointer's presses in a widget with `click` (all its

@@ -11,6 +11,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use accesskit::Role;
 use appcore::input::{self, Focus, FocusKey};
+use appcore::keys::{KeyKind, Plate};
 use appcore::metrics::{controls as ctl, focus, shape, text as txt};
 use appcore::{KeyPress, Named};
 use tiny_skia::{Path, Transform};
@@ -75,6 +76,31 @@ pub enum Arrows {
     /// or the last: a list, which Tab enters at its chosen row, or its
     /// first, and leaves again with the next Tab.
     List(Id),
+}
+
+/// The pointer can reach halfway into each gap on the same plate.
+/// The picture, keyboard navigation and screen reader keep the cell.
+pub struct KeyCell {
+    face: Rect,
+    hit: Rect,
+}
+
+impl KeyCell {
+    pub fn new(face: Rect, plates: &[Plate], row: i32, col: i32, gap: f32) -> Self {
+        let Some(joins) = plates.iter().find_map(|p| p.joins(row, col)) else {
+            return Self { face, hit: face };
+        };
+        // Meet at the midpoint of the painted edges. Keep every
+        // outside edge where it was, even on a fractional cell.
+        let [left, top, right, bottom] = joins;
+        let edge = |pos: f32, joined, by| if joined { pos.round() + by } else { pos };
+        let x = edge(face.x, left, -gap / 2.0);
+        let y = edge(face.y, top, -gap / 2.0);
+        let w = edge(face.right(), right, gap / 2.0) - x;
+        let h = edge(face.bottom(), bottom, gap / 2.0) - y;
+        let hit = Rect::new(x, y, w, h);
+        Self { face, hit }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -753,32 +779,50 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// Stroke one of the 24×24 line icons centred in `r` at `size` px.
     pub fn icon(&mut self, r: Rect, d: &'static str, size: f32, color: Color) {
         let k = size / shape::ICON_GRID;
+        self.icon_lined(r, d, size, shape::ICON_STROKE * k * k, color);
+    }
+
+    /// An icon whose line is `line` pixels wide.
+    fn icon_lined(&mut self, r: Rect, d: &'static str, size: f32, line: f32, color: Color) {
+        let k = size / shape::ICON_GRID;
         let t =
             Transform::from_scale(k, k).post_translate(r.cx() - size / 2.0, r.cy() - size / 2.0);
         if let Some(p) = self.icons.get(d).cloned() {
-            self.cv
-                .stroke_path_t(&p, color, shape::ICON_STROKE * k, None, t);
+            self.cv.stroke_path_t(&p, color, line / k, None, t);
         }
     }
 
     /// The ring round `id`, drawn in `r`, if it has the focus and shows it.
     pub fn ring_if_focused(&mut self, id: Id, r: Rect, radius: f32) {
         if self.ring(id) {
-            self.focus_ring(r, radius);
+            self.focus_ring(r, radius, false);
         }
     }
 
-    fn focus_ring(&mut self, r: Rect, radius: f32) {
+    /// `lit`: round a control filled with the accent.
+    fn focus_ring(&mut self, r: Rect, radius: f32, lit: bool) {
         let c = self.t.accent_text;
-        self.cv.rounded_border(
-            r.inset(-focus::OFFSET),
-            radius + focus::RADIUS_GROW,
-            c,
-            focus::WIDTH,
-        );
+        let out = focus::OFFSET + if lit { focus::LIT_GAP } else { 0.0 };
+        self.cv
+            .rounded_border(r.inset(-out), radius + out, c, focus::WIDTH);
     }
 
     // ------------------------------------------------------------ widgets
+
+    /// The plates behind a keypad's keys (`appcore::keys::plates`), drawn
+    /// before them.
+    pub fn plates(&mut self, r: Rect, (rows, cols): (usize, usize), gap: f32, plates: &[Plate]) {
+        for p in plates {
+            let [row, col, high, wide] = [p.row, p.col, p.rows, p.cols].map(|n| n as usize);
+            let bg = match p.kind {
+                KeyKind::Number => self.t.surface,
+                _ => self.t.rail,
+            };
+            let at = r.cell_span(rows, cols, row, col, high, wide, gap).snapped();
+            self.cv
+                .rounded(at, RADIUS.min(p.corner(at.w, at.h, gap)), bg);
+        }
+    }
 
     /// A keypad key: how it looks. Whether it ignores Enter is the
     /// caller's to say ([`Frame::calculator_key`]): the 2nd and hyp
@@ -787,7 +831,7 @@ impl<'a, 'p> Frame<'a, 'p> {
     pub fn key(
         &mut self,
         id: Id,
-        r: Rect,
+        cell: KeyCell,
         label: &str,
         icon: Option<&'static str>,
         look: KeyLook,
@@ -796,33 +840,44 @@ impl<'a, 'p> Frame<'a, 'p> {
         enabled: bool,
     ) {
         let t = self.t;
-        let (bg, fg) = match look {
-            KeyLook::Number => (t.surface, t.fg),
-            KeyLook::Function => (t.surface2, t.fg),
-            KeyLook::Operator => (t.surface2, t.accent_text),
-            KeyLook::Equals => (t.accent, t.on_accent),
-            KeyLook::Toggle(true) => (t.accent, t.on_accent),
-            KeyLook::Toggle(false) => (t.surface2, t.fg),
+        let r = cell.face;
+        let box_ = r.snapped();
+        let fg = match look {
+            KeyLook::Operator => t.accent_text,
+            KeyLook::Equals | KeyLook::Toggle(true) => {
+                self.cv.rounded(box_, RADIUS, t.accent);
+                t.on_accent
+            }
+            _ => t.fg,
         };
-        self.cv.rounded(r, RADIUS, bg);
         if enabled && self.pressed(id) {
-            self.cv.rounded(r, RADIUS, t.press);
+            self.cv.rounded(box_, RADIUS, t.press);
         } else if enabled && self.hovered(id) {
-            self.cv.rounded(r, RADIUS, t.hover);
+            self.cv.rounded(box_, RADIUS, t.hover);
         }
         let fg = if enabled {
             fg
         } else {
             fg.alpha(ctl::DISABLED_ALPHA)
         };
+        let most = ctl::key_label_most(box_.h);
         match icon {
-            Some(d) => self.icon(r, d, ctl::KEY_ICON, fg),
+            Some(d) => {
+                // Centred on whole pixels, as GMNB's.
+                let size = ctl::KEY_ICON.min(most);
+                let mid = |from: f32, long: f32| from + ((long - size) / 2.0).floor();
+                let at = Rect::new(mid(box_.x, box_.w), mid(box_.y, box_.h), size, size);
+                let line = shape::ICON_STROKE * size / ctl::KEY_ICON;
+                self.icon_lined(at, d, size, line.max(ctl::KEY_ICON_LINE_MIN), fg);
+            }
             None => {
-                let st = if matches!(look, KeyLook::Number) {
+                let mut st = if matches!(look, KeyLook::Number) {
                     Style::new(KEY.size + txt::NUMBER_KEY_SIZE_ADD, txt::NUMBER_KEY_WEIGHT)
+                        .open_digits()
                 } else {
                     KEY
                 };
+                st.size = st.size.min(most);
                 let line = self.text.layout_markup(label, st);
                 let line = if line.width > r.w - ctl::KEY_LABEL_MARGIN {
                     let st = Style {
@@ -837,10 +892,14 @@ impl<'a, 'p> Frame<'a, 'p> {
             }
         }
         if self.ring(id) {
-            self.focus_ring(r, RADIUS);
+            let lit = matches!(look, KeyLook::Equals | KeyLook::Toggle(true));
+            self.focus_ring(r, RADIUS, lit);
         }
         if enabled {
-            self.hit(id, r, Sense::Click, Some(msg), true);
+            self.hit(id, cell.hit, Sense::Click, Some(msg), true);
+            if let Some(hit) = self.hits.last_mut().filter(|h| h.id == id) {
+                hit.full = r;
+            }
         }
         let toggled = match look {
             KeyLook::Toggle(on) => Some(on),
@@ -884,10 +943,16 @@ impl<'a, 'p> Frame<'a, 'p> {
             (true, true) => t.on_accent,
             (true, false) => t.fg,
         };
-        let inner = r.inset_xy(ctl::BUTTON_PAD_X, 0.0);
+        // One digit (a bit) has its button to itself.
+        let pad = if label.len() == 1 {
+            0.0
+        } else {
+            ctl::BUTTON_PAD_X
+        };
+        let inner = r.inset_xy(pad, 0.0);
         self.label_fit(inner, label, st, txt::BUTTON_MIN_SIZE, fg, Align::Center);
         if self.ring(id) {
-            self.focus_ring(r, RADIUS);
+            self.focus_ring(r, RADIUS, lit);
         }
         if enabled {
             self.hit(id, r, Sense::Click, Some(msg), true);
@@ -903,6 +968,18 @@ impl<'a, 'p> Frame<'a, 'p> {
             n.disabled = !enabled;
             n.clickable = enabled;
             n.focusable = enabled;
+        }
+    }
+
+    /// A panel's tab: the chosen one on a quiet fill.
+    pub fn tab(&mut self, id: Id, r: Rect, label: &str, msg: Msg, on: bool) {
+        self.button(id, r, label, STRONG, msg, true, None, on);
+        // The quiet fill is no accent, but the tab is the chosen one.
+        if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
+            h.chosen = on;
+        }
+        if let Some(n) = self.nodes.as_mut().and_then(|v| v.last_mut()) {
+            n.toggled = Some(on);
         }
     }
 
@@ -937,7 +1014,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         self.icon(r, d, ctl::ICON_BUTTON_ICON, c);
         if self.ring(id) {
-            self.focus_ring(r, rad);
+            self.focus_ring(r, rad, false);
         }
         if enabled {
             self.hit(id, r, Sense::Click, Some(msg), true);
@@ -953,18 +1030,34 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// A selectable row (lists, menus). Draws its background; the caller
     /// draws the content.
     pub fn row(&mut self, id: Id, r: Rect, msg: Msg, selected: bool, name: &str) {
+        self.row_round(id, r, msg, selected, name, shape::ROW_RADIUS, false);
+    }
+
+    /// A row with corners of its own; `lit`: the caller has filled it with
+    /// the accent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_round(
+        &mut self,
+        id: Id,
+        r: Rect,
+        msg: Msg,
+        selected: bool,
+        name: &str,
+        radius: f32,
+        lit: bool,
+    ) {
         let t = self.t;
         if selected {
             self.cv
-                .rounded(r, shape::ROW_RADIUS, t.accent.alpha(ctl::ROW_CHECKED_ALPHA));
+                .rounded(r, radius, t.accent.alpha(ctl::ROW_CHECKED_ALPHA));
         }
         if self.pressed(id) {
-            self.cv.rounded(r, shape::ROW_RADIUS, t.press);
+            self.cv.rounded(r, radius, t.press);
         } else if self.hovered(id) {
-            self.cv.rounded(r, shape::ROW_RADIUS, t.hover);
+            self.cv.rounded(r, radius, t.hover);
         }
         if self.ring(id) {
-            self.focus_ring(r, shape::ROW_RADIUS);
+            self.focus_ring(r, radius, lit);
         }
         self.hit(id, r, Sense::Click, Some(msg), true);
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
@@ -1102,6 +1195,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             self.focus_ring(
                 Rect::new(kx - b / 2.0, r.cy() - b / 2.0, b, b),
                 focus::SLIDER_RADIUS,
+                false,
             );
         }
         self.hit(id, r, Sense::Drag, None, true);
@@ -1172,7 +1266,8 @@ impl<'a, 'p> Frame<'a, 'p> {
         let before = self.hits.len();
         self.hit(id, r, Sense::Scroll, None, false);
         let hit = (self.hits.len() > before).then_some(before);
-        self.push_clip(r);
+        // As wide as the focus ring of a control at its edge.
+        self.push_clip(r.inset_xy(-focus::OFFSET, 0.0));
         let s = self.scrolls.entry(id).or_default();
         s.view = r.h;
         s.offset = s.offset.clamp(0.0, s.max());
@@ -1230,7 +1325,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             n.focusable = focusable;
         }
         if focusable && self.ring(id) {
-            self.focus_ring(r.inset(focus::SCROLL_INSET), focus::SCROLL_RADIUS);
+            self.focus_ring(r.inset(focus::SCROLL_INSET), focus::SCROLL_RADIUS, false);
         }
     }
 

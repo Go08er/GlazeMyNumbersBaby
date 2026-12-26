@@ -173,6 +173,8 @@ struct Tile {
     waiting: Option<Arc>,
     /// The most cells a level may have: with more the tile is given up.
     most: usize,
+    /// The short direction of a long group beside a domain edge.
+    narrow: Option<Axis>,
     /// The cells still open at the smallest size.
     smallest: Vec<Cell>,
     /// The groups of them to be asked whether a point of the relation is
@@ -192,6 +194,7 @@ impl Tile {
             halves: Vec::new(),
             waiting: None,
             most: usize::MAX,
+            narrow: None,
             smallest: Vec::new(),
             to_prove: None,
         }
@@ -488,9 +491,23 @@ impl<'a> Search<'a> {
                 let r = hull(&group);
                 self.spend(cost(self.all));
                 let jumps = |c: &Condition| c.field.enclose(&r).dec < Dec::Dac;
-                let more = MORE[usize::from(self.all.iter().any(jumps))];
+                let jump = self.all.iter().any(jumps);
+                let more = MORE[usize::from(jump)];
                 let mut tile = Tile::new(group[0]);
                 tile.most = more * group.len().max(4);
+                // Halving along an edge can double the number of open
+                // cells without shortening the group. Narrow it first,
+                // until the ends are decided (as at the tips of √(5−x²)).
+                if jump {
+                    tile.narrow = match (
+                        r.x.width() > POINT_PX * self.px.0,
+                        r.y.width() > POINT_PX * self.px.1,
+                    ) {
+                        (true, false) => Some(Axis::Y),
+                        (false, true) => Some(Axis::X),
+                        _ => None,
+                    };
+                }
                 tile.level = group;
                 self.tiles.push(tile);
             } else {
@@ -594,6 +611,9 @@ impl<'a> Search<'a> {
         if tile.level.is_empty() {
             tile.level = std::mem::take(&mut tile.halves);
             tile.level.reverse();
+            if tile.narrow.is_some() && self.is_within(&tile.level, POINT_PX) {
+                tile.narrow = None;
+            }
             if tile.level.len() > tile.most {
                 for c in std::mem::take(&mut tile.level) {
                     self.settle(c, State::Unknown { exists: false });
@@ -605,8 +625,25 @@ impl<'a> Search<'a> {
             Found::Outside => self.held -= 1,
             Found::Is(s) => self.settle(c, s),
             Found::Arc(arc) => tile.waiting = Some(arc),
-            Found::Open(axis) => self.halve(c, self.halves(c, axis), tile),
-            Found::AtEdge(axis) => self.halve(c, self.thin_halves(c, axis, THIN), tile),
+            Found::Open(axis) => {
+                // A pole through a corner can still be separated along
+                // the strip once it cannot get any narrower.
+                let thin = match (axis, tile.narrow) {
+                    (None, Some(a)) => self.thin_halves(c, a, THIN),
+                    _ => None,
+                };
+                self.halve(c, thin.or_else(|| self.halves(c, axis)), tile);
+            }
+            Found::AtEdge(axis) => {
+                // At a pole the first pass already used THIN. A short
+                // group may need another pass (x ln y = 2 at y = 0).
+                let more = if tile.narrow == Some(axis) {
+                    2 * THIN
+                } else {
+                    THIN
+                };
+                self.halve(c, self.thin_halves(c, axis, more), tile);
+            }
         }
     }
 
@@ -669,9 +706,10 @@ impl<'a> Search<'a> {
         // There are none beside a jump or a pole.)
         let (mut open, mut alone, mut told_apart) = (None, true, false);
         let mut cuts = 0;
+        let mut omitted = [false; 4];
         for (n, cond) in all.iter().enumerate() {
             let wanted = |v: &DecInterval| small && open.is_none() && cond.of(v) == Truth::Unknown;
-            let (v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
+            let (mut v, slopes) = cond.field.enclose_with_slopes(&r, wanted);
             let costs = cond.field.costs();
             let (truth, known) = cond.decide(&r, &v, &mut self.parts);
             cuts += known.work;
@@ -679,13 +717,35 @@ impl<'a> Search<'a> {
             self.spend(known.work + slopes.map_or(costs.enclosure, |_| costs.slopes));
             match truth {
                 Truth::False => return Found::Outside,
-                Truth::True => {}
+                Truth::True => {
+                    if cond.of(&v) != Truth::True {
+                        for (edge, left_out) in omitted.iter_mut().zip(known.omitted) {
+                            *edge |= left_out;
+                        }
+                    }
+                }
                 Truth::Unknown => {
                     let is_outside = |p| cond.of(p) == Truth::False;
                     if let Some(across) = known.edge
                         && self.parts[..known.inner].iter().all(is_outside)
                     {
                         return self.look_at_edge(c, across);
+                    }
+                    // Terms may nearly cancel at a cusp or after clearing
+                    // a denominator. Before leaving a cell open at a hole
+                    // or in a small group, bound the sum with its slopes.
+                    if cond.want == Want::Zero
+                        && (all.len() > 1 || self.deeper)
+                        && within(c, self.floor)
+                        && let Some(slopes) = &slopes
+                    {
+                        self.spend(2 * costs.enclosure);
+                        // Keep the tighter bounds. They can also show that
+                        // the only possible zero is an excluded corner.
+                        v = cond.field.tighten(&r, &v, slopes.gradient);
+                        if v.ne0() {
+                            return Found::Outside;
+                        }
                     }
                     // (A second one has no slopes: it isn't asked for them.)
                     alone = open.is_none();
@@ -707,12 +767,99 @@ impl<'a> Search<'a> {
                         return self.look_at_edge(c, across);
                     }
                 }
+                if one.line && omitted.contains(&true) {
+                    // All other points are covered by the interior proofs.
+                    // Check the entire omitted edges, including the corners
+                    // they share with the two edges across the curve.
+                    let edges = r.sides(Axis::Y).into_iter().chain(r.sides(Axis::X));
+                    let misses = edges.zip(omitted).all(|(edge, check)| {
+                        if !check {
+                            return true;
+                        }
+                        self.spend(one.field.costs().enclosure);
+                        one.field.enclose(&edge).ne0()
+                    });
+                    if !misses {
+                        return self.at_boundary(c, n, v.iv, &slopes);
+                    }
+                }
                 self.look_for_arc(c, (n, one), v.iv, &slopes)
             }
             Some((n, v, None)) if small && alone && told_apart => self.look_for_cut(c, n, &v),
             Some((n, _, None)) if small && alone => self.at_edge(c, n),
             Some(_) => Found::Open(None),
         }
+    }
+
+    /// Another condition was proven only in the interior. If the field
+    /// vanishes along an entire edge, strict monotonicity across it puts
+    /// every zero there. Check the other conditions on that edge itself.
+    fn at_boundary(&mut self, c: Cell, n: usize, values: Interval, slopes: &FieldSlopes) -> Found {
+        let all = self.all;
+        let one = &all[n];
+        let Some(along) = arc_along(c, &slopes.gradient) else {
+            return Found::Open(steeper(c, &slopes.gradient));
+        };
+        let across = match along {
+            Axis::X => slopes.gradient[1],
+            Axis::Y => slopes.gradient[0],
+        };
+        // With both slopes strict, a field of one sign can be zero
+        // only at the corner where it attains its extreme value.
+        if one.want == Want::Zero
+            && (values.lo() == 0.0 || values.hi() == 0.0)
+            && slopes.gradient.iter().all(is_clear)
+        {
+            let [dx, dy] = slopes.gradient;
+            let end = |t: Interval, slope: Interval| {
+                if slope.gt0() == (values.lo() == 0.0) {
+                    t.lo()
+                } else {
+                    t.hi()
+                }
+            };
+            let r = c.rect();
+            let corner = Rect::point(end(r.x, dx), end(r.y, dy));
+            if self.excluded(n, &corner) {
+                return Found::Outside;
+            }
+        }
+        for (i, edge) in c.rect().sides(along).iter().enumerate() {
+            self.spend(one.field.costs().enclosure);
+            let v = one.field.enclose(edge);
+            if v.lo() != 0.0 || v.hi() != 0.0 {
+                continue;
+            }
+            let inside = one.want != Want::Zero && (i == 0) == across.lt0();
+            if !one.strict_as_typed {
+                for (k, other) in all.iter().enumerate() {
+                    if k == n {
+                        continue;
+                    }
+                    self.spend(other.field.costs().enclosure);
+                    match other.of(&other.field.enclose(edge)) {
+                        Truth::True => {}
+                        Truth::False if inside => return Found::Is(State::Inside),
+                        Truth::False => return Found::Outside,
+                        Truth::Unknown => return Found::Open(None),
+                    }
+                }
+            }
+            return self.look_for_arc(c, (n, one), values, slopes);
+        }
+        Found::Open(None)
+    }
+
+    /// A different condition rules out all of an edge or a corner.
+    fn excluded(&mut self, n: usize, r: &Rect) -> bool {
+        let all = self.all;
+        all.iter().enumerate().any(|(k, cond)| {
+            if k == n {
+                return false;
+            }
+            self.spend(cond.field.costs().enclosure);
+            cond.of(&cond.field.enclose(r)) == Truth::False
+        })
     }
 
     /// Looks at a cell in which only `condition` is open, whose field isn't
@@ -742,8 +889,20 @@ impl<'a> Search<'a> {
         self.spend(costs.enclosure);
         match only_edge(c, &self.out.sides[side].field, &slopes.gradient) {
             Some(across) => self.look_at_edge(c, across),
-            // (0 on an upper edge, the next cell's own; or, monotone in both
-            // variables, at a corner: the line goes on in the cells beside.)
+            // Only the lower corner belongs to this cell. If both slopes
+            // can turn there, the level need not continue into a neighbour
+            // at all, as at the minimum of |x| + |y|.
+            None if v.lo() == 0.0 && slopes.gradient.into_iter().all(Interval::gt0) => {
+                self.spend(costs.gradient);
+                let field = &self.out.sides[side].field;
+                let beside = field.gradient(&c.rect().and_beside());
+                if beside.is_none_or(|g| g.into_iter().all(Interval::contains_zero)) {
+                    Found::Open(None)
+                } else {
+                    Found::Outside
+                }
+            }
+            // Any remaining zeros are on an upper edge.
             None if is_monotone && v.lo() >= 0.0 => Found::Outside,
             None => self.look_for_side(c, side, v.iv, &slopes),
         }
@@ -828,7 +987,7 @@ impl<'a> Search<'a> {
 
     /// Whether a cell's own edge `across` a variable needs nothing of its own,
     /// where a condition jumps along it: no point of it is in the relation,
-    /// or the cell on its other side is inside and the fill ends there. (Else
+    /// or the strip on its other side is inside and the fill ends there. (Else
     /// the relation may be the edge and nothing beside it.)
     fn is_edge_done(&mut self, c: Cell, across: Axis) -> bool {
         let all = self.all;
@@ -840,11 +999,14 @@ impl<'a> Search<'a> {
         {
             return true;
         }
-        let next = match across {
-            Axis::X => Cell { i: c.i - 1, ..c },
-            Axis::Y => Cell { j: c.j - 1, ..c },
-        };
-        let r = next.rect();
+        // Only the fill right beside the edge matters. A boundary may
+        // cross the rest of the neighbour (√(xy) < 2 along either axis).
+        let beside = |at: f64| Interval::new(at.next_down(), at);
+        let mut r = edge;
+        match across {
+            Axis::X => r.x = beside(edge.x.lo()),
+            Axis::Y => r.y = beside(edge.y.lo()),
+        }
         all.iter().all(|cond| {
             let v = cond.field.enclose(&r);
             let (truth, known) = cond.decide(&r, &v, &mut self.parts);
@@ -909,9 +1071,36 @@ impl<'a> Search<'a> {
     ) -> Found {
         let gradient = slopes.gradient;
         let Some(along) = arc_along(c, &gradient) else {
-            return Found::Open(steeper(c, &gradient));
+            let axis = steeper(c, &gradient);
+            if let Some(across) = axis
+                && one.line
+                && matches!(one.want, Want::Negative | Want::NotPositive)
+                && let Some(found) = self.monotone(c, condition, one, gradient, across)
+            {
+                return found;
+            }
+            return Found::Open(axis);
         };
         let field = &one.field;
+        // On a line parallel to the grid the same uncertain sign can
+        // leave the entire edge open. Narrow the strip before drawing.
+        let parallel = match along {
+            Axis::X => gradient[0],
+            Axis::Y => gradient[1],
+        };
+        if one.line
+            && parallel == Interval::point(0.0)
+            && self.thin_halves(c, other(along), DEEPER).is_some()
+            && c.rect().sides(along).iter().any(|edge| {
+                self.spend(field.costs().enclosure);
+                // F is constant along it. Enclosing a whole edge can
+                // still lose that fact in a difference such as y - y.
+                let v = field.enclose(&Rect::point(edge.x.mid(), edge.y.mid()));
+                v.iv.contains_zero() && !v.iv.is_point()
+            })
+        {
+            return Found::AtEdge(other(along));
+        }
         let bend = self.bend(c, slopes.of_curve(along), along);
         let small = within(c, self.floor);
         let may_touch = one.want == Want::Zero && (v.lo() == 0.0 || v.hi() == 0.0);
@@ -936,6 +1125,53 @@ impl<'a> Search<'a> {
         }
         // Shorter arcs bend less.
         Found::Open(Some(along))
+    }
+
+    /// A slope can reach zero without changing sign. Opposite sides
+    /// prove a crossing on every transverse line. An analytic function
+    /// that differs at its ends cannot be constant on any subinterval,
+    /// so the zero is unique. Without a slope bound we can draw only
+    /// a straight line or a cell small enough to need no chord proof.
+    fn monotone(
+        &mut self,
+        c: Cell,
+        condition: usize,
+        one: &Condition,
+        gradient: Gradient,
+        across: Axis,
+    ) -> Option<Found> {
+        let [dx, dy] = gradient;
+        let (d, parallel) = if across == Axis::X {
+            (dx, dy)
+        } else {
+            (dy, dx)
+        };
+        if (d.lo() < 0.0 && d.hi() > 0.0)
+            || (!within(c, self.floor) && parallel != Interval::point(0.0))
+        {
+            return None;
+        }
+        let along = other(across);
+        let costs = one.field.costs();
+        self.spend(2 * costs.enclosure);
+        let sides = c
+            .rect()
+            .sides(along)
+            .map(|r| one.of(&one.field.enclose(&r)));
+        match sides {
+            [Truth::False, Truth::False] => Some(Found::Outside),
+            [Truth::True, Truth::True] => Some(Found::Is(State::Inside)),
+            [Truth::Unknown, _] | [_, Truth::Unknown] => None,
+            _ => one.field.analytic().then_some(Found::Arc(Arc {
+                cell: c,
+                state: State::Arc {
+                    condition,
+                    along,
+                    gradient,
+                },
+                work: arc_work(costs, 1),
+            })),
+        }
     }
 
     /// Whether `field`, continuous on `c`, ends or jumps at an edge of it. If
@@ -1029,8 +1265,12 @@ impl<'a> Search<'a> {
         // (The halves' numbers are to be exact as doubles.)
         let has_room = |n: i64| n.unsigned_abs() < 1 << 51;
         match axis {
-            Axis::X if c.kx > self.floor.0 - more && has_room(c.i) => Some(c.split_x()),
-            Axis::Y if c.ky > self.floor.1 - more && has_room(c.j) => Some(c.split_y()),
+            Axis::X if c.kx > (self.floor.0 - more).max(-1022) && has_room(c.i) => {
+                Some(c.split_x())
+            }
+            Axis::Y if c.ky > (self.floor.1 - more).max(-1022) && has_room(c.j) => {
+                Some(c.split_y())
+            }
             _ => None,
         }
     }
@@ -1128,13 +1368,7 @@ impl<'a> Search<'a> {
     fn seems_to_hold(&mut self, x: f64, y: f64) -> bool {
         self.all.iter().all(|c| {
             self.spend(c.field.costs().value);
-            let v = c.field.value(x, y);
-            match c.want {
-                Want::Zero => v == 0.0,
-                Want::Negative => v < 0.0,
-                Want::NotPositive => v <= 0.0,
-                Want::Defined => !v.is_nan(),
-            }
+            c.seems_to_hold(x, y)
         })
     }
 
@@ -1386,6 +1620,7 @@ mod tests {
             field: Field::new(g, &opts).expect("it compiles"),
             want,
             line: true,
+            strict_as_typed: want == Want::Negative,
         };
         if let Some(f) = eq.implicit() {
             return vec![condition(f, Want::Zero)];

@@ -59,15 +59,14 @@ impl Spot {
         }
     }
 
-    /// Whether the relation as typed has a line here. `None` where F isn't
-    /// defined on both sides: what the edge of a domain is isn't asked here.
-    fn belongs(&self, typed: &All) -> Option<bool> {
+    /// Whether the relation as typed has a line here. At a hole a dashed
+    /// line needs a zero of a different condition.
+    fn belongs(&self, typed: &All, defined: bool) -> Option<bool> {
         let is_defined = |at: &At| typed.iter().all(|c| at.value(c.expr()).is_some());
-        if !self.beside.iter().all(is_defined) {
-            return None;
+        if !defined && !typed.iter().any(|c| self.on.is_zero(c)) {
+            return Some(false);
         }
-        // (A hole is guarded, [`Rewriter::guard_holes`]: another check's.)
-        if !is_defined(&self.on) {
+        if !self.beside.iter().all(is_defined) || !defined {
             return None;
         }
         // (An area F is 0 all over has no line at its edge.)
@@ -86,13 +85,10 @@ impl Spot {
         })
     }
 
-    /// How many alternatives draw a line here.
-    fn count(&self, any: &Any) -> usize {
-        any.iter().filter(|all| self.is_drawn(all)).count()
-    }
-
-    fn is_drawn(&self, all: &All) -> bool {
-        let has_area = || self.beside.iter().any(|at| at.holds_all(all));
+    /// Whether this alternative draws a line here.
+    fn is_drawn(&self, all: &All, defined: bool) -> bool {
+        // At a hole the search still checks any separate domain bound.
+        let has_area = || defined && self.beside.iter().any(|at| at.holds_all(all));
         all.iter().enumerate().any(|(n, c)| {
             let mut others = all.iter().enumerate().filter(|(m, _)| *m != n);
             c.has_line()
@@ -102,9 +98,12 @@ impl Spot {
     }
 
     fn fault(&self, typed: &All, any: &Any) -> Option<Fault> {
-        match (self.belongs(typed)?, self.count(any)) {
+        let defined = typed.iter().all(|c| self.on.value(c.expr()).is_some());
+        let drawn = |all: &All| self.is_drawn(all, defined);
+        let count = any.iter().filter(|all| drawn(all)).count();
+        match (self.belongs(typed, defined)?, count) {
             (true, 0) => Some(Fault::Missing),
-            (false, n) if n > 0 && self.is_drawn(typed) => Some(Fault::TooManyAsTyped),
+            (false, n) if n > 0 && drawn(typed) => Some(Fault::TooManyAsTyped),
             (false, n) if n > 0 => Some(Fault::TooMany),
             (true, n) if n > 1 && self.on.holds_all(typed) => Some(Fault::SolidTwice),
             (true, n) if n > 1 => Some(Fault::DashedTwice),

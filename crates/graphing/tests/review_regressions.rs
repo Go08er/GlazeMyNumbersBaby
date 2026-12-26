@@ -1,7 +1,9 @@
 //! Regression tests for issues found in the external code review (REVIEW.md:
 //! H-01, H-02, M-05, M-06, M-07). Each reproduces the reported input.
 
-use std::time::{Duration, Instant};
+mod cpu;
+
+use std::time::Duration;
 
 use graphing::functions;
 use graphing::graph::Graph;
@@ -40,17 +42,14 @@ fn reasonable_nesting_still_parses() {
 /// H-02: huge nCr / nPr arguments must finish promptly.
 #[test]
 fn huge_combinatorics_terminate_quickly() {
-    let start = Instant::now();
-    assert_eq!(functions::ncr(1e20, 1e19), f64::INFINITY);
-    assert_eq!(functions::npr(1e20, 1e19), f64::INFINITY);
-    let mut g = Graph::new();
-    g.add_equation("y=nCr(10^20,10^19)");
-    g.add_equation("y=nPr(10^20,10^19)");
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "took {:?}",
-        start.elapsed()
-    );
+    let ((), took) = cpu::timed(|| {
+        assert_eq!(functions::ncr(1e20, 1e19), f64::INFINITY);
+        assert_eq!(functions::npr(1e20, 1e19), f64::INFINITY);
+        let mut g = Graph::new();
+        g.add_equation("y=nCr(10^20,10^19)");
+        g.add_equation("y=nPr(10^20,10^19)");
+    });
+    assert!(took < Duration::from_secs(1), "took {took:?}");
 
     // Ordinary values are unchanged.
     assert_eq!(functions::ncr(5.0, 2.0), 10.0);

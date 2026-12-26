@@ -414,9 +414,12 @@ pub fn paint(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> Opt
     }
 }
 
-/// A Fill: one paint, or several layered, topmost first.
+/// A Fill: one paint, or several layered, topmost first. No layers at all
+/// is a clear one: the theme's own background, which shows nothing (a key
+/// class without one of its own gets a plate, `keys.plates`).
 pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
     match list(v) {
+        Some([]) => Some(Fill::color(TRANSPARENT)),
         Some(layers) => {
             let mut out = Vec::with_capacity(layers.len());
             for (i, layer) in layers.iter().enumerate() {
@@ -818,6 +821,7 @@ pub fn focus_ring(v: &ThemeValue, base: FocusRing, path: &str, notes: &mut Notes
     {
         ring.edge = edge;
     }
+    ring.lit_gap = 0.0;
     ring
 }
 

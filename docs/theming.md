@@ -430,7 +430,8 @@ gmnb.radial({ at = { 0.5, 0.4 }, radius = "farthest-corner", colors = { a, b } }
 A **Fill** is one paint, or several layered, topmost first:
 `{ gradient, "#00000033" }`. (Each layer above the solid bottom one
 becomes a layer of the toolkit's `background-image`; GTK aborts past 128
-of them, and GMNB with it.)
+of them, and GMNB with it.) `{}`, no paint at all, shows nothing, as
+`gmnb.transparent` does.
 
 ### Shadow, Border, Radius, Spacing
 
@@ -531,7 +532,9 @@ both in pixels. Without `color` an icon takes its control's.
 what holds the keyboard focus, shown for keyboard use only. `offset` is
 how far out from the element's edge the ring's outer edge is (negative:
 inside); the ring is `width` wide inside that, so the base look's
-`{ width 2, offset 2 }` touches the element. Its corners are the
+`{ width 2, offset 2 }` touches the element. Round a control filled
+with the accent ("=", what is switched on) the base look's own ring stands
+2 px further off; one a theme writes doesn't. Its corners are the
 element's radius plus `offset`. `edge` (a Border, or `false`) is a line
 along both sides of the ring around a keypad's keys, which lie on
 whatever the theme draws and may need it to read. GMNB draws the ring as
@@ -602,11 +605,11 @@ the base values gets too:
 
 1. **A scrim under text**: `base.text_scrim` is `bg` at the least opacity
    at which body text, dim text and accent text still read over a black
-   and over a white desktop. It goes under the header, the readout and
-   every `plain` container.
+   and over a white desktop. It goes under the header, the readout, the
+   keypad (its function keys have no fill) and every `plain` container.
 2. **A halo**: `window.text_halo` and `display.halo` get two soft
    shadows in `bg`.
-3. Keys, fields, panels, cards and popovers stay opaque.
+3. The keys' plates, fields, panels, cards and popovers stay opaque.
 
 ## Reference: tokens
 
@@ -614,18 +617,21 @@ the base values gets too:
 
 `colors`, from `appcore`'s `palette::Palette::new(ctx.dark, ctx.accent)`.
 
+The first five carry a trace of the accent's hue; the values here are the
+ones for `#3b6fd8`, the accent when the desktop has none.
+
 | Token | Dark | Light | Used for |
 |---|---|---|---|
-| `bg` | `#1d1d20` | `#f6f6f8` | The window, the sidebar |
-| `surface` | `#2c2c31` | `#ffffff` | Number keys, fields, cards, popovers, the graph |
-| `surface2` | `#25252a` | `#ececf0` | Function keys, the history panel, filled buttons, chips |
-| `border` | `#3a3a40` | `#dcdce2` | Field and card borders, slider tracks, dividers |
-| `fg` | `#f2f2f5` | `#1b1b1f` | Text |
-| `fg_dim` | `fg` at 0.66 | | Secondary text |
-| `fg_faint` | `fg` at 0.40 | | Disabled text, scrollbars |
+| `bg` | `#15171b` | `#ebedf2` | The window, the sidebar |
+| `surface` | `#24272d` | `#ffffff` | The digits' plate, the history panel, fields, cards, popovers, the graph |
+| `surface2` | `#32363e` | `#dde1e9` | Filled buttons, chips, a chosen History or Memory tab |
+| `border` | `#3e434b` | `#ccd1db` | Field and card borders, slider tracks, dividers |
+| `fg` | `#f1f2f4` | `#161a22` | Text |
+| `fg_dim` | `fg` at 0.66 | `fg` at 0.68 | Secondary text |
+| `fg_faint` | `fg` at 0.40 | `fg` at 0.41 | Disabled text, scrollbars |
 | `accent` | the desktop accent (or `#3b6fd8`) at saturation ≤ 0.85 and lightness 0.62 dark / 0.48 light, then moved to 4.5:1 against `on_accent` | | The equals key, whatever is switched on |
 | `on_accent` | white or `#101014`, whichever contrasts more with `accent` | | Text on `accent` |
-| `accent_text` | the desktop accent moved to 4.5:1 against `bg` and `surface` | | Operators, the chosen page, the focus ring |
+| `accent_text` | the desktop accent moved to 4.5:1 against `bg` and `surface`, and 5:1 against the operators' rail (`keys.plates.operator`) | | Operators, the chosen page, the focus ring |
 | `hover` | `fg` at 0.07 | `fg` at 0.05 | Laid over a control under the pointer |
 | `press` | `fg` at 0.13 | `fg` at 0.10 | Laid over a control being pressed |
 | `danger` | `#ff7b72` | `#c62828` | Errors |
@@ -645,8 +651,8 @@ work it out again from its own accent, as
 | `text.strong` | 15 / 600 |
 | `text.small` | 13 / 400 |
 | `text.caption` | 12 / 500 |
-| `text.key` | 19 / 400 |
-| `text.title` | 17 / 600 |
+| `text.key` | 17 / 400 |
+| `text.title` | 15 / 600 |
 
 A text style without `family` takes `fonts.ui`. The bundled Inter's
 family name is "Inter Variable", not "Inter".
@@ -655,9 +661,9 @@ family name is "Inter Variable", not "Inter".
 
 | Token | Base | Used for |
 |---|---|---|
-| `shape.radius` | 8 | Keys, buttons, date and unit buttons |
-| `shape.row_radius` | 6 | List rows, text fields |
-| `shape.card_radius` | 12 | Panels, cards, popovers, the graph |
+| `shape.radius` | 12 | Keys and their plates, buttons, date and unit buttons |
+| `shape.row_radius` | 8 | List rows, text fields |
+| `shape.card_radius` | 16 | Panels, cards, popovers |
 | `icons.stroke` | 1.8 | Line width of every icon on its 24-unit grid |
 | `icons.taper` | 0 | At `size` px a line is `stroke × (taper + (1 − taper) × size / 24)` px wide: 1 keeps it the same at every size; 0 is DGMNB's line, `stroke × (size / 24)²`. |
 
@@ -692,7 +698,7 @@ The space around and between a page's parts.
 | `layout.calculator.margin` | `{ 4, 8, 4, 8 }` | `{ 0, 8, 8, 8 }` |
 | `layout.calculator.gap` | 0 | 6 |
 | `layout.calculator.panel_width` | 292 | 300 |
-| `layout.calculator.panel_margin` | `{ 4, 0, 4, 8 }` | `{ 0, 10, 10, 0 }` |
+| `layout.calculator.panel_margin` | `{ 4, 8, 8, 0 }` | `{ 0, 10, 10, 0 }` |
 | `layout.converter.margin` | `{ 6, 12, 6, 12 }` | `{ 0, 12, 10, 12 }` |
 | `layout.converter.gap`, `.gap_wide` | 6, 20 (between the values and the keypad: under them, and beside them in a wide window) | 10, 24 |
 | `layout.converter.keypad_width` | 300 | 300 |
@@ -763,7 +769,7 @@ Control the base states are, unless the row says otherwise:
 |---|---|---|---|
 | `header.background` | Fill | `base.text_scrim` | |
 | `header.height` | number | 46 | |
-| `header.title` | Text | `text.title`, `fg` | |
+| `header.title` | Text | `text.title`, `fg` | Shrunk to its room beside the buttons, down to 11 |
 | `header.button` | Control | `icon_button`'s base | Menu, History, Keep on top, the graph's toggles |
 | `header.controls` | Control | `icon_button`'s base | Minimise, maximise/restore, close |
 | `header.close` | Control | `header.controls` | |
@@ -804,7 +810,7 @@ Control the base states are, unless the row says otherwise:
 | `card` | Surface | background `surface`; radius `shape.card_radius`; no border | Settings' cards |
 | `card.heading` | Text | `text.strong`, `fg` | Headings over Settings' and About's cards |
 | `popover` | Surface | background `surface`; border `{ 1, border }`; radius `shape.card_radius`; padding 6; shadow: three rings, `{ spread 6, black 0.05 }, { spread 3, black 0.07 }, { spread 1, black 0.10 }` | Flyouts, the calendar |
-| `menu` | Surface | as `popover`, radius 10 | Menus |
+| `menu` | Surface | as `popover`, radius 12 | Menus |
 | `toast` | `{ background, color, radius, font, min_height, padding }` | `fg` at 0.92; `bg`; 19; `text.body`; 38; `{ 0, 16 }` | |
 | `tooltip` | `{ background, color, radius, font, padding }` | `fg` at 0.92; `bg`; `shape.row_radius`; `text.small`; `{ 4, 8 }` | |
 
@@ -821,9 +827,9 @@ colour the window's, and none of the rows below applies to them.
 | `display.radius` | Radius | `shape.card_radius` | |
 | `display.padding_x` | number | 8 | Space left and right of the text |
 | `display.heights` | per mode: number or `"auto"` | standard 116, scientific 104, programmer 84, compact 86 | `"auto"`: 1.6 × the expression's size + 1.28 × the mode's size + 12 |
-| `display.sizes` | per mode | 52, 52, 52, compact 40 | The value's largest size; it shrinks to fit the width |
+| `display.sizes` | per mode | 60, 60, 60, compact 44 | The value's largest size; it shrinks to fit the width |
 | `display.min_size` | number | 16 | Where shrinking stops |
-| `display.value.font` | Font | `fonts.display`, weight 400, `{ "tnum" }` | The size comes from `sizes` |
+| `display.value.font` | Font | `fonts.display`, weight 300, `{ "tnum", "ss01" }` | The size comes from `sizes` |
 | `display.value.color` | Paint | `fg` | A gradient is spread over the value's band |
 | `display.value.error_color` | Paint | `fg` | |
 | `display.value.error_scale` | number | 1 | An error's size as a fraction of the mode's |
@@ -845,12 +851,15 @@ falls back to.
 | `keys.min_width`, `keys.min_height` | number | 0, 0 | |
 | `keys.padding` | Spacing | 0 | |
 | `keys.transition` | Transition | none | |
-| `keys.icon` | Icon | `{ size 20 }` | Keys that carry an icon (backspace, …) |
+| `keys.icon` | Icon | `{ size 24 }` | Keys that carry an icon (backspace, …) |
 | `keys.hover`, `keys.active`, `keys.disabled` | State | `{ overlay hover }`, `{ overlay press }`, `{ fade 0.35 }` | For every key class that doesn't give its own |
-| `keys.number` | Control | background `surface`; `fg`; `text.key` at size + 2, weight 500 | |
-| `keys.func` | Control | background `surface2`; `fg`; `text.key` | |
-| `keys.operator` | Control | background `surface2`; `accent_text`; `text.key` | |
+| `keys.number` | Control | no background; `fg`; `text.key` at size + 7, weight 400, `{ "ss01" }` | On a plate, below |
+| `keys.func` | Control | no background; `fg`; `text.key` | |
+| `keys.operator` | Control | no background; `accent_text`; `text.key` | On a plate, below |
 | `keys.equals` | Control | background `accent`; `on_accent`; `text.key` | |
+| `keys.plates.number` | Fill | `surface`; none if `keys.number` has a background | Under each block of number keys, one piece |
+| `keys.plates.operator` | Fill | `accent` at 0.20 dark / 0.14 light over `bg`; none if `keys.operator` has a background | The rail: under the operators and the equals key |
+| `keys.plates.under` | Fill | `base.text_scrim`; none if `keys.func` has a background | Under the whole keypad |
 | `keys.on` | State | `{ background accent, color on_accent }` | A toggle key that is on (2nd, hyp, …) |
 | `keys.pad` | `{ gap, radius, min_height, font }` | 3, `shape.radius`, 0, `keys.func`'s font | The graphing page's keypad. Its keys are set in their classes' fonts unless `font` differs from `keys.func`'s |
 | `keys.short.below` | number | 0 (never) | A keypad whose keys would be less than this high is *short*, and takes the rest of `keys.short` |
@@ -863,8 +872,21 @@ The key classes are Controls without `checked`; a toggle that is on uses
 `keys.on`. A class takes `keys`' shared values (`radius`, `padding`,
 `min_width`, `min_height`, `transition`, `icon`, and the three states)
 unless it gives its own. A key's label is drawn in its class's `font`,
-shrunk to the key's width less 8; superscripts and subscripts are 62% of
-the label's size, raised 0.36 of it or lowered 0.16.
+shrunk to the key's width less 8, and to 0.8 of its height (as its icon
+is; not one that `keys.short` gives a size); superscripts and subscripts
+are 62% of the label's size, raised 0.36 of it or lowered 0.16.
+
+In the base look the digits share a plate, the operators another, and
+the function keys lie on the window. If a theme paints behind the keys
+(`colors.bg`, `window.background`, a `background` layer or `keys.plates.under`),
+each function key has a `surface2` tile unless the theme gives it a
+background of its own (`keys.func.background = {}` leaves it bare). A
+class that a theme gives a `background` (a clear one too) has tiles
+instead and no plate, so a theme that wants every key to be a tile writes
+one for `number`, `func` and `operator`. A plate takes the keys' radius
+(`keys.radius`, or `keys.pad.radius` on the graphing page), up to half the
+shorter side of a key. It lies under what a `keypad` layer draws.
+A state's `brightness` on a key without a background changes its label alone.
 
 Keys shrink with the window, down to the least window, 300×400, where
 Scientific's and Programmer's are some fifteen pixels high in the base
@@ -879,15 +901,15 @@ and make them short instead.
 
 | Path | Kind | Base | Notes |
 |---|---|---|---|
-| `panel` | Surface | background `surface2`; radius `shape.card_radius`; padding 8; no border, no shadow | The wide window's panel |
-| `panel.sheet` | Surface | background `surface`; border `{ 1, border }`; radius 14; the popover's three-ring shadow; padding 8; margin `{ 0, 6, 6, 6 }` | The narrow window's bottom sheet |
+| `panel` | Surface | background `surface`; radius `shape.card_radius`; padding 8; no border, no shadow | The wide window's panel |
+| `panel.sheet` | Surface | background `surface`; border `{ 1, border }`; radius 18; the popover's three-ring shadow; padding 8; margin `{ 0, 6, 6, 6 }` | The narrow window's bottom sheet |
 | `panel.tabs.stretch` | boolean | `true` | The History/Memory switch fills the panel's width, or hugs its labels |
 | `panel.tabs.gap` | number | 0 | |
-| `panel.tabs.item` | Control | min_height 34; padding `{ 0, 6 }`; radius `shape.radius`; `text.strong`; `fg`; no background; `checked = { background accent, color on_accent }` | |
+| `panel.tabs.item` | Control | min_height 34; padding `{ 0, 6 }`; radius `shape.radius`; `text.strong`; `fg`; no background; `checked = { background surface2, color fg }` | |
 | `panel.title` | Text | none: accepted and not drawn | |
 | `panel.row` | Control | radius `shape.row_radius`; min_height 64 (a memory row: 70); padding `{ 6, 10 }`; margin `{ 0, 0, 2, 0 }` | A history or memory row. No slide-in unless `motion.history_row` |
 | `panel.expression` | Text | `text.small`, `fg_dim` | |
-| `panel.result` | Text | 22 / 500 with `{ "tnum" }`, `fg` | History results and memory values |
+| `panel.result` | Text | 22 / 500 with `{ "tnum", "ss01" }`, `fg` | History results and memory values |
 | `panel.delete` | Control | 22×22; radius 999; `fg` | The × on each history row |
 | `panel.delete_reveal` | `"always"` or `"hover"` | `"always"` | `"hover"`: hidden until the row is hovered or holds the focus. It is always there for the keyboard and screen readers |
 | `panel.memory_button` | Control | background `surface2`; radius `shape.radius`; `text.caption`; `fg`; min_height 26; padding `{ 0, 6 }` | MC, M+, M− on a memory row |
@@ -903,7 +925,7 @@ The trash button under the list is an `icon_button`.
 | `programmer.radix.row` | Control | radius `shape.row_radius`; min_height 26; padding `{ 0, 8 }`; `checked = { background accent at 0.16 over bg }` | HEX, DEC, OCT, BIN rows; `checked`: the radix in use |
 | `programmer.radix.name` | Text | `text.strong`, `fg_dim` | |
 | `programmer.radix.name_checked` | Color | `accent_text` | |
-| `programmer.radix.value` | Text | 14 / 400 with `{ "tnum" }`, `fg` | |
+| `programmer.radix.value` | Text | 14 / 400 with `{ "tnum", "ss01" }`, `fg` | |
 | `programmer.bit` | Control | radius `shape.radius`; 16 / 400; `fg`; no background; `checked = { background accent, color on_accent, font { weight 700 } }` | A bit in the bit grid |
 | `programmer.bit_index` | Text | `text.caption`, `fg_faint`; see-through: deepened toward `fg_dim` until it reads on the scrim | |
 
@@ -935,7 +957,7 @@ calendar sits in a `popover`, and its arrows are `icon_button`s.
 |---|---|---|---|
 | `converter.field` | Control | no background; radius 0; padding 0; `checked` changes nothing | A value's field; `checked`: the one being typed into |
 | `converter.marker` | `{ color, width, height }` or `false` | `{ accent, 36, 3 }` | A bar at the bottom left of the active field |
-| `converter.value` | `{ size, font, checked_weight, focus }` | 38; `fonts.display` weight 300 with `{ "tnum" }`; 500; `focus` | The two values (readouts, `role = "converter"`), shrunk to fit down to 14 |
+| `converter.value` | `{ size, font, checked_weight, focus }` | 38; `fonts.display` weight 300 with `{ "tnum", "ss01" }`; 500; `focus` | The two values (readouts, `role = "converter"`), shrunk to fit down to 14 |
 | `converter.symbol` | Text | 26 / 400, `fg_dim` | A currency's symbol before a value |
 | `converter.unit` | Control | min_height 34; radius `shape.radius`; background `surface2`; `text.body`; `fg`; `checked = { background accent, color on_accent }` | A unit button; `checked` while its list is open. The list is a `menu` |
 | `converter.swap` | Control | `icon_button` | |
@@ -980,7 +1002,7 @@ The canvas, drawn on screen and again for *Copy image*:
 | Path | Kind | Base |
 |---|---|---|
 | `graph.canvas.background` | Paint | `surface` |
-| `graph.canvas.radius` | number | `shape.card_radius` |
+| `graph.canvas.radius` | number | 12 |
 | `graph.canvas.border` | Border or `false` | `{ 1, border }` |
 | `graph.canvas.grid_minor` | Color | `fg` at 0.05 dark / 0.06 light |
 | `graph.canvas.grid_major` | Color | `fg` at 0.11 dark / 0.13 light |
@@ -1645,6 +1667,12 @@ changing the saved choice.
   ([Asking for the next frame](#asking-for-the-next-frame)).
   `frame.settled` is still there, always `false`, and `frame.active` only
   says whether the window is the one in use.
+- **0.5 has a new base look**, and a theme that leaves parts of it alone
+  gets those: other greys, rounder corners, smaller labels on the function
+  keys and larger digits, and shared plates for the digits and operators
+  ([Keys](#keys)). A theme that gives its key classes backgrounds keeps
+  its tiles. One that paints behind the keys and leaves the function
+  keys to the base look keeps their tiles too.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 

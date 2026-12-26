@@ -416,6 +416,18 @@ mod tests {
         while context.iteration(false) {}
     }
 
+    /// Until `seen`, which waits for the system to tell of a change (10 s at
+    /// most), and then until the folder has settled after what else it tells.
+    fn settle_after(seen: impl Fn() -> bool) {
+        let context = glib::MainContext::default();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !seen() && std::time::Instant::now() < until {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        settle();
+    }
+
     /// A module's folder deleted and made again at once (a build that
     /// clears its output first) is watched again: a module moved into it
     /// later loads the theme again. On ext4 a folder made again at once has
@@ -464,7 +476,7 @@ mod tests {
             std::fs::remove_dir_all(dir.join("a/modules")).unwrap();
             std::fs::create_dir(dir.join("a/modules")).unwrap();
             std::fs::write(dir.join("a/modules/paint.wasm"), "2").unwrap();
-            settle();
+            settle_after(|| reloads.get() >= 1);
             let first = reloads.get();
             // A build of it moved in later: the folder made again is seen.
             std::fs::write(dir.join("a/modules/paint.wasm.new"), "3").unwrap();
@@ -473,7 +485,7 @@ mod tests {
                 dir.join("a/modules/paint.wasm"),
             )
             .unwrap();
-            settle();
+            settle_after(|| reloads.get() > first);
             let then = reloads.get();
             watch.stop();
             let _ = std::fs::remove_dir_all(&dir);

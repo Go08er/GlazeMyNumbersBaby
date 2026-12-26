@@ -203,8 +203,8 @@ pub struct Event {
     pub page: Page,
     /// The control, readout or keypad it came from.
     pub rect: Rect,
-    /// The exact point pressed for a pointer press on a key, else the
-    /// middle of `rect`.
+    /// The point pressed on a key (the nearest point of `rect` for a
+    /// press in a shared gap), else the middle of `rect`.
     pub x: f32,
     pub y: f32,
     /// A press: what was pressed and how. A result or an error: how the

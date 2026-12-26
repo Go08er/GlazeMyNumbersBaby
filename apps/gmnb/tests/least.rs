@@ -1,7 +1,7 @@
 //! The least window: GMNB started at 300 × 400 on a private compositor,
 //! on every page, light and dark, in the base look, is still 300 × 400 when
-//! it has laid itself out (a new window may shrink to 300 × 400). What fits is only the window's size; how it reads
-//! at that size is for the eye.
+//! it has laid itself out, with room for its children. How it reads at
+//! that size is for the eye.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`, which the workspace's tests are run
@@ -138,6 +138,14 @@ fn every_page_fits(theme: &str) {
         let mut bad = Vec::new();
         for (mode, more) in PAGES {
             let (size, err) = least(&display, theme, dark, mode, more);
+            // The bit grid can fit the window while giving its labels
+            // less than their least height.
+            if let Some(line) = err
+                .lines()
+                .find(|l| l.contains("Allocation height too small"))
+            {
+                bad.push(format!("{theme} {mode} {more:?} dark={dark}: {line}"));
+            }
             if size != "300x400" {
                 let what = more
                     .iter()
@@ -159,7 +167,7 @@ fn every_page_fits(theme: &str) {
         let light = every_page(false);
         [light, dark.join().expect("the dark pages")].concat()
     });
-    assert!(bad.is_empty(), "the least window grew:\n{}", bad.join("\n"));
+    assert!(bad.is_empty(), "the least window:\n{}", bad.join("\n"));
 }
 
 /// The base look keeps DGMNB's least window on every page.

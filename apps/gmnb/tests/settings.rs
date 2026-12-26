@@ -240,8 +240,9 @@ fn settings_has_a_sound_switch_and_a_volume_slider() {
     };
     let missing = |class: &str| {
         let env = [("GMNB_PREFS", "1"), ("GMNB_FOCUS", class)];
-        run(&display, &env, 4_000)
-            .contains(&format!("GMNB_FOCUS: nothing focusable with class {class}"))
+        let err = run_until(&display, &env, 60_000, Some("GMNB_FOCUS:"));
+        assert!(err.contains("GMNB_FOCUS:"), "{class}: {err}");
+        err.contains(&format!("GMNB_FOCUS: nothing focusable with class {class}"))
     };
     assert!(
         missing("wc-no-such-row"),
@@ -343,4 +344,58 @@ fn tab_stays_in_the_open_history_sheet() {
         !focus.contains(&"header") && !focus.contains(&"none"),
         "Tab went to the header under the sheet, or nowhere: {focus:?}"
     );
+}
+
+/// The names GTK found no icon for, from what `GTK_DEBUG=icontheme` writes:
+/// after the names it tries for each comes its sign for a missing one.
+fn missing_icons(err: &str) -> Vec<&str> {
+    let mut missing = Vec::new();
+    let mut wanted = "";
+    for line in err.lines() {
+        if let Some(rest) = line.strip_prefix("looking up icon ") {
+            wanted = rest.split(' ').next().unwrap_or(rest);
+        } else if line.trim() == "lookup name: image-missing" && wanted != "image-missing" {
+            missing.push(wanted);
+        }
+    }
+    missing
+}
+
+/// On a desktop whose icon theme has nothing (here: no icon theme at all),
+/// every icon is still there: drawn by GMNB, or built into GTK and libadwaita.
+#[test]
+fn no_icon_is_missing_without_an_icon_theme() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let nothing = Profile::new("no-icons");
+    let shown = |env: &[(&str, &str)]| {
+        let mut all = vec![
+            ("GTK_DEBUG", "icontheme"),
+            ("XDG_DATA_DIRS", nothing.0.to_str().unwrap()),
+        ];
+        all.extend_from_slice(env);
+        run(&display, &all, 30_000)
+    };
+    let pages = "goto:scientific;goto:programmer;goto:graphing;goto:date;opencalendar;\
+                 goto:currency;goto:length;settings;wait:1500;close;quit";
+    for env in [
+        [("GMNB_THEME", "base"), ("GMNB_STEPS", pages)],
+        [
+            ("GMNB_THEME", "dapple"),
+            ("GMNB_STEPS", "settings;wait:1500;close;quit"),
+        ],
+        [
+            ("GMNB_PREFS", "about"),
+            ("GMNB_STEPS", "wait:1500;close;quit"),
+        ],
+    ] {
+        let err = shown(&env);
+        assert!(
+            err.contains("looking up icon window-close-symbolic"),
+            "GTK says which icons it looks for: {err}"
+        );
+        assert_eq!(missing_icons(&err), [""; 0], "with {env:?}");
+    }
 }

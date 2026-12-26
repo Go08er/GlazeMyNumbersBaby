@@ -220,6 +220,26 @@ impl Tape {
         b.finish(out)
     }
 
+    /// These operations are real analytic wherever the tape is defined.
+    /// In particular this excludes corners, steps and fractional powers.
+    pub(super) fn analytic(&self) -> bool {
+        use Op::*;
+        self.code.iter().all(|i| {
+            matches!(
+                i.op,
+                Neg | Add
+                    | Sub
+                    | Mul
+                    | Div
+                    | Sqr
+                    | Powi(_)
+                    | PowE
+                    | SinCos
+                    | Call(Func::Sin | Func::Cos | Func::Tan | Func::Ln | Func::Exp)
+            )
+        })
+    }
+
     /// F's values where it is defined on `r`, decorated.
     pub(super) fn enclose(&self, r: &Rect) -> DecInterval {
         SCRATCH.with_borrow_mut(|s| self.values(r, &mut s.values))

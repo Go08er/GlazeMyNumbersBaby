@@ -45,7 +45,7 @@ use crate::layers::{self, Extra, Instance, PointerPress};
 use crate::theme::Hub;
 
 /// Visual role of a key; maps onto a CSS class.
-pub use appcore::keys::{Key, KeyKind};
+pub use appcore::keys::{Key, KeyKind, Plate};
 
 fn kind_css(kind: KeyKind) -> &'static str {
     match kind {
@@ -180,6 +180,8 @@ mod imp {
         pub keys: RefCell<HashMap<u32, gtk::Button>>,
         /// Every cell, by row and column.
         pub(super) cells: RefCell<Vec<Cell_>>,
+        /// The plates behind them ([`super::Keypad::lay_plates`]).
+        pub plates: RefCell<Vec<(Plate, gtk::Widget)>>,
         pub handlers: RefCell<Vec<PressedFn>>,
         /// Where the pointer last went down on the keypad, and that press
         /// until its gesture's end (`layers::PointerPress`).
@@ -241,6 +243,7 @@ mod imp {
             Self {
                 keys: RefCell::default(),
                 cells: RefCell::default(),
+                plates: RefCell::default(),
                 handlers: RefCell::default(),
                 last_press: Cell::new(None),
                 last_activation: Cell::new(None),
@@ -453,19 +456,26 @@ mod imp {
             let gap = self.gap.get() as f32;
             let cw = (width as f32 - gap * (cols - 1.0)) / cols;
             let ch = (height as f32 - gap * (rows - 1.0)) / rows;
-            for c in self.cells.borrow().iter() {
-                if !c.widget.should_layout() {
-                    continue;
+            let place = |widget: &gtk::Widget, (row, col, rows, cols): (i32, i32, i32, i32)| {
+                if !widget.should_layout() {
+                    return;
                 }
-                let (span_r, span_c) = (c.rows.max(1) as f32, c.cols.max(1) as f32);
-                let x0 = c.col as f32 * (cw + gap);
-                let y0 = c.row as f32 * (ch + gap);
+                let (span_r, span_c) = (rows.max(1) as f32, cols.max(1) as f32);
+                let x0 = col as f32 * (cw + gap);
+                let y0 = row as f32 * (ch + gap);
                 let x1 = x0 + cw * span_c + gap * (span_c - 1.0);
                 let y1 = y0 + ch * span_r + gap * (span_r - 1.0);
                 let (x0, y0, x1, y1) = (x0.round(), y0.round(), x1.round(), y1.round());
                 let at = gtk::gsk::Transform::new().translate(&graphene::Point::new(x0, y0));
-                c.widget
-                    .allocate((x1 - x0) as i32, (y1 - y0) as i32, -1, Some(at));
+                // (The toolkit asks for a widget to be measured first.)
+                widget.measure(gtk::Orientation::Horizontal, -1);
+                widget.allocate((x1 - x0) as i32, (y1 - y0) as i32, -1, Some(at));
+            };
+            for (p, widget) in self.plates.borrow().iter() {
+                place(widget, (p.row, p.col, p.rows, p.cols));
+            }
+            for c in self.cells.borrow().iter() {
+                place(&c.widget, (c.row, c.col, c.rows, c.cols));
             }
         }
 
@@ -553,6 +563,7 @@ impl Keypad {
         let (size, stroke) = self.icon_style();
         for i in self.imp().icons.borrow().iter() {
             i.set_style(size, stroke);
+            i.set_own_size(self.imp().short.get());
         }
     }
 
@@ -631,6 +642,7 @@ impl Keypad {
         let (Some(text), Some(button)) = (texts.get(&id), self.button(id)) else {
             return;
         };
+        text.label.set_own_size(imp.short.get());
         let enabled = button.is_sensitive();
         if enabled {
             text.label.set_halo(&imp.halo.borrow());
@@ -699,6 +711,16 @@ impl Keypad {
         }
     }
 
+    /// Lays the plates, behind every key whenever it is added.
+    pub fn lay_plates(&self, plates: Vec<Plate>) {
+        let laid = plates.into_iter().map(|p| {
+            let widget = super::plate::widget(&p, false);
+            widget.insert_after(self, None::<&gtk::Widget>);
+            (p, widget)
+        });
+        self.imp().plates.replace(laid.collect());
+    }
+
     /// Add a key at (row, col) spanning (rows, cols). Returns the button.
     pub fn add(&self, key: Key, row: i32, col: i32, rows: i32, cols: i32) -> gtk::Button {
         let mut text = None;
@@ -726,25 +748,18 @@ impl Keypad {
                 label.upcast()
             }
         };
-        let button = gtk::Button::builder()
-            .child(&child)
-            // 2nd / hyp / inverse are toggles; screen readers hear their state.
-            .accessible_role(if key.kind == KeyKind::Toggle {
-                gtk::AccessibleRole::ToggleButton
-            } else {
-                gtk::AccessibleRole::Button
-            })
-            // A click focuses the key, as upstream's (all but the
-            // Scientific 2nd: CalculatorPage::build_scientific), so the
-            // keys after it are as after Tab to it: Enter after clicking 2
-            // is the page's ("="), which a calculator key ignores
-            // (window::Step::PageOnly). The ring stays hidden
-            // (window::hide_ring_on_press).
-            .focus_on_click(true)
-            .hexpand(true)
-            .vexpand(true)
-            .css_classes(["wc-key", kind_css(key.kind)])
-            .build();
+        let button = super::plate::button(&self.imp().plates.borrow(), row, col);
+        button.set_child(Some(&child));
+        // 2nd / hyp / inverse are toggles; screen readers hear their state.
+        if key.kind == KeyKind::Toggle {
+            button.set_accessible_role(gtk::AccessibleRole::ToggleButton);
+        }
+        // A click focuses the key, as upstream's (all but Scientific's
+        // 2nd), so Enter after clicking 2 is the page's "=".
+        button.set_focus_on_click(true);
+        button.set_hexpand(true);
+        button.set_vexpand(true);
+        button.set_css_classes(&["wc-key", kind_css(key.kind)]);
         if let Some(tip) = &key.tooltip {
             button.set_tooltip_text(Some(tip));
         }
@@ -926,7 +941,10 @@ impl Keypad {
         let clicked = |press: PointerPress| press.clicks(layers::dispatch());
         let (x, y) = match imp.last_press.take() {
             Some((x, y, press))
-                if clicked(press) && rect.contains_point(&graphene::Point::new(x, y)) =>
+                if clicked(press)
+                    && self
+                        .compute_point(button, &graphene::Point::new(x, y))
+                        .is_some_and(|p| button.contains(p.x().into(), p.y().into())) =>
             {
                 imp.via.set(Via::Pointer);
                 (x, y)
@@ -1073,6 +1091,9 @@ impl Keypad {
             },
         );
         let places = picture.as_ref().map(|p| p.places.clone());
+        for (_, plate) in imp.plates.borrow().iter() {
+            self.snapshot_child(plate, s);
+        }
         for (i, (widget, cell)) in widgets.iter().zip(&cells).enumerate() {
             let place = places.as_ref().and_then(|p| p.get(i).copied().flatten());
             let Some(place) = place else {
@@ -1143,9 +1164,13 @@ impl Keypad {
         // corners the key's grown as much (the toolkit's outline): one
         // line just outside it, and one just inside it where it stands
         // off the key (none over the key itself).
-        let gap = ring.offset - ring.width;
+        let lit = key.has_css_class("wc-eq")
+            || key.has_css_class("wc-on")
+            || key.state_flags().contains(gtk::StateFlags::CHECKED);
+        let offset = ring.offset + if lit { ring.lit_gap } else { 0.0 };
+        let gap = offset - ring.width;
         let lines = [
-            (ring.offset + edge.width, edge.width),
+            (offset + edge.width, edge.width),
             (gap, edge.width.min(gap)),
         ];
         for (out, line) in lines {
