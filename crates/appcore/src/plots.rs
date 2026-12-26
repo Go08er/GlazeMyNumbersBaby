@@ -44,6 +44,8 @@ pub struct PlotJobs {
     /// The view the plots shown were made for, if the graph hasn't changed
     /// since.
     of: Option<Viewport>,
+    /// A drag is moving the view. Only then can a picture stand in for paths.
+    panning: bool,
     /// They are a first picture that a second would tell more than.
     unfinished: bool,
     /// The next picture after an edit needs its own key.
@@ -113,6 +115,53 @@ impl PlotJobs {
         self.key_due |= self.of.is_some();
         self.of = None;
         self.cancel();
+        self.drop_old_graph();
+    }
+
+    pub fn set_panning(&mut self, moving: bool) {
+        self.panning = moving;
+        self.drop_old_graph();
+    }
+
+    /// Normally the last plot stays while typing. Don't carry it along
+    /// if the edit and a drag overlap, in either order.
+    fn drop_old_graph(&mut self) {
+        if self.panning && self.of.is_none() {
+            self.plots.clear();
+            self.unfinished = false;
+        }
+    }
+
+    /// A press already repaints DGMNB. Keep that drawing for the first
+    /// move only when the next view won't be plotted inline.
+    pub fn can_prepare_pan(&self, view: &Viewport) -> bool {
+        self.too_long && self.of == Some(*view) && self.running.is_none()
+    }
+
+    /// The last plot's view and its offset in whole device pixels. Always
+    /// translate from the original, so small moves add up without drift.
+    pub fn pan_from(&self, view: &Viewport, scale: f64) -> Option<(Viewport, f64, f64)> {
+        let from = self.of?;
+        let job = self.running.as_ref()?;
+        if !self.panning
+            || job.second
+            || job.cancel.load(Ordering::Relaxed)
+            || self.plots.is_empty()
+            || from == *view
+            || from.width != view.width
+            || from.height != view.height
+        {
+            return None;
+        }
+        // Moving both ends of a range can change its last bit. Compare
+        // the projected size at the precision the two canvases draw with.
+        if (from.x_span() / view.x_per_px()) as f32 != view.width as f32
+            || (from.y_span() / view.y_per_px()) as f32 != view.height as f32
+        {
+            return None;
+        }
+        let (x, y) = view.to_screen(from.x_min, from.y_max);
+        Some((from, (x * scale).round(), (y * scale).round()))
     }
 
     /// Cancels the running job, whose plots then won't be shown. True if
@@ -399,6 +448,35 @@ mod tests {
             Plan::Shown => panic!("plotted at once"),
             Plan::Wait => panic!("it waits"),
         }
+    }
+
+    #[test]
+    fn only_a_drag_waiting_for_a_plot_can_move_its_picture() {
+        let mut graph = Graph::new();
+        let id = graph.add_equation(&heavy());
+        let mut jobs = PlotJobs::default();
+        let from = view();
+        let (job, _) = worker(jobs.request(&graph, &from));
+        jobs.finish(job, Some(graph.plot(&from)));
+        let mut moved = from;
+        moved.pan_pixels(3.2, -0.7);
+        let (job, _) = worker(jobs.request(&graph, &moved));
+        assert_eq!(jobs.pan_from(&moved, 1.0), None);
+        jobs.set_panning(true);
+        for (scale, x) in [(1.0, 3.0), (1.5, 5.0), (2.0, 6.0)] {
+            assert_eq!(jobs.pan_from(&moved, scale), Some((from, x, -1.0)));
+        }
+        assert_eq!(jobs.pan_from(&moved.with_size(700.0, 700.0), 1.0), None);
+        let mut zoom = moved;
+        zoom.zoom_in();
+        assert_eq!(jobs.pan_from(&zoom, 1.0), None);
+        jobs.cancel();
+        assert_eq!(jobs.pan_from(&moved, 1.0), None);
+        jobs.finish(job, None);
+        assert_eq!(jobs.pan_from(&moved, 1.0), None);
+        graph.set_equation_text(id, "y=x");
+        jobs.graph_changed();
+        assert!(jobs.plots.is_empty());
     }
 
     /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs

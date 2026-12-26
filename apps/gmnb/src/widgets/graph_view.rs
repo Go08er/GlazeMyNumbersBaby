@@ -58,6 +58,8 @@ mod imp {
         pub jobs: RefCell<PlotJobs>,
         /// What `jobs` shows, as paths on the canvas.
         pub paths: KeptPaths,
+        /// The plots alone during a drag, at the surface's scale.
+        pub picture: RefCell<Option<(f64, gdk::Texture)>>,
         /// The equations of which not all is certain: what the key explains,
         /// and assistive technology is told.
         pub left_out: RefCell<LeftOut>,
@@ -102,6 +104,7 @@ mod imp {
                 anim: Cell::new(None),
                 jobs: RefCell::default(),
                 paths: KeptPaths::default(),
+                picture: RefCell::default(),
                 left_out: RefCell::default(),
                 key: RefCell::default(),
                 dirty: Cell::new(true),
@@ -186,6 +189,10 @@ mod imp {
                     obj.fitted_viewport(w, h)
                 }
             };
+            if self.vp.get() != Some(vp) {
+                self.drag_origin.set(None);
+                obj.end_pan();
+            }
             self.vp.set(Some(vp));
             self.dirty.set(true);
         }
@@ -227,7 +234,7 @@ mod imp {
         }
 
         fn snapshot(&self, s: &gtk::Snapshot) {
-            self.obj().draw(s);
+            self.obj().draw(s, true);
         }
 
         /// What a row of the key says beside its words. (For the whole key, so
@@ -276,6 +283,7 @@ impl GraphView {
     }
 
     pub fn set_style(&self, style: &Rc<Style>) {
+        self.end_pan();
         let imp = self.imp();
         imp.draw_secs
             .set(style.number("motion.graph_draw") / 1000.0);
@@ -286,16 +294,19 @@ impl GraphView {
     }
 
     pub fn set_color(&self, id: EquationId, color: [f32; 3]) {
+        self.end_pan();
         self.imp().colors.borrow_mut().insert(id, color);
         self.queue_draw();
     }
 
     /// Drop a removed equation's colour.
     pub fn forget_color(&self, id: EquationId) {
+        self.imp().picture.take();
         self.imp().colors.borrow_mut().remove(&id);
     }
 
     pub fn set_line_width(&self, w: f64) {
+        self.end_pan();
         self.imp().line_width.set(w);
         self.queue_draw();
     }
@@ -307,12 +318,16 @@ impl GraphView {
     /// Re-sample everything (equations, variables or units changed).
     pub fn invalidate(&self) {
         self.imp().jobs.borrow_mut().graph_changed();
+        self.imp().picture.take();
+        self.imp().paths.forget();
+        self.imp().trace.take();
         self.imp().dirty.set(true);
         self.queue_draw();
     }
 
     /// Have `id`'s curve trace itself in.
     pub fn animate_draw(&self, id: EquationId) {
+        self.end_pan();
         if animations_enabled() && self.imp().draw_secs.get() > 0.0 {
             self.imp().draw_in.borrow_mut().insert(id, Instant::now());
             self.ensure_ticking();
@@ -464,6 +479,7 @@ impl GraphView {
 
     /// Animate to `target` (or jump when animations are off).
     fn animate_to(&self, target: Viewport) {
+        self.end_pan();
         let Some(cur) = self.imp().vp.get() else {
             return;
         };
@@ -591,8 +607,17 @@ impl GraphView {
                 && let Some(mut vp) = g.imp().drag_origin.get()
             {
                 vp.pan_pixels(dx, dy);
+                g.imp().jobs.borrow_mut().set_panning(true);
                 g.set_manual(true);
                 g.set_vp(vp);
+            }
+        });
+        let weak = self.downgrade();
+        drag.connect_drag_end(move |_, _, _| {
+            if let Some(g) = weak.upgrade() {
+                g.imp().drag_origin.set(None);
+                g.end_pan();
+                g.queue_draw();
             }
         });
         self.add_controller(drag);
@@ -612,6 +637,7 @@ impl GraphView {
                 .get()
                 .unwrap_or((vp.width / 2.0, vp.height / 2.0));
             g.imp().anim.set(None);
+            g.end_pan();
             vp.wheel_zoom(px, py, -dy * Viewport::WHEEL_DELTA_LINE);
             g.set_manual(true);
             g.set_vp(vp);
@@ -633,6 +659,7 @@ impl GraphView {
             if let Some(g) = weak.upgrade()
                 && let Some((mut vp, cx, cy)) = g.imp().zoom_origin.get()
             {
+                g.end_pan();
                 vp.zoom_about_pixel(cx, cy, 1.0 / scale.max(0.05));
                 g.set_manual(true);
                 g.set_vp(vp);
@@ -740,8 +767,14 @@ impl GraphView {
         }
     }
 
+    fn end_pan(&self) {
+        self.imp().jobs.borrow_mut().set_panning(false);
+        self.imp().picture.take();
+    }
+
     /// Nobody sees it: the plot under way is made again when it is next drawn.
     fn stop_plotting(&self) {
+        self.end_pan();
         if self.imp().jobs.borrow_mut().cancel() {
             self.imp().dirty.set(true);
         }
@@ -750,6 +783,7 @@ impl GraphView {
     /// When the plots change, refresh their paths, key and description.
     fn plots_changed(&self) {
         let imp = self.imp();
+        imp.picture.take();
         imp.paths.forget();
         let Some(vp) = imp.vp.get() else { return };
         let Some(left_out) = imp
@@ -805,7 +839,7 @@ impl GraphView {
     pub fn to_texture(&self) -> Option<gtk::gdk::Texture> {
         let (w, h) = (self.width() as f32, self.height() as f32);
         let snapshot = gtk::Snapshot::new();
-        self.draw(&snapshot);
+        self.draw(&snapshot, false);
         let node = snapshot.to_node()?;
         let renderer = self.native()?.renderer()?;
         Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w, h))))
@@ -826,7 +860,7 @@ impl GraphView {
         ink.height() as f32 / pango::SCALE as f32
     }
 
-    fn draw(&self, s: &gtk::Snapshot) {
+    fn draw(&self, s: &gtk::Snapshot, on_screen: bool) {
         let imp = self.imp();
         let Some(style) = imp.style.borrow().clone() else {
             return;
@@ -917,9 +951,14 @@ impl GraphView {
             draw_line(s, &layout, x, (y + cap / 2.0).round(), &label_color);
         }
 
-        let (width, most) = (imp.line_width.get(), self.group_points());
-        let paths = imp.paths.get(&imp.jobs.borrow().plots, &vp, width, most);
-        self.draw_plots(s, &style, &look, &vp, &paths);
+        let paths = if on_screen && let Some(paths) = self.draw_pan(s, &style, &look, &vp) {
+            paths
+        } else {
+            imp.picture.take();
+            let paths = self.paths(&vp);
+            self.draw_plots(s, &style, &look, &vp, &paths);
+            paths
+        };
         self.draw_key(s, &style, &look, &paths);
 
         // Trace.
@@ -1030,6 +1069,66 @@ impl GraphView {
         }
     }
 
+    fn paths(&self, vp: &Viewport) -> Rc<Paths> {
+        let imp = self.imp();
+        imp.paths.get(
+            &imp.jobs.borrow().plots,
+            vp,
+            imp.line_width.get(),
+            self.group_points(),
+        )
+    }
+
+    /// Keep the paths in the plot's original view. Rendering their normal
+    /// snapshot on the window's renderer includes the theme's glow and masks.
+    fn draw_pan(
+        &self,
+        s: &gtk::Snapshot,
+        style: &Style,
+        look: &Look,
+        vp: &Viewport,
+    ) -> Option<Rc<Paths>> {
+        let imp = self.imp();
+        if !imp.draw_in.borrow().is_empty() {
+            return None;
+        }
+        let native = self.native()?;
+        let scale = native.surface()?.scale();
+        let (from, dx, dy) = imp.jobs.borrow().pan_from(vp, scale)?;
+        if imp
+            .picture
+            .borrow()
+            .as_ref()
+            .is_some_and(|(old, _)| *old != scale)
+        {
+            self.end_pan();
+            return None;
+        }
+        let paths = self.paths(&from);
+        let mut picture = imp.picture.borrow_mut();
+        if picture.is_none() {
+            let layer = gtk::Snapshot::new();
+            layer.scale(scale as f32, scale as f32);
+            self.draw_plots(&layer, style, look, &from, &paths);
+            let size = |length: f64| (length * scale).ceil() as f32;
+            let bounds = graphene::Rect::new(0.0, 0.0, size(vp.width), size(vp.height));
+            let texture = native
+                .renderer()?
+                .render_texture(&layer.to_node()?, Some(&bounds));
+            *picture = Some((scale, texture));
+        }
+        let (_, texture) = picture.as_ref()?;
+        let logical = |px: f64| (px / scale) as f32;
+        let bounds = graphene::Rect::new(
+            logical(dx),
+            logical(dy),
+            logical(f64::from(texture.width())),
+            logical(f64::from(texture.height())),
+        );
+        s.append_scaled_texture(texture, gsk::ScalingFilter::Nearest, &bounds);
+        Some(paths)
+    }
+
     /// The plots: each one's filled region, what isn't known of it, and its
     /// curve on top.
     fn draw_plots(
@@ -1116,6 +1215,9 @@ impl GraphView {
     /// certain.
     fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
         self.imp().key.replace(None);
+        if paths.of.is_empty() {
+            return;
+        }
         let bubble = &look.key;
         let rows = self.imp().left_out.borrow().key().into_iter();
         let rows: Vec<_> = rows
@@ -1752,6 +1854,48 @@ mod tests {
 
     fn canvas() -> Viewport {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 200.0, 200.0)
+    }
+
+    #[test]
+    fn a_drag_ends_on_release_or_a_change_of_look_even_before_a_worker_replies() {
+        let display = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY");
+        if display.is_none() || display != std::env::var_os("WAYLAND_DISPLAY") {
+            eprintln!("skipped: needs the private test display");
+            return;
+        }
+        gtk::init().unwrap();
+        let window = gtk::Window::new();
+        let view = GraphView::default();
+        window.set_child(Some(&view));
+        gtk::prelude::WidgetExt::realize(&window);
+        let style = Rc::new(Style::base(&Default::default()));
+        view.set_style(&style);
+        let look = Look::of(&style);
+        let mut graph = Graph::new();
+        let id = graph.add_equation("sin(20x)*sin(20y)=0.1");
+        let from = canvas();
+        let mut moved = from;
+        moved.pan_pixels(1.4, 3.0);
+        let imp = view.imp();
+        let mut jobs = imp.jobs.borrow_mut();
+        let Plan::Worker(job, _, _) = jobs.request(&graph, &from) else {
+            panic!("expected a worker");
+        };
+        jobs.finish(job, Some(graph.plot(&from)));
+        assert!(matches!(jobs.request(&graph, &moved), Plan::Worker(..)));
+        drop(jobs);
+        let draw = || view.draw_pan(&gtk::Snapshot::new(), &style, &look, &moved);
+        for change in 0..3 {
+            imp.jobs.borrow_mut().set_panning(true);
+            assert!(draw().is_some() && imp.picture.borrow().is_some());
+            match change {
+                0 => view.end_pan(),
+                1 => view.set_color(id, [1.0, 0.0, 0.0]),
+                _ => view.set_style(&style),
+            }
+            assert!(draw().is_none() && imp.picture.borrow().is_none());
+        }
+        window.destroy();
     }
 
     /// A line's dashes go on from group to group, as they would along all

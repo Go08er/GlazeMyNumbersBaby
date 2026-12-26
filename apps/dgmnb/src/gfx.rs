@@ -213,6 +213,18 @@ impl<'a> Canvas<'a> {
         self.clip
     }
 
+    /// A picture already drawn at this canvas's scale and in its byte order.
+    pub fn draw_pixmap(&mut self, pixels: &tiny_skia::Pixmap, x: i32, y: i32) {
+        self.pm.draw_pixmap(
+            x,
+            y,
+            pixels.as_ref(),
+            &Default::default(),
+            Transform::identity(),
+            self.clip.and(self.mask.as_ref()),
+        );
+    }
+
     pub fn fill(&mut self, c: Color) {
         let col = self.sk(c);
         self.pm.fill(col);
