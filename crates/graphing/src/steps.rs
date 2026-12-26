@@ -107,18 +107,23 @@ fn values(e: &Expr, opts: CompileOptions<'_>) -> String {
     out
 }
 
-/// With budgets that run out at every place there is.
+/// With budgets that run out at every place there is. What is left of one
+/// counts only with a derivative: without, nobody asks for it.
 fn derivatives(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    let unit = opts.trig_unit;
-    let (first, left) = diff::derivative_counted(e, unit, diff::DEFAULT_MAX_NODES);
-    put(&mut out, (&first, left));
-    if let Some(d) = &first {
-        put(&mut out, diff::derivative_counted(d, unit, 20_000));
-    }
+    let within = |e: &Expr, budget| {
+        let (d, left) = diff::derivative_counted(e, opts.trig_unit, budget);
+        d.map(|d| (d, left))
+    };
+    let first = within(e, diff::DEFAULT_MAX_NODES);
+    put(&mut out, &first);
+    let Some((d, left)) = first else {
+        return out;
+    };
+    put(&mut out, within(&d, 20_000));
     let spent = diff::DEFAULT_MAX_NODES - left;
     for budget in (0..spent.min(40)).chain(spent.saturating_sub(3)..=spent) {
-        put(&mut out, diff::derivative_counted(e, unit, budget));
+        put(&mut out, within(e, budget));
     }
     out
 }
@@ -307,17 +312,44 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
     out
 }
 
-/// Each of these shows a mistake that no equation in the files does: a sign
-/// lost in a difference in brackets, a logarithm's base and argument taken
-/// for each other, the second operand's error before the first's, a slider's
-/// 0 taken for a typed one.
-const ALSO: [&str; 6] = [
+/// Each of these shows a mistake that the equations in the files may not:
+/// planted in the code before a rewrite, it showed in none of those tried.
+const ALSO: [&str; 21] = [
+    // A sign lost in a difference in brackets.
     "x^2-(x-1)",
+    // A logarithm's base and argument taken for each other; its derivative
+    // paid for too cheaply.
     "log(3,x)",
+    // The second operand's error before the first's.
     "(x+1/0)*(x+1°)",
     "x^(1°)+1/0",
+    // A slider's 0 taken for a typed one.
     "x+1/(a*ln(1))",
     "x+1/(ln(1)*a)",
+    // The two terms of a power's derivative in the other order; a step's
+    // derivative, 0, paid for like another.
+    "x^x",
+    "sin(floor(x))",
+    // At 1/3, no double, the second factor's zero not looked for; the zero
+    // of a quotient not looked for.
+    "sin(x)*(3x-1)",
+    "(3x-1)/(sin(x)+2)",
+    // Solved for y: a factor on the wrong side, a difference turned round,
+    // the rest not divided.
+    "(y+x)*2=1",
+    "y-x=1-x^2",
+    "(y+x)/2=1",
+    // Expansions far out: an order past the bound, e's logarithm computed.
+    "(x^9999)^1600*(x^9998)^1600",
+    "x*e^(1/x)",
+    // Limits: the logarithms in an exponent taken out with a lost sign, not
+    // past a factor behind or a divisor; b·ln a and sinh by their rules.
+    "e^(ln(x)-2)/x",
+    "e^(ln(x)*2+1)/x^2",
+    "e^(ln(x)/2+1)/sqrt(x)",
+    "2^x*x",
+    "sinh(x)/e^x",
+    "cosh(x)/e^x",
 ];
 
 /// The equations among the texts, one for each that is read alike.
