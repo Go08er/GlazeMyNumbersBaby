@@ -221,9 +221,7 @@ impl PlotJobs {
         let ran_out = self.plots.iter().filter(|p| {
             // (Unknown areas are a relation's alone.)
             let open = &p.plot.unknown;
-            p.plot.has_missing_data
-                && has_area(open, view)
-                && share_in(open, view) <= WORTH_MORE
+            p.plot.has_missing_data && has_area(open, view) && share_in(open, view) <= WORTH_MORE
         });
         ran_out.map(|p| p.id).collect()
     }

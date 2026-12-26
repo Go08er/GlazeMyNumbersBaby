@@ -297,7 +297,10 @@ fn the_quadrant_is_filled_at_every_scale() {
         let plots = graph.plot(&view);
         for (p, share) in plots.iter().zip([0.25, 0.5]) {
             let (area, _) = Drawing::new(&p.plot, &view).areas_px();
-            assert!((area - share * view.width * view.height).abs() < 1.0, "{area} at ±{r:e}");
+            assert!(
+                (area - share * view.width * view.height).abs() < 1.0,
+                "{area} at ±{r:e}"
+            );
         }
     }
 }

@@ -433,7 +433,9 @@ pub(crate) fn signed_area(poly: &[Point]) -> f64 {
 /// before multiplying. Even a whole quadrant can have zero or infinite
 /// area in graph units.
 fn scaled_area(poly: &[Point], scale: Point) -> f64 {
-    let Some(origin) = poly.first() else { return 0.0 };
+    let Some(origin) = poly.first() else {
+        return 0.0;
+    };
     let mut area = 0.0;
     let (mut x, mut y) = (0.0, 0.0);
     for p in &poly[1..] {

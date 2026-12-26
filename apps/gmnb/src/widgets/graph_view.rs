@@ -752,7 +752,11 @@ impl GraphView {
         let imp = self.imp();
         imp.paths.forget();
         let Some(vp) = imp.vp.get() else { return };
-        let Some(left_out) = imp.jobs.borrow_mut().key_update(&vp, &imp.left_out.borrow()) else {
+        let Some(left_out) = imp
+            .jobs
+            .borrow_mut()
+            .key_update(&vp, &imp.left_out.borrow())
+        else {
             return;
         };
         let before = imp.left_out.replace(left_out.clone());
