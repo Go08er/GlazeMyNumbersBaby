@@ -3583,6 +3583,7 @@ mod tests {
     #[test]
     fn the_key_for_a_previous_equation_leaves_with_its_picture() {
         let old = "sin(1000x*y)=0";
+        let new = "sin(x^2+y^2)=cos(x*y)";
         let mut g = GraphPage::for_test(session::from_list(old));
         g.held_jobs = Some(Vec::new());
         let (mut toasts, mut focus) = (Vec::new(), None);
@@ -3599,16 +3600,21 @@ mod tests {
             let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
             g.plot_done(job.seq, plots, &mut cx);
             frame_nodes(g)
-                .iter()
-                .any(|n| n.role == accesskit::Role::Status && n.label.contains(old))
+                .into_iter()
+                .find(|n| n.role == accesskit::Role::Status)
+                .expect("a key for the picture shown")
+                .label
         };
 
-        assert!(show_first(&mut g));
-        g.graph
-            .set_equation_text(g.rows[0].id, "sin(x^2+y^2)=cos(x*y)");
+        assert!(show_first(&mut g).contains(old));
+        g.graph.set_equation_text(g.rows[0].id, new);
         g.graph_changed();
-        let still_named = show_first(&mut g);
+        let key = show_first(&mut g);
         assert!(!g.jobs.is_settled(), "the second picture is still due");
-        assert!(!still_named, "the stripes and their equation are gone");
+        assert!(
+            !key.contains(old),
+            "the stripes and their equation are gone"
+        );
+        assert!(key.contains(new), "the first picture has its own key");
     }
 }
