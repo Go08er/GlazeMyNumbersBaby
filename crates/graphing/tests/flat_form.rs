@@ -136,10 +136,27 @@ const PIECES: &[&str] = &[
     "root(", "max(", "min(", "nCr(", "abs", ",", ";", "=", "<", ">=", "≤", "i", ".", "_", "#",
 ];
 
+/// What a chain is made of: operands, and what may stand between two.
+#[rustfmt::skip]
+const OPERANDS: &[&str] = &[
+    "x", "y", "2", "a", "-x", "(x+1)", "|x|", "√x", "x²", "x!", "sin x", "sin^2 x", "ln(x)",
+    "log_2 x",
+];
+const BETWEEN: &[&str] = &[
+    "+", "-", "*", "/", "/", "^", " ", " ", "", " mod ", "*-", "/-",
+];
+
 fn made(r: &mut Random, texts: &[String]) -> String {
-    if r.below(3) == 0 {
+    let way = r.below(3);
+    if way == 0 {
         let n = 1 + r.below(14);
         return (0..n).map(|_| *r.pick(PIECES)).collect();
+    }
+    // Long enough for several precedences to meet: `1+1/2 x y`.
+    if way == 1 {
+        let n = 2 + r.below(7);
+        let pairs = (0..n).map(|_| [*r.pick(OPERANDS), *r.pick(BETWEEN)].concat());
+        return pairs.collect::<String>() + r.pick(OPERANDS);
     }
     // A text from the files, with a few places changed.
     let mut chars: Vec<char> = r.pick(texts).chars().collect();
@@ -177,7 +194,7 @@ fn made_texts() {
         equations += usize::from(same(&text, way));
     }
     println!("{rounds} made texts, {equations} of them equations");
-    assert!(equations > rounds / 10);
+    assert!(equations > rounds / 3, "{equations}");
 }
 
 /// What can be put around an expression, before it and behind it.
