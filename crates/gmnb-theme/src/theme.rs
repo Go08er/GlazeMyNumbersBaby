@@ -1184,11 +1184,11 @@ impl Theme {
                 engine.load(&name, &text).map_err(LoadError::Script)?
             }
             TableFrom::Own(mut value, exports) => {
-                if let ThemeValue::Map(m) = &mut value
-                    && let Some(declared) = m.remove(crate::sound::DECLARED)
-                {
-                    crate::sound::declare_own(&engine, declared.given(), &mut notes);
+                use crate::sound::{DECLARED, declare_own};
+                if let Some(declared) = value.given().get(DECLARED) {
+                    declare_own(&engine, declared, &mut notes);
                 }
+                value.place().remove(DECLARED);
                 crate::wasm::hooks_into(&mut value, &exports, engine.id(), &mut notes);
                 value
             }
@@ -1641,7 +1641,7 @@ impl Theme {
     /// (a Luau one and its own module, say) give back.
     pub fn style_value(&self, ctx: &Ctx) -> Result<ThemeValue, ThemeError> {
         match &self.def.style {
-            None => Ok(ThemeValue::Map(BTreeMap::new())),
+            None => Ok(ThemeValue::empty_table()),
             Some(style) if style.own_export().is_some() => {
                 let told = crate::wasm::Told::Nothing;
                 Ok(self.call_own(style, &[], &told, ctx)?.value())

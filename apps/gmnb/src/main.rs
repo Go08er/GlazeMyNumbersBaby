@@ -737,7 +737,7 @@ pub(crate) mod tests {
     /// links, a theme file's table comes back and its hook runs.
     #[test]
     fn theme_engine_links() {
-        use gmnb_theme::{Engine, ThemeValue};
+        use gmnb_theme::{Engine, Given};
         let engine = Engine::new().unwrap();
         let theme = engine
             .load(
@@ -745,14 +745,9 @@ pub(crate) mod tests {
                 "return { api = 1, style = function(ctx) return ctx end }",
             )
             .unwrap();
-        assert_eq!(theme.get("api"), Some(&ThemeValue::Int(1)));
-        let style = theme
-            .get("style")
-            .and_then(ThemeValue::as_function)
-            .unwrap();
-        assert_eq!(
-            engine.call(style, "dark"),
-            Ok(ThemeValue::String("dark".into()))
-        );
+        assert_eq!(theme.get("api"), Some(Given::Int(1)));
+        let style = theme.get("style").and_then(Given::as_function).unwrap();
+        let given = engine.call(style, "dark").unwrap();
+        assert_eq!(given.as_str(), Some("dark"));
     }
 }

@@ -305,6 +305,7 @@ fn is_plain(k: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Given;
 
     /// A frame of `body`.
     fn framed(body: &[u8]) -> Vec<u8> {
@@ -356,45 +357,39 @@ mod tests {
 
     #[test]
     fn values_come_out_as_the_converter_makes_them() {
-        assert_eq!(ok(&[NIL]), ThemeValue::Nil);
-        assert_eq!(ok(&[TRUE]), ThemeValue::Bool(true));
-        assert_eq!(ok(&[FALSE]), ThemeValue::Bool(false));
+        assert_eq!(ok(&[NIL]).given(), Given::Nil);
+        assert_eq!(ok(&[TRUE]).given(), Given::Bool(true));
+        assert_eq!(ok(&[FALSE]).given(), Given::Bool(false));
         // Whole numbers are integers, as mlua reads a Luau number; -0.0,
         // fractions and 2^63 aren't.
-        assert_eq!(ok(&number(2.0)), ThemeValue::Int(2));
-        assert_eq!(ok(&number(-3.0)), ThemeValue::Int(-3));
+        assert_eq!(ok(&number(2.0)).given(), Given::Int(2));
+        assert_eq!(ok(&number(-3.0)).given(), Given::Int(-3));
         assert!(
-            matches!(ok(&number(-0.0)), ThemeValue::Number(n) if n.to_bits() == (-0.0f64).to_bits())
+            matches!(ok(&number(-0.0)).given(), Given::Number(n) if n.to_bits() == (-0.0f64).to_bits())
         );
-        assert_eq!(ok(&number(0.5)), ThemeValue::Number(0.5));
+        assert_eq!(ok(&number(0.5)).given(), Given::Number(0.5));
         assert_eq!(
-            ok(&number(-9.223372036854776e18)),
-            ThemeValue::Int(i64::MIN)
+            ok(&number(-9.223372036854776e18)).given(),
+            Given::Int(i64::MIN)
         );
         assert_eq!(
-            ok(&number(9.223372036854776e18)),
-            ThemeValue::Number(9.223372036854776e18)
+            ok(&number(9.223372036854776e18)).given(),
+            Given::Number(9.223372036854776e18)
         );
         let mut int = vec![INTEGER];
         int.extend_from_slice(&7i64.to_le_bytes());
-        assert_eq!(ok(&int), ThemeValue::Int(7));
-        assert_eq!(ok(&string("é")), ThemeValue::String("é".into()));
+        assert_eq!(ok(&int).given(), Given::Int(7));
+        assert_eq!(ok(&string("é")).given(), Given::String("é"));
         // The empty list and table are the empty map.
-        assert_eq!(ok(&list(&[])), ThemeValue::Map(BTreeMap::new()));
-        assert_eq!(ok(&table(&[])), ThemeValue::Map(BTreeMap::new()));
+        assert_eq!(ok(&list(&[])).given(), Given::EMPTY);
+        assert_eq!(ok(&table(&[])).given(), Given::EMPTY);
         let v = ok(&table(&[
             ("b", list(&[number(1.0), string("x")])),
             ("a", vec![TRUE]),
         ]));
         assert_eq!(
-            v,
-            ThemeValue::Map(BTreeMap::from([
-                ("a".into(), ThemeValue::Bool(true)),
-                (
-                    "b".into(),
-                    ThemeValue::Array(vec![ThemeValue::Int(1), ThemeValue::String("x".into())])
-                ),
-            ]))
+            format!("{v:?}"),
+            r#"Map({"a": Bool(true), "b": Array([Int(1), String("x")])})"#
         );
     }
 
@@ -480,13 +475,13 @@ mod tests {
         body.extend_from_slice(&table(&[("k", vec![TRUE])]));
         let v = ok(&body);
         let mut depth = 0;
-        let mut at = &v;
-        while let ThemeValue::Array(list) = at {
+        let mut at = v.given();
+        while let Given::Array(list) = at {
             depth += 1;
-            at = &list[0];
+            [at] = list.exactly().unwrap();
         }
         assert_eq!(depth, DEEP);
-        assert_eq!(at.get("k"), Some(&ThemeValue::Bool(true)));
+        assert_eq!(at.get("k"), Some(Given::Bool(true)));
         let copy = v.clone();
         assert!(copy == v);
         assert!(format!("{copy:?}").starts_with("Array([Array(["));

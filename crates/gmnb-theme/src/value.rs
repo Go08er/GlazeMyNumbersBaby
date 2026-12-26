@@ -7,13 +7,13 @@ use std::rc::Rc;
 /// [`Engine::load`] and [`Engine::call`]):
 ///
 /// - Luau numbers are doubles. One that is a whole number in `i64`'s range
-///   is an [`Int`](ThemeValue::Int) (mlua's rule, so `-0.0` stays a
-///   `Number`); any other finite one a [`Number`](ThemeValue::Number). NaN
+///   is an [`Int`](Given::Int) (mlua's rule, so `-0.0` stays a
+///   `Number`); any other finite one a [`Number`](Given::Number). NaN
 ///   and the infinities are an error ([`ThemeError::Unsupported`]), not
 ///   `Nil`, so a theme that divides by zero hears about it.
 /// - A table is read raw: no metamethod runs and a metatable is ignored. One
-///   whose keys are exactly `1..=n` is an [`Array`](ThemeValue::Array); one
-///   with only string keys a [`Map`](ThemeValue::Map), in key order. The
+///   whose keys are exactly `1..=n` is an [`Array`](Given::Array); one
+///   with only string keys a [`Map`](Given::Map), in key order. The
 ///   empty table is an empty `Map`. Anything else is an error: mixed
 ///   tables (array entries and string keys), arrays with holes or not
 ///   starting at 1, other kinds of keys, and a table inside itself (a
@@ -47,6 +47,11 @@ pub enum ThemeValue {
 }
 
 impl ThemeValue {
+    /// The empty table.
+    pub(crate) fn empty_table() -> ThemeValue {
+        ThemeValue::Map(BTreeMap::new())
+    }
+
     /// The value, to be read.
     pub fn given(&self) -> Given<'_> {
         match self {
@@ -75,11 +80,8 @@ impl ThemeValue {
     }
 
     /// A map's entry.
-    pub fn get(&self, key: &str) -> Option<&ThemeValue> {
-        match self {
-            ThemeValue::Map(m) => m.get(key),
-            _ => None,
-        }
+    pub fn get(&self, key: &str) -> Option<Given<'_>> {
+        self.given().get(key)
     }
 
     /// Luau's name for the kind of value.
@@ -208,6 +210,58 @@ impl<'a> Table<'a> {
 
     pub fn iter(self) -> impl Iterator<Item = (&'a str, Given<'a>)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v.given()))
+    }
+}
+
+/// A value, or one inside it, to be changed. What asks for a table's entry,
+/// or changes one, does nothing at a value that is no table.
+pub(crate) struct Place<'a>(&'a mut ThemeValue);
+
+impl ThemeValue {
+    pub(crate) fn place(&mut self) -> Place<'_> {
+        Place(self)
+    }
+}
+
+impl Place<'_> {
+    pub(crate) fn given(&self) -> Given<'_> {
+        self.0.given()
+    }
+
+    /// The value at `key` of this table.
+    pub(crate) fn entry(&mut self, key: &str) -> Option<Place<'_>> {
+        match self.0 {
+            ThemeValue::Map(m) => m.get_mut(key).map(Place),
+            _ => None,
+        }
+    }
+
+    /// The `i`th value (from 0) of this list.
+    pub(crate) fn item(&mut self, i: usize) -> Option<Place<'_>> {
+        match self.0 {
+            ThemeValue::Array(a) => a.get_mut(i).map(Place),
+            _ => None,
+        }
+    }
+
+    /// Puts `hook` at `key` of this table, over what is there.
+    pub(crate) fn set_hook(&mut self, key: &str, hook: FunctionHandle) {
+        if let ThemeValue::Map(m) = self.0 {
+            m.insert(key.into(), ThemeValue::Function(hook));
+        }
+    }
+
+    /// Puts an empty table at `key` of this table, if nothing is there.
+    pub(crate) fn add_table(&mut self, key: &str) {
+        if let ThemeValue::Map(m) = self.0 {
+            m.entry(key.into()).or_insert_with(ThemeValue::empty_table);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) {
+        if let ThemeValue::Map(m) = self.0 {
+            m.remove(key);
+        }
     }
 }
 

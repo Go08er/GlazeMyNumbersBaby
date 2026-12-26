@@ -308,7 +308,7 @@ fn is_plain(k: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Engine, ThemeError, ThemeValue};
+    use crate::{Engine, Given, ThemeError, ThemeValue};
 
     fn load(source: &str) -> Result<ThemeValue, ThemeError> {
         Engine::new().unwrap().load("=t", source)
@@ -326,26 +326,24 @@ mod tests {
         ))
         .unwrap();
         let mut depth = 0;
-        let mut at = &v;
-        while let ThemeValue::Array(list) = at {
+        let mut at = v.given();
+        while let Given::Array(list) = at {
             depth += 1;
-            at = &list[0];
+            [at] = list.exactly().unwrap();
         }
         assert_eq!(depth, DEEP);
-        assert_eq!(at.get("k").and_then(ThemeValue::as_str), Some("end"));
+        assert_eq!(at.get("k").and_then(Given::as_str), Some("end"));
         let wide = load(
             "local t = {} for i = 1, 20000 do t[i] = { name = 'n' .. i, tag = tostring(i) } end \
              return t",
         )
         .unwrap();
-        let ThemeValue::Array(list) = &wide else {
+        let Given::Array(list) = wide.given() else {
             panic!("{:?}", wide.type_name())
         };
         assert_eq!(list.len(), 20_000);
-        assert_eq!(
-            list[19_999].get("name").and_then(ThemeValue::as_str),
-            Some("n20000")
-        );
+        let last = list.iter().last().unwrap();
+        assert_eq!(last.get("name").and_then(Given::as_str), Some("n20000"));
     }
 
     /// A table inside itself, however deep, is refused, saying where; the

@@ -20,7 +20,7 @@ use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::install::{self, Record};
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self, BUILT_IN, BuiltIn, Source, Theme};
-use gmnb_theme::{Ctx, Engine, Op, OptionValue, ThemeError, ThemeValue};
+use gmnb_theme::{Ctx, Engine, Given, Op, OptionValue, ThemeError};
 
 /// A folder of the test's own, gone when dropped.
 struct Dir(PathBuf);
@@ -444,13 +444,12 @@ fn the_globals_left() {
         )
         .unwrap();
     assert_eq!(
-        names,
-        ThemeValue::String(
+        names.as_str(),
+        Some(
             "_G _VERSION assert bit32 buffer collectgarbage coroutine error gcinfo \
              getmetatable ipairs math next os pairs pcall print rawequal rawget rawlen \
              rawset select setmetatable string table tonumber tostring type typeof \
              unpack utf8 vector xpcall"
-                .into()
         )
     );
     let os = e
@@ -462,11 +461,9 @@ fn the_globals_left() {
              return table.concat(out, ' ')",
         )
         .unwrap();
-    assert_eq!(os, ThemeValue::String("clock date difftime time".into()));
-    assert!(matches!(
-        e.load("=gc", "return collectgarbage('count')"),
-        Ok(ThemeValue::Number(_))
-    ));
+    assert_eq!(os.as_str(), Some("clock date difftime time"));
+    let count = e.load("=gc", "return collectgarbage('count')").unwrap();
+    assert!(matches!(count.given(), Given::Number(_)));
     for opt in ["collect", "stop", "step", "restart"] {
         assert!(
             e.load("=gc", format!("collectgarbage('{opt}')")).is_err(),

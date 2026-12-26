@@ -6,7 +6,7 @@
 //! compiled and checked as the theme's modules are (`module.rs`): the same
 //! job and cache.
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use wasmtime::{Caller, Engine, Linker, Memory, Val, ValType};
@@ -18,7 +18,8 @@ use crate::layer::{DisplayValue, Frame, KeyCell, LayerKind};
 use crate::module::{self, Data, Modules};
 use crate::picture::ImageId;
 use crate::types::{Extent, Gradient, GradientKind, Paint, Pixels, Rgba};
-use crate::{Ctx, FunctionHandle, OptionValue, ThemeError, ThemeValue};
+use crate::value::Place;
+use crate::{Ctx, FunctionHandle, Given, OptionValue, ThemeError, ThemeValue};
 
 mod calls;
 
@@ -419,7 +420,7 @@ impl Returned {
     pub(crate) fn value(self) -> ThemeValue {
         match self {
             Returned::Value(v) => v,
-            _ => ThemeValue::Nil,
+            _ => ThemeValue::default(),
         }
     }
 
@@ -486,7 +487,7 @@ pub(crate) fn call(
                 Ok(Returned::Again((!again.is_nan()).then_some(again)))
             }
         }
-        (Returns::Value, Val::I32(0)) => Ok(Returned::Value(ThemeValue::Nil)),
+        (Returns::Value, Val::I32(0)) => Ok(Returned::Value(ThemeValue::default())),
         (Returns::Value, Val::I32(at)) => match memory {
             None => Err(ThemeError::Unsupported(format!(
                 "{FILE}: {export} gave back a value, and the module has no memory"
@@ -694,9 +695,7 @@ pub(crate) fn hooks_into(
     owner: u64,
     notes: &mut Notes,
 ) {
-    let ThemeValue::Map(top) = table else {
-        return;
-    };
+    let mut top = table.place();
     let handle = |export: Export, what: &str| {
         let label = format!("{FILE} {}{what}", export.name);
         FunctionHandle::own(export, label, owner)
@@ -705,15 +704,14 @@ pub(crate) fn hooks_into(
         let hook = exports
             .contains(name)
             .then(|| handle(Export::plain(name), ""));
-        mark(top, name, "", name, hook, false, notes);
+        mark(&mut top, name, "", name, hook, false, notes);
     }
     let draws = LAYER_DRAWS.iter().any(|(_, name)| exports.contains(*name))
         || exports.contains("place_keypad");
     if draws {
-        top.entry("layers".into())
-            .or_insert_with(|| ThemeValue::Map(BTreeMap::new()));
+        top.add_table("layers");
     }
-    if let Some(ThemeValue::Map(layers)) = top.get_mut("layers") {
+    if let Some(mut layers) = top.entry("layers") {
         for (kind, name) in LAYER_DRAWS {
             let path = format!("layers.{}.", kind.name());
             let mut wanted = vec![("draw", name)];
@@ -721,39 +719,32 @@ pub(crate) fn hooks_into(
                 wanted.push(("place", "place_keypad"));
             }
             if wanted.iter().any(|(_, export)| exports.contains(*export)) {
-                layers
-                    .entry(kind.name().into())
-                    .or_insert_with(|| ThemeValue::Map(BTreeMap::new()));
+                layers.add_table(kind.name());
             }
-            let Some(ThemeValue::Map(layer)) = layers.get_mut(kind.name()) else {
+            let Some(mut layer) = layers.entry(kind.name()) else {
                 continue;
             };
             for (key, export) in wanted {
                 let hook = exports
                     .contains(export)
                     .then(|| handle(Export::plain(export), ""));
-                mark(layer, key, &path, export, hook, false, notes);
+                mark(&mut layer, key, &path, export, hook, false, notes);
             }
         }
     }
-    let Some(ThemeValue::Array(options)) = top.get_mut("options") else {
+    let Some(mut options) = top.entry("options") else {
         return;
     };
-    for (i, option) in options.iter_mut().enumerate() {
-        let ThemeValue::Map(o) = option else {
-            continue;
+    for i in 0.. {
+        let Some(mut o) = options.item(i) else {
+            break;
         };
         let path = format!("options[{}].", i + 1);
         let at = format!(" (options[{}])", i + 1);
-        let choices: Rc<[String]> = match o.get("choices") {
-            Some(ThemeValue::Array(list)) => list
+        let choices: Rc<[String]> = match o.given().get("choices") {
+            Some(Given::Array(list)) => list
                 .iter()
-                .map(|c| {
-                    c.get("id")
-                        .and_then(ThemeValue::as_str)
-                        .unwrap_or("")
-                        .into()
-                })
+                .map(|c| c.get("id").and_then(Given::as_str).unwrap_or("").into())
                 .collect(),
             _ => Rc::from([]),
         };
@@ -766,7 +757,7 @@ pub(crate) fn hooks_into(
             };
             handle(export, &at)
         });
-        mark(o, "preview", &path, "preview", preview, true, notes);
+        mark(&mut o, "preview", &path, "preview", preview, true, notes);
         let visible = exports.contains("visible").then(|| {
             let export = Export {
                 option,
@@ -774,13 +765,13 @@ pub(crate) fn hooks_into(
             };
             handle(export, &at)
         });
-        mark(o, "visible", &path, "visible", visible, true, notes);
-        let Some(ThemeValue::Array(actions)) = o.get_mut("actions") else {
+        mark(&mut o, "visible", &path, "visible", visible, true, notes);
+        let Some(mut actions) = o.entry("actions") else {
             continue;
         };
-        for (j, action) in actions.iter_mut().enumerate() {
-            let ThemeValue::Map(a) = action else {
-                continue;
+        for j in 0.. {
+            let Some(mut a) = actions.item(j) else {
+                break;
             };
             let run = exports.contains("action").then(|| {
                 let export = Export {
@@ -791,16 +782,16 @@ pub(crate) fn hooks_into(
                 handle(export, &format!(" (options[{}].actions[{}])", i + 1, j + 1))
             });
             let path = format!("{path}actions[{}].", j + 1);
-            mark(a, "run", &path, "action", run, true, notes);
+            mark(&mut a, "run", &path, "action", run, true, notes);
         }
     }
 }
 
 /// Puts `hook` (the module's export `export`, if it has it) at `key` of
-/// `map`: where the table marks it `true`, or (unless `marked`, a hook the
-/// table must mark) where the table says nothing.
+/// `table`: where the table marks it `true`, or (unless `marked`, a hook the
+/// table must mark) where it says nothing.
 fn mark(
-    map: &mut BTreeMap<String, ThemeValue>,
+    table: &mut Place<'_>,
     key: &str,
     path: &str,
     export: &str,
@@ -808,20 +799,16 @@ fn mark(
     marked: bool,
     notes: &mut Notes,
 ) {
-    match (map.get(key), hook) {
-        (Some(ThemeValue::Bool(true)), Some(hook)) => {
-            map.insert(key.into(), ThemeValue::Function(hook));
-        }
-        (Some(ThemeValue::Bool(true)), None) => {
-            map.remove(key);
+    match (table.given().get(key), hook) {
+        (Some(Given::Bool(true)), Some(hook)) => table.set_hook(key, hook),
+        (Some(Given::Bool(true)), None) => {
+            table.remove(key);
             notes.push(
                 &format!("{path}{key}"),
                 format!("{FILE} exports no {export}; left out"),
             );
         }
-        (None, Some(hook)) if !marked => {
-            map.insert(key.into(), ThemeValue::Function(hook));
-        }
+        (None, Some(hook)) if !marked => table.set_hook(key, hook),
         _ => {}
     }
 }
