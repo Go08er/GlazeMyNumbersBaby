@@ -1516,7 +1516,8 @@ fn ctrl_shift_d_and_i_open_no_inspector() {
     let seen = told(&err, &["windows"]);
     assert_eq!(seen.len(), 2, "{err}");
     assert_eq!(seen[0], seen[1], "{err}");
-    // Nor in the window GTK makes for a colour option's dialog.
+    // Nor in the window GTK makes for a colour option's dialog. The
+    // option arrives with Aurora, which can still be compiling.
     let err = run(
         &display,
         &[
@@ -1525,7 +1526,7 @@ fn ctrl_shift_d_and_i_open_no_inspector() {
             ("GMNB_STEPS_AFTER_MS", "500"),
             (
                 "GMNB_STEPS",
-                "holdcolour;openheld;wait:500;windows;debugging;wait:500;windows;quit",
+                "untilshown:aurora;holdcolour;openheld;wait:500;windows;debugging;wait:500;windows;quit",
             ),
         ],
         25_000,
