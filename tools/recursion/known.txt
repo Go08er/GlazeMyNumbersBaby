@@ -57,9 +57,6 @@ calls crates/graphing/src/certify/expand.rs Ex::unbounded
 calls crates/graphing/src/certify/fun.rs zero_factors::go
 calls crates/graphing/src/certify/fun.rs zero_factors::product
 calls crates/graphing/src/certify/fun.rs zero_factors::sign_of
-calls crates/graphing/src/certify/growth.rs Cx::asy
-calls crates/graphing/src/certify/growth.rs Cx::call
-calls crates/graphing/src/certify/growth.rs Cx::pow
 calls crates/graphing/src/certify/pole.rs end_pole
 calls crates/graphing/src/certify/pole.rs pole
 calls crates/graphing/src/certify/pole.rs pole_free
