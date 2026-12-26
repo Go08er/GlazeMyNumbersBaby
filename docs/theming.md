@@ -883,10 +883,10 @@ each function key has a `surface2` tile unless the theme gives it a
 background of its own (`keys.func.background = {}` leaves it bare). A
 class that a theme gives a `background` (a clear one too) has tiles
 instead and no plate, so a theme that wants every key to be a tile writes
-one for `number`, `func` and `operator`. The plates have the keys' corners
-(`keys.radius`; on the graphing page `keys.pad.radius`), and lie under
-what a `keypad` layer draws. A state's `brightness` on a key without a
-background changes its label alone.
+one for `number`, `func` and `operator`. A plate takes the keys' radius
+(`keys.radius`, or `keys.pad.radius` on the graphing page), up to half the
+shorter side of a key. It lies under what a `keypad` layer draws.
+A state's `brightness` on a key without a background changes its label alone.
 
 Keys shrink with the window, down to the least window, 300×400, where
 Scientific's and Programmer's are some fifteen pixels high in the base
