@@ -80,43 +80,98 @@ fn vanishes(f: &Fun<'_>, mut g: &Expr, n: Interval) -> Result<bool, Stop> {
     Ok(true)
 }
 
+/// Holds of a part on N, continuous there.
+type Holds = fn(&Fun<'_>, &Expr, Interval) -> Result<bool, Stop>;
+
+/// How it is found whether a part has a pole.
+enum Found<'e> {
+    /// It is known.
+    Is(bool),
+    /// As this one has.
+    As(&'e Expr),
+    /// If this one has and the condition holds of the other.
+    With(&'e Expr, Holds, &'e Expr),
+    /// If either one has and the condition holds of the other.
+    Either(&'e Expr, &'e Expr, Holds),
+}
+
+/// Whether e has a pole in N, by the `rule` for each part. What is asked,
+/// and in which order, is what the budget is spent on: a condition only
+/// once the pole beside it is found, the second way only if the first fails.
+fn has_pole<'e>(
+    f: &Fun<'_>,
+    e: &'e Expr,
+    n: Interval,
+    rule: impl Fn(&'e Expr) -> Result<Found<'e>, Stop>,
+) -> Result<bool, Stop> {
+    enum Todo<'e> {
+        Look(&'e Expr),
+        /// If there is one so far: does this hold as well?
+        And(Holds, &'e Expr),
+        /// If there is none so far: the second of [`Found::Either`].
+        Or(&'e Expr, Holds, &'e Expr),
+    }
+    let mut found = false;
+    let mut todo = vec![Todo::Look(e)];
+    while let Some(next) = todo.pop() {
+        match next {
+            Todo::Look(e) => match rule(e)? {
+                Found::Is(known) => found = known,
+                Found::As(a) => todo.push(Todo::Look(a)),
+                Found::With(a, holds, b) => {
+                    todo.extend([Todo::And(holds, b), Todo::Look(a)]);
+                }
+                Found::Either(a, b, holds) => {
+                    todo.extend([Todo::Or(b, holds, a), Todo::And(holds, b), Todo::Look(a)])
+                }
+            },
+            Todo::And(holds, b) => found = found && holds(f, b, n)?,
+            Todo::Or(..) if found => {}
+            Todo::Or(a, holds, b) => todo.extend([Todo::And(holds, b), Todo::Look(a)]),
+        }
+    }
+    Ok(found)
+}
+
 /// |e| → ∞ at the one excluded point in N (approached from both sides).
 pub fn pole(f: &Fun<'_>, e: &Expr, n: Interval) -> Result<bool, Stop> {
-    Ok(match e {
-        Expr::Neg(a) => pole(f, a, n)?,
-        Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => {
-            (pole(f, a, n)? && bounded_cont(f, b, n)?) || (pole(f, b, n)? && bounded_cont(f, a, n)?)
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            (pole(f, a, n)? && nonzero_cont(f, b, n)?) || (pole(f, b, n)? && nonzero_cont(f, a, n)?)
-        }
-        Expr::Bin(BinOp::Div, a, b) => {
-            (vanishes(f, b, n)? && nonzero_cont(f, a, n)?)
-                || (pole(f, a, n)? && nonzero_cont(f, b, n)?)
-        }
-        Expr::Bin(BinOp::Pow, a, b) => match whole_sign(b) {
-            Some(true) => pole(f, a, n)?,
-            Some(false) => simple_zero(f, a, n)?,
-            None => false,
-        },
-        Expr::Call(func, args) => {
-            let u = &args[0];
-            match func {
-                Func::Tan | Func::Sec => {
-                    simple_zero(f, &Expr::call1(Func::Cos, u.clone()), n)?
-                        && (*func == Func::Sec
-                            || nonzero_cont(f, &Expr::call1(Func::Sin, u.clone()), n)?)
+    has_pole(f, e, n, |e| {
+        Ok(match e {
+            Expr::Neg(a) => Found::As(a),
+            Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => Found::Either(a, b, bounded_cont),
+            Expr::Bin(BinOp::Mul, a, b) => Found::Either(a, b, nonzero_cont),
+            Expr::Bin(BinOp::Div, a, b) => {
+                if vanishes(f, b, n)? && nonzero_cont(f, a, n)? {
+                    Found::Is(true)
+                } else {
+                    Found::With(a, nonzero_cont, b)
                 }
-                Func::Cot | Func::Csc => {
-                    simple_zero(f, &Expr::call1(Func::Sin, u.clone()), n)?
-                        && (*func == Func::Csc
-                            || nonzero_cont(f, &Expr::call1(Func::Cos, u.clone()), n)?)
-                }
-                Func::Csch | Func::Coth => simple_zero(f, u, n)?,
-                Func::Abs => pole(f, u, n)?,
-                _ => false,
             }
+            Expr::Bin(BinOp::Pow, a, b) => match whole_sign(b) {
+                Some(true) => Found::As(a),
+                Some(false) => Found::Is(simple_zero(f, a, n)?),
+                None => Found::Is(false),
+            },
+            Expr::Call(Func::Abs, args) => Found::As(&args[0]),
+            Expr::Call(func, args) => Found::Is(own_pole(f, *func, &args[0], n)?),
+            _ => Found::Is(false),
+        })
+    })
+}
+
+/// |func(u)| → ∞ at the one point in N where `func` itself has a pole.
+fn own_pole(f: &Fun<'_>, func: Func, u: &Expr, n: Interval) -> Result<bool, Stop> {
+    let of = |func: Func| Expr::call1(func, u.clone());
+    Ok(match func {
+        Func::Tan | Func::Sec => {
+            simple_zero(f, &of(Func::Cos), n)?
+                && (func == Func::Sec || nonzero_cont(f, &of(Func::Sin), n)?)
         }
+        Func::Cot | Func::Csc => {
+            simple_zero(f, &of(Func::Sin), n)?
+                && (func == Func::Csc || nonzero_cont(f, &of(Func::Cos), n)?)
+        }
+        Func::Csch | Func::Coth => simple_zero(f, u, n)?,
         _ => false,
     })
 }
@@ -125,25 +180,25 @@ pub fn pole(f: &Fun<'_>, e: &Expr, n: Interval) -> Result<bool, Stop> {
 /// away from 0, tan/cot whose sine/cosine does, sec, csc, csch, coth, and
 /// products and negations of such.
 pub fn pole_free(f: &Fun<'_>, e: &Expr, n: Interval) -> Result<bool, Stop> {
-    Ok(match e {
-        Expr::Neg(a) => pole_free(f, a, n)?,
-        Expr::Bin(BinOp::Mul, a, b) => {
-            (pole_free(f, a, n)? && nonzero_cont(f, b, n)?)
-                || (pole_free(f, b, n)? && nonzero_cont(f, a, n)?)
-        }
-        Expr::Bin(BinOp::Div, a, b) => {
-            (vanishes(f, b, n)? && nonzero_cont(f, a, n)?)
-                || (pole_free(f, a, n)? && nonzero_cont(f, b, n)?)
-        }
-        Expr::Bin(BinOp::Pow, a, b) => match whole_sign(b) {
-            Some(false) => simple_zero(f, a, n)?,
-            Some(true) => pole_free(f, a, n)?,
-            None => false,
-        },
-        Expr::Call(Func::Tan | Func::Cot | Func::Sec | Func::Csc | Func::Csch | Func::Coth, _) => {
-            pole(f, e, n)?
-        }
-        _ => false,
+    has_pole(f, e, n, |e| {
+        Ok(match e {
+            Expr::Neg(a) => Found::As(a),
+            Expr::Bin(BinOp::Mul, a, b) => Found::Either(a, b, nonzero_cont),
+            Expr::Bin(BinOp::Div, a, b) => {
+                if vanishes(f, b, n)? && nonzero_cont(f, a, n)? {
+                    Found::Is(true)
+                } else {
+                    Found::With(a, nonzero_cont, b)
+                }
+            }
+            Expr::Bin(BinOp::Pow, a, b) => match whole_sign(b) {
+                Some(false) => Found::Is(simple_zero(f, a, n)?),
+                Some(true) => Found::As(a),
+                None => Found::Is(false),
+            },
+            Expr::Call(func, args) => Found::Is(own_pole(f, *func, &args[0], n)?),
+            _ => Found::Is(false),
+        })
     })
 }
 
@@ -169,27 +224,25 @@ pub fn end_pole(f: &Fun<'_>, e: &Expr, n: Interval, p_end: f64) -> Result<bool, 
         };
         Ok(f.ser_of(g, inside, 0)?[0].gt0())
     };
-    Ok(match e {
-        Expr::Neg(a) => end_pole(f, a, n, p_end)?,
-        Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => {
-            (end_pole(f, a, n, p_end)? && bounded_cont(f, b, n)?)
-                || (end_pole(f, b, n, p_end)? && bounded_cont(f, a, n)?)
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            (end_pole(f, a, n, p_end)? && nonzero_cont(f, b, n)?)
-                || (end_pole(f, b, n, p_end)? && nonzero_cont(f, a, n)?)
-        }
-        Expr::Call(Func::Ln | Func::Log, args) => to_zero(&args[0])?,
-        // log_b u = ln u / ln b, for a constant base b > 0, b ≠ 1.
-        Expr::Call(Func::LogBase, args) if !args[0].contains_x() => {
-            let b = f.ser_of(&args[0], n, 0)?[0];
-            !b.is_empty()
-                && b.iv.is_bounded()
-                && b.gt0()
-                && (b.lo() > 1.0 || b.hi() < 1.0)
-                && to_zero(&args[1])?
-        }
-        _ => false,
+    has_pole(f, e, n, |e| {
+        Ok(match e {
+            Expr::Neg(a) => Found::As(a),
+            Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => Found::Either(a, b, bounded_cont),
+            Expr::Bin(BinOp::Mul, a, b) => Found::Either(a, b, nonzero_cont),
+            Expr::Call(Func::Ln | Func::Log, args) => Found::Is(to_zero(&args[0])?),
+            // log_b u = ln u / ln b, for a constant base b > 0, b ≠ 1.
+            Expr::Call(Func::LogBase, args) if !args[0].contains_x() => {
+                let b = f.ser_of(&args[0], n, 0)?[0];
+                Found::Is(
+                    !b.is_empty()
+                        && b.iv.is_bounded()
+                        && b.gt0()
+                        && (b.lo() > 1.0 || b.hi() < 1.0)
+                        && to_zero(&args[1])?,
+                )
+            }
+            _ => Found::Is(false),
+        })
     })
 }
 

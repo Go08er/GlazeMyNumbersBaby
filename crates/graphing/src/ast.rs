@@ -1,6 +1,9 @@
 //! Expression tree produced by the parser.
 
+use crate::flat::View;
+use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 
@@ -690,30 +693,27 @@ impl Expr {
     /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`. Handy for tests,
     /// in the spirit of the original engine's `Formula` format.
     pub fn formula(&self) -> String {
-        match self {
-            Expr::Num(v, lit) => fmt_lit(*v, lit),
-            Expr::Const(Constant::Pi) => "pi".into(),
-            Expr::Const(Constant::E) => "e".into(),
-            Expr::X => "x".into(),
-            Expr::Y => "y".into(),
-            Expr::Var(n) => n.clone(),
-            Expr::Neg(a) => format!("Neg({})", a.formula()),
-            Expr::Degrees(a) => format!("Deg({})", a.formula()),
-            Expr::Bin(op, a, b) => {
-                let name = match op {
-                    BinOp::Add => "Add",
-                    BinOp::Sub => "Sub",
-                    BinOp::Mul => "Mul",
-                    BinOp::Div => "Div",
-                    BinOp::Pow => "Pow",
-                };
-                format!("{}({},{})", name, a.formula(), b.formula())
-            }
-            Expr::Call(func, args) => {
-                let args: Vec<String> = args.iter().map(|a| a.formula()).collect();
-                format!("{}({})", func.name(), args.join(","))
-            }
-        }
+        let Ok(text) = self.flat().part().up(|e, below| {
+            let below = below.collect::<Vec<String>>().join(",");
+            let name = match e.view() {
+                View::Num(v, lit) => return Ok::<_, Infallible>(fmt_lit(v, lit)),
+                View::Const(Constant::Pi) => return Ok("pi".into()),
+                View::Const(Constant::E) => return Ok("e".into()),
+                View::X => return Ok("x".into()),
+                View::Y => return Ok("y".into()),
+                View::Var(n) => return Ok(n.into()),
+                View::Neg(_) => "Neg",
+                View::Degrees(_) => "Deg",
+                View::Bin(BinOp::Add, ..) => "Add",
+                View::Bin(BinOp::Sub, ..) => "Sub",
+                View::Bin(BinOp::Mul, ..) => "Mul",
+                View::Bin(BinOp::Div, ..) => "Div",
+                View::Bin(BinOp::Pow, ..) => "Pow",
+                View::Call(func, _) => func.name(),
+            };
+            Ok(format!("{name}({below})"))
+        });
+        text
     }
 
     fn precedence(&self) -> u8 {
@@ -765,76 +765,60 @@ fn fmt_lit(v: f64, lit: &Lit) -> String {
 /// e.g. `2*x^2+sin(x)`. The output re-parses to the same tree.
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let wrap = |e: &Expr, min_prec: u8, f: &mut fmt::Formatter<'_>| -> fmt::Result {
-            if e.precedence() < min_prec {
-                write!(f, "({e})")
-            } else {
-                write!(f, "{e}")
-            }
-        };
-        match self {
-            Expr::Num(v, lit) => write!(f, "{}", fmt_lit(*v, lit)),
-            Expr::Const(Constant::Pi) => write!(f, "π"),
-            Expr::Const(Constant::E) => write!(f, "e"),
-            Expr::X => write!(f, "x"),
-            Expr::Y => write!(f, "y"),
-            Expr::Var(n) => write!(f, "{n}"),
-            Expr::Neg(a) => {
-                write!(f, "-")?;
-                wrap(a, 4, f)
-            }
-            Expr::Degrees(a) => {
-                wrap(a, 5, f)?;
-                write!(f, "°")
-            }
-            Expr::Bin(op, a, b) => match op {
-                BinOp::Add => {
-                    wrap(a, 1, f)?;
-                    write!(f, "+")?;
-                    wrap(b, 2, f)
-                }
-                BinOp::Sub => {
-                    wrap(a, 1, f)?;
-                    write!(f, "-")?;
-                    wrap(b, 2, f)
-                }
-                BinOp::Mul => {
-                    wrap(a, 2, f)?;
-                    write!(f, "*")?;
-                    wrap(b, 3, f)
-                }
-                BinOp::Div => {
-                    wrap(a, 2, f)?;
-                    write!(f, "/")?;
-                    wrap(b, 3, f)
-                }
-                BinOp::Pow => {
-                    wrap(a, 5, f)?;
-                    write!(f, "^")?;
-                    wrap(b, 4, f)
-                }
-            },
-            Expr::Call(func, args) => {
-                let name = match func {
-                    Func::Factorial => {
-                        wrap(&args[0], 5, f)?;
-                        return write!(f, "!");
-                    }
-                    Func::DoubleFactorial => {
-                        wrap(&args[0], 5, f)?;
-                        return write!(f, "!!");
-                    }
-                    other => other.name(),
-                };
-                write!(f, "{name}(")?;
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ",")?;
-                    }
-                    write!(f, "{a}")?;
-                }
-                write!(f, ")")
-            }
+        enum Todo<'e> {
+            Text(Cow<'e, str>),
+            /// In brackets if it binds less than this.
+            Part(&'e Expr, u8),
         }
+        use Todo::Part;
+        let text = |text: &'static str| Todo::Text(text.into());
+        let mut todo = vec![Part(self, 0)];
+        while let Some(next) = todo.pop() {
+            let (e, binds) = match next {
+                Todo::Text(text) => {
+                    f.write_str(&text)?;
+                    continue;
+                }
+                Part(e, binds) => (e, binds),
+            };
+            let mut pieces = match e {
+                Expr::Num(v, lit) => vec![Todo::Text(fmt_lit(*v, lit).into())],
+                Expr::Const(Constant::Pi) => vec![text("π")],
+                Expr::Const(Constant::E) => vec![text("e")],
+                Expr::X => vec![text("x")],
+                Expr::Y => vec![text("y")],
+                Expr::Var(n) => vec![Todo::Text(n.into())],
+                Expr::Neg(a) => vec![text("-"), Part(a, 4)],
+                Expr::Degrees(a) => vec![Part(a, 5), text("°")],
+                Expr::Bin(op, a, b) => {
+                    let (left, sign, right) = match op {
+                        BinOp::Add => (1, "+", 2),
+                        BinOp::Sub => (1, "-", 2),
+                        BinOp::Mul => (2, "*", 3),
+                        BinOp::Div => (2, "/", 3),
+                        BinOp::Pow => (5, "^", 4),
+                    };
+                    vec![Part(a, left), text(sign), Part(b, right)]
+                }
+                Expr::Call(Func::Factorial, args) => vec![Part(&args[0], 5), text("!")],
+                Expr::Call(Func::DoubleFactorial, args) => vec![Part(&args[0], 5), text("!!")],
+                Expr::Call(func, args) => {
+                    let mut pieces = vec![text(func.name()), text("(")];
+                    for (i, a) in args.iter().enumerate() {
+                        pieces.extend((i > 0).then(|| text(",")));
+                        pieces.push(Part(a, 0));
+                    }
+                    pieces.push(text(")"));
+                    pieces
+                }
+            };
+            if e.precedence() < binds {
+                pieces.insert(0, text("("));
+                pieces.push(text(")"));
+            }
+            // (What is pushed last comes first.)
+            todo.extend(pieces.into_iter().rev());
+        }
+        Ok(())
     }
 }

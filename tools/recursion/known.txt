@@ -42,12 +42,9 @@ calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants
 calls crates/graphing/examples/oracle/checks.rs guarded
 calls crates/graphing/src/analysis/certified.rs Ctx::zero_at
-calls crates/graphing/src/analysis/exact.rs eval
-calls crates/graphing/src/analysis/exact.rs pow
 calls crates/graphing/src/analysis/truth.rs eb
 calls crates/graphing/src/analysis/truth.rs reval_in
 calls crates/graphing/src/ast.rs Expr::any
-calls crates/graphing/src/ast.rs Expr::formula
 calls crates/graphing/src/ast.rs Expr::map
 calls crates/graphing/src/ast.rs Expr::visit
 calls crates/graphing/src/certify/expand.rs Ex::call
@@ -57,11 +54,6 @@ calls crates/graphing/src/certify/expand.rs Ex::unbounded
 calls crates/graphing/src/certify/fun.rs zero_factors::go
 calls crates/graphing/src/certify/fun.rs zero_factors::product
 calls crates/graphing/src/certify/fun.rs zero_factors::sign_of
-calls crates/graphing/src/certify/pole.rs end_pole
-calls crates/graphing/src/certify/pole.rs pole
-calls crates/graphing/src/certify/pole.rs pole_free
-calls crates/graphing/src/certify/side.rs nonzero_factors
-calls crates/graphing/src/certify/side.rs walk
 calls crates/graphing/src/compile.rs fold
 calls crates/graphing/src/compile.rs fold_literals::go
 calls crates/graphing/src/compile.rs lower_in
@@ -293,7 +285,6 @@ may apps/gmnb/src/watch.rs Watch::settle
 may apps/gmnb/src/watch.rs Watch::sync
 may apps/gmnb/src/widgets/graph_view.rs GraphView::replot_if_dirty
 may crates/gmnb-theme/src/module.rs Job::spawn
-may crates/graphing/src/ast.rs Expr as Display::fmt
 may crates/graphing/src/certify/fun.rs exact_exponents
 may crates/graphing/src/certify/fun.rs one_sided
 may crates/graphing/src/plot/relation/field.rs once_each
