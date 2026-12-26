@@ -190,7 +190,10 @@ pub fn tree(nodes: &[Node], title: &str, focus: Option<Id>, scale: f64) -> TreeU
 /// Text interface offers, if the node supports it.
 #[cfg(test)]
 pub fn exported(nodes: &[Node]) -> Vec<(Role, String, Option<String>)> {
-    fn walk(n: accesskit_consumer::NodeRef, out: &mut Vec<(Role, String, Option<String>)>) {
+    let tree = accesskit_consumer::Tree::new(tree(nodes, "test", None, 1.0), false);
+    let mut out = Vec::new();
+    let mut todo = vec![tree.state().root()];
+    while let Some(n) = todo.pop() {
         let name = if n.label_comes_from_value() {
             n.value()
         } else {
@@ -198,13 +201,9 @@ pub fn exported(nodes: &[Node]) -> Vec<(Role, String, Option<String>)> {
         };
         let text = n.supports_text_ranges().then(|| n.document_range().text());
         out.push((n.role(), name.unwrap_or_default(), text));
-        for c in n.children() {
-            walk(c, out);
-        }
+        // The first of them next.
+        todo.extend(n.children().rev());
     }
-    let tree = accesskit_consumer::Tree::new(tree(nodes, "test", None, 1.0), false);
-    let mut out = Vec::new();
-    walk(tree.state().root(), &mut out);
     out
 }
 
