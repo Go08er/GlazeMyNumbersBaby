@@ -25,8 +25,8 @@
 //! # As Luau's converter reads a Luau value
 //!
 //! - A number (3) must be finite. A whole one in `i64`'s range is an
-//!   [`ThemeValue::Int`] (mlua's rule: the same bits as the integer, so
-//!   `-0.0` stays a number), any other a [`ThemeValue::Number`]. An integer
+//!   [`Given::Int`](crate::Given::Int) (mlua's rule: the same bits as the integer, so
+//!   `-0.0` stays a number), any other a [`Given::Number`](crate::Given::Number). An integer
 //!   (7) is an `Int`.
 //! - An empty list or table is an empty map, as Luau's empty table is.
 //! - Nil only stands alone (a hook that returns nothing): a Luau table
@@ -48,6 +48,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::value::{At, Node};
 use crate::{ThemeError, ThemeValue};
 
 pub const NIL: u8 = 0;
@@ -98,10 +99,11 @@ pub fn decode(frame: &[u8]) -> Result<ThemeValue, ThemeError> {
     let mut d = Decoder {
         bytes: body,
         at: 0,
+        made: ThemeValue::default(),
         open: Vec::new(),
     };
-    let value = match d.value() {
-        Ok(v) => v,
+    let top = match d.value() {
+        Ok(top) => top,
         Err(m) => {
             let path: Vec<&Seg> = d.open.iter().filter_map(|o| o.at.as_ref()).collect();
             return Err(located(m, &path));
@@ -113,12 +115,14 @@ pub fn decode(frame: &[u8]) -> Result<ThemeValue, ThemeError> {
             body.len() - d.at
         )));
     }
-    Ok(value)
+    Ok(d.made.finished(top))
 }
 
 struct Decoder<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// What is read, what a list or a table holds before it.
+    made: ThemeValue,
     /// The lists and tables being read, outermost first.
     open: Vec<Open>,
 }
@@ -133,8 +137,8 @@ struct Open {
 }
 
 enum Made {
-    List(Vec<ThemeValue>),
-    Table(BTreeMap<String, ThemeValue>),
+    List(Vec<At>),
+    Table(BTreeMap<String, At>),
 }
 
 impl Decoder<'_> {
@@ -172,22 +176,22 @@ impl Decoder<'_> {
     }
 
     /// The value at the start, its lists and tables read from a stack of
-    /// their own.
-    fn value(&mut self) -> Result<ThemeValue, String> {
+    /// their own: where it is in what was made.
+    fn value(&mut self) -> Result<At, String> {
         loop {
             // One value's start: a scalar is done; a list or table opens
             // (an empty one is done too).
             let alone = self.open.is_empty();
             let [tag] = self.array()?;
-            let mut done = match tag {
-                NIL if alone => Some(ThemeValue::Nil),
+            let node = match tag {
+                NIL if alone => Some(Node::Nil),
                 // (A Luau table can't hold one.)
                 NIL => return Err("nil inside a list or table".into()),
-                FALSE => Some(ThemeValue::Bool(false)),
-                TRUE => Some(ThemeValue::Bool(true)),
+                FALSE => Some(Node::Bool(false)),
+                TRUE => Some(Node::Bool(true)),
                 NUMBER => Some(number(f64::from_le_bytes(self.array()?))?),
-                INTEGER => Some(ThemeValue::Int(i64::from_le_bytes(self.array()?))),
-                STRING => Some(ThemeValue::String(self.string()?)),
+                INTEGER => Some(Node::Int(i64::from_le_bytes(self.array()?))),
+                STRING => Some(Node::String(self.string()?)),
                 LIST | TABLE => {
                     let n = self.count()?;
                     // Every entry takes a byte at least: a count past what is
@@ -196,7 +200,7 @@ impl Decoder<'_> {
                         return Err("it ends inside a value".into());
                     }
                     if n == 0 {
-                        Some(ThemeValue::Map(BTreeMap::new()))
+                        Some(Node::Map(BTreeMap::new()))
                     } else {
                         let made = if tag == TABLE {
                             Made::Table(BTreeMap::new())
@@ -213,6 +217,7 @@ impl Decoder<'_> {
                 }
                 other => return Err(format!("an unknown tag {other}")),
             };
+            let mut done = node.map(|node| self.made.add(node));
             // Hand what is done to the list or table it is in, and start
             // its next entry: the value is read when none is open.
             loop {
@@ -232,9 +237,11 @@ impl Decoder<'_> {
                     }
                 }
                 if top.left == 0 {
-                    done = self.open.pop().map(|o| match o.made {
-                        Made::List(out) => ThemeValue::Array(out),
-                        Made::Table(out) => ThemeValue::Map(out),
+                    done = self.open.pop().map(|o| {
+                        self.made.add(match o.made {
+                            Made::List(out) => Node::Array(out),
+                            Made::Table(out) => Node::Map(out),
+                        })
                     });
                     continue;
                 }
@@ -258,7 +265,7 @@ impl Decoder<'_> {
 
 /// A number as the converter takes a Luau number (mlua's rule for an
 /// integer: a whole number in `i64`'s range with the same bits as it).
-fn number(n: f64) -> Result<ThemeValue, String> {
+fn number(n: f64) -> Result<Node, String> {
     if !n.is_finite() {
         return Err(format!("the number {n} (only finite numbers are taken)"));
     }
@@ -267,10 +274,10 @@ fn number(n: f64) -> Result<ThemeValue, String> {
     if (-EDGE..EDGE).contains(&n) {
         let i = n as i64;
         if (i as f64).to_bits() == n.to_bits() {
-            return Ok(ThemeValue::Int(i));
+            return Ok(Node::Int(i));
         }
     }
-    Ok(ThemeValue::Number(n))
+    Ok(Node::Number(n))
 }
 
 enum Seg {

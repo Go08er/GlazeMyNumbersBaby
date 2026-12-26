@@ -2,7 +2,6 @@
 # written without recursion, and what is gone is taken out.
 #
 # Functions that call themselves, directly or through others.
-calls crates/gmnb-theme/src/value.rs ThemeValue as Drop::drop
 calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants
 calls crates/graphing/examples/oracle/checks.rs guarded
@@ -256,7 +255,6 @@ calls crates/graphing/tests/simplify_rules.rs sample
 
 # Types that contain themselves.
 type crossfuzz::generate::T
-type gmnb_theme::value::ThemeValue
 type graphing::ast::Expr
 type graphing::plot::relation::cuts::Cuts
 type graphing::plot::relation::cuts::Site
