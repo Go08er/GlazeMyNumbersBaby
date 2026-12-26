@@ -625,11 +625,15 @@ impl<'a> Search<'a> {
             Found::Outside => self.held -= 1,
             Found::Is(s) => self.settle(c, s),
             Found::Arc(arc) => tile.waiting = Some(arc),
-            Found::Open(None) if tile.narrow.is_some() => {
-                let halves = tile.narrow.and_then(|a| self.thin_halves(c, a, THIN));
-                self.halve(c, halves, tile);
+            Found::Open(axis) => {
+                // A pole through a corner can still be separated along
+                // the strip once it cannot get any narrower.
+                let thin = match (axis, tile.narrow) {
+                    (None, Some(a)) => self.thin_halves(c, a, THIN),
+                    _ => None,
+                };
+                self.halve(c, thin.or_else(|| self.halves(c, axis)), tile);
             }
-            Found::Open(axis) => self.halve(c, self.halves(c, axis), tile),
             Found::AtEdge(axis) => {
                 // At a pole the first pass already used THIN. A short
                 // group may need another pass (x ln y = 2 at y = 0).
