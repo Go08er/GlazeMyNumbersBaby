@@ -201,7 +201,7 @@ struct Arc {
     /// The corners on its edge ([`Grid::around`]).
     ring: Box<[u32]>,
     along: Axis,
-    /// F's slopes along and across. (Those across are clear of 0.)
+    /// F's slopes along and across. Those across have one sign.
     by_along: Interval,
     by_across: Interval,
     /// The curve's slopes, across by along. (Unbounded where F's are.)
@@ -211,7 +211,7 @@ struct Arc {
 impl Arc {
     /// F increases across.
     fn rises(&self) -> bool {
-        self.by_across.lo() > 0.0
+        self.by_across.hi() > 0.0
     }
 
     /// The way round the cell, from each corner to the next.
@@ -493,10 +493,15 @@ impl<'a> Tracer<'a> {
             along,
             by_along,
             by_across,
-            // (No end of it is ∞/∞ alone: `by_across` has a finite one.)
-            slope: -(by_along / by_across),
+            // A field constant along has a straight boundary even when
+            // its slope across vanishes at the root.
+            slope: if by_along == Interval::point(0.0) {
+                by_along
+            } else {
+                -(by_along / by_across)
+            },
         };
-        if by_across.contains_zero() {
+        if !one_sign(by_across) || by_across == Interval::point(0.0) {
             Err(arc.unproven(None))
         } else {
             Ok(arc)

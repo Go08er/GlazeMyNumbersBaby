@@ -443,7 +443,8 @@ pub(crate) enum State {
     /// its zeros in the cell are at most one for each value of `along`, a
     /// graph `y = g(x)` (`Axis::X`) or `x = g(y)` (`Axis::Y`). There may be
     /// none. `gradient` is that field's [`Field::gradient`] on the cell: the
-    /// part across is clear of 0, the part `along` may be all of ℝ.
+    /// part across has one sign. It can reach 0 where strict monotonicity
+    /// follows from analyticity. The part `along` may be all of ℝ.
     ///
     /// A number past the relation's conditions is one of [`Cells::sides`]: in
     /// this cell one of the relation's own holds just where that one does,

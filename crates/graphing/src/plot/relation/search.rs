@@ -1034,7 +1034,15 @@ impl<'a> Search<'a> {
     ) -> Found {
         let gradient = slopes.gradient;
         let Some(along) = arc_along(c, &gradient) else {
-            return Found::Open(steeper(c, &gradient));
+            let axis = steeper(c, &gradient);
+            if let Some(across) = axis
+                && one.line
+                && matches!(one.want, Want::Negative | Want::NotPositive)
+                && let Some(found) = self.monotone(c, condition, one, gradient, across)
+            {
+                return found;
+            }
+            return Found::Open(axis);
         };
         let field = &one.field;
         // On a line parallel to the grid the same uncertain sign can
@@ -1080,6 +1088,53 @@ impl<'a> Search<'a> {
         }
         // Shorter arcs bend less.
         Found::Open(Some(along))
+    }
+
+    /// A slope can reach zero without changing sign. Opposite sides
+    /// prove a crossing on every transverse line. An analytic function
+    /// that differs at its ends cannot be constant on any subinterval,
+    /// so the zero is unique. Without a slope bound we can draw only
+    /// a straight line or a cell small enough to need no chord proof.
+    fn monotone(
+        &mut self,
+        c: Cell,
+        condition: usize,
+        one: &Condition,
+        gradient: Gradient,
+        across: Axis,
+    ) -> Option<Found> {
+        let [dx, dy] = gradient;
+        let (d, parallel) = if across == Axis::X {
+            (dx, dy)
+        } else {
+            (dy, dx)
+        };
+        if (d.lo() < 0.0 && d.hi() > 0.0)
+            || (!within(c, self.floor) && parallel != Interval::point(0.0))
+        {
+            return None;
+        }
+        let along = other(across);
+        let costs = one.field.costs();
+        self.spend(2 * costs.enclosure);
+        let sides = c
+            .rect()
+            .sides(along)
+            .map(|r| one.of(&one.field.enclose(&r)));
+        match sides {
+            [Truth::False, Truth::False] => Some(Found::Outside),
+            [Truth::True, Truth::True] => Some(Found::Is(State::Inside)),
+            [Truth::Unknown, _] | [_, Truth::Unknown] => None,
+            _ => one.field.analytic().then_some(Found::Arc(Arc {
+                cell: c,
+                state: State::Arc {
+                    condition,
+                    along,
+                    gradient,
+                },
+                work: arc_work(costs, 1),
+            })),
+        }
     }
 
     /// Whether `field`, continuous on `c`, ends or jumps at an edge of it. If

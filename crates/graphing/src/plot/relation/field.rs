@@ -152,6 +152,10 @@ impl Field {
         &self.f
     }
 
+    pub(super) fn analytic(&self) -> bool {
+        self.tape.analytic()
+    }
+
     /// F at a point, in floating point: a guess, never a proof.
     pub(crate) fn value(&self, x: f64, y: f64) -> f64 {
         let v = self.f.eval(x, y);
