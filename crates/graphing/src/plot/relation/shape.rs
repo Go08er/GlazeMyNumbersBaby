@@ -39,7 +39,11 @@
 //! `fill` is what is proven inside, up to the lines, which are its edges
 //! point for point; and in a group of unknown cells that lines run through,
 //! what is between them and the stretches of the group's edge where it is
-//! proven inside. `unknown` is only what isn't filled.
+//! proven inside. One exception in regions is a strip of open cells up to
+//! about two pixels across, with fill on both sides and no line ending
+//! there. It is filled unless a probe finds a gap. For a strict inequality
+//! with neither side filled, the same strip can be left empty. A thinner
+//! gap or sliver can go unseen. `unknown` is only what isn't filled.
 //!
 //! The arcs of a condition without a line ([`Condition::line`]) are found
 //! and joined like any other, since the fill ends at them and lines that
@@ -268,6 +272,7 @@ impl<'a> Drawing<'a> {
         opts: &PlotOptions,
         cancel: &Cancel<'a>,
     ) -> Drawing<'a> {
+        let exhausted = found.iter().any(|c| c.exhausted);
         let (mut cells, sides): (Vec<_>, Vec<_>) =
             found.into_iter().map(|c| (c.cells, c.sides)).unzip();
         if any.len() > 1 {
@@ -296,6 +301,10 @@ impl<'a> Drawing<'a> {
             let conditions = any[n].len() + sides.len();
             d.parts.push(Part {
                 sides,
+                arcs: Arcs {
+                    exhausted,
+                    ..Arcs::default()
+                },
                 ..Part::new(cells, &d.picture.grid, cancel)
             });
             for condition in 0..conditions {

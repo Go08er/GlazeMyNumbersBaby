@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use super::{All, Claim, Exponent, Parity, Rewriter, number};
+use super::{All, Claim, Exponent, Parity, Rewriter, Sign, number};
 use crate::ast::{BinOp, Expr, Func};
 use crate::functions::TrigUnit;
 use crate::interval::Dec;
@@ -120,6 +120,29 @@ impl Rewriter<'_> {
         let mut all = Vec::new();
         self.domain(e, &mut all);
         self.expand(all, 1)?.pop()
+    }
+
+    /// A dashed edge can meet a hole of another condition, never a
+    /// hole of its own. Tell them apart before joining the conditions.
+    pub(super) fn hide_holes(&mut self, c: &mut Claim) -> Option<()> {
+        let (Claim::Sign(e, Sign { line, .. }) | Claim::NonZero(e, line)) = c else {
+            return Some(());
+        };
+        if *line {
+            let p = self.form(e)?;
+            for q in &self.nonzero {
+                if p.multiple_of(q, &self.work).is_some() {
+                    *line = false;
+                    break;
+                }
+                // Only part of the edge is a hole, as in x²y/x > 0.
+                // One line flag cannot describe both factors.
+                if p.divided(q, &self.work).is_some() {
+                    return None;
+                }
+            }
+        }
+        Some(())
     }
 
     /// Notes what the domain says isn't 0, to divide by.

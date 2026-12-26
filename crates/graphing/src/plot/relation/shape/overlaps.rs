@@ -32,7 +32,7 @@ pub(super) fn cut(cells: Vec<Found>, cancel: &Cancel<'_>) -> Vec<Found> {
             if stop_at(k, cancel) {
                 return out;
             }
-            let at = (c.i >> (kx - c.kx), c.j >> (ky - c.ky));
+            let at = position(c, kx, ky);
             let area = areas.entry(at);
             area.or_insert_with(|| vec![Vec::new(); cells.len()])[n].push((c, state));
         }
@@ -41,6 +41,12 @@ pub(super) fn cut(cells: Vec<Found>, cancel: &Cancel<'_>) -> Vec<Found> {
         cut_in(Cell { i, j, kx, ky }, found, cancel, &mut out);
     }
     out
+}
+
+/// A cell beside a pole can be over 63 halvings below another.
+/// After 63, only the sign bit remains, however many more there are.
+fn position(c: Cell, kx: i32, ky: i32) -> (i64, i64) {
+    (c.i >> (kx - c.kx).min(63), c.j >> (ky - c.ky).min(63))
 }
 
 /// Cuts the cells `found` in `area`, each no larger than it.
@@ -72,9 +78,7 @@ fn cut_in(area: Cell, mut found: Vec<Found>, cancel: &Cancel<'_>, out: &mut [Fou
     let in_x = spans(true) <= spans(false);
     let halves = |c: Cell| if in_x { c.split_x() } else { c.split_y() };
     let areas = halves(area);
-    let is_in = |c: &Cell, half: &Cell| {
-        c.i >> (half.kx - c.kx) == half.i && c.j >> (half.ky - c.ky) == half.j
-    };
+    let is_in = |c: &Cell, half: &Cell| position(*c, half.kx, half.ky) == (half.i, half.j);
     let mut parts = areas.map(|_| vec![Vec::new(); found.len()]);
     for (n, f) in found.into_iter().enumerate() {
         for (c, state) in f {

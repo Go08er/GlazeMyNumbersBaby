@@ -145,6 +145,12 @@ impl Mono {
         Mono::of(self.0.iter().map(|&e| -e.min(0)))
     }
 
+    /// Each factor of positive exponent once, in the odd or even product.
+    pub(super) fn by_parity(&self) -> (Mono, Mono) {
+        let product = |r| Mono::of(self.0.iter().map(|&k| i32::from(k > 0 && k % 2 == r)));
+        (product(1), product(0))
+    }
+
     /// Its k-th root, where every exponent is a multiple of k.
     pub(super) fn root(&self, k: i32) -> Option<Mono> {
         let whole = self.0.iter().all(|e| e % k == 0);

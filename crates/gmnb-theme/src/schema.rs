@@ -25,6 +25,7 @@ use appcore::metrics;
 
 use crate::ThemeValue;
 use crate::check::{self, Notes, join};
+use crate::style::lookup;
 use crate::tokens::{Ctx, Tokens};
 use crate::types::*;
 
@@ -112,12 +113,21 @@ pub struct Scope<'a> {
     /// `T`: the tokens, the theme's merged over the base ones.
     pub t: &'a Tokens,
     pub ctx: &'a Ctx,
-    pub function_tiles: bool,
+    /// What the theme's `style` returned.
+    pub theme: &'a ThemeValue,
+    /// The theme draws a background layer.
+    pub layer: bool,
     /// The rows above this one, resolved (the theme's values merged in).
     pub done: &'a BTreeMap<&'static str, Value>,
 }
 
 impl Scope<'_> {
+    /// Whether the theme itself gives one of these. A theme of 0.4 that
+    /// does can rely on what 0.4 drew on it.
+    fn theme_gives(&self, paths: &[&str]) -> bool {
+        paths.iter().any(|path| lookup(self.theme, path).is_some())
+    }
+
     fn get(&self, path: &str) -> &Value {
         self.done.get(path).unwrap_or(&Value::Absent)
     }
@@ -1041,7 +1051,14 @@ pub static ROWS: &[Row] = &[
     row("keys.func", Kind::KeyControl, |s| {
         // A theme can rely on 0.4's tile for contrast, on the window
         // or in a flyout. Its own key fill still takes precedence.
-        let tile = if s.function_tiles {
+        let own = [
+            "colors.bg",
+            "colors.surface2",
+            "window.background",
+            "popover.background",
+            "keys.plates.under",
+        ];
+        let tile = if s.layer || s.theme_gives(&own) {
             Fill::color(s.t.colors.surface2)
         } else {
             Fill::none()
@@ -1141,10 +1158,24 @@ pub static ROWS: &[Row] = &[
     row("panel.tabs.gap", SIZE, |_| px(0.0)),
     row("panel.tabs.item", Kind::Control, |s| {
         let c = &s.t.colors;
+        // On a panel or tabs in the theme's own colours the quiet fill
+        // may not show at all, and nothing else tells which list is open.
+        let own = [
+            "colors.surface",
+            "colors.surface2",
+            "panel.background",
+            "panel.sheet.background",
+            "panel.tabs.item.background",
+        ];
+        let checked = if s.theme_gives(&own) {
+            State::filled(c.accent, c.on_accent)
+        } else {
+            State::filled(c.surface2, c.fg)
+        };
         Value::Control(Box::new(Control {
             min_height: metrics::panel::TAB_H,
             padding: Spacing::vh(0.0, metrics::controls::BUTTON_PAD_X),
-            checked: State::filled(c.surface2, c.fg),
+            checked,
             ..s.control(&s.t.text.strong)
         }))
     }),

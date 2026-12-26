@@ -212,22 +212,27 @@ fn exponent_at_least(v: f64) -> i32 {
     if pow10(n) < v { n + 1 } else { n }
 }
 
-/// When rounding to `t` crosses a jump, try one more digit on the side
-/// of the drawn point `q`, or as many as fit in the remaining radius.
-/// At the very edge we may need a decimal that rounds back to q.
-fn beside_jump(t: f64, q: f64, n: i32, room: f64) -> [(f64, i32); 2] {
-    let gap = (q - t).abs();
+/// Rounding to `t` crossed a jump or went out of reach. Try successively
+/// finer decimals, shifting by half a step so rounding goes away from `t`.
+/// Keep the last try for a decimal that rounds back to the drawn point.
+fn beside_jump(
+    t: f64,
+    q: f64,
+    n: i32,
+    room: f64,
+    tries: usize,
+) -> impl Iterator<Item = (f64, i32)> {
     let n = if room > 0.0 {
         n.min(exponent_at_least(room))
     } else {
         n
     };
-    let extra = (n - 1).max(-323);
-    let inside = t + gap.max(pow10(extra)).copysign(q - t);
-    [
-        (inside, extra),
-        (q, (exponent_at_least(ulp(q)) - 1).max(-323)),
-    ]
+    let last = (exponent_at_least(ulp(q)) - 1).max(-323);
+    (last + 1..n)
+        .rev()
+        .take(tries - 1)
+        .map(move |n| (q + 0.5 * pow10(n).copysign(q - t), n))
+        .chain([(q, last)])
 }
 
 fn round_to(v: f64, precision: f64) -> f64 {
@@ -766,7 +771,8 @@ pub fn nearest_point(
                                 .is_some_and(|iv| iv.enclose(t.min(qt), t.max(qt)).dec == Dec::Def);
                         if t != qt && (missed || jump) {
                             let room = (radius_px - distance) * t_px;
-                            for (x, n) in beside_jump(t, qt, n0, room) {
+                            let tries = iv.as_ref().map_or(17, |iv| iterations(iv, 17));
+                            for (x, n) in beside_jump(t, qt, n0, room, tries) {
                                 let Some(c) = at_step(x, n) else { continue };
                                 offer(index, c, 0.0, &mut best);
                                 if best.is_some() && (point(c.0.0, c.0.1).1 - qd).abs() <= d_px {

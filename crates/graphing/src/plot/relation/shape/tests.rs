@@ -1749,6 +1749,58 @@ fn what_is_left_open_for_want_of_work_is_one_set_too() {
 
 /// F is 0 there and on one side of 0 all round, so nothing changes sign.
 #[test]
+fn a_touch_from_inside_can_be_a_whole_excluded_segment() {
+    let p = whole("-abs(y)-max(abs(x-0.5)-0.15,0)<0");
+    for x in [0.36, 0.5, 0.64] {
+        assert!(distance(&p.curves, Point::new(x, 0.0)) < 0.01);
+    }
+}
+
+fn check_gap(vp: Viewport) {
+    for (text, x) in [("abs(x)>0.01", 0.0), ("abs(x-1.1)>0.01", 1.1)] {
+        let p = proven(text, &vp);
+        for y in [-0.7, 0.0, 0.7] {
+            assert_eq!(winding(&p.fill, Point::new(x, y)), 0, "{text}");
+            for d in [-0.01, 0.01] {
+                assert!(distance(&p.curves, Point::new(x + d, y)) < 0.01, "{text}");
+                assert_eq!(winding(&p.fill, Point::new(x + 2.0 * d, y)), 1, "{text}");
+            }
+        }
+    }
+}
+
+/// Both edges belong to the plot even when only 0.8 pixels apart.
+#[test]
+fn a_narrow_gap_at_opening_has_both_lines() {
+    check_gap(Viewport::default_for_size(1280.0, 800.0));
+}
+
+/// At this magnification the same gap is eight pixels wide.
+#[test]
+fn a_gap_wider_than_two_pixels_stays_open() {
+    check_gap(Viewport::fit_square(0.0, 0.0, 1.0, 1280.0, 800.0));
+}
+
+/// The roots lie between the grid lines, much closer than a pixel.
+/// The interval between them is real even at a sharp or flat turn.
+#[test]
+fn a_thin_gap_or_area_stays_visible_or_unknown() {
+    for text in [
+        "(x-1.1)^2>10^-9",
+        "(x-1.1)^2<10^-9",
+        "abs(x-1.1)>10^-6",
+        "(x-1.1)^4<10^-16",
+        "abs(max((x-1.1)^2-10^-9,0))>0",
+    ] {
+        let q = Point::new(1.1, 0.33);
+        let p = whole(text);
+        if winding(&p.unknown, q) == 0 {
+            assert_eq!(winding(&p.fill, q), i32::from(text.contains('<')), "{text}");
+        }
+    }
+}
+
+#[test]
 fn a_line_that_a_field_only_touches_is_drawn() {
     let far = |v: f64, to: f64| (v - to).abs() * PX;
     for text in ["max(x,0)*abs(y-1) <= 0", "max(x,0)^2*abs(y-1) <= 0"] {

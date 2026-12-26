@@ -12,9 +12,8 @@
 //! think of it. Numbers are the rationals typed ([`Rat`]), sliders too;
 //! doubles only prove the sign of a constant like π − 3, by an enclosure.
 //!
-//! **Regions** are as easily proven as typed, but where F is 0 without
-//! changing sign. So one is rewritten only where its sign is then settled,
-//! all over or all but where F is 0: `(x − y)² > 0`, `x ≤ |x|`.
+//! **Regions** are rewritten where a sign is settled, or a repeated
+//! factor hides a change of sign or a line of zeros.
 //!
 //! **Lines.** The edge of a region is drawn where F as typed is 0, and not
 //! where the fill just ends, as F's domain does. So each claim of a sign
@@ -97,7 +96,13 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     let mut r = Rewriter::new(opts);
     let domain = r.conditions(&f)?;
     r.learn(&domain);
-    r.zero(&f).or_else(|| r.equal_waves(&f))?;
+    // Only shorten the original relation. Multiplying out again after
+    // clearing denominators loses the tight enclosure of their factors.
+    let f = if r.zero(&f).or_else(|| r.equal_waves(&f)).is_some() {
+        f
+    } else {
+        r.shorter(&f)?
+    };
     let any = r.expand(vec![Claim::Zero(f)], MOST_ALTERNATIVES)?;
     let mut settled = Any::new();
     for all in any {
@@ -115,35 +120,69 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     (r.fills_once(&settled) && !r.work.is_out()).then_some(settled)
 }
 
+/// When a fraction is worth splitting even if it gets no shorter.
+#[derive(Clone, Copy, PartialEq)]
+enum Bounds {
+    Single,
+    Between,
+    Other,
+}
+
 fn region_claims(
     conditions: &[crate::equation::Condition],
     opts: &CompileOptions<'_>,
 ) -> Option<Any> {
     let mut r = Rewriter::new(opts);
-    let (mut all, mut domain, mut typed) = (All::new(), All::new(), All::new());
+    let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
     let mut helped = false;
+    // For two constant bounds on one fraction we can share the sign
+    // of the denominator, even if neither bound alone becomes shorter.
+    let between = |left: &Expr, right: &Expr| {
+        matches!((left, right), (Expr::Bin(_, a, f), Expr::Bin(_, g, b))
+            if !Rewriter::varies(a) && !Rewriter::varies(b) && f == g)
+    };
+    let bounds = match conditions {
+        [_] => Bounds::Single,
+        [a, b] if between(&a.g, &b.g) || between(&b.g, &a.g) => Bounds::Between,
+        _ => Bounds::Other,
+    };
     for c in conditions {
-        let Some(new) = r.condition(c) else {
+        let Some(new) = r.condition(c, bounds) else {
             typed.push(Claim::sign(c.g.clone(), c.strict));
             continue;
         };
-        let Some(claims) = new.claims else {
+        if new.claims.is_empty() {
             return Some(truth(false));
-        };
-        all.extend(claims);
+        }
+        any = both(&any, &new.claims)?;
         domain.extend(new.domain);
         helped |= new.helped;
     }
-    let settled = r.settle(all, &domain);
+    let settled: Any = any
+        .into_iter()
+        .filter_map(|all| r.settle(all, &domain))
+        .collect();
     // (0 ≤ xy ≤ 0 is xy = 0, though neither half is anything else.)
     let is_zero = |c: &Claim| matches!(c, Claim::Zero(_));
     if !helped && !settled.iter().flatten().any(is_zero) {
         return None;
     }
-    let lines = settled.map_or_else(Any::new, |all| r.lines_of(all));
+    let lines = settled
+        .into_iter()
+        .flat_map(|all| r.lines_of(all))
+        .collect();
     let mut any = r.parted(lines);
     for all in &mut any {
         all.extend(typed.iter().cloned());
+        // A surviving line already requires its own domain. Asking for
+        // x > 0 beside log(x) < x leaves two conditions open at x = 0.
+        if !domain.is_empty() && all.len() > 1 {
+            let mut carried = All::new();
+            for c in all.iter().filter(|c| c.has_line()) {
+                r.domain(c.expr(), &mut carried);
+            }
+            all.retain(|c| !carried.contains(c));
+        }
         // Everywhere: 0 ≤ 0.
         if all.is_empty() {
             all.push(Claim::bound(number(0), false));
@@ -154,8 +193,8 @@ fn region_claims(
 
 /// What the rules make of one condition of a region.
 struct Rewritten {
-    /// `None`: it holds nowhere.
-    claims: Option<All>,
+    /// No alternatives: it holds nowhere.
+    claims: Any,
     /// Where it is defined.
     domain: All,
     /// Whether it isn't as it was typed.
@@ -451,20 +490,42 @@ impl<'a> Rewriter<'a> {
     fn step(&mut self, c: &Claim) -> Option<Any> {
         match c {
             Claim::Zero(e) => self.zero(e),
-            Claim::Sign(e, s) => self.sign(e, *s),
+            Claim::Sign(e, s) => self.sign(e, *s, Bounds::Other),
             Claim::NonZero(e, line) => self.not_zero(e, *line),
             Claim::Defined(_) => None,
         }
     }
 
     /// One condition of a region; `None` to keep it apart, as typed.
-    fn condition(&mut self, c: &crate::equation::Condition) -> Option<Rewritten> {
+    fn condition(&mut self, c: &crate::equation::Condition, bounds: Bounds) -> Option<Rewritten> {
         let g = readable(&c.g, self.opts)?;
         let domain = self.conditions(&g)?;
         self.learn(&domain);
-        let claim = Claim::sign(g, c.strict);
-        let claims = self.expand(vec![claim.clone()], 1)?.pop();
-        let helped = claims.as_deref() != Some(&[claim]);
+        let sign = Sign {
+            strict: c.strict,
+            line: true,
+        };
+        // A sign may have two disjoint cases. Leave any further splitting
+        // of zeros to lines_of, which checks that no areas overlap.
+        let first = self.sign(&g, sign, bounds).or_else(|| {
+            let shorter = Claim::sign(self.shorter(&g)?, c.strict);
+            // Factoring can expose the same two cases as a typed power.
+            Some(self.step(&shorter).unwrap_or_else(|| vec![vec![shorter]]))
+        });
+        let helped = first.is_some();
+        let mut claims = Any::new();
+        if let Some(any) = first {
+            for all in any {
+                claims.extend(self.expand(all, 1)?);
+            }
+        } else {
+            claims.push(vec![Claim::Sign(g, sign)]);
+        }
+        if helped && !self.nonzero.is_empty() {
+            for c in claims.iter_mut().flatten() {
+                self.hide_holes(c)?;
+            }
+        }
         // (As typed it is its own domain: said twice, both would be open at
         // its edge.)
         (helped || domain.is_empty()).then_some(Rewritten {
