@@ -600,7 +600,10 @@ impl<'a> Tracer<'a> {
         let first = self.grid.end();
         let low = line.at == extent(&arc.rect, other(arc.along)).lo();
         let rises_inward = arc.rises() == low;
-        if self.zeros_between(line, a, b, e.slope, rises_inward).is_none() {
+        if self
+            .zeros_between(line, a, b, e.slope, rises_inward)
+            .is_none()
+        {
             return false;
         }
         e.zeros = first..self.grid.end();
@@ -1165,24 +1168,15 @@ impl<'a> Tracer<'a> {
                 return;
             }
             let arc = &arcs[*arc];
-            // Each line across this cell meets the curve at most once.
-            // Where a piece spans a possible touch, that zero is its own.
-            let spans = |a, b| {
-                let at = |id| coordinate(self.grid.at(id), arc.along);
-                let (a, b) = (at(a), at(b));
-                all[pieces.clone()].iter().any(|p| {
-                    p.drawn
-                        && !self.is_point(p)
-                        && at(p.ends[0]) <= a.min(b)
-                        && at(p.ends[1]) >= a.max(b)
-                })
+            let uncovered = |r: Rect| {
+                !all[pieces.clone()].iter().any(|p| self.spans(arc, p, &r))
+                    && !self.is_ruled_out(&r)
             };
             let missing = |&id: &u32| {
                 let p = self.grid.at(id);
                 self.known(id).is_some_and(|s| s.zero)
                     && !seen[id as usize]
-                    && !spans(id, id)
-                    && !self.is_ruled_out(&Rect::point(p.x, p.y))
+                    && uncovered(Rect::point(p.x, p.y))
             };
             let corner = arc.ring.iter().copied().find(missing);
             let within = arc.ways().any(|(a, b)| {
@@ -1191,8 +1185,7 @@ impl<'a> Tracer<'a> {
                     && !self.is_filled(a)
                     && !self.has_other_side(a, b, beside)
                     && !e.zeros.clone().any(|z| seen[z as usize])
-                    && !spans(a, b)
-                    && !self.is_ruled_out(&self.side_between(a, b))
+                    && uncovered(self.side_between(a, b))
             });
             if (corner.is_some() || within)
                 && self.may_be_hidden(arc)
@@ -1210,6 +1203,31 @@ impl<'a> Tracer<'a> {
                 .next()
                 .is_some_and(|k| points.binary_search(&k).is_err())
         });
+    }
+
+    /// Each line across this cell meets the curve at most once. Where a
+    /// piece spans a possible touch, that zero is its own. If it spans only
+    /// part of the edge, rule out zeros on the rest, allowing for the
+    /// uncertainty in the places of its ends.
+    fn spans(&self, arc: &Arc, piece: &Piece, edge: &Rect) -> bool {
+        if !piece.drawn || self.is_point(piece) {
+            return false;
+        }
+        let t = extent(edge, arc.along);
+        let [a, b] = piece.ends.map(|id| coordinate(self.grid.at(id), arc.along));
+        let near = self.tolerance(PLACE, arc.along);
+        let clear = |lo, hi| {
+            let side = rect(
+                arc.along,
+                Interval::new(lo, hi),
+                extent(edge, other(arc.along)),
+            );
+            self.probe.budget.has(self.probe.costs.enclosure) && self.probe.enclose(&side).ne0()
+        };
+        a <= t.hi()
+            && b >= t.lo()
+            && (a <= t.lo() || clear(t.lo(), (a + near).min(t.hi())))
+            && (b >= t.hi() || clear((b - near).max(t.lo()), t.hi()))
     }
 
     /// Whether another condition holds nowhere on a point or an edge: F may be 0
