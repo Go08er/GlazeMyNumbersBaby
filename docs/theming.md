@@ -872,18 +872,30 @@ The key classes are Controls without `checked`; a toggle that is on uses
 `keys.on`. A class takes `keys`' shared values (`radius`, `padding`,
 `min_width`, `min_height`, `transition`, `icon`, and the three states)
 unless it gives its own. A key's label is drawn in its class's `font`,
-shrunk to the key's width less 8, and to 0.8 of its height (as its icon
-is; not one that `keys.short` gives a size); superscripts and subscripts
-are 62% of the label's size, raised 0.36 of it or lowered 0.16.
+shrunk to the key's width less 8, and to 0.8 of its height; superscripts
+and subscripts are 62% of the label's size, raised 0.36 of it or lowered
+0.16. Its height shrinks a label no further than 10 pixels, however low
+the key; its width can still shrink it below that. A key's icon shrinks
+to 0.8 of the key's height in the same way, and its strokes thin with it,
+down to 1.2 pixels. On a short keypad (below), labels and icons keep the
+sizes `keys.short` gives them, however low the keys; a label still
+shrinks to the key's width.
 
 In the base look the keys have no tiles of their own: the digits share a
 plate, the operators another, and the function keys lie on the window. A
 class that a theme gives a `background` (a clear one too) has tiles
 instead and no plate, so a theme that wants every key to be a tile writes
-one for `number`, `func` and `operator`. The plates have the keys' corners
-(`keys.radius`; on the graphing page `keys.pad.radius`), and lie under
-what a `keypad` layer draws. A state's `brightness` on a key without a
-background changes its label alone.
+one for `number`, `func` and `operator`. A theme that paints behind the
+keypad (it gives `colors.bg`, `window.background` or `keys.plates.under`,
+or has a `background` layer) and gives `keys.func` no background has a
+`surface2` tile under each function key, as in 0.4.2;
+`keys.func = { background = {} }` leaves them bare. The plates have the
+keys' corners (`keys.radius`; on the graphing page `keys.pad.radius`),
+and lie under what a `keypad` layer draws. A flyout's keypad
+(Scientific's Trigonometry and Function, Programmer's Bitwise and Bit
+shift) has no `keys.plates.under`: behind its keys is the `popover`'s
+background. A state's `brightness` on a key without a background changes
+its label alone.
 
 Keys shrink with the window, down to the least window, 300×400, where
 Scientific's and Programmer's are some fifteen pixels high in the base
@@ -1014,7 +1026,10 @@ The canvas, drawn on screen and again for *Copy image*:
 | `graph.canvas.trace.bubble` | `{ background, color, radius, font, border, shadow }` | `surface`; `fg`; 8; `text.small`; `{ 1, border }`; the popover's three rings |
 
 Curve colours are `colors.series`; line width and dashes are the user's
-graph settings.
+graph settings. The key in the graph's lower left corner, shown while
+part of the graph in view isn't certain, has the corners, font and shadow of
+`graph.canvas.trace.bubble`, the canvas's background (the last colour of
+a gradient), `fg` for its words and a 1-pixel `border`.
 
 ---------------------------------------------------------------------------
 
@@ -1666,11 +1681,11 @@ changing the saved choice.
   says whether the window is the one in use.
 - **0.5 has a new base look**, and a theme that leaves parts of it alone
   gets those: other greys, rounder corners, smaller labels on the function
-  keys and larger digits, and no tiles under the keys but plates they
-  share ([Keys](#keys)). A theme that gives its key classes backgrounds
-  keeps its tiles. One that draws a background and leaves the keys to the
-  base look now has the function keys' labels straight on what it draws;
-  for tiles as they were:
+  keys and larger digits, and plates under the digits and the operators
+  instead of tiles ([Keys](#keys)). Key classes a theme gives backgrounds
+  keep their tiles. A theme that paints behind the keypad and leaves
+  `keys.func` alone keeps the function keys' tiles too. For every tile as
+  it was in 0.4.2:
   `keys = { number = { background = c.surface }, func = { background =
   c.surface2 }, operator = { background = c.surface2 } }`, with
   `c = ctx.base.colors`.
