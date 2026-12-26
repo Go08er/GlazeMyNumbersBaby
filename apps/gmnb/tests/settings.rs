@@ -381,8 +381,14 @@ fn no_icon_is_missing_without_an_icon_theme() {
                  goto:currency;goto:length;settings;wait:1500;close;quit";
     for env in [
         [("GMNB_THEME", "base"), ("GMNB_STEPS", pages)],
-        [("GMNB_THEME", "dapple"), ("GMNB_STEPS", "settings;wait:1500;close;quit")],
-        [("GMNB_PREFS", "about"), ("GMNB_STEPS", "wait:1500;close;quit")],
+        [
+            ("GMNB_THEME", "dapple"),
+            ("GMNB_STEPS", "settings;wait:1500;close;quit"),
+        ],
+        [
+            ("GMNB_PREFS", "about"),
+            ("GMNB_STEPS", "wait:1500;close;quit"),
+        ],
     ] {
         let err = shown(&env);
         assert!(
