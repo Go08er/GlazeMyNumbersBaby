@@ -157,7 +157,7 @@ pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, Equat
 /// through a counted rule: each primary (so each group, `|…|`, radical and
 /// function), each prefix sign and each exponent. Far beyond anything typed
 /// by hand, far below stack limits.
-const MAX_DEPTH: usize = 200;
+pub(crate) const MAX_DEPTH: usize = 200;
 
 struct Parser<'a> {
     toks: &'a [Token],

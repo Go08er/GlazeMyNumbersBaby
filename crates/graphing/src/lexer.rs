@@ -189,7 +189,7 @@ pub fn round_to_digits(v: f64, n: u8) -> f64 {
     r.copysign(v)
 }
 
-fn superscript_value(c: char) -> Option<char> {
+pub(crate) fn superscript_value(c: char) -> Option<char> {
     Some(match c {
         '⁰' => '0',
         '¹' => '1',
@@ -211,7 +211,7 @@ fn superscript_value(c: char) -> Option<char> {
 
 /// Maps mathematical italic/bold letters (as used on the numpad labels,
 /// e.g. `𝑥`) and a few look-alikes to plain letters.
-fn normalize_letter(c: char) -> char {
+pub(crate) fn normalize_letter(c: char) -> char {
     let u = c as u32;
     // Mathematical italic capital A..Z / small a..z.
     if (0x1D434..=0x1D44D).contains(&u) {
@@ -233,7 +233,7 @@ fn normalize_letter(c: char) -> char {
     c
 }
 
-fn is_letter(c: char) -> bool {
+pub(crate) fn is_letter(c: char) -> bool {
     c != 'π' && c != 'Π' && normalize_letter(c).is_alphabetic()
 }
 
@@ -591,7 +591,7 @@ fn split_letter_run(
     Ok(())
 }
 
-fn next_non_space(chars: &[char], mut i: usize) -> Option<char> {
+pub(crate) fn next_non_space(chars: &[char], mut i: usize) -> Option<char> {
     while i < chars.len() && chars[i].is_whitespace() {
         i += 1;
     }

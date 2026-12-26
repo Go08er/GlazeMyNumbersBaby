@@ -87,6 +87,7 @@ pub(crate) mod dd;
 pub mod diff;
 pub mod equation;
 pub mod error;
+pub mod flat;
 pub mod functions;
 pub mod graph;
 pub mod grid;
