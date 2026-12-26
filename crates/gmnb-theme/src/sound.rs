@@ -25,6 +25,7 @@ use mlua::{Lua, Table, Value};
 use crate::check::{Note, Notes};
 use crate::events::{Action, Cause, Event, EventKind, KeyKind, Page, Source, Via};
 use crate::theme::{Theme, safe_relative};
+use crate::value::Items;
 use crate::{Given, List, ThemeValue};
 
 // ---- Events, as sound takes them ------------------------------------------------
@@ -465,15 +466,11 @@ pub(crate) const DECLARED: &str = "declared";
 /// theirs), with a sound note. Each takes its place's id, the same sound as
 /// an earlier one too; one that can't (past what a `SoundId` numbers) is
 /// noted in `notes`.
-pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut Notes) {
+pub(crate) fn declare_own(engine: &crate::Engine, list: Given<'_>, notes: &mut Notes) {
     let lua = engine.lua();
-    let entries: &[ThemeValue] = match list {
-        ThemeValue::Array(entries) => entries,
-        ThemeValue::Map(m) if m.is_empty() => &[],
-        _ => {
-            notes.push(DECLARED, "expected a list of sounds");
-            return;
-        }
+    let Some(entries) = crate::check::list(list) else {
+        notes.push(DECLARED, "expected a list of sounds");
+        return;
     };
     let positional = |on: bool| {
         if let Some(s) = shared(lua) {
@@ -503,32 +500,46 @@ pub(crate) fn declare_own(engine: &crate::Engine, list: &ThemeValue, notes: &mut
 }
 
 /// Declares one sound of a theme's own module ([`DECLARED`]'s entry: `{
-/// synth = recipe }` or `{ file = name, gain = g }`) through the host's own
-/// `gmnb.synth` or `gmnb.sound` in `lua`, as Luau's call would: its id
-/// (`None`: the handle has none). At load, and from a hook (`sound_synth`,
-/// `sound_file`). They are the ones [`register`] kept, not what the global
-/// `gmnb` holds: a theme's Luau may rebind that, and a module's hook would
-/// run the theme's Luau then (the peer review's L1).
-pub(crate) fn declare_one(lua: &Lua, entry: &ThemeValue) -> mlua::Result<Option<i64>> {
-    let synth: mlua::Function = lua.named_registry_value(SYNTH)?;
-    let sound: mlua::Function = lua.named_registry_value(SOUND)?;
-    let made: Table = match (entry.get("synth"), entry.get("file")) {
-        (Some(recipe), None) => synth.call(to_lua(lua, recipe)?)?,
-        (None, Some(file)) => {
-            let options = match entry.get("gain") {
-                Some(gain) => {
-                    let t = lua.create_table()?;
-                    t.raw_set("gain", to_lua(lua, gain)?)?;
-                    Value::Table(t)
-                }
-                None => Value::Nil,
-            };
-            sound.call((to_lua(lua, file)?, options))?
-        }
+/// synth = recipe }` or `{ file = name, gain = g }`): its id (`None`: the
+/// handle has none).
+fn declare_one(lua: &Lua, entry: Given<'_>) -> mlua::Result<Option<i64>> {
+    match (entry.get("synth"), entry.get("file")) {
+        (Some(recipe), None) => declare_synth(lua, recipe),
+        (None, Some(file)) => declare_file(lua, file, entry.get("gain")),
         // Silent, with the recipe reader's note.
-        _ => synth.call(Value::Nil)?,
+        _ => declare_synth(lua, Given::Nil),
+    }
+}
+
+/// Declares a sound through the host's own `gmnb.synth` in `lua`, as Luau's
+/// call would. At load, and from a hook (`sound_synth`). It is the one
+/// [`register`] kept, not what the global `gmnb` holds: a theme's Luau may
+/// rebind that, and a module's hook would run the theme's Luau then (the
+/// peer review's L1).
+pub(crate) fn declare_synth(lua: &Lua, recipe: Given<'_>) -> mlua::Result<Option<i64>> {
+    let synth: mlua::Function = lua.named_registry_value(SYNTH)?;
+    let made: Table = synth.call(to_lua(lua, recipe)?)?;
+    made.raw_get("id")
+}
+
+/// [`declare_synth`]'s like for `gmnb.sound(file, { gain })` (from a hook,
+/// `sound_file`).
+pub(crate) fn declare_file(
+    lua: &Lua,
+    file: Given<'_>,
+    gain: Option<Given<'_>>,
+) -> mlua::Result<Option<i64>> {
+    let sound: mlua::Function = lua.named_registry_value(SOUND)?;
+    let options = match gain {
+        Some(gain) => {
+            let t = lua.create_table()?;
+            t.raw_set("gain", to_lua(lua, gain)?)?;
+            Value::Table(t)
+        }
+        None => Value::Nil,
     };
-    made.raw_get::<Option<i64>>("id")
+    let made: Table = sound.call((to_lua(lua, file)?, options))?;
+    made.raw_get("id")
 }
 
 /// A value of a theme's own module's table, as a Luau value for the recipe
@@ -537,11 +548,7 @@ pub(crate) fn declare_one(lua: &Lua, entry: &ThemeValue) -> mlua::Result<Option<
 /// fields too, and a glide `{ from, to, time = s }` is one. Made from a
 /// stack of its own, the tables being made kept in the registry, so a value
 /// may nest as deep as it does.
-fn to_lua(lua: &Lua, v: &ThemeValue) -> mlua::Result<Value> {
-    enum Items<'a> {
-        List(std::iter::Enumerate<std::slice::Iter<'a, ThemeValue>>),
-        Table(std::collections::btree_map::Iter<'a, String, ThemeValue>),
-    }
+fn to_lua(lua: &Lua, v: Given<'_>) -> mlua::Result<Value> {
     /// Where the value being made goes in its table.
     enum At<'a> {
         Index(usize),
@@ -550,6 +557,8 @@ fn to_lua(lua: &Lua, v: &ThemeValue) -> mlua::Result<Value> {
     struct Making<'a> {
         table: mlua::RegistryKey,
         items: Items<'a>,
+        /// How many of a list's are read.
+        read: usize,
         at: Option<At<'a>>,
     }
     fn at_key(k: &str) -> At<'_> {
@@ -562,34 +571,31 @@ fn to_lua(lua: &Lua, v: &ThemeValue) -> mlua::Result<Value> {
     let mut next = Some(v);
     loop {
         let mut done = None;
-        match next.take() {
-            Some(ThemeValue::Array(list)) if !list.is_empty() => {
-                let t = lua.create_table_with_capacity(list.len(), 0)?;
-                open.push(Making {
-                    table: lua.create_registry_value(t)?,
-                    items: Items::List(list.iter().enumerate()),
-                    at: None,
-                });
+        if let Some(v) = next.take() {
+            match Items::of(v) {
+                Some(items) => {
+                    let t = match v {
+                        Given::Array(list) => lua.create_table_with_capacity(list.len(), 0)?,
+                        _ => lua.create_table()?,
+                    };
+                    open.push(Making {
+                        table: lua.create_registry_value(t)?,
+                        items,
+                        read: 0,
+                        at: None,
+                    });
+                }
+                None => {
+                    done = Some(match v {
+                        Given::Nil | Given::Function(_) => Value::Nil,
+                        Given::Bool(b) => Value::Boolean(b),
+                        Given::Int(i) => Value::Integer(i),
+                        Given::Number(n) => Value::Number(n),
+                        Given::String(s) => Value::String(lua.create_string(s)?),
+                        Given::Array(_) | Given::Map(_) => Value::Table(lua.create_table()?),
+                    });
+                }
             }
-            Some(ThemeValue::Map(m)) if !m.is_empty() => {
-                let t = lua.create_table()?;
-                open.push(Making {
-                    table: lua.create_registry_value(t)?,
-                    items: Items::Table(m.iter()),
-                    at: None,
-                });
-            }
-            Some(other) => {
-                done = Some(match other {
-                    ThemeValue::Nil | ThemeValue::Function(_) => Value::Nil,
-                    ThemeValue::Bool(b) => Value::Boolean(*b),
-                    ThemeValue::Int(i) => Value::Integer(*i),
-                    ThemeValue::Number(n) => Value::Number(*n),
-                    ThemeValue::String(s) => Value::String(lua.create_string(s)?),
-                    ThemeValue::Array(_) | ThemeValue::Map(_) => Value::Table(lua.create_table()?),
-                });
-            }
-            None => {}
         }
         loop {
             let Some(top) = open.last_mut() else {
@@ -603,13 +609,10 @@ fn to_lua(lua: &Lua, v: &ThemeValue) -> mlua::Result<Value> {
                     None => {}
                 }
             }
-            let child = match &mut top.items {
-                Items::List(it) => it.next().map(|(i, v)| (At::Index(i + 1), v)),
-                Items::Table(it) => it.next().map(|(k, v)| (at_key(k), v)),
-            };
-            match child {
-                Some((at, v)) => {
-                    top.at = Some(at);
+            match top.items.next() {
+                Some((key, v)) => {
+                    top.read += 1;
+                    top.at = Some(key.map_or(At::Index(top.read), at_key));
                     next = Some(v);
                     break;
                 }
@@ -1394,8 +1397,6 @@ pub fn parse_choice(v: &ThemeValue, notes: &mut Notes) -> Choice {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
 
     /// A bit has a name of its own in the `sounds` table, as a memory
@@ -1422,17 +1423,10 @@ mod tests {
         let lua = Lua::new();
         let gmnb = lua.create_table().unwrap();
         register(&lua, &gmnb).unwrap();
-        let entry = ThemeValue::Map(BTreeMap::from([(
-            "file".to_string(),
-            ThemeValue::String("tick.wav".into()),
-        )]));
+        let declare = || declare_file(&lua, Given::String("tick.wav"), None);
         FAIL_NEXT_HANDLE.with(|f| f.set(true));
-        assert!(declare_one(&lua, &entry).is_err());
-        assert_eq!(declare_one(&lua, &entry).unwrap(), Some(1));
-        assert_eq!(
-            declare_one(&lua, &entry).unwrap(),
-            Some(1),
-            "the same sound"
-        );
+        assert!(declare().is_err());
+        assert_eq!(declare().unwrap(), Some(1));
+        assert_eq!(declare().unwrap(), Some(1), "the same sound");
     }
 }

@@ -1187,7 +1187,7 @@ impl Theme {
                 if let ThemeValue::Map(m) = &mut value
                     && let Some(declared) = m.remove(crate::sound::DECLARED)
                 {
-                    crate::sound::declare_own(&engine, &declared, &mut notes);
+                    crate::sound::declare_own(&engine, declared.given(), &mut notes);
                 }
                 crate::wasm::hooks_into(&mut value, &exports, engine.id(), &mut notes);
                 value

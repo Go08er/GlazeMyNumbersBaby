@@ -212,16 +212,16 @@ impl<'a> Table<'a> {
 }
 
 /// What is left to walk of a list or a table met inside a value, in order:
-/// the walks below keep these on a stack of their own, not Rust's, so a
+/// what walks a value keeps these on a stack of its own, not Rust's, so a
 /// value may nest as deep as it does.
-enum Items<'a> {
+pub(crate) enum Items<'a> {
     List(std::slice::Iter<'a, ThemeValue>),
     Table(std::collections::btree_map::Iter<'a, String, ThemeValue>),
 }
 
 impl<'a> Items<'a> {
     /// Of `v`, if it is a list or a table that holds anything.
-    fn of(v: Given<'a>) -> Option<Items<'a>> {
+    pub(crate) fn of(v: Given<'a>) -> Option<Items<'a>> {
         match v {
             Given::Array(a) if !a.is_empty() => Some(Items::List(a.0.iter())),
             Given::Map(m) if !m.is_empty() => Some(Items::Table(m.0.iter())),
@@ -230,7 +230,7 @@ impl<'a> Items<'a> {
     }
 
     /// The next entry: its key (none in a list) and its value.
-    fn next(&mut self) -> Option<(Option<&'a str>, Given<'a>)> {
+    pub(crate) fn next(&mut self) -> Option<(Option<&'a str>, Given<'a>)> {
         match self {
             Items::List(it) => it.next().map(|v| (None, v.given())),
             Items::Table(it) => it.next().map(|(k, v)| (Some(k.as_str()), v.given())),
