@@ -1,38 +1,66 @@
 # GMNB & DGMNB
 
-The open-source **Windows Calculator**, ported to Rust — twice.
+Windows Calculator, ported to Rust for Linux, twice:
 
-- **GMNB — GlazeMyNumbers,Baby** looksmaxes: a GTK 4 / libadwaita interface
-  that is considerably more beautiful than a calculator has any reason to be.
-- **DGMNB — Don't Glaze My Numbers, Baby** resourcemaxes: the same calculator
-  drawn in software with a plain interface, in about 13 MB of memory, doing
-  nothing at all while it waits.
+- **GMNB** (GlazeMyNumbers,Baby), pointlessly beautiful: a GTK 4 /
+  libadwaita interface, with themes that draw, move and play sounds.
+- **DGMNB** (Don't Glaze My Numbers, Baby): the same calculator with a
+  plain interface, drawn in software, in about 12 MiB of memory and using
+  no processor time while it waits.
+
+<p align="center">
+  <img src="docs/screenshots/standard.png" width="49%" alt="GMNB Standard mode with history, in the Aurora theme">
+  <img src="docs/screenshots/dgmnb-standard.png" width="49%" alt="DGMNB Standard mode with history">
+</p>
 
 Both have every mode of the original: Standard, Scientific, Programmer,
-Graphing, Date calculation, and thirteen converters (including live
-currency), plus history, memory, keep-on-top, copy/paste and the full
-keyboard map. The arithmetic is not a re-imagining: the original
-arbitrary-precision engine (`Ratpack` + `CalcManager`) was ported
-function-for-function and is checked against the real C++ engine.
+Graphing, Date calculation and thirteen converters, live currency rates
+among them, with history, memory, keep-on-top, copy and paste, and Windows
+Calculator's keyboard shortcuts. The arithmetic is the original's: its
+arbitrary-precision engine (`Ratpack` and `CalcManager`) was ported
+function for function and is checked against the real C++ engine.
 
 > Not affiliated with or endorsed by Microsoft. Based on
 > [microsoft/calculator](https://github.com/microsoft/calculator) (MIT).
 
-## GMNB: pointlessly beautiful
+## Install
+
+Each [GitHub release](https://github.com/Go08er/GlazeMyNumbersBaby/releases)
+has all of these.
+
+| Platform | GMNB | DGMNB |
+| --- | --- | --- |
+| **Flatpak** (any distro) | `flatpak install --user GMNB.flatpak` (GNOME 51 runtime) | `flatpak install --user DGMNB.flatpak` (freedesktop 26.08 runtime) |
+| **Arch Linux** | `sudo pacman -U gmnb-*.pkg.tar.zst` | `sudo pacman -U dgmnb-*.pkg.tar.zst` |
+| **Debian 13+ / Ubuntu 25.04+** | `sudo apt install ./gmnb_*_amd64.deb` | `sudo apt install ./dgmnb_*_amd64.deb` |
+| **Fedora** | `sudo dnf install ./gmnb-*.rpm` | `sudo dnf install ./dgmnb-*.rpm` |
+| **NixOS / Nix** | `nix run github:Go08er/GlazeMyNumbersBaby` | `nix run github:Go08er/GlazeMyNumbersBaby#dgmnb` |
+
+Both apps need a **Wayland** session. There is no X11 support, not even
+through XWayland: started without a Wayland display, each says so and
+exits with status 1. They run on any x86-64 PC; the Nix flake also
+builds them for 64-bit ARM (`aarch64-linux`). In the Flatpak on NixOS,
+whose sandboxes run in UTC, both apps ask systemd-timedated for the real
+time zone.
+
+**NixOS module:** add the flake as an input
+(`inputs.gmnb.url = "github:Go08er/GlazeMyNumbersBaby"`), put
+`gmnb.nixosModules.default` in your host's `modules`, and set
+`programs.gmnb.enable = true;` and/or `programs.dgmnb.enable = true;`.
+There's also `gmnb.overlays.default` (adds `pkgs.gmnb` and `pkgs.dgmnb`)
+and `gmnb.packages.<system>.{gmnb,dgmnb}`.
+
+## GMNB
 
 <p align="center">
-  <img src="docs/screenshots/standard.png" width="49%" alt="GMNB Standard mode with history, in the Aurora theme">
   <img src="docs/screenshots/graphing.png" width="49%" alt="GMNB Graphing mode, in the Glaze theme">
-</p>
-<p align="center">
-  <img src="docs/screenshots/programmer.png" width="24%" alt="GMNB Programmer in the default look, light">
-  <img src="docs/screenshots/currency.png" width="24%" alt="GMNB Currency, in the Dapple theme">
-  <img src="docs/screenshots/scientific.png" width="24%" alt="GMNB Scientific, in the Glaze theme, light">
-  <img src="docs/screenshots/themes.png" width="24%" alt="GMNB's theme settings">
+  <img src="docs/screenshots/programmer.png" width="16%" alt="GMNB Programmer in the default look, light">
+  <img src="docs/screenshots/currency.png" width="16%" alt="GMNB Currency, in the Dapple theme">
+  <img src="docs/screenshots/scientific.png" width="16%" alt="GMNB Scientific, in the Glaze theme, light">
 </p>
 
-Out of the box GMNB looks exactly like DGMNB, and can be made see-through
-(Settings → Window → Background opacity) with its text kept readable.
+Out of the box GMNB looks like DGMNB. It can be made see-through
+(Settings → Window → Background opacity), with its text kept readable.
 Every other look is a **theme**: a folder with a small
 [Luau](https://luau.org) script, or a WebAssembly module, that restyles
 the calculator and can draw on it, with pictures, animations and sounds
@@ -50,11 +78,14 @@ of its own. GMNB comes with three:
   along the lip, draws a thread and lets it go. Four glazes, plus System
   and Custom.
 
+<p align="center">
+  <img src="docs/screenshots/themes.png" width="40%" alt="GMNB's theme settings">
+</p>
+
 GMNB puts them in your themes folder the first time it starts. There they
 are folders like any you add: delete the ones you don't want
 (Settings → Theme → *Restore built-in themes* brings them back), and drag
-in new ones (*Open themes folder* opens the folder). To write your own,
-read the [theme guide](docs/theming.md).
+in new ones (*Open themes folder* opens the folder).
 
 GMNB came with **Sprinkles** and **Swirls** up to 0.4.1. If you have them,
 they stay in your themes folder and keep working. A new installation
@@ -71,6 +102,9 @@ A faulty theme can crash GMNB, or freeze it until you
 GMNB then keeps that theme off, and says so. If it is the theme you chose,
 each start shows the base look until you choose it again or press
 *Reload theme*. `gmnb --theme base` always starts in the base look.
+
+GMNB is a single-instance app: starting it again shows the window that is
+open.
 
 ### Creating a theme (without modifying GMNB)
 
@@ -100,19 +134,22 @@ route:
 
 A folder holds one of the two files, not both.
 
-## DGMNB: don't glaze my numbers
+## DGMNB
 
 <p align="center">
-  <img src="docs/screenshots/dgmnb-standard.png" width="49%" alt="DGMNB Standard mode with history">
   <img src="docs/screenshots/dgmnb-graphing.png" width="49%" alt="DGMNB Graphing mode">
-</p>
-<p align="center">
-  <img src="docs/screenshots/dgmnb-currency.png" width="30%" alt="DGMNB Currency">
-  <img src="docs/screenshots/dgmnb-programmer.png" width="33%" alt="DGMNB Programmer, dark">
+  <img src="docs/screenshots/dgmnb-currency.png" width="24%" alt="DGMNB Currency">
+  <img src="docs/screenshots/dgmnb-programmer.png" width="24%" alt="DGMNB Programmer, dark">
 </p>
 
-Light or dark (following your desktop), your desktop's accent colour if it
-shares one (kept readable), no GPU, no animations, no idle CPU.
+DGMNB has no themes. It is light or dark, following your desktop, in your
+desktop's accent colour if it shares one (kept readable). It uses no
+graphics card, has no animations and takes no processor time while idle.
+
+- Each start of DGMNB opens a window of its own, with its own history and
+  settings; the last one closed saves them.
+- Its clipboard is Wayland's. A copied graph is offered as `image/png`.
+  Pastes over 1 MiB are refused.
 
 ## Keyboard
 
@@ -140,7 +177,34 @@ everywhere. What still differs is in [differences.md](docs/differences.md).
 - **Other layouts:** letter shortcuts also work on layouts without Latin
   letters, such as Russian, Greek or Hebrew.
 
-## Memory
+## Known faults in NVIDIA's driver
+
+These come from NVIDIA's own Linux driver, not from GMNB. DGMNB doesn't
+use the graphics card, so they don't concern it.
+
+### A key or panel turns black after a pause
+
+<img src="docs/screenshots/nvidia-black-key.png" width="50%" alt="GMNB twice, drawn with OpenGL on an NVIDIA card. In the first, the 7 key just pressed is black. In the second, the 7 is right again and the 8 key just pressed is black.">
+
+- **What you see:** after a pause of a couple of seconds, the key you
+  press, or another part of the window, is black until it is drawn again.
+- **When:** only with NVIDIA's own driver, and only where GTK draws with
+  OpenGL. GMNB uses Vulkan by default, which isn't affected. GTK takes
+  OpenGL when Vulkan doesn't work, or when `GSK_RENDERER=gl` (or `ngl`) is
+  set.
+- **Why it is the driver:** a small OpenGL program without GMNB or GTK
+  shows the same fault. On an RTX 3070 with NVIDIA's driver 620.85.02 it
+  drew wrong 299 times in 300; on an AMD card with Mesa's driver it drew
+  right 300 times in 300. Other GTK programs show it too
+  ([GTK issue 8523](https://gitlab.gnome.org/GNOME/gtk/-/issues/8523)).
+- **What to do:** if you set `GSK_RENDERER`, unset it, which brings Vulkan
+  back. If Vulkan doesn't work on that computer, turn off **Settings →
+  Window → Vulkan acceleration** and start GMNB again. That turns on
+  software rendering, which has no black shapes. It costs smoothness: a
+  moving theme can stutter while you type in a large window, most of all
+  at 2× scale. GMNB never switches by itself.
+
+## Memory and processor use
 
 | App (760×700 at 1× scale, idle) | RSS | PSS | Idle CPU |
 | --- | --- | --- | --- |
@@ -165,50 +229,19 @@ RSS counts shared libraries in full; PSS splits them between the processes
 using them. Numbers differ with other GPUs, drivers and fonts, the Vulkan
 rows most of all: they are mostly the driver's own memory, and the same
 program has taken between 205 and 329 MiB RSS there at different times.
-DGMNB's toolkit was picked by measuring a bare window with keys in each
-candidate (winit + softbuffer + tiny-skia 9 MB, iced 14 MB, Slint 21 MB, GTK 4 without libadwaita 50 MB); it draws
-straight into the compositor's shared-memory buffer and only redraws
-when something changes.
 
-On Vulkan, GMNB's extra memory is nearly all the GPU driver. To trade animation
-smoothness for memory, turn off **Settings → Window → Vulkan
-acceleration**, or run `GSK_RENDERER=cairo gmnb`. On OpenGL and Vulkan,
-GMNB asks GTK to free GPU-cached shapes that no frame has used for 1 s
-(GTK's own default is 15 s): less memory with themes whose shapes keep
-changing, for a first key after a pause that can draw a little more
-slowly. An explicit `GSK_CACHE_TIMEOUT` wins; the software renderer has
-no such cache.
+To use less memory in GMNB, turn off **Settings → Window → Vulkan
+acceleration** (software rendering, plainer motion), or run
+`GSK_RENDERER=cairo gmnb`. With OpenGL or Vulkan, GMNB has GTK free the
+shapes it keeps on the graphics card once no frame has used them for 1
+second, where GTK's own default is 15; `GSK_CACHE_TIMEOUT` set in the
+environment wins.
 
-## Install
-
-Every release attaches all of these to its
-[GitHub release](https://github.com/Go08er/GlazeMyNumbersBaby/releases).
-
-| Platform | GMNB | DGMNB |
-| --- | --- | --- |
-| **Flatpak** (any distro) | `flatpak install --user GMNB.flatpak` (GNOME 51 runtime) | `flatpak install --user DGMNB.flatpak` (freedesktop 26.08 runtime) |
-| **Arch Linux** | `sudo pacman -U gmnb-*.pkg.tar.zst` | `sudo pacman -U dgmnb-*.pkg.tar.zst` |
-| **Debian 13+ / Ubuntu 25.04+** | `sudo apt install ./gmnb_*_amd64.deb` | `sudo apt install ./dgmnb_*_amd64.deb` |
-| **Fedora** | `sudo dnf install ./gmnb-*.rpm` | `sudo dnf install ./dgmnb-*.rpm` |
-| **NixOS / Nix** | `nix run github:Go08er/GlazeMyNumbersBaby` | `nix run github:Go08er/GlazeMyNumbersBaby#dgmnb` |
-
-The Arch `PKGBUILD` is a split package that builds both (`makepkg -si` in
-`packaging/arch`).
-
-- **CPU:** both apps run on any x86-64 PC, and ARM builds of both run too.
-  Their CORE-MATH functions come in a baseline and an x86-64-v3 build;
-  each call takes the faster one on a CPU with AVX2 and FMA (checked at
-  run time), and gives the same bits either way.
-- **Display:** both apps need a Wayland session. There is no X11 support,
-  not even through XWayland: started without a Wayland display, each says
-  so and exits with status 1.
-
-**NixOS module:** add the flake as an input
-(`inputs.gmnb.url = "github:Go08er/GlazeMyNumbersBaby"`), put
-`gmnb.nixosModules.default` in your host's `modules`, and set
-`programs.gmnb.enable = true;` and/or `programs.dgmnb.enable = true;`.
-There's also `gmnb.overlays.default` (adds `pkgs.gmnb` and `pkgs.dgmnb`)
-and `gmnb.packages.<system>.{gmnb,dgmnb}`.
+GMNB tells NVIDIA's driver to sleep while it waits for the graphics card,
+for GMNB alone (`__GL_YIELD=USLEEP`), unless you've set `__GL_YIELD`
+yourself. Otherwise the driver
+[asks in a loop](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html)
+whether it can go on.
 
 ## Building from source
 
@@ -231,16 +264,13 @@ x86-64 one that knows `-march=x86-64-v3`: GCC ≥ 11 or Clang ≥ 12), then
   `cargo build --profile lean -p dgmnb`. The `lean` profile optimises for
   size but keeps the number crunchers at full speed.
 
-> Flakes only see files git knows about. After adding files, `git add -A`
-> (staging is enough); the Flatpak scripts refuse to build if they find
-> untracked files.
+Flakes only see files git knows about: after adding files, `git add -A`
+(staging is enough). The Flatpak scripts refuse to build with untracked
+files. How to run the tests is in [docs/testing.md](docs/testing.md).
 
-How to run the tests is in [`docs/testing.md`](docs/testing.md). CI runs
-the workspace's tests once, under a private headless compositor, the app
-and D-Bus tests among them; timing-sensitive tests are `#[ignore]`d
-(`cargo test -- --ignored` runs them). Graphing's MPFR oracles and CPU
-bit-identity check run when `crates/graphing`, `crates/crmath` or what
-builds them changes.
+`packaging/` has the Arch `PKGBUILD` (a split package that builds both:
+`makepkg -si` in `packaging/arch`), the Debian and Fedora packaging, the
+Flatpak manifests and the desktop and metainfo files.
 
 ## Layout
 
@@ -268,23 +298,6 @@ tools/                         C++ oracles, font subsets, benches, theming tools
 - [Testing](docs/testing.md)
 - [Deliberate differences from the original](docs/differences.md)
 - [Graphing conventions](docs/ti-conventions.md)
-
-## Notes
-
-- **Flatpak on NixOS:** sandboxes run in UTC there, so both twins ask
-  systemd-timedated for the real time zone.
-- GMNB is a single-instance app; DGMNB isn't. Two DGMNB windows each keep
-  their own history and settings, and the last one closed saves them.
-- DGMNB's clipboard is the Wayland one; copied graphs are offered as
-  `image/png`. Pastes over 1 MiB are refused.
-- GMNB sets `__GL_YIELD=USLEEP` for its own process unless you've set it,
-  since NVIDIA's driver otherwise busy-waits on GPU fences.
-- **A key or panel turns black after a pause, on an NVIDIA card:** this is
-  a fault in NVIDIA's OpenGL driver, and Vulkan, GMNB's default, isn't
-  affected. It shows when GTK draws with OpenGL, because `GSK_RENDERER=gl`
-  is set or Vulkan isn't working. Unset `GSK_RENDERER` to get Vulkan back.
-  Without Vulkan, turn off **Settings → Window → Vulkan acceleration** and
-  start GMNB again: it then draws in software.
 
 ## Licences
 

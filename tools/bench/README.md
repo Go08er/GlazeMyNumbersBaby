@@ -16,10 +16,10 @@ tools/bench/mem.sh dgmnb  dgmnb   env DGMNB_SIZE=760x700 target/lean/dgmnb
 tools/bench/mem.sh gmnb   gmnb    env GMNB_SIZE=760x700 GDK_BACKEND=wayland target/release/gmnb
 ```
 
-Numbers depend on the GPU, driver, fonts and compositor; the README's were
-taken on NixOS with an RTX 3070 (driver 595) under headless weston at 1×
-scale. GMNB's default renderer loads the GPU driver into the process, which
-is most of its footprint.
+Numbers depend on the GPU, driver, fonts and compositor. The README's were
+taken on NixOS with an RTX 3070 under headless weston at 1× scale. GMNB's
+default renderer loads the GPU driver into the process, which is most of
+its footprint.
 
 The bare windows DGMNB's toolkit was chosen with are in git up to v0.4.2;
 `git show v0.4.2:tools/bench/README.md` lists them.
