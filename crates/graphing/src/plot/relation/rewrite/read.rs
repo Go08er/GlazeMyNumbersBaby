@@ -308,7 +308,16 @@ impl Rewriter<'_> {
                 return Some(product);
             }
         }
-        shorter(self.expr(&d)?)
+        // If expansion added terms, the sums as typed can still be
+        // shorter and keep x and y from appearing twice in a square.
+        let expanded = self.expr(&d)?;
+        if p.len() < d.len()
+            && let Some(factored) = shorter(self.expr(&p)?)
+            && factored.depth_and_size().1 <= expanded.depth_and_size().1
+        {
+            return Some(factored);
+        }
+        shorter(expanded)
     }
 
     pub(super) fn difference(&mut self, a: &Expr, b: &Expr) -> Expr {
