@@ -727,11 +727,11 @@ impl<'a> Search<'a> {
                     {
                         return self.look_at_edge(c, across);
                     }
-                    // Clearing a denominator can put the same quantity in
-                    // several terms. Before leaving a cell open at a hole,
-                    // use the slopes we already have to bound their sum.
+                    // Terms may nearly cancel at a cusp or after clearing
+                    // a denominator. Before leaving a cell open at a hole
+                    // or in a small group, bound the sum with its slopes.
                     if cond.want == Want::Zero
-                        && all.len() > 1
+                        && (all.len() > 1 || self.deeper)
                         && within(c, self.floor)
                         && let Some(slopes) = &slopes
                     {
