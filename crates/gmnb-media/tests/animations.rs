@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -886,31 +887,60 @@ fn the_frames_on_the_way_to_a_far_one_are_held_to_its_core_too() {
     );
 }
 
+/// A source that decodes a frame each time it is let to, and without
+/// waiting once nobody can let it any more.
+struct Gated {
+    place: Option<u32>,
+    go: Receiver<()>,
+}
+
+impl Source for Gated {
+    fn seek(&mut self, _: u32) -> Result<(Vec<u8>, u32), Error> {
+        Err(Error::Broken("only stepped".into()))
+    }
+
+    fn step(&mut self, index: u32) -> Result<Option<(Vec<u8>, u32)>, Error> {
+        let _ = self.go.recv();
+        self.place = Some(self.place.map_or(0, |p| p + 1));
+        Ok((self.place == Some(index)).then(|| (vec![0; 4 * 4 * 4], 1)))
+    }
+
+    fn place(&self) -> Option<u32> {
+        self.place
+    }
+}
+
 #[test]
 fn a_thread_on_its_way_to_a_far_frame_ends_with_its_player() {
     // A theme unloaded while the thread decodes its way to a frame far
     // ahead: it stops there, not at the frame.
-    let file = apng(192, 192, None, &busy_frames(192, 400), None);
     let (mut p, _wake) = player();
-    let t = add(&mut p, 1, &file);
+    let t = Arc::new(Timeline::of_delays(Format::Gif, 4, 4, &[0.02; 400]));
+    let (let_go, go) = channel();
+    p.open_with(
+        1,
+        t.clone(),
+        vec![0; 64],
+        Box::new(|| Ok(Box::new(Gated { place: None, go }) as Box<dyn Source>)),
+    );
     p.frame(1, t.frames() - 1, 0.0);
-    std::thread::sleep(Duration::from_millis(30));
+    for _ in 0..3 {
+        let_go.send(()).unwrap();
+    }
     let watch = p.watch();
-    assert!(watch.stats().thread && !watch.stats().ended);
-    let at_drop = watch.stats();
+    while watch.stats().decoded < 3 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!watch.stats().ended);
+    // The player goes while a frame is under way, or about to be: that one
+    // at most is still decoded.
     drop(p);
-    let dropped = Instant::now();
+    drop(let_go);
     while !watch.stats().ended {
         std::thread::sleep(Duration::from_millis(1));
     }
-    let after = watch.stats();
-    // A frame or two more at most (one may be under way).
-    assert!(
-        after.decoded <= at_drop.decoded + 2 && dropped.elapsed() < Duration::from_secs(2),
-        "{} frames decoded and {:?} after its player went ({at_drop:?}, then {after:?})",
-        after.decoded - at_drop.decoded,
-        dropped.elapsed()
-    );
+    let decoded = watch.stats().decoded;
+    assert!(decoded <= 4, "{decoded} frames decoded");
 }
 
 /// A source that takes `each` to decode a frame, a frame at a time, as a
