@@ -173,6 +173,8 @@ struct Tile {
     waiting: Option<Arc>,
     /// The most cells a level may have: with more the tile is given up.
     most: usize,
+    /// The short direction of a long group beside a domain edge.
+    narrow: Option<Axis>,
     /// The cells still open at the smallest size.
     smallest: Vec<Cell>,
     /// The groups of them to be asked whether a point of the relation is
@@ -192,6 +194,7 @@ impl Tile {
             halves: Vec::new(),
             waiting: None,
             most: usize::MAX,
+            narrow: None,
             smallest: Vec::new(),
             to_prove: None,
         }
@@ -488,9 +491,23 @@ impl<'a> Search<'a> {
                 let r = hull(&group);
                 self.spend(cost(self.all));
                 let jumps = |c: &Condition| c.field.enclose(&r).dec < Dec::Dac;
-                let more = MORE[usize::from(self.all.iter().any(jumps))];
+                let jump = self.all.iter().any(jumps);
+                let more = MORE[usize::from(jump)];
                 let mut tile = Tile::new(group[0]);
                 tile.most = more * group.len().max(4);
+                // Halving along an edge can double the number of open
+                // cells without shortening the group. Narrow it first,
+                // until the ends are decided (as at the tips of √(5−x²)).
+                if jump {
+                    tile.narrow = match (
+                        r.x.width() > POINT_PX * self.px.0,
+                        r.y.width() > POINT_PX * self.px.1,
+                    ) {
+                        (true, false) => Some(Axis::Y),
+                        (false, true) => Some(Axis::X),
+                        _ => None,
+                    };
+                }
                 tile.level = group;
                 self.tiles.push(tile);
             } else {
@@ -594,6 +611,9 @@ impl<'a> Search<'a> {
         if tile.level.is_empty() {
             tile.level = std::mem::take(&mut tile.halves);
             tile.level.reverse();
+            if tile.narrow.is_some() && self.is_within(&tile.level, POINT_PX) {
+                tile.narrow = None;
+            }
             if tile.level.len() > tile.most {
                 for c in std::mem::take(&mut tile.level) {
                     self.settle(c, State::Unknown { exists: false });
@@ -605,8 +625,21 @@ impl<'a> Search<'a> {
             Found::Outside => self.held -= 1,
             Found::Is(s) => self.settle(c, s),
             Found::Arc(arc) => tile.waiting = Some(arc),
+            Found::Open(None) if tile.narrow.is_some() => {
+                let halves = tile.narrow.and_then(|a| self.thin_halves(c, a, THIN));
+                self.halve(c, halves, tile);
+            }
             Found::Open(axis) => self.halve(c, self.halves(c, axis), tile),
-            Found::AtEdge(axis) => self.halve(c, self.thin_halves(c, axis, THIN), tile),
+            Found::AtEdge(axis) => {
+                // At a pole the first pass already used THIN. A short
+                // group may need another pass (x ln y = 2 at y = 0).
+                let more = if tile.narrow == Some(axis) {
+                    2 * THIN
+                } else {
+                    THIN
+                };
+                self.halve(c, self.thin_halves(c, axis, more), tile);
+            }
         }
     }
 
@@ -1228,8 +1261,12 @@ impl<'a> Search<'a> {
         // (The halves' numbers are to be exact as doubles.)
         let has_room = |n: i64| n.unsigned_abs() < 1 << 51;
         match axis {
-            Axis::X if c.kx > self.floor.0 - more && has_room(c.i) => Some(c.split_x()),
-            Axis::Y if c.ky > self.floor.1 - more && has_room(c.j) => Some(c.split_y()),
+            Axis::X if c.kx > (self.floor.0 - more).max(-1022) && has_room(c.i) => {
+                Some(c.split_x())
+            }
+            Axis::Y if c.ky > (self.floor.1 - more).max(-1022) && has_room(c.j) => {
+                Some(c.split_y())
+            }
             _ => None,
         }
     }
