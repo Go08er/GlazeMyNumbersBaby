@@ -47,3 +47,10 @@ fn a_jump_can_touch_only_one_corner_of_every_cell_around_it() {
     let p = plot("ceil(abs(x)+abs(y))=0");
     assert!(!p.curves.is_empty() || !p.unknown.is_empty());
 }
+
+#[test]
+fn powers_do_not_lose_a_zero_when_the_combined_exponent_overflows() {
+    // The first term is x to the power 2^32. The sum vanishes at (0, 0).
+    let p = plot("(((((x^64)^64)^64)^64)^64)^4+y^2=0");
+    assert!(!p.curves.is_empty() || !p.unknown.is_empty());
+}
