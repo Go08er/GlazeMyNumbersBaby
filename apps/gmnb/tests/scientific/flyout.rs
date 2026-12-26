@@ -29,7 +29,10 @@ fn scientific(check: fn(&Window)) {
         check(&window());
         return;
     }
-    let dir = std::env::temp_dir().join(format!("gmnb-flyout-{}", std::process::id()));
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    let case = name.strip_prefix("steps::flyout::").unwrap();
+    let dir = std::env::temp_dir().join(format!("gmnb-flyout-{}-{case}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     for (key, _) in std::env::vars_os() {
@@ -37,9 +40,6 @@ fn scientific(check: fn(&Window)) {
             cmd.env_remove(key);
         }
     }
-    let thread = std::thread::current();
-    let name = thread.name().unwrap();
-    assert!(name.starts_with("steps::flyout::"));
     let status = cmd
         .args(["--exact", name, "--nocapture"])
         .env("GMNB_FLYOUT_CHILD", "1")
