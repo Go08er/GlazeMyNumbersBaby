@@ -627,6 +627,7 @@ impl GraphPage {
             (Some(x0), Some(x1), Some(y0), Some(y1), Some(mut vp)) => {
                 let ok = vp.set_display_ranges(x0, x1, y0, y1).is_ok();
                 if ok {
+                    self.end_pan();
                     self.vp = Some(vp);
                     self.manual = true;
                     self.dirty = true;
@@ -757,6 +758,7 @@ impl GraphPage {
     }
 
     fn zoom(&mut self, f: impl FnOnce(&mut Viewport)) {
+        self.end_pan();
         if let Some(vp) = self.vp.as_mut() {
             f(vp);
             self.manual = true;
@@ -769,6 +771,7 @@ impl GraphPage {
 
     /// The automatic best fit, as the graph is next drawn.
     fn fit(&mut self) {
+        self.end_pan();
         self.manual = false;
         self.vp = None;
         self.dirty = true;
@@ -965,6 +968,7 @@ impl GraphPage {
             return false;
         }
         let c = self.canvas;
+        self.end_pan();
         if let Some(vp) = self.vp.as_mut() {
             vp.wheel_zoom(
                 (x - c.x) as f64,
@@ -989,6 +993,7 @@ impl GraphPage {
         if !factor.is_finite() || factor <= 0.0 || c.w <= 0.0 || c.h <= 0.0 {
             return false;
         }
+        self.end_pan();
         let (px, py) = ((x - c.x).clamp(0.0, c.w), (y - c.y).clamp(0.0, c.h));
         if let Some(vp) = self.vp.as_mut() {
             vp.zoom_about_pixel(px as f64, py as f64, factor);
@@ -1672,6 +1677,10 @@ impl GraphPage {
             });
         }
         let picture = &self.picture.as_ref().unwrap().pixels;
+        // Nothing intersects the clip. The offset needn't even fit an i32.
+        if dx.abs() >= f64::from(picture.width()) || dy.abs() >= f64::from(picture.height()) {
+            return true;
+        }
         let x = f64::from((r.x * scale).round()) + dx;
         let y = f64::from((r.y * scale).round()) + dy;
         f.cv.draw_pixmap(picture, x as i32, y as i32);
@@ -1788,6 +1797,7 @@ impl GraphPage {
         let (w, h) = (r.w as f64, r.h as f64);
         match self.vp {
             Some(vp) if (vp.width - w).abs() > 0.5 || (vp.height - h).abs() > 0.5 => {
+                self.end_pan();
                 self.vp = Some(vp.with_size(w, h));
                 self.dirty = true;
             }

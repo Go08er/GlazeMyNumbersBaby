@@ -189,6 +189,10 @@ mod imp {
                     obj.fitted_viewport(w, h)
                 }
             };
+            if self.vp.get() != Some(vp) {
+                self.drag_origin.set(None);
+                obj.end_pan();
+            }
             self.vp.set(Some(vp));
             self.dirty.set(true);
         }
@@ -297,7 +301,7 @@ impl GraphView {
 
     /// Drop a removed equation's colour.
     pub fn forget_color(&self, id: EquationId) {
-        self.end_pan();
+        self.imp().picture.take();
         self.imp().colors.borrow_mut().remove(&id);
     }
 
@@ -475,6 +479,7 @@ impl GraphView {
 
     /// Animate to `target` (or jump when animations are off).
     fn animate_to(&self, target: Viewport) {
+        self.end_pan();
         let Some(cur) = self.imp().vp.get() else {
             return;
         };
@@ -632,6 +637,7 @@ impl GraphView {
                 .get()
                 .unwrap_or((vp.width / 2.0, vp.height / 2.0));
             g.imp().anim.set(None);
+            g.end_pan();
             vp.wheel_zoom(px, py, -dy * Viewport::WHEEL_DELTA_LINE);
             g.set_manual(true);
             g.set_vp(vp);
@@ -653,6 +659,7 @@ impl GraphView {
             if let Some(g) = weak.upgrade()
                 && let Some((mut vp, cx, cy)) = g.imp().zoom_origin.get()
             {
+                g.end_pan();
                 vp.zoom_about_pixel(cx, cy, 1.0 / scale.max(0.05));
                 g.set_manual(true);
                 g.set_vp(vp);
