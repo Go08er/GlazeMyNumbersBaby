@@ -80,7 +80,7 @@ pub use engine::{Engine, HostTable};
 pub use error::ThemeError;
 pub use style::{Resolved, Style, resolve};
 pub use tokens::{Ctx, OptionValue, Tokens};
-pub use value::{FunctionHandle, ThemeValue};
+pub use value::{FunctionHandle, Given, List, Table, ThemeValue};
 pub use writer::{Update, Writer};
 
 /// The pictures' own crate: decoders and the animation player. The app
