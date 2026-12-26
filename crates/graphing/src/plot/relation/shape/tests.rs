@@ -1749,6 +1749,14 @@ fn what_is_left_open_for_want_of_work_is_one_set_too() {
 
 /// F is 0 there and on one side of 0 all round, so nothing changes sign.
 #[test]
+fn a_touch_from_inside_can_be_a_whole_excluded_segment() {
+    let p = whole("-abs(y)-max(abs(x-0.5)-0.15,0)<0");
+    for x in [0.36, 0.5, 0.64] {
+        assert!(distance(&p.curves, Point::new(x, 0.0)) < 0.01);
+    }
+}
+
+#[test]
 fn a_line_that_a_field_only_touches_is_drawn() {
     let far = |v: f64, to: f64| (v - to).abs() * PX;
     for text in ["max(x,0)*abs(y-1) <= 0", "max(x,0)^2*abs(y-1) <= 0"] {

@@ -571,7 +571,7 @@ impl<'a> Tracer<'a> {
             if !e.known {
                 let end = self.grid.end();
                 self.looks = LOOKS;
-                e.proven = self.find_zeros(e) && !self.exhausted;
+                e.proven = self.find_zeros(arc, e) && !self.exhausted;
                 e.known = !self.exhausted;
                 if !e.proven {
                     self.grid.cut_back(end);
@@ -584,7 +584,7 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    fn find_zeros(&mut self, e: &mut Edge) -> bool {
+    fn find_zeros(&mut self, arc: &Arc, e: &mut Edge) -> bool {
         if !self.may_look() {
             return false;
         }
@@ -598,7 +598,9 @@ impl<'a> Tracer<'a> {
             return false;
         };
         let first = self.grid.end();
-        if self.zeros_between(line, a, b, e.slope).is_none() {
+        let low = line.at == extent(&arc.rect, other(arc.along)).lo();
+        let rises_inward = arc.rises() == low;
+        if self.zeros_between(line, a, b, e.slope, rises_inward).is_none() {
             return false;
         }
         e.zeros = first..self.grid.end();
@@ -681,7 +683,14 @@ impl<'a> Tracer<'a> {
     /// Add crossings in order. Halve a stretch until the field is proven
     /// monotone or on one side throughout. Each split needs the side of
     /// its new endpoint, even when F there is very close to zero.
-    fn zeros_between(&mut self, line: Line, a: Mark, b: Mark, slope: Interval) -> Option<()> {
+    fn zeros_between(
+        &mut self,
+        line: Line,
+        a: Mark,
+        b: Mark,
+        slope: Interval,
+        rises_inward: bool,
+    ) -> Option<()> {
         let mut later = Vec::new();
         let mut next = Some((a, b, slope));
         while let Some((a, b, mut slope)) = next {
@@ -693,6 +702,18 @@ impl<'a> Tracer<'a> {
                     .enclose_with_slopes(&r, |v| Side::of(v, want).is_none());
                 if let Some(side) = Side::of(&all, want) {
                     self.touched |= side.zero && self.may_touch(line, a.t, b.t, TOUCHES);
+                } else if all.dec >= Dec::Dac
+                    && one_sign(all.iv)
+                    && !a.side.snapped
+                    && !b.side.snapped
+                    && !(a.side.zero && b.side.zero)
+                    && rises_inward == (all.hi() <= 0.0)
+                {
+                    // The curve can touch the edge from either side.
+                    // It must run into this cell: otherwise the touch
+                    // could be an isolated point or an excluded line.
+                    // A change of side can only be at a zero endpoint.
+                    self.touched = true;
                 } else {
                     let (along, across) =
                         own.map_or((slope, Interval::ENTIRE), |s| turned(s.gradient, line.runs));
