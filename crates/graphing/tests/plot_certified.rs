@@ -359,3 +359,14 @@ fn an_ordinary_logarithm_needs_no_guess_beside_its_pole() {
         assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
     }
 }
+
+/// These go to infinity beside a pole, or end there, but a pixel's width
+/// away they are ordinary: nothing there is a guess.
+#[test]
+fn an_ordinary_pole_needs_no_guess() {
+    let v = Viewport::default_for_size(640.0, 400.0);
+    for text in ["x=ln(abs(y-1.1))", "y=abs(x-1.1)^(-0.1)"] {
+        let p = geometry(text, &v);
+        assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+    }
+}
