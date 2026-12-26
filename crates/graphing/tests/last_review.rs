@@ -176,6 +176,37 @@ fn a_common_factor_leaves_nothing_unknown() {
     assert!(open.is_empty(), "{open:#?}");
 }
 
+/// A region that ends where its formula isn't defined, at a hole or a
+/// pole or the end of a logarithm, has no line there (ruling 2), though
+/// what is left once terms cancel is 0 there: x² / x > 0.
+#[test]
+fn a_hole_is_no_line_once_terms_cancel() {
+    let texts = [
+        "x^2/x>0",
+        "x^3/x^2>0",
+        "(x^2+x)/x<1",
+        "(x-1)*x/(x-1)<1",
+        "1/x+x>1/x",
+        "ln(x)+2*x>ln(x)",
+        "x^2*ln(x)^2*y>0",
+    ];
+    let mut found = Vec::new();
+    for text in texts {
+        let curves = plot(text).curves;
+        let on = |p: &Point| p.x == if text.contains("x-1") { 1.0 } else { 0.0 };
+        let steps = curves.iter().flat_map(|l| l.windows(2));
+        let along: Vec<Vec<Point>> = steps
+            .filter(|p| p.iter().all(on))
+            .map(<[Point]>::to_vec)
+            .collect();
+        let px = length_px(&along);
+        if px > 1.0 {
+            found.push(format!("{text}: {px:.0} px"));
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// A circle isn't too fine to draw, nor a curve beside its asymptote.
 #[test]
 fn a_whole_curve_leaves_nothing_out() {
