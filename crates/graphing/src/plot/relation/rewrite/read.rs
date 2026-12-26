@@ -307,10 +307,20 @@ impl Rewriter<'_> {
         }
         for (n, _) in p.terms().flat_map(|(m, _)| m.factors()) {
             let a = &self.atoms[n];
-            if a.head == Head::Sum
-                && let Some(q) = d.divided(&a.args[0], &self.work)
-                && let Some(product) = shorter(mul(a.e.clone(), self.expr(&q)?))
-            {
+            if a.head != Head::Sum {
+                continue;
+            }
+            // Take out every copy: leaving one x − 1 in the quotient
+            // hides that the whole factor is a square.
+            let Some(mut q) = d.divided(&a.args[0], &self.work) else {
+                continue;
+            };
+            let mut k = 1;
+            while let Some(less) = q.divided(&a.args[0], &self.work) {
+                q = less;
+                k += 1;
+            }
+            if let Some(product) = shorter(mul(pow_rat(a.e.clone(), k, 1), self.expr(&q)?)) {
                 return Some(product);
             }
         }

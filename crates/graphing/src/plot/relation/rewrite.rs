@@ -486,8 +486,9 @@ impl<'a> Rewriter<'a> {
         // A sign may have two disjoint cases. Leave any further splitting
         // of zeros to lines_of, which checks that no areas overlap.
         let first = self.step(&claim).or_else(|| {
-            let g = self.shorter(claim.expr())?;
-            Some(vec![vec![Claim::sign(g, c.strict)]])
+            let shorter = Claim::sign(self.shorter(claim.expr())?, c.strict);
+            // Factoring can expose the same two cases as a typed power.
+            Some(self.step(&shorter).unwrap_or_else(|| vec![vec![shorter]]))
         });
         let helped = first.is_some();
         let mut claims = Any::new();
