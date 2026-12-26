@@ -560,7 +560,7 @@ pub fn nearest_point(
         (vp.x_span().log10().floor() - 3.0).clamp(-323.0, 308.0) as i32
     };
     // The best so far, by its distance less its bias.
-    let mut best: Option<(f64, TracePoint)> = None;
+    let mut nearest = None;
     let offer = |index: usize, c: Candidate, bias: f64, best: &mut Option<(f64, TracePoint)>| {
         let ((x, y), (x_step, y_step), axis, value) = c;
         if !(x.is_finite() && y.is_finite()) {
@@ -601,6 +601,9 @@ pub fn nearest_point(
                 bound: Some(CompiledBound { axis, f, iv, .. }),
                 ..
             } => {
+                // A hit on another curve mustn't stop the search for a
+                // decimal in reach on this one, especially beside a jump.
+                let mut best = None;
                 let axis = *axis;
                 let (cx, cy) = vp.to_world(px, py);
                 let (t_px, d_px) = match axis {
@@ -747,6 +750,11 @@ pub fn nearest_point(
                         offer(index, c, 0.0, &mut best);
                     }
                 }
+                if let Some((key, _)) = best
+                    && nearest.is_none_or(|(k, _)| key < k)
+                {
+                    nearest = best;
+                }
             }
             CompiledForm::Implicit { .. } | CompiledForm::Inequality { .. } => {
                 if let Some((d, q)) = near
@@ -763,9 +771,9 @@ pub fn nearest_point(
         }
     }
     if let Some((index, c)) = relation::trace(relations, vp, n0, (px, py), radius_px) {
-        offer(index, c, 0.0, &mut best);
+        offer(index, c, 0.0, &mut nearest);
     }
-    best.map(|(_, t)| t)
+    nearest.map(|(_, t)| t)
 }
 
 /// Formats a point as `(x, y)` with as many decimals as the tracing
