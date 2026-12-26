@@ -75,6 +75,27 @@ fn tracing_a_region_near_the_end_of_a_step() {
 }
 
 #[test]
+fn a_farther_line_cannot_hide_the_end_of_a_step() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let mut graph = graphing::Graph::new();
+    let step = graph.add_equation("y>=0.04*floor(x)");
+    graph.add_equation("y=-4.96");
+    let mut plots = graph.plot(&vp);
+    let (px, py) = vp.to_screen(1.1, -2.47);
+
+    // The step just left of x = 1 is 49.44 px away, the line 49.8 px.
+    // Rounding onto the next step puts it outside the 50 px radius.
+    for _ in 0..2 {
+        let (id, point) = graph
+            .trace(&vp, &plots, px, py, DEFAULT_TRACE_RADIUS_PX)
+            .expect("both equations are in reach");
+        assert_eq!(id, step, "{point:?}");
+        assert!(point.x < 1.0 && point.y == 0.0);
+        plots.reverse();
+    }
+}
+
+#[test]
 fn tracing_a_steep_boundary_beside_a_pole() {
     let mut vp = Viewport::default_for_size(777.0, 555.0);
     vp.zoom_about(0.0, 0.0, 2.5);
