@@ -155,7 +155,7 @@ impl Style {
 }
 
 /// What a theme gave at `path`, if anything.
-fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeValue> {
+pub(crate) fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeValue> {
     let mut v = style;
     for part in path.split('.') {
         v = v.get(part)?;
@@ -167,6 +167,10 @@ fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeValue> {
 /// Nothing a theme returns makes this fail: what is wrong is noted and
 /// its base value stays.
 pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
+    resolve_with_background(ctx, theme, false)
+}
+
+pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool) -> Resolved {
     let mut notes = Notes::default();
     let empty = ThemeValue::Map(BTreeMap::new());
     let theme = match theme {
@@ -192,6 +196,8 @@ pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
                 let base = base(&Scope {
                     t: &tokens,
                     ctx,
+                    theme,
+                    layer,
                     done: &values,
                 });
                 let value = match given {

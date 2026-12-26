@@ -32,7 +32,12 @@ fn field_of(text: &str) -> Expr {
 fn condition(text: &str, line: bool) -> Condition {
     let (f, want) = parse(text);
     let field = Field::new(&f, &CompileOptions::default()).expect("it compiles");
-    Condition { field, want, line }
+    Condition {
+        field,
+        want,
+        line,
+        strict_as_typed: false,
+    }
 }
 
 /// The same with its literals folded, as [`Cuts::new`] takes it.
@@ -396,6 +401,7 @@ fn a_rectangle_without_width_is_all_there() {
                     field,
                     want,
                     line: true,
+                    strict_as_typed: false,
                 };
                 let on = c.on(&rect((x, x), y), &mut Vec::new());
                 assert_ne!(on, wrong, "{text} at {x} is {}", v + k);
@@ -743,6 +749,24 @@ fn nesting_costs_once() {
             assert!(nodes <= 2 * n + 10, "{open} {n} times: {nodes} nodes");
         }
     }
+}
+
+#[test]
+fn nesting_remainders_does_not_double_the_cut_argument_at_each_step() {
+    // Count the trees given to Field::continuous, where sharing in the
+    // list of nodes no longer helps. Each new level needs one more mod.
+    let largest = |n| {
+        let text = format!("{}x{} + y^2 = 0", "mod(".repeat(n), ",2)".repeat(n));
+        let cuts = Cuts::new(&tree(&text), &CompileOptions::default()).unwrap();
+        cuts.sites
+            .iter()
+            .map(|s| cuts.tree(s.arg).depth_and_size().1)
+            .max()
+            .unwrap()
+    };
+    let (four, eight) = (largest(4), largest(8));
+    assert!(eight <= 2 * four, "{four} nodes at four, {eight} at eight");
+    assert!(largest(32) <= 4 * eight);
 }
 
 #[test]
@@ -1339,7 +1363,7 @@ mod oracle {
             ("mod(x,y)=1", |c| {
                 let x = c.nodes.iter().position(|n| matches!(n.op, Op::X));
                 for n in &mut c.nodes {
-                    if let Op::Remainder(_, b) = &mut n.op {
+                    if let Op::Remainder(_, b, _) = &mut n.op {
                         *b = x.expect("x is in it");
                     }
                 }

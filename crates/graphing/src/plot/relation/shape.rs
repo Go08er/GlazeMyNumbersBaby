@@ -30,13 +30,20 @@
 //!   a curve's that ends at another condition's edge. By which way it leaves
 //!   isn't proven, nor that nothing else is in there. A dot stands for a
 //!   proven point in the same way, that near it.
+//! * At a hole a curve can stop on both sides. A cell wholly within
+//!   tolerance of a drawn end is already covered, wherever in it the
+//!   curve may be. Nothing is joined across the hole.
 //! * Every other cell that isn't proven is in `unknown`, those too that the
 //!   budget ran out for.
 //!
 //! `fill` is what is proven inside, up to the lines, which are its edges
 //! point for point; and in a group of unknown cells that lines run through,
 //! what is between them and the stretches of the group's edge where it is
-//! proven inside. `unknown` is only what isn't filled.
+//! proven inside. One exception in regions is a strip of open cells up to
+//! about two pixels across, with fill on both sides and no line ending
+//! there. It is filled unless a probe finds a gap. For a strict inequality
+//! with neither side filled, the same strip can be left empty. A thinner
+//! gap or sliver can go unseen. `unknown` is only what isn't filled.
 //!
 //! The arcs of a condition without a line ([`Condition::line`]) are found
 //! and joined like any other, since the fill ends at them and lines that
@@ -265,6 +272,7 @@ impl<'a> Drawing<'a> {
         opts: &PlotOptions,
         cancel: &Cancel<'a>,
     ) -> Drawing<'a> {
+        let exhausted = found.iter().any(|c| c.exhausted);
         let (mut cells, sides): (Vec<_>, Vec<_>) =
             found.into_iter().map(|c| (c.cells, c.sides)).unzip();
         if any.len() > 1 {
@@ -293,6 +301,10 @@ impl<'a> Drawing<'a> {
             let conditions = any[n].len() + sides.len();
             d.parts.push(Part {
                 sides,
+                arcs: Arcs {
+                    exhausted,
+                    ..Arcs::default()
+                },
                 ..Part::new(cells, &d.picture.grid, cancel)
             });
             for condition in 0..conditions {
@@ -395,11 +407,11 @@ impl<'a> Drawing<'a> {
             overlaps::drop_repeated_points(&mut shape.curves, self.picture.scale, cancel);
         }
         shape.curves.shrink_to_fit();
-        shape.fill = fill.polygons(&self.picture.grid, cancel);
+        shape.fill = fill.polygons(&self.picture, cancel);
         shape.unknown = self
             .picture
             .rest(&unknown, cancel)
-            .polygons(&self.picture.grid, cancel);
+            .polygons(&self.picture, cancel);
         // (Cancelled, any of these may have been left half done.)
         if cancel.is_set() {
             return Shape::default();

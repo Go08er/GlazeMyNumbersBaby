@@ -23,8 +23,8 @@
 //!   message text ([`error`]).
 //! * [`compile::Program`] — bytecode with constant folding, scalar and
 //!   batched evaluation; trig unit (radians/degrees/grads) baked in.
-//! * [`plot`] — adaptive sampling with discontinuity detection, marching
-//!   squares for implicit curves, fill polygons for inequalities.
+//! * [`plot`] — interval proofs for curves and filled regions, with
+//!   separate guesses from samples where a relation stays undecided.
 //! * [`analysis`] — the "Function analysis" panel (domain, range,
 //!   intercepts, extrema, inflection points, asymptotes, parity, period,
 //!   monotonicity) with the original's texts and outcomes.

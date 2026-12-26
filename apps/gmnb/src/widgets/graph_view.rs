@@ -58,6 +58,8 @@ mod imp {
         pub jobs: RefCell<PlotJobs>,
         /// What `jobs` shows, as paths on the canvas.
         pub paths: KeptPaths,
+        /// Heavy plots alone, at the surface's scale.
+        pub picture: RefCell<Option<(f64, gdk::Texture)>>,
         /// The equations of which not all is certain: what the key explains,
         /// and assistive technology is told.
         pub left_out: RefCell<LeftOut>,
@@ -90,6 +92,7 @@ mod imp {
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         /// The window asked whether it can be seen.
         pub suspended: RefCell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>,
+        pub scale: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
         pub on_viewport: RefCell<Vec<ViewportFn>>,
         pub fitted: Cell<bool>,
     }
@@ -102,6 +105,7 @@ mod imp {
                 anim: Cell::new(None),
                 jobs: RefCell::default(),
                 paths: KeptPaths::default(),
+                picture: RefCell::default(),
                 left_out: RefCell::default(),
                 key: RefCell::default(),
                 dirty: Cell::new(true),
@@ -123,6 +127,7 @@ mod imp {
                 zoom_origin: Cell::new(None),
                 tick: RefCell::new(None),
                 suspended: RefCell::default(),
+                scale: RefCell::default(),
                 on_viewport: RefCell::default(),
                 fitted: Cell::new(false),
             }
@@ -186,13 +191,34 @@ mod imp {
                     obj.fitted_viewport(w, h)
                 }
             };
+            if self.vp.get() != Some(vp) {
+                self.drag_origin.set(None);
+            }
             self.vp.set(Some(vp));
             self.dirty.set(true);
+        }
+
+        /// GTK can reuse the last snapshot when only the fractional scale
+        /// changes. The texture in it would still have the old resolution.
+        fn map(&self) {
+            self.parent_map();
+            if let Some(surface) = self.obj().native().and_then(|n| n.surface()) {
+                let graph = self.obj().downgrade();
+                let id = surface.connect_scale_notify(move |_| {
+                    if let Some(graph) = graph.upgrade() {
+                        graph.queue_draw();
+                    }
+                });
+                self.scale.replace(Some((surface, id)));
+            }
         }
 
         /// Off screen, it plots nothing and keeps no paths: both are made
         /// again when it is next drawn.
         fn unmap(&self) {
+            if let Some((surface, id)) = self.scale.take() {
+                surface.disconnect(id);
+            }
             self.parent_unmap();
             self.paths.forget();
             self.obj().stop_plotting();
@@ -227,7 +253,7 @@ mod imp {
         }
 
         fn snapshot(&self, s: &gtk::Snapshot) {
-            self.obj().draw(s);
+            self.obj().draw(s, true);
         }
 
         /// What a row of the key says beside its words. (For the whole key, so
@@ -276,6 +302,7 @@ impl GraphView {
     }
 
     pub fn set_style(&self, style: &Rc<Style>) {
+        self.imp().picture.take();
         let imp = self.imp();
         imp.draw_secs
             .set(style.number("motion.graph_draw") / 1000.0);
@@ -286,16 +313,19 @@ impl GraphView {
     }
 
     pub fn set_color(&self, id: EquationId, color: [f32; 3]) {
+        self.imp().picture.take();
         self.imp().colors.borrow_mut().insert(id, color);
         self.queue_draw();
     }
 
     /// Drop a removed equation's colour.
     pub fn forget_color(&self, id: EquationId) {
+        self.imp().picture.take();
         self.imp().colors.borrow_mut().remove(&id);
     }
 
     pub fn set_line_width(&self, w: f64) {
+        self.imp().picture.take();
         self.imp().line_width.set(w);
         self.queue_draw();
     }
@@ -307,12 +337,16 @@ impl GraphView {
     /// Re-sample everything (equations, variables or units changed).
     pub fn invalidate(&self) {
         self.imp().jobs.borrow_mut().graph_changed();
+        self.imp().picture.take();
+        self.imp().paths.forget();
+        self.imp().trace.take();
         self.imp().dirty.set(true);
         self.queue_draw();
     }
 
     /// Have `id`'s curve trace itself in.
     pub fn animate_draw(&self, id: EquationId) {
+        self.imp().picture.take();
         if animations_enabled() && self.imp().draw_secs.get() > 0.0 {
             self.imp().draw_in.borrow_mut().insert(id, Instant::now());
             self.ensure_ticking();
@@ -742,30 +776,34 @@ impl GraphView {
 
     /// Nobody sees it: the plot under way is made again when it is next drawn.
     fn stop_plotting(&self) {
+        self.imp().picture.take();
         if self.imp().jobs.borrow_mut().cancel() {
             self.imp().dirty.set(true);
         }
     }
 
-    /// Other plots are shown: their paths are to be made, and the key shows,
-    /// and assistive technology is told, of which equations not all is certain,
-    /// once that is settled.
+    /// When the plots change, refresh their paths, key and description.
     fn plots_changed(&self) {
         let imp = self.imp();
+        imp.picture.take();
         imp.paths.forget();
         let Some(vp) = imp.vp.get() else { return };
-        if !imp.jobs.borrow().is_settled() {
+        let Some(left_out) = imp
+            .jobs
+            .borrow_mut()
+            .key_update(&vp, &imp.left_out.borrow())
+        else {
             return;
-        }
-        let left_out = imp.jobs.borrow().left_out(&vp);
+        };
         let before = imp.left_out.replace(left_out.clone());
-        if before == left_out {
-            return;
-        }
         let note = left_out.spoken();
         self.update_property(&[gtk::accessible::Property::Description(&note)]);
-        if left_out.is_news(&before) {
-            self.announce(&note, gtk::AccessibleAnnouncementPriority::Medium);
+        if left_out.is_news(&before)
+            && let Some(window) = self.root()
+        {
+            // From the window: GTK drops what a widget says before a screen
+            // reader has asked for it, and nobody may have been to the graph.
+            crate::a11y::announce(window.upcast_ref::<gtk::Widget>(), &note);
         }
     }
 
@@ -807,7 +845,7 @@ impl GraphView {
     pub fn to_texture(&self) -> Option<gtk::gdk::Texture> {
         let (w, h) = (self.width() as f32, self.height() as f32);
         let snapshot = gtk::Snapshot::new();
-        self.draw(&snapshot);
+        self.draw(&snapshot, false);
         let node = snapshot.to_node()?;
         let renderer = self.native()?.renderer()?;
         Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w, h))))
@@ -828,7 +866,7 @@ impl GraphView {
         ink.height() as f32 / pango::SCALE as f32
     }
 
-    fn draw(&self, s: &gtk::Snapshot) {
+    fn draw(&self, s: &gtk::Snapshot, on_screen: bool) {
         let imp = self.imp();
         let Some(style) = imp.style.borrow().clone() else {
             return;
@@ -919,9 +957,13 @@ impl GraphView {
             draw_line(s, &layout, x, (y + cap / 2.0).round(), &label_color);
         }
 
-        let (width, most) = (imp.line_width.get(), self.group_points());
-        let paths = imp.paths.get(&imp.jobs.borrow().plots, &vp, width, most);
-        self.draw_plots(s, &style, &look, &vp, &paths);
+        let paths = if on_screen && let Some(paths) = self.draw_picture(s, &style, &look, &vp) {
+            paths
+        } else {
+            let paths = self.paths(&vp);
+            self.draw_plots(s, &style, &look, &vp, &paths);
+            paths
+        };
         self.draw_key(s, &style, &look, &paths);
 
         // Trace.
@@ -1032,6 +1074,59 @@ impl GraphView {
         }
     }
 
+    fn paths(&self, vp: &Viewport) -> Rc<Paths> {
+        let imp = self.imp();
+        imp.paths.get(
+            &imp.jobs.borrow().plots,
+            vp,
+            imp.line_width.get(),
+            self.group_points(),
+        )
+    }
+
+    /// Keep the paths in the plot's original view. Rendering their normal
+    /// snapshot on the window's renderer includes the theme's glow and masks.
+    fn draw_picture(
+        &self,
+        s: &gtk::Snapshot,
+        style: &Style,
+        look: &Look,
+        vp: &Viewport,
+    ) -> Option<Rc<Paths>> {
+        let imp = self.imp();
+        if !imp.draw_in.borrow().is_empty() {
+            return None;
+        }
+        let native = self.native()?;
+        let scale = native.surface()?.scale();
+        let (from, dx, dy) = imp.jobs.borrow().picture_from(vp, scale)?;
+        let paths = self.paths(&from);
+        let mut picture = imp.picture.borrow_mut();
+        if picture.as_ref().is_none_or(|(old, _)| *old != scale) {
+            let layer = gtk::Snapshot::new();
+            layer.scale(scale as f32, scale as f32);
+            self.draw_plots(&layer, style, look, &from, &paths);
+            let size = |length: f64| (length * scale).ceil() as f32;
+            let bounds = graphene::Rect::new(0.0, 0.0, size(vp.width), size(vp.height));
+            let texture = native
+                .renderer()?
+                .render_texture(&layer.to_node()?, Some(&bounds));
+            *picture = Some((scale, texture));
+        }
+        let (_, texture) = picture.as_ref()?;
+        let logical = |px: f64| (px / scale) as f32;
+        let bounds = graphene::Rect::new(
+            logical(dx),
+            logical(dy),
+            logical(f64::from(texture.width())),
+            logical(f64::from(texture.height())),
+        );
+        // Already at device resolution. A scaling filter here resamples
+        // through logical pixels and makes the curves shimmer at 1.5×.
+        s.append_texture(texture, &bounds);
+        Some(paths)
+    }
+
     /// The plots: each one's filled region, what isn't known of it, and its
     /// curve on top.
     fn draw_plots(
@@ -1118,6 +1213,9 @@ impl GraphView {
     /// certain.
     fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
         self.imp().key.replace(None);
+        if paths.of.is_empty() {
+            return;
+        }
         let bubble = &look.key;
         let rows = self.imp().left_out.borrow().key().into_iter();
         let rows: Vec<_> = rows

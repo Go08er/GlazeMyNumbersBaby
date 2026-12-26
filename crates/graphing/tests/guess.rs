@@ -146,6 +146,7 @@ fn there_is_no_guess_where_nothing_visible_is_unknown() {
         "x^3-3x+2=y^2",
         "x^2=y^2",
         "1/x+1/y=1",
+        "1/x^2+1/y^2=1",
         "y^2=x^3",
         "mod(x,1)*mod(y,1)=0.1",
         "floor(x)*y=1",

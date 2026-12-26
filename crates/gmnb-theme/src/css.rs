@@ -359,9 +359,13 @@ fn emit_fill(out: &mut BTreeMap<String, String>, path: &str, lead: &str, f: &Fil
 /// (see `exact_text` in the app's `window.rs`). Other fonts are centred the
 /// toolkit's way, as near as this gets them.
 pub fn text_line(size: f32) -> (f32, f32) {
+    line_box(size, LINE_EM)
+}
+
+fn line_box(size: f32, height_em: f32) -> (f32, f32) {
     let half_cap = size * CAP_EM / 2.0;
     let frac = half_cap - half_cap.floor();
-    let even = (size * LINE_EM / 2.0).round().max(1.0) * 2.0;
+    let even = (size * height_em / 2.0).round().max(1.0) * 2.0;
     if frac < 0.5 {
         (even - 2.0 * frac, 0.0)
     } else {
@@ -378,7 +382,12 @@ const CAP_EM: f32 = 1490.0 / 2048.0;
 fn emit_font(out: &mut BTreeMap<String, String>, path: &str, f: &Font) {
     put(out, path, "font-family", font_family(&f.family));
     put(out, path, "font-size", px(f.size));
-    let (line, nudge) = text_line(f.size);
+    // At the least window the bit grid has room for the digits but
+    // not a full line. An even number of pixels less keeps the baseline.
+    let (line, nudge) = match path {
+        "programmer.bit" | "programmer.bit_index" => line_box(f.size, CAP_EM),
+        _ => text_line(f.size),
+    };
     put(out, path, "line-height", px(line));
     put(out, path, "text-nudge", px(nudge));
     put(out, path, "font-weight", num(f.weight.round()));
@@ -496,6 +505,7 @@ pub fn emit(path: &str, kind: &Kind, value: &Value, out: &mut BTreeMap<String, S
             put(out, path, "width", px(r.width));
             put(out, path, "color", color(r.color));
             put(out, path, "offset", px(r.offset));
+            put(out, path, "lit-gap", px(r.lit_gap));
         }
         (_, Value::Text(t)) => {
             put(out, path, "color", color(t.color));

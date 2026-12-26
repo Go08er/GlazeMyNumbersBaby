@@ -21,7 +21,7 @@
 //! At a step or a pole a field isn't continuous, and nothing is joined.
 
 use super::arcs::Arcs;
-use super::grid::Grid;
+use super::grid::{Grid, corners};
 use super::groups::Groups;
 use super::lines::Piece;
 use super::outline::{Outline, Ring};
@@ -30,6 +30,7 @@ use crate::equation::Axis;
 use crate::interval::{Dec, Interval};
 use crate::plot::relation::{Cancel, Want};
 use crate::plot::{Point, Polyline};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// Largest size of a group a line runs through (pixels).
@@ -250,7 +251,11 @@ impl Group<'_> {
     fn draw(&self, pen: &mut Pen, dots: &mut Vec<Polyline>) -> bool {
         let fills = self.all[0].condition.want != Want::Zero;
         if !is_within(&self.bounds, ACROSS_PX, self.scale) {
-            return false;
+            return if fills {
+                self.strip(pen)
+            } else {
+                self.on_line(pen)
+            };
         }
         let sides = self.sides();
         if self.ends.is_empty() {
@@ -261,8 +266,11 @@ impl Group<'_> {
         let each: usize = self.all.iter().map(|p| p.costs.enclosure).sum();
         let values = |e: &End| 4 * self.all[e.condition].costs.value;
         let ways: usize = self.ends.iter().map(values).sum();
-        if !self.all[0].budget.has(self.cells.len() * each + ways) || !self.is_continuous() {
+        if !self.all[0].budget.has(self.cells.len() * each + ways) {
             return false;
+        }
+        if !self.is_continuous() {
+            return !fills && sides.is_empty() && self.covered();
         }
         let ways: Vec<Way> = self.ends.iter().map(|e| self.way(e)).collect();
         let mut lines = self.pair_up(&ways);
@@ -295,6 +303,151 @@ impl Group<'_> {
             place = self.turn(probe, ways[0], ways[1]).unwrap_or(place);
         }
         self.lead(&lines, Some(place), &sides, pen)
+    }
+
+    /// A strip empty on both sides can hide a line of solutions for ≤,
+    /// but not for <. A filled strip can hide a gap. Keep the whole group
+    /// open if an edge comes to it or we find even one point in the gap.
+    fn strip(&self, pen: &mut Pen) -> bool {
+        let [p] = self.all else { return false };
+        if !self.ends.is_empty()
+            || self.arcs.exhausted
+            || !p.condition.line
+            || !p.budget.has(p.costs.slopes)
+            || self
+                .cells
+                .iter()
+                .any(|u| self.scale.size(&u.cell.rect()) > 1.0)
+        {
+            return false;
+        }
+        // Where all chords along the strip are flat, the same interval
+        // across it needs checking only once.
+        let [dx, dy] = p
+            .slopes(&self.bounds)
+            .map(|s| s.gradient)
+            .unwrap_or([Interval::ENTIRE; 2]);
+        let flat = [dx, dy].contains(&Interval::point(0.0));
+        let mut checked = HashSet::new();
+        let sides = self.sides();
+        let fill = !sides.is_empty();
+        if !fill && (p.condition.want != Want::Negative || self.cells.iter().any(|u| u.exists)) {
+            return false;
+        }
+        let mut touched = false;
+        let mut beside = HashSet::new();
+        if !flat {
+            beside.extend(sides.into_iter().flat_map(|(a, b, _)| [a, b]));
+        }
+        for u in &self.cells {
+            if p.budget.cancel.is_set() {
+                return false;
+            }
+            if flat {
+                let c = u.cell;
+                let span = if dx == Interval::point(0.0) {
+                    (c.j, c.ky)
+                } else {
+                    (c.i, c.kx)
+                };
+                if !checked.insert(span) {
+                    continue;
+                }
+            }
+            // One interior, thirteen points and their surroundings,
+            // four opposite corners and at most six sides.
+            if !p.budget.has(37 * p.costs.enclosure + 9 * p.costs.value) {
+                return false;
+            }
+            let r = u.cell.rect();
+            let inside = r.without_ends(Axis::X).without_ends(Axis::Y);
+            if p.enclose(&inside).dec < Dec::Dac || !matches_strip(p, &r, fill, &mut touched) {
+                return false;
+            }
+            // Where a slanting strip meets the frame, one of its
+            // opposite corners can be off the last filled edge.
+            let ends = corners(&r);
+            let near = ends.map(|q| {
+                u.ring
+                    .iter()
+                    .any(|id| beside.contains(id) && pen.grid.at(*id) == q)
+            });
+            let across = near[0] && near[2]
+                || near[1] && near[3]
+                || (0..4).any(|k| {
+                    let j = (k + 2) % 4;
+                    near[k] && p.holds_on(&Rect::point(ends[j].x, ends[j].y))
+                });
+            if !across && !thin(p, &r, fill) {
+                return false;
+            }
+        }
+        // A parabola can miss a sharp or very flat turn. With no sign
+        // of a touch at any of the points, the strip stays open.
+        if !touched {
+            return false;
+        }
+        if fill {
+            pen.rings.extend(
+                self.cells
+                    .iter()
+                    .map(|u| u.ring.iter().map(|&id| (id, true)).collect()),
+            );
+        }
+        true
+    }
+
+    /// The slopes may say nothing on a whole line of zeros, as at
+    /// x = 0 in √(x²y²) = |x|. The strip beside it may be open on
+    /// one side or both. A proven line within a pixel of every point
+    /// of the strip covers it as in a one-pixel cell.
+    fn on_line(&self, pen: &mut Pen) -> bool {
+        let Rect { x, y } = self.bounds;
+        let vertical = x.width() <= 2.0 * self.scale.x_per_px;
+        let (side, px) = if vertical {
+            (x, self.scale.x_per_px)
+        } else {
+            (y, self.scale.y_per_px)
+        };
+        if side.width() > 2.0 * px || !self.all[0].condition.line {
+            return false;
+        }
+        let line = |t| {
+            let at = Interval::point(t);
+            if vertical {
+                Rect { x: at, y }
+            } else {
+                Rect { x, y: at }
+            }
+        };
+        let mut lines = [side.mid(), side.lo(), side.hi()]
+            .into_iter()
+            .filter(|t| t - side.lo() <= px && side.hi() - t <= px)
+            .map(line);
+        let Some(line) = lines.find(|r| self.all.iter().all(|p| p.holds_on(r))) else {
+            return false;
+        };
+        // A whole area may be zero beside the strip. Its edge is no
+        // line of its own (x = 0 in max(x, 0)² |y − 1| ≤ 0).
+        if !self.sides().is_empty() {
+            return false;
+        }
+        let a = Point::new(line.x.lo(), line.y.lo());
+        let b = Point::new(line.x.hi(), line.y.hi());
+        let ends = [pen.point(a), pen.point(b)];
+        pen.pieces.push(Piece {
+            ends,
+            inner: 0..0,
+            drawn: true,
+        });
+        for e in self.ends {
+            let p = Point::new(e.at.x.clamp(a.x, b.x), e.at.y.clamp(a.y, b.y));
+            if p != e.at {
+                let to = pen.point(p);
+                pen.pieces.push(self.piece(e, to, 0..0));
+            }
+        }
+        true
     }
 
     /// Leads the lines through, those that meet by way of `place`, and fills
@@ -442,11 +595,31 @@ impl Group<'_> {
         out
     }
 
+    /// Do not join across a hole. A cell needs nothing more drawn
+    /// when all of it is within tolerance of an end already on the plot.
+    /// Check its farthest corner from that end, including both axes.
+    fn covered(&self) -> bool {
+        self.cells.iter().all(|u| {
+            let r = u.cell.rect();
+            self.ends.iter().any(|e| {
+                let far = |t: f64, v: Interval| (t - v.lo()).abs().max((t - v.hi()).abs());
+                let x = far(e.at.x, r.x) / self.scale.x_per_px;
+                let y = far(e.at.y, r.y) / self.scale.y_per_px;
+                self.all[e.condition].condition.line && length(x, y) <= self.scale.tolerance_px
+            })
+        })
+    }
+
     /// Whether every field is defined and continuous on each of the cells.
+    /// A continuous strict domain condition can still have a hole.
     fn is_continuous(&self) -> bool {
         let is = |u: &&Unknown| {
             let r = u.cell.rect();
-            self.all.iter().all(|p| p.enclose(&r).dec >= Dec::Dac)
+            self.all.iter().all(|p| {
+                let v = p.enclose(&r);
+                let c = p.condition;
+                v.dec >= Dec::Dac && (c.line || c.want != Want::Negative || v.lt0())
+            })
         };
         self.cells.iter().all(is)
     }
@@ -862,4 +1035,82 @@ fn between(a: Point, b: Point, t: f64) -> Point {
 
 fn middle(r: &Rect) -> Point {
     Point::new(r.x.mid(), r.y.mid())
+}
+
+/// Bound the strip by sides at most two cells apart. A whole side may
+/// already have a definite sign where neither of its cells does.
+fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
+    let holds = |r: &Rect| {
+        let v = p.enclose(r);
+        v.dec >= Dec::Dac && if fill { v.lt0() } else { v.lo() >= 0.0 }
+    };
+    [Axis::X, Axis::Y].into_iter().any(|axis| {
+        let [a, b] = r.sides(axis);
+        let [lo, hi] = [holds(&a), holds(&b)];
+        let outer = |s: Rect, sign: f64| match axis {
+            Axis::X => Rect {
+                y: Interval::point(s.y.lo() + sign * r.y.width()),
+                ..s
+            },
+            Axis::Y => Rect {
+                x: Interval::point(s.x.lo() + sign * r.x.width()),
+                ..s
+            },
+        };
+        lo && hi || lo && holds(&outer(b, 1.0)) || hi && holds(&outer(a, -1.0))
+    })
+}
+
+/// Try the centre and the turning point of a parabola through three
+/// values on each axis. Only an enclosure decides whether it is a gap.
+fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
+    let had_touch = *touched;
+    let mut at = |q: Point| {
+        let v = p.enclose(&Rect::point(q.x, q.y));
+        let opposite = if fill { v.gt0() } else { v.lt0() };
+        if v.dec < Dec::Dac || opposite {
+            return false;
+        }
+        *touched |= !v.ne0();
+        // A strict inequality may exclude the touching line, but
+        // where it excludes a whole neighbourhood there is a gap.
+        if fill && p.condition.want == Want::Negative && v.lo() >= 0.0 {
+            let near = |t: f64| Interval::new(t.next_down(), t.next_up());
+            let area = Rect {
+                x: near(q.x),
+                y: near(q.y),
+            };
+            return p.enclose(&area).lo() < 0.0;
+        }
+        true
+    };
+    let mid = middle(r);
+    if !at(mid) {
+        return false;
+    }
+    let check = |y: f64| (if fill { y > 0.0 } else { y < 0.0 }) || !had_touch && y == 0.0;
+    if !had_touch {
+        for q in corners(r) {
+            if check(p.value(q.x, q.y)) && !at(q) {
+                return false;
+            }
+        }
+    }
+    let m = p.value(mid.x, mid.y);
+    [Axis::X, Axis::Y].into_iter().all(|axis| {
+        let [a, b] = r.sides(axis).map(|s| middle(&s));
+        let [u, v] = [a, b].map(|q| p.value(q.x, q.y));
+        if check(u) && !at(a) || check(v) && !at(b) {
+            return false;
+        }
+        let (u, v) = (u - m, v - m);
+        // A parabola through the three values. For a sharp turn
+        // also try the two straight sides of an absolute value: the
+        // longer arm gives the magnitude of both slopes.
+        let mut turn = |d: f64| {
+            let t = 0.5 + 0.25 * (u - v) / d;
+            !(0.0..=1.0).contains(&t) || at(between(a, b, t))
+        };
+        turn(u + v) && (had_touch || turn(u.abs().max(v.abs()).copysign(u + v)))
+    })
 }

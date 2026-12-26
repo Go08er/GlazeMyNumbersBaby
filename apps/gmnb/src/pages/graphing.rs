@@ -16,7 +16,7 @@ use adw::prelude::*;
 use appcore::KeyPress;
 use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction, Named};
-use appcore::keys::GRAPH_PAD;
+use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg};
 use appcore::modes::ViewMode;
 use gmnb_theme::Style;
@@ -746,12 +746,17 @@ impl GraphingPage {
     }
 
     fn build_pad(self: &Rc<Self>, pad: &gtk::Grid) {
+        let plates = GRAPH_PAD_PLATES.map(|p| {
+            let plate = crate::widgets::plate::widget(&p, true);
+            pad.attach(&plate, p.col, p.row, p.cols, p.rows);
+            (p, plate)
+        });
         for (r, row) in GRAPH_PAD.iter().enumerate() {
             for (c, (label, insert)) in row.iter().enumerate() {
                 // DGMNB's key: its label set with the capitals centred,
                 // shrunk to the key's width less 8 (a FitLabel), or its
                 // icon.
-                let b = gtk::Button::new();
+                let b = crate::widgets::plate::button(&plates, r as i32, c as i32);
                 // A digit or the point is a number key, the rest function
                 // keys: to the stylesheet, and to a theme told of a press.
                 let number = label.chars().all(|ch| ch.is_ascii_digit() || ch == '.');
@@ -762,6 +767,7 @@ impl GraphingPage {
                 };
                 if *label == "⌫" {
                     let icon = PathIcon::new(paths::BACKSPACE, ctl::KEY_ICON as i32);
+                    icon.set_loose(true);
                     b.set_child(Some(&icon));
                     self.icons
                         .borrow_mut()

@@ -1765,24 +1765,24 @@ mod tests {
     #[test]
     fn slow_peers_cannot_stretch_a_deadline() {
         let (mut a, mut b) = UnixStream::pair().unwrap();
+        // The peer gives every byte asked for, 20 ms apart, over some 10 s: a
+        // deadline that each byte put off would read them all.
+        let mut buf = [0u8; 512];
+        let asked = buf.len();
         let t = std::thread::spawn(move || {
-            for _ in 0..40 {
+            for _ in 0..asked {
                 std::thread::sleep(Duration::from_millis(20));
                 if b.write_all(b"x").is_err() {
                     break;
                 }
             }
         });
-        let start = Instant::now();
-        let mut buf = [0u8; 64];
         let r = read_exact_by(
             &mut a,
             &mut buf,
             Some(Instant::now() + Duration::from_millis(100)),
         );
-        assert!(r.is_err());
-        // (The peer goes on for 800 ms and more.)
-        assert!(start.elapsed() < Duration::from_millis(700));
+        assert_eq!(r.unwrap_err().kind(), timed_out().kind());
         drop(a);
         let _ = t.join();
     }

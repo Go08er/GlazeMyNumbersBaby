@@ -46,6 +46,8 @@ pub struct PlotJobs {
     of: Option<Viewport>,
     /// They are a first picture that a second would tell more than.
     unfinished: bool,
+    /// The next picture after an edit needs its own key.
+    key_due: bool,
 }
 
 type Texts = Vec<(EquationId, String)>;
@@ -95,8 +97,8 @@ pub enum Plan {
     /// Plot on a worker ([`Pass::plot`]), polling the flag, then
     /// [`PlotJobs::finish`] with this job's number.
     Worker(u64, Arc<AtomicBool>, Pass),
-    /// Nothing yet: a job is running; [`PlotJobs::finish`] asks for this
-    /// request to be made again.
+    /// Keep showing the same plots. If a job is running, its report
+    /// will say whether another request is needed.
     Wait,
 }
 
@@ -106,8 +108,33 @@ impl PlotJobs {
     /// is an older graph.
     pub fn graph_changed(&mut self) {
         self.too_long = false;
+        // An empty picture counts too. Only on first opening the graph
+        // can the key wait for a second picture after loading equations.
+        self.key_due |= self.of.is_some();
         self.of = None;
         self.cancel();
+    }
+
+    /// The last plot's view and its offset in whole device pixels. Always
+    /// translate from the original, so small moves add up without drift.
+    pub fn picture_from(&self, view: &Viewport, scale: f64) -> Option<(Viewport, f64, f64)> {
+        let from = self.of?;
+        if !self.too_long
+            || self.plots.is_empty()
+            || from.width != view.width
+            || from.height != view.height
+        {
+            return None;
+        }
+        // Moving both ends of a range can change its last bit. Compare
+        // the projected size at the precision the two canvases draw with.
+        if (from.x_span() / view.x_per_px()) as f32 != view.width as f32
+            || (from.y_span() / view.y_per_px()) as f32 != view.height as f32
+        {
+            return None;
+        }
+        let (x, y) = view.to_screen(from.x_min, from.y_max);
+        Some((from, (x * scale).round(), (y * scale).round()))
     }
 
     /// Cancels the running job, whose plots then won't be shown. True if
@@ -124,11 +151,21 @@ impl PlotJobs {
     }
 
     /// Whether the plots shown are the last ones of their view, as far as is
-    /// known. Until then the key and a screen reader say nothing new: what a
-    /// first picture leaves out may be gone in a second or two, and the key
-    /// would come and go at each move.
+    /// known.
     pub fn is_settled(&self) -> bool {
         !self.unfinished
+    }
+
+    /// While panning or zooming, wait for the second picture so the key
+    /// doesn't come and go at each move. After an edit (a slider too), the
+    /// old key and description must go with the picture they describe.
+    pub fn key_update(&mut self, view: &Viewport, before: &LeftOut) -> Option<LeftOut> {
+        self.of?;
+        if !std::mem::take(&mut self.key_due) && self.unfinished {
+            return None;
+        }
+        let now = self.left_out(view);
+        (now != *before).then_some(now)
     }
 
     /// A new request: `graph` as `vp` shows it.
@@ -155,7 +192,7 @@ impl PlotJobs {
             return Plan::Wait;
         }
         if here && !self.unfinished {
-            return Plan::Shown;
+            return Plan::Wait;
         }
         let pass = if here {
             Pass::Second(self.worth_more(vp))
@@ -203,19 +240,13 @@ impl PlotJobs {
         std::mem::take(&mut self.again)
     }
 
-    /// The relations that show a guess in `view` because they ran out of
-    /// work, but for those that would still be nearly all guessed with more.
-    /// (What can't be decided for another reason stays so with any work.)
+    /// Relations that ran out of work with some but not nearly all of the
+    /// view open. Samples can miss every isolated point in an open area.
     fn worth_more(&self, view: &Viewport) -> Vec<EquationId> {
-        let left_out = self.left_out(view);
-        let all = (view.x_max - view.x_min) * (view.y_max - view.y_min);
         let ran_out = self.plots.iter().filter(|p| {
             // (Unknown areas are a relation's alone.)
             let open = &p.plot.unknown;
-            p.plot.has_missing_data
-                && !open.is_empty()
-                && left_out.0.iter().any(|left| left.equation.0 == p.id)
-                && area_in(open, view) <= WORTH_MORE * all
+            p.plot.has_missing_data && has_area(open, view) && share_in(open, view) <= WORTH_MORE
         });
         ran_out.map(|p| p.id).collect()
     }
@@ -254,13 +285,15 @@ fn has_area(areas: &[Polyline], view: &Viewport) -> bool {
     areas.iter().any(|area| is_in(area, view))
 }
 
-/// How much of `view` those `areas` cover. (Their sides are upright and
-/// level, or nearly all: moved to the view's edge, what is beyond it has no
-/// area.)
-fn area_in(areas: &[Polyline], view: &Viewport) -> f64 {
+/// The fraction of `view` those `areas` cover. Scale each axis before
+/// multiplying: the view's area in graph units can be zero or infinite.
+/// Nearly all sides are upright or level, so clipping their points to the
+/// view leaves what is beyond it with no area.
+fn share_in(areas: &[Polyline], view: &Viewport) -> f64 {
     let inside = |p: &Point| {
-        let x = p.x.clamp(view.x_min, view.x_max);
-        Point::new(x, p.y.clamp(view.y_min, view.y_max))
+        let x = (p.x - view.x_min) / view.x_span();
+        let y = (p.y - view.y_min) / view.y_span();
+        Point::new(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
     };
     let areas = areas.iter().map(|area| area.iter().map(inside).collect());
     total_area(&areas.collect::<Vec<_>>())
@@ -388,6 +421,34 @@ mod tests {
             Plan::Shown => panic!("plotted at once"),
             Plan::Wait => panic!("it waits"),
         }
+    }
+
+    #[test]
+    fn a_heavy_plot_keeps_its_picture_at_rest_and_on_the_move() {
+        let mut graph = Graph::new();
+        let id = graph.add_equation(&heavy());
+        let mut jobs = PlotJobs::default();
+        let from = view();
+        let (job, _) = worker(jobs.request(&graph, &from));
+        jobs.finish(job, Some(graph.plot(&from)));
+        let mut moved = from;
+        moved.pan_pixels(3.2, -0.7);
+        assert_eq!(jobs.picture_from(&from, 1.0), Some((from, 0.0, 0.0)));
+        let (job, _) = worker(jobs.request(&graph, &moved));
+        for (scale, x) in [(1.0, 3.0), (1.5, 5.0), (2.0, 6.0)] {
+            assert_eq!(jobs.picture_from(&moved, scale), Some((from, x, -1.0)));
+        }
+        assert_eq!(jobs.picture_from(&moved.with_size(700.0, 700.0), 1.0), None);
+        let mut zoom = moved;
+        zoom.zoom_in();
+        assert_eq!(jobs.picture_from(&zoom, 1.0), None);
+        jobs.finish(job, Some(graph.plot(&moved)));
+        assert_eq!(jobs.picture_from(&moved, 1.0), Some((moved, 0.0, 0.0)));
+        graph.set_equation_text(id, "y=x");
+        jobs.graph_changed();
+        assert_eq!(jobs.picture_from(&moved, 1.0), None);
+        assert!(matches!(jobs.request(&graph, &moved), Plan::Shown));
+        assert_eq!(jobs.picture_from(&moved, 1.0), None);
     }
 
     /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
@@ -575,6 +636,10 @@ mod tests {
         ];
         assert_eq!(left.key(), rows);
         assert_eq!(
+            rows.map(|(known, _)| known.words()),
+            ["Certain", "Best guess", "Too fine to draw"]
+        );
+        assert_eq!(
             left.spoken(),
             format!("Partly a best guess: y=1x. {striped} Zooming in helps with both.")
         );
@@ -636,6 +701,50 @@ mod tests {
         matches!(plan, Plan::Worker(_, _, Pass::First))
     }
 
+    #[test]
+    fn the_open_share_is_independent_of_the_axes_units() {
+        for r in [1e-170, 1.0, 1e170] {
+            let vp = Viewport::new(-r, r, -r, r, 640.0, 400.0);
+            let half = [(-r, -r), (r, -r), (r, 0.0), (-r, 0.0)];
+            let open = half.map(|(x, y)| Point::new(x, y)).to_vec();
+            assert_eq!(share_in(&[open], &vp), 0.5);
+        }
+    }
+
+    /// Moving the view leaves the key alone until the second picture.
+    /// Moving a slider can change it even though all the texts are alike.
+    #[test]
+    fn the_key_waits_across_a_pan_but_not_a_slider_change() {
+        let mut vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("a*x^2+y^2=9");
+        graph.add_equation(&heavy());
+        let mut jobs = PlotJobs::default();
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        let mut first = graph.plot_parallel(&vp);
+        ran_out(&mut first[0].plot, 1.0);
+        assert!(!jobs.finish(job, Some(first)));
+        let key = jobs.key_update(&vp, &LeftOut::default()).unwrap();
+
+        vp.pan_pixels(3.0, 1.0);
+        let first_picture = |jobs: &mut PlotJobs, graph: &Graph| {
+            let (job, _) = worker(jobs.request(graph, &vp));
+            let mut plots = graph.plot_parallel(&vp);
+            ran_out(&mut plots[0].plot, 0.5);
+            plots[0].plot.guess.curves.clear();
+            plots[0].plot.guess.unclear = plots[0].plot.unknown.clone();
+            assert!(jobs.finish(job, Some(plots)));
+            assert!(!jobs.is_settled());
+        };
+        first_picture(&mut jobs, &graph);
+        assert_eq!(jobs.key_update(&vp, &key), None);
+        graph.set_variable("a", 2.0);
+        jobs.graph_changed();
+        assert_eq!(jobs.key_update(&vp, &key), None);
+        first_picture(&mut jobs, &graph);
+        assert_eq!(jobs.key_update(&vp, &key), Some(jobs.left_out(&vp)));
+    }
+
     /// A relation that ran out of work is plotted once more, alone, and its
     /// new plot takes the old one's place. Until then what is a guess is
     /// shown as one, and isn't told. There is no third picture, whatever the
@@ -670,13 +779,13 @@ mod tests {
             assert!(jobs.is_settled());
             let left = jobs.left_out(&vp).0;
             assert_eq!(left.iter().any(|l| l.equation.0 == b), still_open);
-            assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+            assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
             assert_eq!(geometry(&jobs.plots), geometry(&last));
         }
     }
 
     /// There is no second picture where it would show no more: of what can't
-    /// be decided, of what is nearly all open after the first, of a guess
+    /// be decided, of what is nearly all open after the first, of an area
     /// that isn't in view, and of an explicit curve, which has a budget of
     /// another kind. Nor another after one that failed.
     #[test]
@@ -710,7 +819,7 @@ mod tests {
         let (job, ..) = second(jobs.request(&graph, &vp));
         assert!(!jobs.finish(job, None));
         assert!(jobs.is_settled() && !jobs.left_out(&vp).is_empty());
-        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
     }
 
     /// A view that moves, a graph that changes and a page that is left stop
@@ -766,6 +875,33 @@ mod tests {
         assert_eq!(geometry(&jobs.plots), geometry(&first));
         jobs.finish(worker(plan).0, Some(whole));
         assert!(jobs.is_settled());
+    }
+
+    /// Removing every equation and adding one again is still an edit.
+    /// The first picture of the new equation already shows a guess.
+    #[test]
+    fn the_key_returns_with_a_new_equation_after_clearing_the_graph() {
+        let vp = Viewport::default_for_size(640.0, 400.0);
+        let mut graph = Graph::new();
+        let mut jobs = PlotJobs::default();
+        let id = graph.add_equation("y=x");
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        graph.remove_equation(id);
+        jobs.graph_changed();
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        let empty = jobs.left_out(&vp);
+        assert!(empty.is_empty());
+        assert_eq!(jobs.key_update(&vp, &empty), None);
+
+        graph.add_equation("sin(x^2+y^2)=cos(x*y)");
+        jobs.graph_changed();
+        let Plan::Worker(job, cancel, pass) = jobs.request(&graph, &vp) else {
+            panic!("expected the first picture on a worker");
+        };
+        assert!(jobs.finish(job, pass.plot(&graph, &vp, &cancel)));
+        let first = jobs.left_out(&vp);
+        assert!(!first.is_empty());
+        assert_eq!(jobs.key_update(&vp, &empty), Some(first));
     }
 
     /// The two pictures as a worker makes them: more work leaves no guess.

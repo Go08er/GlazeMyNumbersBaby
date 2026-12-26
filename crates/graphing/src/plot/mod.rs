@@ -6,10 +6,9 @@
 //!   `floor x`, `x/x`), steep-but-continuous parts (`atan(10⁶x)`) stay
 //!   connected, and every chord is within the tolerance of the curve
 //!   (see `explicit.rs`). Proven holes are reported as points.
-//! * A proven plot of a relation (`relation`) says what it doesn't know, and
-//!   has a guess at it from samples beside what is proven (`guess`).
-//! * Implicit relations are contoured with marching squares on a
-//!   two-level lattice (coarse blocks, refined where the sign changes).
+//! * Implicit relations are proven cell by cell with interval arithmetic
+//!   (`relation`). Where a proof is missing, the plot keeps guesses from
+//!   marching squares (`guess`) separate from the proven curves and fills.
 //! * Inequalities produce fill polygons plus the boundary curve; strict
 //!   inequalities report a dashed boundary.
 //!
@@ -296,8 +295,7 @@ impl Stop for Meter<'_> {
     }
 }
 
-/// For an equation plotted by contouring a scalar field (marching squares)
-/// rather than by sampling an explicit curve: the field's evaluation cost.
+/// The cost of sampling a relation's field for a guess.
 pub(crate) fn contour_cost(eq: &CompiledEquation) -> Option<usize> {
     match &eq.form {
         CompiledForm::Explicit { .. } => None,
@@ -426,14 +424,25 @@ pub(crate) fn drawn_value(d: f64, lo: f64, hi: f64, tol: f64, defined: bool) -> 
 
 /// Signed area (positive for counter-clockwise in world coordinates).
 pub(crate) fn signed_area(poly: &[Point]) -> f64 {
-    let n = poly.len();
-    let mut a = 0.0;
-    for i in 0..n {
-        let p = poly[i];
-        let q = poly[(i + 1) % n];
-        a += p.x * q.y - q.x * p.y;
+    scaled_area(poly, Point::new(1.0, 1.0))
+}
+
+/// To decide which way a polygon turns, measure differences in pixels
+/// before multiplying. Even a whole quadrant can have zero or infinite
+/// area in graph units.
+fn scaled_area(poly: &[Point], scale: Point) -> f64 {
+    let Some(origin) = poly.first() else {
+        return 0.0;
+    };
+    let mut area = 0.0;
+    let (mut x, mut y) = (0.0, 0.0);
+    for p in &poly[1..] {
+        let u = (p.x - origin.x) * scale.x;
+        let v = (p.y - origin.y) * scale.y;
+        area += x * v - u * y;
+        (x, y) = (u, v);
     }
-    0.5 * a
+    0.5 * area
 }
 
 /// Total absolute area of a set of polygons (diagnostics / tests).

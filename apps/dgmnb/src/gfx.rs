@@ -65,6 +65,11 @@ impl Rect {
             (self.h - 2.0 * dy).max(0.0),
         )
     }
+    /// Its edges on whole pixels, where GMNB lays a keypad's keys out.
+    pub fn snapped(&self) -> Rect {
+        let (x, y) = (self.x.round(), self.y.round());
+        Rect::new(x, y, self.right().round() - x, self.bottom().round() - y)
+    }
     pub fn intersect(&self, o: &Rect) -> Option<Rect> {
         let (x0, y0) = (self.x.max(o.x), self.y.max(o.y));
         let (x1, y1) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
@@ -211,6 +216,18 @@ impl<'a> Canvas<'a> {
 
     pub fn clip(&self) -> Option<Rect> {
         self.clip
+    }
+
+    /// A picture already drawn at this canvas's scale and in its byte order.
+    pub fn draw_pixmap(&mut self, pixels: &tiny_skia::Pixmap, x: i32, y: i32) {
+        self.pm.draw_pixmap(
+            x,
+            y,
+            pixels.as_ref(),
+            &Default::default(),
+            Transform::identity(),
+            self.clip.and(self.mask.as_ref()),
+        );
     }
 
     pub fn fill(&mut self, c: Color) {

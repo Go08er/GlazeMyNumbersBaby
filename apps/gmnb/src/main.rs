@@ -487,7 +487,7 @@ fn already_running() -> bool {
 /// Whether the app icon is installed where every package puts it (the
 /// hicolor theme, which every icon theme falls back to). If it's only
 /// somewhere else, GtkApplication's own check still finds it.
-fn icon_installed() -> bool {
+pub fn icon_installed() -> bool {
     let file = format!("icons/hicolor/scalable/apps/{APP_ID}.svg");
     std::iter::once(glib::user_data_dir())
         .chain(glib::system_data_dirs())

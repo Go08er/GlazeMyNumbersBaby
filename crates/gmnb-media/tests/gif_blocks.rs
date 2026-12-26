@@ -42,9 +42,9 @@ fn opened(g: Vec<u8>) -> (Result<u32, String>, f64) {
 
 #[test]
 fn a_gif_of_tiny_blocks_is_walked_within_its_bytes() {
-    let filled = |start: Vec<u8>, block: &[u8], end: &[u8]| {
-        let mut g = start;
-        while g.len() + block.len() + end.len() + 32 < MOST {
+    let filled = |size: usize, start: &[u8], block: &[u8], end: &[u8]| {
+        let mut g = start.to_vec();
+        while g.len() + block.len() + end.len() + 32 < size {
             g.extend(block);
         }
         g.extend(end);
@@ -63,25 +63,37 @@ fn a_gif_of_tiny_blocks_is_walked_within_its_bytes() {
     data.extend([
         0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2,
     ]);
-    for (name, g) in [
-        (
-            "comments",
-            filled(first.clone(), &[0x21, 0xFE, 1, b'x', 0], &[]),
-        ),
-        ("a comment's sub-blocks", filled(comment, &[1, b'x'], &[0])),
-        ("an application's sub-blocks", filled(app, &[1, b'x'], &[0])),
-        ("a frame's data sub-blocks", filled(data, &[1, 0x44], &[0])),
+    /// Its name, the file's start, the block repeated, and what ends it.
+    type Case<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8]);
+    let cases: [Case; 6] = [
+        ("comments", &first, &[0x21, 0xFE, 1, b'x', 0], &[]),
+        ("a comment's sub-blocks", &comment, &[1, b'x'], &[0]),
+        ("an application's sub-blocks", &app, &[1, b'x'], &[0]),
+        ("a frame's data sub-blocks", &data, &[1, 0x44], &[0]),
         (
             "graphic controls",
-            filled(head(), &[0x21, 0xF9, 4, 0, 10, 0, 0, 0], &[]),
+            &head(),
+            &[0x21, 0xF9, 4, 0, 10, 0, 0, 0],
+            &[],
         ),
-        ("empty plain texts", filled(head(), &[0x21, 0x01, 0], &[])),
-    ] {
-        // (Whatever the decoder makes of it, it is done in about the time
-        // round 4 measured: 60 to 90 ms in a release build. A second is
-        // room for a test build on a busy machine.)
-        let (_, took) = opened(g);
-        assert!(took < 1.0, "{name}: {:.1} ms", took * 1000.0);
+        ("empty plain texts", &head(), &[0x21, 0x01, 0], &[]),
+    ];
+    // How long a block takes is the build's and the machine's (an
+    // unoptimised decoder takes over a second for these files). What it is
+    // held to is that a longer file costs by its length: the same blocks 16
+    // times over, 16 times the time. Were each block to cost by those
+    // before it, that would be 256 times.
+    const TIMES: usize = 16;
+    for (name, start, block, end) in cases {
+        let (short_frames, short) = opened(filled(MOST / TIMES, start, block, end));
+        let (frames, long) = opened(filled(MOST, start, block, end));
+        assert_eq!(frames, short_frames, "{name}");
+        assert!(
+            long < short * (4 * TIMES) as f64,
+            "{name}: {:.1} ms, and {:.1} ms for a file {TIMES} times shorter",
+            long * 1000.0,
+            short * 1000.0
+        );
     }
 }
 

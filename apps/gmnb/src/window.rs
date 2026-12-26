@@ -19,13 +19,14 @@ use crate::pages::{self, Ctx, Page};
 use crate::settings::{Persist, Store};
 use crate::theme::Hub;
 use crate::widgets::backdrop::Backdrop;
+use crate::widgets::fit::FitLabel;
 use crate::widgets::icon::{PathIcon, paths};
 
 pub struct Window {
     win: adw::ApplicationWindow,
     ctx: Rc<Ctx>,
     split: adw::OverlaySplitView,
-    title: gtk::Label,
+    title: FitLabel,
     stack: gtk::Stack,
     header_end: gtk::Box,
     nav: gtk::ListBox,
@@ -834,13 +835,19 @@ impl Window {
         back.set_visible(false);
         follow_icon(&hub, &back, "header.button");
         start.append(&back);
-        let title = gtk::Label::new(None);
+        let title = FitLabel::new();
         title.add_css_class("wc-title");
-        title.set_xalign(0.0);
+        // Beside the menu button, which is on the right in a language read
+        // that way (the label's own ends are the screen's).
+        if title.direction() == gtk::TextDirection::Rtl {
+            title.set_align(crate::widgets::fit::Align::End);
+        }
+        let min = appcore::metrics::text::TITLE_MIN_SIZE;
+        crate::widgets::fit::follow(&title, "header.title", min, None);
         let gap = wm::HEADER_BUTTON_STEP - ctl::ICON_BUTTON + wm::HEADER_TITLE_GAP;
         title.set_margin_start(gap as i32);
-        // DGMNB's room for it, whatever the window's width: in the smallest
-        // window it runs under the buttons, as DGMNB's, rather than widen it.
+        // DGMNB's room for it: in the smallest window it shrinks beside the
+        // buttons, as DGMNB's, rather than widen it.
         let title_room = crate::widgets::width_bin::Strip::new();
         title_room.append(&title, false, gap + wm::HEADER_TITLE_W, 0.0);
         title_room.keep_start(&title);

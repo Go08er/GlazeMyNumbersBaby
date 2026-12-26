@@ -209,7 +209,6 @@ pub(crate) enum Want {
     NotPositive,
     /// Defined, whatever its value (a factor's domain, kept when the
     /// relation is rewritten without it).
-    #[cfg_attr(not(test), allow(dead_code))]
     Defined,
 }
 
@@ -237,6 +236,10 @@ pub(crate) struct Condition {
     /// where F as typed has no 0 there: at a pole (`x/y < 0` along y = 0) or
     /// the edge of its domain the fill just ends.
     pub line: bool,
+    /// A strict inequality as typed. Its own field proves its domain, so
+    /// its dashed edge may end the fill even where another condition jumps
+    /// or is undefined. A rewritten field may have lost its denominator.
+    pub strict_as_typed: bool,
 }
 
 impl Condition {
@@ -291,6 +294,7 @@ impl Condition {
             field: self.field.level(cut)?,
             want: Want::Negative,
             line: false,
+            strict_as_typed: false,
         })
     }
 
@@ -307,6 +311,7 @@ impl Condition {
             field: field.less(Interval::point(at), true),
             want: Want::Zero,
             line: true,
+            strict_as_typed: false,
         })
     }
 
@@ -317,7 +322,9 @@ impl Condition {
             Want::Zero => v == 0.0,
             Want::Negative => v < 0.0,
             Want::NotPositive => v <= 0.0,
-            Want::Defined => v.is_finite(),
+            // Program::eval returns infinity for a defined value beyond
+            // the doubles' range. Only NaN means undefined.
+            Want::Defined => !v.is_nan(),
         }
     }
 
@@ -379,7 +386,12 @@ impl RelationFn {
         let field = Field::new(f, opts)?;
         let typed = || {
             let (want, line) = (Want::Zero, true);
-            vec![vec![Condition { field, want, line }]]
+            vec![vec![Condition {
+                field,
+                want,
+                line,
+                strict_as_typed: false,
+            }]]
         };
         let any = rewrite::curve(f, opts).unwrap_or_else(typed);
         Ok(RelationFn { any })
@@ -405,6 +417,7 @@ impl RelationFn {
                         Want::NotPositive
                     },
                     line: true,
+                    strict_as_typed: c.strict,
                 })
             })
             .collect::<Result<Vec<_>, EquationError>>()?;
@@ -419,13 +432,20 @@ pub(crate) enum State {
     /// Every point of it is in the relation, but maybe for some on lines
     /// without width: its edges ([`Truth::True`]).
     Inside,
-    /// Every other condition holds throughout it ([`Truth::True`]), and the
-    /// field of `condition` is defined and continuous on it, its edges
+    /// Every other condition holds in the interior ([`Truth::True`]). For
+    /// a line it holds at every zero too. Either the cell is covered
+    /// except for closed edges proven free of zeros, or all the zeros
+    /// lie on an edge checked separately. A strict inequality as typed
+    /// may draw its own dashed edge where the fill ends, even if another
+    /// condition fails there.
+    ///
+    /// The field of `condition` is defined and continuous on it, its edges
     /// included, and strictly monotone in the variable that isn't `along`:
     /// its zeros in the cell are at most one for each value of `along`, a
     /// graph `y = g(x)` (`Axis::X`) or `x = g(y)` (`Axis::Y`). There may be
     /// none. `gradient` is that field's [`Field::gradient`] on the cell: the
-    /// part across is clear of 0, the part `along` may be all of ℝ.
+    /// part across has one sign. It can reach 0 where strict monotonicity
+    /// follows from analyticity. The part `along` may be all of ℝ.
     ///
     /// A number past the relation's conditions is one of [`Cells::sides`]: in
     /// this cell one of the relation's own holds just where that one does,

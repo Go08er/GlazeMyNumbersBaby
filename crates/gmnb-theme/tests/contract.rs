@@ -3,8 +3,9 @@
 //! draw and load again changed (what Reload does); a folder with both files
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; what
-//! a module's trap ends; what `frame.settled` is; the globals a theme's Luau
-//! has; and the upgrade
+//! a module's trap ends; what `frame.settled` is; which of the base look's
+//! plates a theme's keys leave, and what 0.4 drew that stays on a theme's own
+//! colours; the globals a theme's Luau has; and the upgrade
 //! from 0.4 of a built-in theme's folder, one with a file that can't be read
 //! for the moment, one made read-only, and one in a themes folder made
 //! read-only, for which GMNB's own copy is served meanwhile; a theme GMNB
@@ -276,6 +277,156 @@ fn a_frame_is_never_settled() {
         };
         assert_eq!(drawn.again, Some(0.0), "{}", dir.0.display());
     }
+}
+
+/// The base look's plates under the keys stay out of the way of a theme's
+/// own keys: a class it gives a background, a clear one or none at all
+/// (`{}`) included, has no plate; the rest keep theirs, and one it writes
+/// itself it gets.
+#[test]
+fn a_key_class_with_its_own_background_has_no_plate() {
+    for (keys, plates) in [
+        ("", [true, true, true]),
+        (
+            "number = { color = '#ff0000', radius = 4 }",
+            [true, true, true],
+        ),
+        ("equals = { background = '#102030' }", [true, true, true]),
+        ("number = { background = '#102030' }", [true, false, true]),
+        ("func = { background = {} }", [false, true, true]),
+        (
+            "func = { background = gmnb.transparent }",
+            [false, true, true],
+        ),
+        (
+            "func = { background = '#102030' }, number = { background = '#102030' },
+             operator = { background = '#102030' }",
+            [false, false, false],
+        ),
+        (
+            "number = { background = {} }, plates = { number = '#102030' }",
+            [true, true, true],
+        ),
+    ] {
+        let dir = Dir::new("plates");
+        let source = format!(
+            "return {{ api = 1, name = 'T',
+               style = function() return {{ keys = {{ {keys} }} }} end }}"
+        );
+        dir.put("theme.luau", source);
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        assert!(resolved.notes.is_empty(), "{keys}: {:#?}", resolved.notes);
+        let has = ["under", "number", "operator"].map(|p| {
+            !resolved
+                .style
+                .fill(&format!("keys.plates.{p}"))
+                .0
+                .is_empty()
+        });
+        assert_eq!(has, plates, "{keys}");
+    }
+}
+
+/// Function labels have to read both on the keypad and in a flyout.
+/// A theme of 0.4 could rely on the tile by changing its colour or by
+/// painting behind it. A clear key fill still leaves the label bare.
+#[test]
+fn a_function_key_keeps_its_tile_where_a_theme_relies_on_it() {
+    let layer = "layers = { background = { draw = function() end } }";
+    for (style, layers, tile) in [
+        ("", "", false),
+        ("colors = { bg = '#10131c' }", "", true),
+        ("colors = { surface2 = '#24406e' }", "", true),
+        ("window = { background = '#10131c' }", "", true),
+        ("popover = { background = '#10131c' }", "", true),
+        ("keys = { plates = { under = '#10131c' } }", "", true),
+        ("", layer, true),
+        ("keys = { func = { background = {} } }", layer, false),
+    ] {
+        let dir = Dir::new("function-tiles");
+        let source = format!(
+            "return {{ api = 1, name = 'T', style = function() return {{ {style} }} end, {layers} }}"
+        );
+        dir.put("theme.luau", source);
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        assert!(resolved.notes.is_empty(), "{style}: {:#?}", resolved.notes);
+        let expected = if tile {
+            resolved.style.tokens.colors.surface2
+        } else {
+            gmnb_theme::types::TRANSPARENT
+        };
+        for key in ["keys.func", "keys.short.func"] {
+            let func = resolved.style.control(key).unwrap();
+            assert_eq!(
+                func.background.as_color(),
+                Some(expected),
+                "{key}: {style} {layers}"
+            );
+        }
+    }
+}
+
+/// Nothing but its fill tells which of History and Memory is open. A theme
+/// of 0.4 could colour the panel and rely on the accent to show it.
+#[test]
+fn the_chosen_tab_keeps_the_accent_on_a_themes_own_panel() {
+    for (style, accent) in [
+        ("", false),
+        ("colors = { accent = '#d83b6f' }", false),
+        ("colors = { bg = '#10131c' }", false),
+        ("colors = { surface = '#24406e' }", true),
+        ("colors = { surface2 = '#24406e' }", true),
+        ("panel = { background = '#24406e' }", true),
+        ("panel = { sheet = { background = '#24406e' } }", true),
+        (
+            "panel = { tabs = { item = { background = '#24406e' } } }",
+            true,
+        ),
+    ] {
+        let dir = Dir::new("chosen-tab");
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = 'T', style = function() return {{ {style} }} end }}"
+            ),
+        );
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        assert!(resolved.notes.is_empty(), "{style}: {:#?}", resolved.notes);
+        let c = &resolved.style.tokens.colors;
+        let (fill, text) = if accent {
+            (c.accent, c.on_accent)
+        } else {
+            (c.surface2, c.fg)
+        };
+        let chosen = &resolved.style.control("panel.tabs.item").unwrap().checked;
+        let expected = gmnb_theme::types::State::filled(fill, text);
+        assert_eq!(*chosen, expected, "{style}");
+    }
+
+    // The theme's own tab still comes first.
+    let dir = Dir::new("chosen-tab-own");
+    dir.put(
+        "theme.luau",
+        "return { api = 1, name = 'T', style = function() return {
+            panel = { background = '#24406e', tabs = { item = { checked = { background = '#ffffff' } } } },
+        } end }",
+    );
+    let mut theme = Theme::load_ready(dir.source()).unwrap();
+    let item = theme
+        .style(&Ctx::default())
+        .unwrap()
+        .style
+        .control("panel.tabs.item")
+        .unwrap();
+    let own = item
+        .checked
+        .background
+        .as_ref()
+        .and_then(|fill| fill.as_color());
+    assert_eq!(own, Some(gmnb_theme::types::WHITE));
 }
 
 /// What a theme's Luau has, besides the API's own globals: the list

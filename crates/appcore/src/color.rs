@@ -163,7 +163,7 @@ fn from_oklab(lab: Rgb) -> Option<Rgb> {
 pub fn guessed(c: Rgb, canvas: Rgb) -> Rgb {
     /// How much of its colour is left, and how far its lightness moves: not
     /// all the way to white or black, which would leave no colour.
-    const COLOR: f32 = 0.7;
+    const COLOR: f32 = 0.72;
     const LIGHTNESS: f32 = 0.1;
     const ENDS: (f32, f32) = (0.04, 0.96);
     let [l, a, b] = to_oklab(c);

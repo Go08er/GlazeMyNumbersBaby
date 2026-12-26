@@ -1560,10 +1560,7 @@ impl Hub {
                             // The theme's last style that worked stands;
                             // if none has, the base look (not the style
                             // of the theme before it).
-                            (!self.styled.get()).then(|| gmnb_theme::Resolved {
-                                style: Style::base(ctx),
-                                notes: Default::default(),
-                            })
+                            (!self.styled.get()).then(|| theme.fallback_style(ctx))
                         }
                     }
                 }

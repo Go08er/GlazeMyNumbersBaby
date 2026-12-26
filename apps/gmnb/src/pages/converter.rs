@@ -421,7 +421,10 @@ impl ConverterPage {
         values.set_hexpand(true);
 
         let keypad = Keypad::new();
-        for (key, r, c, rs, cs) in keys::converter() {
+        let keys = keys::converter();
+        let kinds = keys.iter().map(|(k, row, col, ..)| (k.kind, *row, *col));
+        keypad.lay_plates(keys::plates(kinds));
+        for (key, r, c, rs, cs) in keys {
             keypad.add(key, r, c, rs, cs);
         }
 

@@ -337,7 +337,7 @@ impl Site {
     /// its values is an edge's: left out for an upper edge, and marked for
     /// a lower one. Without a slope an end may be reached anywhere, and
     /// the piece counts as inside.
-    fn cut(&self, all: &Cover, n: usize, slope: Option<Slope>) -> Cover {
+    fn cut(&self, all: &Cover, n: usize, slope: Option<Slope>, omitted: &mut [bool; 4]) -> Cover {
         let mut out = Cover::new(all.sites);
         let range = all.range();
         for (p, spans) in all.iter() {
@@ -354,6 +354,16 @@ impl Site {
                     Some(_) => (is(range.hi()), is(range.lo())),
                     None => (false, false),
                 };
+                // The interior proof need not cover these points. A
+                // curve may use it if its zeros miss every such edge.
+                if let Some(s) = slope {
+                    let first = match s.variable {
+                        Axis::X => 0,
+                        Axis::Y => 2,
+                    };
+                    omitted[first] |= lower;
+                    omitted[first + 1] |= upper;
+                }
                 if upper {
                     continue;
                 }
@@ -678,9 +688,10 @@ enum Op {
     Add(usize, usize),
     Mul(usize, usize),
     Div(usize, usize),
-    /// A remainder: the first operand, known to be between 0 and the
-    /// second.
-    Remainder(usize, usize),
+    /// The expanded remainder, its divisor, and the original call. The
+    /// expansion shares both operands, but writing it out for another
+    /// cut's argument would duplicate them at every level of nesting.
+    Remainder(usize, usize, Expr),
     /// Any other operation, x and y standing for its operands.
     Other(IntervalFn, usize, Option<usize>),
 }
@@ -713,7 +724,7 @@ impl Op {
             Op::X | Op::Y | Op::Const(..) => (0, PART_WORK),
             Op::Neg(a) | Op::Sign(a) | Op::Kept(a, ..) => (parts(a), PART_WORK),
             Op::Cut(f, a, _) => (parts(a), cut_work(*f)),
-            Op::Add(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Remainder(a, b) => {
+            Op::Add(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Remainder(a, b, _) => {
                 (parts(a) * parts(b), PART_WORK)
             }
             Op::Other(f, a, b) => {
@@ -826,12 +837,11 @@ impl Cuts {
         match &self.nodes[n].op {
             Op::X => Expr::X,
             Op::Y => Expr::Y,
-            Op::Const(e, _) => e.clone(),
+            Op::Const(e, _) | Op::Remainder(_, _, e) => e.clone(),
             Op::Neg(a) => Expr::Neg(Box::new(self.tree(*a))),
             Op::Sign(a) => Expr::call1(Func::Sign, self.tree(*a)),
             Op::Cut(f, a, _) => Expr::call1(*f, self.tree(*a)),
-            // (A remainder is a − b·⌊a/b⌋ already.)
-            Op::Kept(a, ..) | Op::Remainder(a, _) => self.tree(*a),
+            Op::Kept(a, ..) => self.tree(*a),
             Op::Add(a, b) => bin(BinOp::Add, *a, *b),
             Op::Mul(a, b) => bin(BinOp::Mul, *a, *b),
             Op::Div(a, b) => bin(BinOp::Div, *a, *b),
@@ -871,7 +881,8 @@ impl Cuts {
     ) -> Option<Cut> {
         let n = self.sites.len();
         let mut all: [Vec<Option<Span>>; 2] = [vec![None; n], vec![None; n]];
-        for (p, spans) in self.cover(r, work).iter() {
+        let (cover, _) = self.cover(r, work);
+        for (p, spans) in cover.iter() {
             // (No point has a value outside of `whole`.)
             let Some(v) = within(&p.v, whole.iv) else {
                 continue;
@@ -917,7 +928,7 @@ impl Cuts {
         let first = out.len();
         let mut work = 0;
         if whole.dec > Dec::Ill && !whole.is_empty() {
-            let cover = self.cover(r, &mut work);
+            let (cover, omitted) = self.cover(r, &mut work);
             // (Both enclose F there, and so does what they share.)
             let values = |is_inner: bool| {
                 let parts = cover.parts.iter();
@@ -933,15 +944,21 @@ impl Cuts {
                     Some(Place::Edge(across)) => Some(across),
                     _ => None,
                 };
-                return Parts { inner, edge, work };
+                return Parts {
+                    inner,
+                    edge,
+                    omitted,
+                    work,
+                };
             }
         }
         out.push(*whole);
         Parts::one(work)
     }
 
-    /// (Adds its work to `work`.)
-    fn cover(&self, r: &Rect, work: &mut usize) -> Cover {
+    /// The cover and the edges its interior proof may omit.
+    fn cover(&self, r: &Rect, work: &mut usize) -> (Cover, [bool; 4]) {
+        let mut omitted = [false; 4];
         let n = self.sites.len();
         let mut done: Vec<Cover> = Vec::with_capacity(self.nodes.len());
         for (i, node) in self.nodes.iter().enumerate() {
@@ -964,7 +981,7 @@ impl Cuts {
                 Op::Add(a, b) => done[*a].pair(&done[*b], |a, b| Some(elem::add(a, b))),
                 Op::Mul(a, b) => done[*a].pair(&done[*b], |a, b| Some(elem::mul(a, b))),
                 Op::Div(a, b) => done[*a].pair(&done[*b], |a, b| Some(elem::div(a, b))),
-                Op::Remainder(a, b) => done[*a].pair(&done[*b], |a, b| {
+                Op::Remainder(a, b, _) => done[*a].pair(&done[*b], |a, b| {
                     let range = Interval::new(b.lo().min(0.0), b.hi().max(0.0));
                     within(a, range)
                 }),
@@ -974,12 +991,12 @@ impl Cuts {
             for (k, site) in self.sites.iter().enumerate() {
                 if site.arg == i {
                     *work += site.work() * c.parts.len();
-                    c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)));
+                    c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)), &mut omitted);
                 }
             }
             done.push(c);
         }
-        done.swap_remove(self.root)
+        (done.swap_remove(self.root), omitted)
     }
 
     fn function(&self, f: Func, v: &DecInterval, site: usize, spans: &[Span]) -> DecInterval {
@@ -1054,7 +1071,7 @@ impl Builder<'_> {
                 let multiple = self.either_order(Op::Mul, b, k);
                 let minus = self.neg(multiple);
                 let rest = self.either_order(Op::Add, a, minus);
-                self.node(Op::Remainder(rest, b))
+                self.node(Op::Remainder(rest, b, e.clone()))
             }
             LogBase => {
                 let ln = |a: &Expr| Expr::call1(Ln, a.clone());
@@ -1313,7 +1330,7 @@ fn same(a: &Op, b: &Op) -> bool {
         (Op::Add(a, b), Op::Add(c, d))
         | (Op::Mul(a, b), Op::Mul(c, d))
         | (Op::Div(a, b), Op::Div(c, d))
-        | (Op::Remainder(a, b), Op::Remainder(c, d)) => (a, b) == (c, d),
+        | (Op::Remainder(a, b, _), Op::Remainder(c, d, _)) => (a, b) == (c, d),
         (Op::Other(f, a, b), Op::Other(g, c, d)) => {
             (a, b) == (c, d) && same_tree(f.expr(), g.expr())
         }

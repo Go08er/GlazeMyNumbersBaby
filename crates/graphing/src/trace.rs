@@ -212,6 +212,29 @@ fn exponent_at_least(v: f64) -> i32 {
     if pow10(n) < v { n + 1 } else { n }
 }
 
+/// Rounding to `t` crossed a jump or went out of reach. Try successively
+/// finer decimals, shifting by half a step so rounding goes away from `t`.
+/// Keep the last try for a decimal that rounds back to the drawn point.
+fn beside_jump(
+    t: f64,
+    q: f64,
+    n: i32,
+    room: f64,
+    tries: usize,
+) -> impl Iterator<Item = (f64, i32)> {
+    let n = if room > 0.0 {
+        n.min(exponent_at_least(room))
+    } else {
+        n
+    };
+    let last = (exponent_at_least(ulp(q)) - 1).max(-323);
+    (last + 1..n)
+        .rev()
+        .take(tries - 1)
+        .map(move |n| (q + 0.5 * pow10(n).copysign(q - t), n))
+        .chain([(q, last)])
+}
+
 fn round_to(v: f64, precision: f64) -> f64 {
     if precision > 0.0 && precision.is_finite() {
         let r = (v / precision).round() * precision;
@@ -464,42 +487,62 @@ fn iterations(iv: &IntervalFn, most: usize) -> usize {
     (3000 / iv.cost().max(1)).clamp(2, most)
 }
 
-/// Where the curve takes the value `d` (to within `tol`) near `t`: Newton
-/// steps, with f and f′ from the interval form. None where it isn't proven
-/// smooth. On a line steeper than 10¹⁶ each step can only cancel the
+/// Offer where the curve takes the value `d` (to within `tol`) near `t`:
+/// Newton steps with f and f′ from the interval form. Nothing where it
+/// isn't proven smooth. On a line steeper than 10¹⁶ each step can only cancel the
 /// leading digits of t (10³⁰⁰·x from 10⁻¹⁷ to 10⁻³⁰² takes about twenty).
 ///
 /// Only where the curve is steep there (`ratio`·|f′| over 2, `ratio` the
 /// traced coordinate's units per pixel over the other's): elsewhere the
 /// point in the pointer's column is as good, and a wandering Newton on a
 /// long, wiggly f (79 terms of sin(x^k)) cost tens of milliseconds a
-/// pointer move. Stops once a step no longer halves the miss.
-fn solve_near(iv: &IntervalFn, t: f64, d: f64, tol: f64, ratio: f64) -> Option<f64> {
+/// pointer move. Stop when a step fails to halve the miss. Only if
+/// nothing is then in reach, try half that step within the same work:
+/// a full step can jump past a pole.
+fn solve_near(
+    iv: &IntervalFn,
+    t: f64,
+    d: f64,
+    tol: f64,
+    ratio: f64,
+    mut offer: impl FnMut(f64) -> bool,
+) {
     let mut t = t;
+    let mut from = t;
+    let mut retrying = false;
     let mut miss = f64::INFINITY;
     for i in 0..iterations(iv, 32) {
         let s = iv.series(t, t, 1);
         if !derivs_valid(&s, 1) {
-            return None;
+            return;
         }
         let (v, dv) = (s[0].iv.mid(), s[1].iv.mid());
         if i == 0 && (dv.abs() * ratio).partial_cmp(&2.0) != Some(std::cmp::Ordering::Greater) {
-            return None;
+            return;
         }
-        if (v - d).abs() <= tol || (v - d).abs() > 0.5 * miss {
+        if (v - d).abs() <= tol {
             break;
         }
-        miss = (v - d).abs();
-        let next = t - (v - d) / dv;
+        let next = if (v - d).abs() > 0.5 * miss {
+            if !retrying && offer(t) {
+                return;
+            }
+            retrying = true;
+            from.midpoint(t)
+        } else {
+            from = t;
+            miss = (v - d).abs();
+            t - (v - d) / dv
+        };
         if !next.is_finite() {
-            return None;
+            return;
         }
-        if next == t {
+        if next == t || next == from {
             break;
         }
         t = next;
     }
-    Some(t)
+    offer(t);
 }
 
 /// A candidate traced point: its world coordinates, the steps they are
@@ -535,7 +578,7 @@ pub fn nearest_point(
         (vp.x_span().log10().floor() - 3.0).clamp(-323.0, 308.0) as i32
     };
     // The best so far, by its distance less its bias.
-    let mut best: Option<(f64, TracePoint)> = None;
+    let mut nearest = None;
     let offer = |index: usize, c: Candidate, bias: f64, best: &mut Option<(f64, TracePoint)>| {
         let ((x, y), (x_step, y_step), axis, value) = c;
         if !(x.is_finite() && y.is_finite()) {
@@ -576,6 +619,9 @@ pub fn nearest_point(
                 bound: Some(CompiledBound { axis, f, iv, .. }),
                 ..
             } => {
+                // A hit on another curve mustn't stop the search for a
+                // decimal in reach on this one, especially beside a jump.
+                let mut best = None;
                 let axis = *axis;
                 let (cx, cy) = vp.to_world(px, py);
                 let (t_px, d_px) = match axis {
@@ -600,14 +646,10 @@ pub fn nearest_point(
                 if !hole_near && near.is_none_or(|(d, _)| d > reach) {
                     continue;
                 }
-                let snap = |t: f64| -> Option<Candidate> {
+                let at_step = |t: f64, n: i32| -> Option<Candidate> {
                     if !t.is_finite() {
                         return None;
                     }
-                    let n = match iv {
-                        Some(iv) => step_exponent(iv, t, n0, t_px, d_px),
-                        None => n0,
-                    };
                     // The decimal shown, and its enclosure: the double
                     // itself when exact, else the doubles either side.
                     let shown = Decimal::round(t, n).0;
@@ -640,6 +682,13 @@ pub fn nearest_point(
                         Axis::Y => (pow10(n0), pow10(n)),
                     };
                     Some((point(t, d), steps, axis, value))
+                };
+                let snap = |t: f64| {
+                    let n = match iv {
+                        Some(iv) if t.is_finite() => step_exponent(iv, t, n0, t_px, d_px),
+                        _ => n0,
+                    };
+                    at_step(t, n)
                 };
                 // Directly above/below (or beside) the pointer.
                 let pt = if axis == Axis::X { cx } else { cy };
@@ -692,20 +741,51 @@ pub fn nearest_point(
                 // (Not needed when the point in the pointer's column is
                 // within half a pixel of it: nothing along the curve is nearer
                 // by more than that.)
-                if let Some((_, q)) = near.filter(|_| !on_it) {
+                if let Some((distance, q)) = near.filter(|_| !on_it) {
                     let (qt, qd) = point(q.x, q.y);
-                    if let Some(c) = snap(qt) {
+                    let rounded = snap(qt);
+                    if let Some(c) = rounded {
                         offer(index, c, 0.0, &mut best);
                     }
                     // A chord a pixel wide can cross the whole view (1e20·x):
                     // where along it the curve itself meets that point's
                     // level.
-                    if let Some(iv) = iv
-                        && let Some(t) = solve_near(iv, qt, qd, 0.01 * d_px, t_px / d_px)
-                        && let Some(c) = snap(t)
-                    {
-                        offer(index, c, 0.0, &mut best);
+                    if let Some(iv) = iv {
+                        solve_near(iv, qt, qd, 0.01 * d_px, t_px / d_px, |t| {
+                            if let Some(c) = snap(t) {
+                                offer(index, c, 0.0, &mut best);
+                            }
+                            best.is_some()
+                        });
                     }
+                    // Keep the usual precision on steep, continuous arcs.
+                    // At a jump f is defined across the step (Def), unlike
+                    // at a domain edge. Otherwise try extra digits only
+                    // when none of the usual points was in reach.
+                    if let Some(c) = rounded {
+                        let (t, d) = point(c.0.0, c.0.1);
+                        let missed = best.is_none() && distance <= radius_px;
+                        let jump = (d - qd).abs() > d_px
+                            && iv
+                                .as_ref()
+                                .is_some_and(|iv| iv.enclose(t.min(qt), t.max(qt)).dec == Dec::Def);
+                        if t != qt && (missed || jump) {
+                            let room = (radius_px - distance) * t_px;
+                            let tries = iv.as_ref().map_or(17, |iv| iterations(iv, 17));
+                            for (x, n) in beside_jump(t, qt, n0, room, tries) {
+                                let Some(c) = at_step(x, n) else { continue };
+                                offer(index, c, 0.0, &mut best);
+                                if best.is_some() && (point(c.0.0, c.0.1).1 - qd).abs() <= d_px {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((key, _)) = best
+                    && nearest.is_none_or(|(k, _)| key < k)
+                {
+                    nearest = best;
                 }
             }
             CompiledForm::Implicit { .. } | CompiledForm::Inequality { .. } => {
@@ -723,9 +803,9 @@ pub fn nearest_point(
         }
     }
     if let Some((index, c)) = relation::trace(relations, vp, n0, (px, py), radius_px) {
-        offer(index, c, 0.0, &mut best);
+        offer(index, c, 0.0, &mut nearest);
     }
-    best.map(|(_, t)| t)
+    nearest.map(|(_, t)| t)
 }
 
 /// Formats a point as `(x, y)` with as many decimals as the tracing

@@ -1991,7 +1991,13 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
 pub fn about(parent: &adw::ApplicationWindow, credits: &[(String, String)]) {
     let about = adw::AboutDialog::builder()
         .application_name(crate::APP_NAME)
-        .application_icon(crate::APP_ID)
+        // (Run without being installed, GMNB has no icon: none is shown then,
+        // not GTK's sign for a missing one.)
+        .application_icon(if crate::icon_installed() {
+            crate::APP_ID
+        } else {
+            ""
+        })
         .developer_name("GMNB contributors")
         .version(env!("CARGO_PKG_VERSION"))
         .license_type(gtk::License::MitX11)

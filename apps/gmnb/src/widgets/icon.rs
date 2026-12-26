@@ -11,6 +11,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{glib, graphene, gsk};
 
+use appcore::metrics::controls::{KEY_ICON_LINE_MIN, key_label_most};
+
 use super::animations_enabled;
 
 /// 24×24-viewbox stroke paths.
@@ -30,6 +32,8 @@ mod imp {
         pub draw_start: Cell<Option<Instant>>,
         /// It asks for no least size ([`super::PathIcon::set_loose`]).
         pub loose: Cell<bool>,
+        /// Its size stands ([`super::PathIcon::set_own_size`]).
+        pub own_size: Cell<bool>,
     }
 
     impl Default for PathIcon {
@@ -42,6 +46,7 @@ mod imp {
                 stroke_px: Cell::new(None),
                 draw_start: Cell::new(None),
                 loose: Cell::new(false),
+                own_size: Cell::new(false),
             }
         }
     }
@@ -71,15 +76,21 @@ mod imp {
                 return;
             };
             let obj = self.obj();
-            let size = self.size.get() as f32;
+            let full = self.size.get() as f32;
+            let size = if self.loose.get() && !self.own_size.get() {
+                full.min(key_label_most(obj.height() as f32))
+            } else {
+                full
+            };
             let k = size / 24.0;
-            let ox = ((obj.width() as f32 - size) / 2.0).round();
-            let oy = ((obj.height() as f32 - size) / 2.0).round();
+            let ox = ((obj.width() as f32 - size) / 2.0).floor();
+            let oy = ((obj.height() as f32 - size) / 2.0).floor();
             // On-screen width shrinks only gently with size, so small icons
             // don't go spidery; divide by k because the path is scaled.
             let px = self
                 .stroke_px
                 .get()
+                .map(|px| (px * size / full).max(px.min(KEY_ICON_LINE_MIN)))
                 .unwrap_or_else(|| self.width.get() * (0.6 + 0.4 * k.min(1.5)));
             let stroke = gsk::Stroke::new(px / k);
             stroke.set_line_cap(gsk::LineCap::Round);
@@ -126,12 +137,24 @@ impl PathIcon {
         self.queue_draw();
     }
 
-    /// An icon that asks for no least size: it is drawn at its size
-    /// about the middle of whatever it is given, past its edges if need
-    /// be (a key's icon: DGMNB's keys shrink below what they show).
+    /// An icon that asks for no least size: it takes the height it is given
+    /// and is drawn in the middle of it, at its size or at what that height
+    /// leaves it (a key's icon, as DGMNB's).
     pub fn set_loose(&self, loose: bool) {
+        self.set_valign(if loose {
+            gtk::Align::Fill
+        } else {
+            gtk::Align::Center
+        });
         if self.imp().loose.replace(loose) != loose {
             self.queue_resize();
+        }
+    }
+
+    /// Its size stands whatever its height: a theme's own for short keys.
+    pub fn set_own_size(&self, own: bool) {
+        if self.imp().own_size.replace(own) != own {
+            self.queue_draw();
         }
     }
 

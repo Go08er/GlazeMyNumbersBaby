@@ -2,6 +2,8 @@
 //! R2-H-02, R2-M-04). Hostile inputs run on a 2 MiB thread, the default
 //! size of a spawned thread (and of plot worker threads).
 
+mod cpu;
+
 use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -10,7 +12,7 @@ use graphing::analysis::AnalysisError;
 use graphing::diff::derivative;
 use graphing::error::{ErrorCode, EvaluationErrorCode};
 use graphing::functions::{self, TrigUnit};
-use graphing::graph::Graph;
+use graphing::graph::{Graph, MAX_RELATION_WORK};
 use graphing::parser::{MAX_EXPRESSION_LEN, parse_expression};
 use graphing::plot::total_length;
 use graphing::viewport::Viewport;
@@ -103,13 +105,11 @@ fn deepest_accepted_inputs_survive_downstream_on_a_small_stack() {
             let id = g.add_equation(text);
             assert!(g.error(id).is_none(), "{}…: {:?}", &text[..12], g.error(id));
             let _ = g.plot(&vp);
-            let start = Instant::now();
-            let _ = g.analyze(id);
+            let (_, took) = cpu::timed(|| g.analyze(id));
             assert!(
-                start.elapsed() < Duration::from_secs(3),
-                "{}… analysis took {:?}",
-                &text[..12],
-                start.elapsed()
+                took < Duration::from_secs(3),
+                "{}… analysis took {took:?}",
+                &text[..12]
             );
             let expr = parse_expression(text.split_once('=').map_or(text.as_str(), |s| s.1))
                 .unwrap_or_else(|_| parse_expression("x").unwrap());
@@ -128,13 +128,8 @@ fn analysis_of_nested_radicals_is_bounded() {
     let mut g = Graph::new();
     let id = g.add_equation(&format!("y={}x", "√".repeat(100)));
     assert!(g.error(id).is_none());
-    let start = Instant::now();
-    let k = g.analyze(id);
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "took {:?}",
-        start.elapsed()
-    );
+    let (k, took) = cpu::timed(|| g.analyze(id));
+    assert!(took < Duration::from_secs(2), "took {took:?}");
     assert_eq!(k.analysis_error, AnalysisError::TooComplex);
     assert!(k.analysis_error_string().is_some());
 }
@@ -143,9 +138,9 @@ fn analysis_of_nested_radicals_is_bounded() {
 fn derivatives_are_bounded() {
     // Each argument of max doubles the naive derivative.
     let e = parse_expression(&format!("max({}x)", "x^2,".repeat(80))).unwrap();
-    let start = Instant::now();
-    assert!(derivative(&e, TrigUnit::Radians).is_none());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    let (d, took) = cpu::timed(|| derivative(&e, TrigUnit::Radians));
+    assert!(d.is_none());
+    assert!(took < Duration::from_secs(1), "took {took:?}");
     // Ordinary derivatives are unaffected.
     let e = parse_expression("max(x, x^2, sin(x))").unwrap();
     assert!(derivative(&e, TrigUnit::Radians).is_some());
@@ -193,13 +188,11 @@ fn many_heavy_inequalities_are_bounded() {
         g.add_equation("sin(x*y)<0");
     }
     let vp = Viewport::default_for_size(1920.0, 1080.0);
-    let start = Instant::now();
     let plots = g.plot_parallel(&vp);
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "took {:?}",
-        start.elapsed()
-    );
+    let work: usize = plots.iter().map(|p| p.work).sum();
+    // One alone takes two fifths of the budget, so 14 that didn't share would
+    // take nearly six times all of it.
+    assert!(work < 2 * MAX_RELATION_WORK, "{work} of work");
     let vertices: usize = plots
         .iter()
         .map(|p| p.plot.point_count() + p.plot.fill.iter().map(Vec::len).sum::<usize>())

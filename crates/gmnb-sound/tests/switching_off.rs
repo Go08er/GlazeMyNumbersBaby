@@ -38,6 +38,9 @@ fn settings(socket: &Path) -> Settings {
             cookie: vec![0; 256],
         },
         log: Some(std::sync::Arc::new(|_: &str| {})),
+        // The stand-in always answers, on a busy machine late: given up on,
+        // it would play nothing, and these tests are of what it plays.
+        server_limit: Duration::from_secs(60),
         ..Settings::default()
     }
 }
@@ -165,14 +168,21 @@ fn sounding(engine: &mut SoundEngine) -> Bank {
     bank
 }
 
-/// When the stand-in server was last handed a sound (not silence).
-fn last_sound(server: &Server) -> Option<Instant> {
-    server
+/// How much sound (not silence) the stand-in server was handed after `at`,
+/// as long as it plays. That, and not when it came: a busy machine hands
+/// over the same sound later.
+fn sound_since(server: &Server, at: Instant) -> Duration {
+    let bytes: usize = server
         .timed()
         .into_iter()
-        .rev()
-        .find(|(_, saw)| matches!(saw, Saw::Audio { sound: true, .. }))
-        .map(|(at, _)| at)
+        .filter(|(when, _)| *when > at)
+        .filter_map(|(_, saw)| match saw {
+            Saw::Audio { bytes, sound: true } => Some(bytes),
+            _ => None,
+        })
+        .sum();
+    // 48,000 frames a second, of two samples of two bytes.
+    Duration::from_secs_f64(bytes as f64 / 192_000.0)
 }
 
 #[test]
@@ -187,12 +197,12 @@ fn switching_sound_off_does_not_wait_for_a_render() {
     engine.set_enabled(false);
     // Give the thread's render time to run out, were sound waiting for it.
     std::thread::sleep(Duration::from_millis(1500));
-    let late = last_sound(&server).map(|at| at.saturating_duration_since(off));
-    // The fade is 30 ms, the server holds a few ms more, and a busy machine
-    // adds its own; waiting for the render took over 700 ms.
+    let more = sound_since(&server, off);
+    // The fade is 30 ms, and the server holds a few ms more; waiting for
+    // the render was over 700 ms of sound.
     assert!(
-        late.is_some_and(|l| l < Duration::from_millis(240)),
-        "sound went on {late:?} after it was switched off"
+        more < Duration::from_millis(240),
+        "{more:?} of sound after it was switched off"
     );
     drop(engine);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -212,10 +222,10 @@ fn another_theme_does_not_wait_for_a_render_either() {
         ..ThemeSounds::default()
     });
     std::thread::sleep(Duration::from_millis(1500));
-    let late = last_sound(&server).map(|t| t.saturating_duration_since(at));
+    let more = sound_since(&server, at);
     assert!(
-        late.is_some_and(|l| l < Duration::from_millis(240)),
-        "the last theme's sound went on {late:?} into the next"
+        more < Duration::from_millis(240),
+        "{more:?} of the last theme's sound in the next"
     );
     drop(engine);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -232,10 +242,10 @@ fn the_volume_does_not_wait_for_a_render_either() {
     let at = Instant::now();
     engine.set_volume(0.0);
     std::thread::sleep(Duration::from_millis(1500));
-    let late = last_sound(&server).map(|t| t.saturating_duration_since(at));
+    let more = sound_since(&server, at);
     assert!(
-        late.is_some_and(|l| l < Duration::from_millis(120)),
-        "sound went on {late:?} after the volume was set to 0"
+        more < Duration::from_millis(120),
+        "{more:?} of sound after the volume was set to 0"
     );
     drop(engine);
     std::fs::remove_dir_all(&dir).unwrap();

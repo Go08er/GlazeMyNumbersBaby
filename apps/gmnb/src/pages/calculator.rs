@@ -193,7 +193,8 @@ impl CalculatorPage {
         let sheet = adw::BottomSheet::builder()
             .content(&column)
             .sheet(&sheet_holder)
-            .show_drag_handle(true)
+            // It would lie over the tabs (and DGMNB's has none).
+            .show_drag_handle(false)
             .build();
         sheet_holder.append(&panel.root);
 
@@ -431,7 +432,11 @@ impl CalculatorPage {
 
     fn add_keypad(self: &Rc<Self>, of: Pad) -> Keypad {
         let pad = Keypad::new();
-        for (key, r, c) in of.layout() {
+        let layout = of.layout();
+        pad.lay_plates(keys::plates(
+            layout.iter().map(|(k, r, c)| (k.kind, *r, *c)),
+        ));
+        for (key, r, c) in layout {
             pad.add(key, r, c, 1, 1);
         }
         let weak = Rc::downgrade(self);
