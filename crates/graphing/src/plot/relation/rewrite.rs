@@ -96,7 +96,13 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     let mut r = Rewriter::new(opts);
     let domain = r.conditions(&f)?;
     r.learn(&domain);
-    r.zero(&f).or_else(|| r.equal_waves(&f))?;
+    // Only shorten the original relation. Multiplying out again after
+    // clearing denominators loses the tight enclosure of their factors.
+    let f = if r.zero(&f).or_else(|| r.equal_waves(&f)).is_some() {
+        f
+    } else {
+        r.shorter(&f)?
+    };
     let any = r.expand(vec![Claim::Zero(f)], MOST_ALTERNATIVES)?;
     let mut settled = Any::new();
     for all in any {
@@ -470,7 +476,10 @@ impl<'a> Rewriter<'a> {
         let claim = Claim::sign(g, c.strict);
         // A sign may have two disjoint cases. Leave any further splitting
         // of zeros to lines_of, which checks that no areas overlap.
-        let first = self.step(&claim);
+        let first = self.step(&claim).or_else(|| {
+            let g = self.shorter(claim.expr())?;
+            Some(vec![vec![Claim::sign(g, c.strict)]])
+        });
         let helped = first.is_some();
         let mut claims = Any::new();
         if let Some(any) = first {

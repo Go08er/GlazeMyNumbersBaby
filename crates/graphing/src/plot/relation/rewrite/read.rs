@@ -268,6 +268,47 @@ impl Rewriter<'_> {
         p.and_then(|p| self.expr(&p)).unwrap_or(e)
     }
 
+    /// After cancellation keep the shorter form: enclosing x² − x²
+    /// on a whole edge needlessly leaves the sign open all along it.
+    /// Keep a common factor, including a sum already written as one,
+    /// as in y(x² + 1) − 2x² − 2.
+    pub(super) fn shorter(&mut self, e: &Expr) -> Option<Expr> {
+        // Do not count a trailing − 0 as progress.
+        let Expr::Bin(BinOp::Sub, a, b) = e else {
+            return None;
+        };
+        let size = sub(*a.clone(), *b.clone()).depth_and_size().1;
+        // Two nonnegative sides have the same order as their squares:
+        // √(x²y²) = |x| becomes x²(y² − 1) = 0.
+        let root = |x: &Expr| matches!(x, Expr::Call(Func::Sqrt | Func::Abs, _));
+        let p = if root(a) && root(b) {
+            let square = |x: &Expr| pow_rat(x.clone(), 2, 1);
+            self.read(&sub(square(a), square(b)), false)?
+        } else {
+            self.read(e, false)?
+        };
+        let d = self.multiplied_out(&p)?;
+        let m = d.common();
+        if !m.negative().is_one() {
+            return None;
+        }
+        let shorter = |a: Expr| (a.depth_and_size().1 < size).then_some(a);
+        if d.len() > 1 && !m.is_one() {
+            let factor = self.term(Rat::int(1), &m)?;
+            return shorter(mul(factor, self.expr(&d.over(&m)?)?));
+        }
+        for (n, _) in p.terms().flat_map(|(m, _)| m.factors()) {
+            let a = &self.atoms[n];
+            if a.head == Head::Sum
+                && let Some(q) = d.divided(&a.args[0], &self.work)
+                && let Some(product) = shorter(mul(a.e.clone(), self.expr(&q)?))
+            {
+                return Some(product);
+            }
+        }
+        shorter(self.expr(&d)?)
+    }
+
     pub(super) fn difference(&mut self, a: &Expr, b: &Expr) -> Expr {
         self.tidy(sub(a.clone(), b.clone()))
     }

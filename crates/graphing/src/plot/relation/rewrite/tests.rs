@@ -165,6 +165,12 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("(x^2-y^2)/(x-y)=1", "x+y-1 = 0, [x-y != 0]"),
     ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
+    ("(x+y)^2=x^2+y^2", "x = 0 or y = 0"),
+    ("x^2+y^2=x^2+4", "y^2-4 = 0"),
+    ("y*(x^2+1)=2*x^2+2", "y-2 = 0"),
+    ("sqrt(x^2*y^2)=abs(x)", "x = 0 or y^2-1 = 0"),
+    ("(x+y)^2<x^2+2*x*y+4", "y^2-4 < 0"),
+    ("x^0=y", "-y+1 = 0, [x != 0]"),
     ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
     ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
     ("x*y/x=1", "y-1 = 0, [x != 0]"),
@@ -302,7 +308,6 @@ const TYPED: &[&str] = &[
     "x*y<1",
     "abs(x)+abs(y)<1",
     "0<x*y<1",
-    "x^0=y",
     "root(x,y)=0",
     "log(x,y)=0",
     "y=abs(x)",
@@ -1136,6 +1141,16 @@ mod oracle {
     /// Relations for every rule beyond [`REWRITTEN`]'s, their domains' ends
     /// at the points tried.
     const MORE: &[&str] = &[
+        // Terms that cancel, including ones with holes.
+        "(x+y)^2=(x-y)^2",
+        "(x+1)^2=x^2+2*x+y^2",
+        "(x+y)^3=x^3+y^3",
+        "x^2+y^2+1/x=x^2+4+1/x",
+        "ln(x)+y^2<=ln(x)+4",
+        "y*(x^2-1)=2*x^2-2",
+        "abs(x)<sqrt(x^2*y^2)",
+        "sqrt(x+1)=sqrt(y-2)",
+        "(x+d)^2=x^2+2*d*x+y^2",
         // Powers and roots, by what the exponent is.
         "x^(2/3)=0",
         "0<(x-2)^2*(x+1)",
