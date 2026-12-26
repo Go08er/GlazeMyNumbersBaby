@@ -824,9 +824,10 @@ impl<'a> Tracer<'a> {
             self.probe.value(p.x, p.y)
         };
         let (mut at_a, mut at_b) = (value(a), value(b));
-        // Stop well before the step is lost to rounding.
-        // The bracket or residual still has to prove the place.
-        let close = self.place(line) / 512.0;
+        // On dense curves a more accurate guess saves extra searches
+        // for a bracket. A fill needs the work for its outline too.
+        // Either way the bracket or residual must prove the place.
+        let close = self.place(line) / if self.want == Want::Zero { 1024.0 } else { 512.0 };
         let mut best = 0.5 * (a + b);
         let mut moved = 0;
         for _ in 0..GUESSES {
