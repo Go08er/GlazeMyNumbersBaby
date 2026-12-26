@@ -17,7 +17,7 @@ use crate::layer::{self, Drawn, Failure, Frame, Frames, LayerKind};
 use crate::library::{self, API};
 use crate::module;
 use crate::picture::Pictures;
-use crate::style::{Resolved, resolve};
+use crate::style::{Resolved, resolve_with_background};
 use crate::tokens::{Colors, Ctx, OptionValue, Tokens};
 use crate::{Engine, FunctionHandle, HostTable, ThemeError, ThemeValue};
 
@@ -1603,13 +1603,16 @@ impl Theme {
     }
 
     /// The style for `ctx`: `style(ctx)` is run only when `ctx` changed
-    /// since the last call, and its result checked. Without a `style` the
-    /// theme looks like the base. On an error the theme's last style (if
-    /// any) is the caller's to keep.
+    /// since the last call, and its result checked. On an error the
+    /// theme's last style (if any) is the caller's to keep.
     pub fn style(&mut self, ctx: &Ctx) -> Result<&Resolved, ThemeError> {
         let fresh = !matches!(&self.last, Some((last, _)) if last == ctx);
         if fresh {
-            let resolved = resolve(ctx, &self.style_value(ctx)?);
+            let resolved = resolve_with_background(
+                ctx,
+                &self.style_value(ctx)?,
+                self.draws(LayerKind::Background),
+            );
             self.last = Some((ctx.clone(), resolved));
         }
         match &self.last {
