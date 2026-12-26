@@ -715,7 +715,7 @@ impl ConvPage {
             }
             f.key(
                 kid,
-                cell,
+                ui::KeyCell::new(cell, &plates, row, col, mc::KEY_GAP),
                 &k.label,
                 k.icon,
                 look,

@@ -1196,7 +1196,8 @@ impl CalcPage {
         f.group(id(group), accesskit::Role::Group, "Keypad", r);
         f.arrows(Some(Arrows::Grid(id(group))));
         let kinds = layout.iter().map(|(k, row, col)| (k.kind, *row, *col));
-        f.plates(r, (rows, cols), gap, &keys::plates(kinds));
+        let plates = keys::plates(kinds);
+        f.plates(r, (rows, cols), gap, &plates);
         for (k, row, col) in layout {
             let cell = r.cell(rows, cols, *row as usize, *col as usize, gap);
             let (label, name) = self.key_label(k);
@@ -1225,7 +1226,7 @@ impl CalcPage {
             }
             f.key(
                 kid,
-                cell,
+                ui::KeyCell::new(cell, &plates, *row, *col, gap),
                 &label,
                 k.icon,
                 look,
@@ -2493,17 +2494,27 @@ mod tests {
         let hits = laid_out(&mut CalcPage::new(None), 360.0, false);
         let key = |b: B| {
             let which = id(("keypad", b.id()));
-            hits.iter().find(|h| h.id == which).unwrap().rect
+            hits.iter().find(|h| h.id == which).unwrap().full.snapped()
         };
         let (seven, eight, four) = (key(B::Seven), key(B::Eight), key(B::Four));
-        let beside = ((seven.right() + eight.x) / 2.0, seven.cy());
-        let below = (seven.cx(), (seven.bottom() + four.y) / 2.0);
-        for (x, y) in [beside, below] {
-            assert!(
-                hits.iter().any(|h| h.rect.contains(x, y)),
-                "no key takes a click at {x}, {y}"
-            );
+        let at = |x, y| {
+            hits.iter()
+                .rev()
+                .find(|h| h.rect.contains(x, y))
+                .map(|h| h.id)
+        };
+        for (fraction, across, down) in [
+            (0.25, B::Seven, B::Seven),
+            (0.5, B::Eight, B::Four),
+            (0.75, B::Eight, B::Four),
+        ] {
+            let x = seven.right() + fraction * (eight.x - seven.right());
+            let y = seven.bottom() + fraction * (four.y - seven.bottom());
+            assert_eq!(at(x, seven.cy()), Some(id(("keypad", across.id()))));
+            assert_eq!(at(seven.cx(), y), Some(id(("keypad", down.id()))));
         }
+        let (nine, times) = (key(B::Nine), key(B::Multiply));
+        assert_eq!(at((nine.right() + times.x) / 2.0, nine.cy()), None);
     }
 
     /// A result too long for its place shows its end as it is typed, and

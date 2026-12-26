@@ -748,25 +748,18 @@ impl Keypad {
                 label.upcast()
             }
         };
-        let button = gtk::Button::builder()
-            .child(&child)
-            // 2nd / hyp / inverse are toggles; screen readers hear their state.
-            .accessible_role(if key.kind == KeyKind::Toggle {
-                gtk::AccessibleRole::ToggleButton
-            } else {
-                gtk::AccessibleRole::Button
-            })
-            // A click focuses the key, as upstream's (all but the
-            // Scientific 2nd: CalculatorPage::build_scientific), so the
-            // keys after it are as after Tab to it: Enter after clicking 2
-            // is the page's ("="), which a calculator key ignores
-            // (window::Step::PageOnly). The ring stays hidden
-            // (window::hide_ring_on_press).
-            .focus_on_click(true)
-            .hexpand(true)
-            .vexpand(true)
-            .css_classes(["wc-key", kind_css(key.kind)])
-            .build();
+        let button = super::plate::button(&self.imp().plates.borrow(), row, col);
+        button.set_child(Some(&child));
+        // 2nd / hyp / inverse are toggles; screen readers hear their state.
+        if key.kind == KeyKind::Toggle {
+            button.set_accessible_role(gtk::AccessibleRole::ToggleButton);
+        }
+        // A click focuses the key, as upstream's (all but Scientific's
+        // 2nd), so Enter after clicking 2 is the page's "=".
+        button.set_focus_on_click(true);
+        button.set_hexpand(true);
+        button.set_vexpand(true);
+        button.set_css_classes(&["wc-key", kind_css(key.kind)]);
         if let Some(tip) = &key.tooltip {
             button.set_tooltip_text(Some(tip));
         }
@@ -948,7 +941,10 @@ impl Keypad {
         let clicked = |press: PointerPress| press.clicks(layers::dispatch());
         let (x, y) = match imp.last_press.take() {
             Some((x, y, press))
-                if clicked(press) && rect.contains_point(&graphene::Point::new(x, y)) =>
+                if clicked(press)
+                    && self
+                        .compute_point(button, &graphene::Point::new(x, y))
+                        .is_some_and(|p| button.contains(p.x().into(), p.y().into())) =>
             {
                 imp.via.set(Via::Pointer);
                 (x, y)
