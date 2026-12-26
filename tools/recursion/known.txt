@@ -4,8 +4,6 @@
 # Functions that call themselves, directly or through others.
 calls apps/dgmnb/src/graph.rs GraphPage::replot
 calls apps/dgmnb/src/graph.rs GraphPage::start_worker
-calls apps/gmnb/src/prefs.rs find_by_class
-calls apps/gmnb/src/window.rs exact_text
 calls crates/gmnb-theme/src/value.rs ThemeValue as Drop::drop
 calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants

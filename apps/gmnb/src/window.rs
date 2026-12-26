@@ -14,6 +14,7 @@ use appcore::{KeyPress, Named};
 use gtk::{gdk, glib};
 
 use crate::access::{self, Hints};
+use crate::inert::{own_handler, tree, unheard};
 use crate::keymap::key_press;
 use crate::pages::{self, Ctx, Page};
 use crate::settings::{Persist, Store};
@@ -378,8 +379,7 @@ pub fn hide_ring_on_press(widget: &impl IsA<gtk::Widget>) {
 /// the label's justification, set here from its alignment
 /// (DGMNB's own text is placed this way).
 pub fn exact_text(w: &impl IsA<gtk::Widget>) {
-    let w = w.as_ref();
-    if let Some(label) = w.downcast_ref::<gtk::Label>() {
+    for label in tree(w.as_ref()).filter_map(|w| w.downcast::<gtk::Label>().ok()) {
         let x = label.xalign();
         // (A label at its start is placed exactly as it is.)
         if x >= 0.25 && label.ellipsize() == gtk::pango::EllipsizeMode::None && !label.wraps() {
@@ -392,11 +392,6 @@ pub fn exact_text(w: &impl IsA<gtk::Widget>) {
         } else {
             gtk::Justification::Center
         });
-    }
-    let mut child = w.first_child();
-    while let Some(c) = child {
-        exact_text(&c);
-        child = c.next_sibling();
     }
 }
 
@@ -1112,7 +1107,8 @@ impl Window {
             // list is covered (crate::inert): covered, or left with no
             // row, the list marks the current mode again (R15-M-02).
             let weak = Rc::downgrade(&this);
-            nav.connect_row_selected(move |nav, row| {
+            let (own, id) = own_handler();
+            own.set(nav.connect_row_selected(move |nav, row| {
                 let Some(w) = weak.upgrade() else { return };
                 // set_mode has set the mode before it selects the mode's
                 // row, holding the rows (shared, so this borrow succeeds).
@@ -1128,9 +1124,10 @@ impl Window {
                     && row != Some(&current)
                     && (row.is_none() || w.ctx.layers.covers(nav))
                 {
-                    nav.select_row(Some(&current));
+                    unheard(nav, &id, || nav.select_row(Some(&current)));
                 }
-            });
+            }))
+            .unwrap();
         }
         {
             let weak = Rc::downgrade(&this);

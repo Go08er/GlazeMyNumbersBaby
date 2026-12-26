@@ -12,6 +12,7 @@ use gmnb_theme::OptionValue;
 use gmnb_theme::layer::PREVIEW_SIZE;
 use gmnb_theme::theme::{OptionDef, OptionKind};
 
+use crate::inert::{own_handler, tree, unheard};
 use crate::layers::tile::Tile;
 use crate::paced::{self, Ask};
 use crate::pages::Ctx;
@@ -285,7 +286,7 @@ pub fn show(win: &Rc<Window>) {
         // wide (R5-C-3). The sliders ask for less there; the same
         // breakpoint as the toggles' above.
         for class in ["wc-sound-volume-slider", "wc-opacity-slider"] {
-            if let Some(scale) = find_by_class(page.upcast_ref(), class) {
+            if let Some(scale) = tree(page.upcast_ref()).find(|w| w.has_css_class(class)) {
                 narrow.add_setter(&scale, "width-request", Some(&NARROW_SLIDER.to_value()));
             }
         }
@@ -349,21 +350,6 @@ fn narrow_in_least_window(dialog: &adw::PreferencesDialog, scale: &gtk::Scale) {
             dialog.disconnect(handler);
         }
     });
-}
-
-/// The first widget under `root` with the style class `class`.
-fn find_by_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
-    if root.has_css_class(class) {
-        return Some(root.clone());
-    }
-    let mut child = root.first_child();
-    while let Some(c) = child {
-        if let Some(found) = find_by_class(&c, class) {
-            return Some(found);
-        }
-        child = c.next_sibling();
-    }
-    None
 }
 
 /// What libadwaita's bottom sheet, which Settings is shown in when the
@@ -1370,7 +1356,8 @@ impl ThemeSettings {
                         flow.select_child(&child);
                     }
                 }
-                flow.connect_selected_children_changed(move |f| {
+                let (own, own_id) = own_handler();
+                own.set(flow.connect_selected_children_changed(move |f| {
                     let Some(t) = weak.upgrade() else { return };
                     if t.building.get() {
                         return;
@@ -1392,14 +1379,15 @@ impl ThemeSettings {
                     let allowed = chosen.filter(|at| Some(*at) == saved || !t.ctx.layers.covers(f));
                     let Some(at) = allowed else {
                         if let Some(child) = saved.and_then(|i| f.child_at_index(i as i32)) {
-                            f.select_child(&child);
+                            unheard(f, &own_id, || f.select_child(&child));
                         }
                         return;
                     };
                     if saved != Some(at) {
                         t.changed(built, &id, OptionValue::Text(ids[at].clone()), false);
                     }
-                });
+                }))
+                .unwrap();
                 // (The tiles follow `ctx`: `ThemeSettings::new`.)
                 let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
                 if let Some(description) = def.description.as_deref().filter(|d| !d.is_empty()) {
