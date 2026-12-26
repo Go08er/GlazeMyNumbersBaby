@@ -46,6 +46,8 @@ pub struct PlotJobs {
     of: Option<Viewport>,
     /// They are a first picture that a second would tell more than.
     unfinished: bool,
+    /// A different graph has replaced the one the key described.
+    key_due: bool,
 }
 
 type Texts = Vec<(EquationId, String)>;
@@ -124,11 +126,20 @@ impl PlotJobs {
     }
 
     /// Whether the plots shown are the last ones of their view, as far as is
-    /// known. Until then the key and a screen reader say nothing new: what a
-    /// first picture leaves out may be gone in a second or two, and the key
-    /// would come and go at each move.
+    /// known.
     pub fn is_settled(&self) -> bool {
         !self.unfinished
+    }
+
+    /// While panning or zooming, wait for the second picture so the key
+    /// doesn't come and go at each move. After an edit (a slider too), the
+    /// old key and description must go with the picture they describe.
+    pub fn key_update(&mut self, view: &Viewport, before: &LeftOut) -> Option<LeftOut> {
+        if !std::mem::take(&mut self.key_due) && self.unfinished {
+            return None;
+        }
+        let now = self.left_out(view);
+        (now != *before).then_some(now)
     }
 
     /// A new request: `graph` as `vp` shows it.
@@ -194,6 +205,7 @@ impl PlotJobs {
             && let Some(plots) = plots
         {
             self.too_long = !is_quick(&plots);
+            self.key_due |= self.of.is_none() && !self.plots.is_empty();
             self.plots = plots;
             self.texts = job.texts;
             self.of = Some(job.vp);
@@ -575,6 +587,10 @@ mod tests {
         ];
         assert_eq!(left.key(), rows);
         assert_eq!(
+            rows.map(|(known, _)| known.words()),
+            ["Certain", "Best guess", "Too fine to draw"]
+        );
+        assert_eq!(
             left.spoken(),
             format!("Partly a best guess: y=1x. {striped} Zooming in helps with both.")
         );
@@ -634,6 +650,40 @@ mod tests {
 
     fn is_first(plan: &Plan) -> bool {
         matches!(plan, Plan::Worker(_, _, Pass::First))
+    }
+
+    /// Moving the view leaves the key alone until the second picture.
+    /// Moving a slider can change it even though all the texts are alike.
+    #[test]
+    fn the_key_waits_across_a_pan_but_not_a_slider_change() {
+        let mut vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("a*x^2+y^2=9");
+        graph.add_equation(&heavy());
+        let mut jobs = PlotJobs::default();
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        let mut first = graph.plot_parallel(&vp);
+        ran_out(&mut first[0].plot, 1.0);
+        assert!(!jobs.finish(job, Some(first)));
+        let key = jobs.key_update(&vp, &LeftOut::default()).unwrap();
+
+        vp.pan_pixels(3.0, 1.0);
+        let first_picture = |jobs: &mut PlotJobs, graph: &Graph| {
+            let (job, _) = worker(jobs.request(graph, &vp));
+            let mut plots = graph.plot_parallel(&vp);
+            ran_out(&mut plots[0].plot, 0.5);
+            plots[0].plot.guess.curves.clear();
+            plots[0].plot.guess.unclear = plots[0].plot.unknown.clone();
+            assert!(jobs.finish(job, Some(plots)));
+            assert!(!jobs.is_settled());
+        };
+        first_picture(&mut jobs, &graph);
+        assert_eq!(jobs.key_update(&vp, &key), None);
+        graph.set_variable("a", 2.0);
+        jobs.graph_changed();
+        assert_eq!(jobs.key_update(&vp, &key), None);
+        first_picture(&mut jobs, &graph);
+        assert_eq!(jobs.key_update(&vp, &key), Some(jobs.left_out(&vp)));
     }
 
     /// A relation that ran out of work is plotted once more, alone, and its

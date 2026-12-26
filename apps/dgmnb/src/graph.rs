@@ -1930,14 +1930,9 @@ impl GraphPage {
         vp: &Viewport,
         colors: &[(EquationId, Color)],
     ) {
-        // (Until a second picture has come, or it is known that none does, it
-        // stays as it is: it would come and go again at each move.)
-        if self.jobs.is_settled() {
-            let left_out = self.jobs.left_out(vp);
-            if left_out != self.noted.0 {
-                let news = left_out.is_news(&self.noted.0);
-                self.noted = (left_out, news);
-            }
+        if let Some(left_out) = self.jobs.key_update(vp, &self.noted.0) {
+            let news = left_out.is_news(&self.noted.0);
+            self.noted = (left_out, news);
         }
         let left_out = self.noted.0.clone();
         if left_out.is_empty() {
