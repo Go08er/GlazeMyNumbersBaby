@@ -1127,7 +1127,9 @@ impl GraphView {
             logical(f64::from(texture.width())),
             logical(f64::from(texture.height())),
         );
-        s.append_scaled_texture(texture, gsk::ScalingFilter::Nearest, &bounds);
+        // Already at device resolution. A scaling filter here resamples
+        // through logical pixels and makes the curves shimmer at 1.5×.
+        s.append_texture(texture, &bounds);
         Some(paths)
     }
 
