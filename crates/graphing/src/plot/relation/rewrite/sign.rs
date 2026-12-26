@@ -37,10 +37,13 @@ impl Rewriter<'_> {
     /// signs of the denominator are disjoint, neither draws a line, and
     /// the domain as typed still rules out holes in either case.
     fn sign_of_quotient(&mut self, e: &Expr, p: &Poly, s: Sign) -> Option<Any> {
-        if p.len() < 2 {
+        // A single fraction also benefits if a power in the numerator
+        // needs its own sign test on each side of the pole.
+        let m = p.common();
+        if p.len() < 2 && !m.factors().any(|(_, k)| k > 1) {
             return None;
         }
-        let under = p.common().negative();
+        let under = m.negative();
         if under.is_one() {
             return None;
         }
