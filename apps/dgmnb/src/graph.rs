@@ -262,15 +262,10 @@ impl GraphPage {
         self.trace = None;
     }
 
-    fn end_pan(&mut self) {
-        self.jobs.set_panning(false);
-        self.picture = None;
-    }
-
     /// Another page is shown: a plot still running is made again when this
     /// one is next drawn.
     pub fn left(&mut self) {
-        self.end_pan();
+        self.picture = None;
         if self.jobs.cancel() {
             self.dirty = true;
         }
@@ -627,7 +622,6 @@ impl GraphPage {
             (Some(x0), Some(x1), Some(y0), Some(y1), Some(mut vp)) => {
                 let ok = vp.set_display_ranges(x0, x1, y0, y1).is_ok();
                 if ok {
-                    self.end_pan();
                     self.vp = Some(vp);
                     self.manual = true;
                     self.dirty = true;
@@ -708,7 +702,7 @@ impl GraphPage {
             }
             Msg::StylePopup(p) => self.popup = p.map(Popup::Style),
             Msg::Color(id, c) => {
-                self.end_pan();
+                self.picture = None;
                 if let Some(r) = self.rows.iter_mut().find(|r| r.id == id) {
                     r.color = c;
                 }
@@ -729,7 +723,7 @@ impl GraphPage {
                 self.equations_reread();
             }
             Msg::Thickness(i) => {
-                self.end_pan();
+                self.picture = None;
                 self.line_width = graphing::graph::LINE_WIDTHS[i.min(3)];
             }
             Msg::ZoomIn => self.zoom(|vp| vp.zoom_in()),
@@ -758,7 +752,6 @@ impl GraphPage {
     }
 
     fn zoom(&mut self, f: impl FnOnce(&mut Viewport)) {
-        self.end_pan();
         if let Some(vp) = self.vp.as_mut() {
             f(vp);
             self.manual = true;
@@ -771,7 +764,6 @@ impl GraphPage {
 
     /// The automatic best fit, as the graph is next drawn.
     fn fit(&mut self) {
-        self.end_pan();
         self.manual = false;
         self.vp = None;
         self.dirty = true;
@@ -876,22 +868,17 @@ impl GraphPage {
         active: bool,
         _cx: &mut Cx,
     ) {
+        if !active {
+            return;
+        }
         if hid == canvas_id() {
-            if !active {
-                self.end_pan();
-                return;
-            }
             if let Some(vp) = self.vp.as_mut()
                 && (dx != 0.0 || dy != 0.0)
             {
-                self.jobs.set_panning(true);
                 vp.pan_pixels(dx as f64, dy as f64);
                 self.manual = true;
                 self.dirty = true;
             }
-            return;
-        }
-        if !active {
             return;
         }
         let track = rect.inset_xy(8.0, 0.0);
@@ -968,7 +955,6 @@ impl GraphPage {
             return false;
         }
         let c = self.canvas;
-        self.end_pan();
         if let Some(vp) = self.vp.as_mut() {
             vp.wheel_zoom(
                 (x - c.x) as f64,
@@ -993,7 +979,6 @@ impl GraphPage {
         if !factor.is_finite() || factor <= 0.0 || c.w <= 0.0 || c.h <= 0.0 {
             return false;
         }
-        self.end_pan();
         let (px, py) = ((x - c.x).clamp(0.0, c.w), (y - c.y).clamp(0.0, c.h));
         if let Some(vp) = self.vp.as_mut() {
             vp.zoom_about_pixel(px as f64, py as f64, factor);
@@ -1194,6 +1179,7 @@ impl GraphPage {
             // to): plot here, one equation after another (plot_parallel
             // would need threads too), rather than wait. (A second picture
             // would hold the window up for seconds: there is none.)
+            self.picture = None;
             let plots = first.then(|| self.graph.plot(&vp));
             if self.jobs.finish(seq, plots) {
                 self.dirty = true;
@@ -1215,7 +1201,7 @@ impl GraphPage {
         } else if self.show_graph {
             self.draw_canvas(f, area, true);
         } else {
-            self.end_pan();
+            self.picture = None;
             self.side_panel(f, area);
         }
     }
@@ -1641,8 +1627,8 @@ impl GraphPage {
         self.canvas
     }
 
-    /// Copying the graph and drawing it at rest always take the direct path.
-    fn draw_pan(
+    /// Keep just the heavy plots, at the scale of this canvas.
+    fn draw_picture(
         &mut self,
         f: &mut Frame,
         r: Rect,
@@ -1650,22 +1636,14 @@ impl GraphPage {
         colors: &[(EquationId, Color)],
     ) -> bool {
         let (scale, bgra) = (f.cv.scale, f.cv.bgra);
-        let (from, dx, dy) =
-            if f.input.pressed == Some(canvas_id()) && self.jobs.can_prepare_pan(vp) {
-                (*vp, 0.0, 0.0)
-            } else if let Some(pan) = self.jobs.pan_from(vp, f64::from(scale)) {
-                pan
-            } else {
-                return false;
-            };
+        let Some((from, dx, dy)) = self.jobs.picture_from(vp, f64::from(scale)) else {
+            return false;
+        };
         let (surface, series) = (f.t.surface, f.t.series);
-        if self.picture.as_ref().is_some_and(|p| {
+        if self.picture.as_ref().is_none_or(|p| {
             p.scale != scale || p.bgra != bgra || p.surface != surface || p.series != series
         }) {
-            self.end_pan();
-            return false;
-        }
-        if self.picture.is_none() {
+            self.picture = None;
             let size = |length: f32| (length * scale).ceil() as u32;
             let Some(mut pixels) = tiny_skia::Pixmap::new(size(r.w), size(r.h)) else {
                 return false;
@@ -1806,7 +1784,6 @@ impl GraphPage {
         let (w, h) = (r.w as f64, r.h as f64);
         match self.vp {
             Some(vp) if (vp.width - w).abs() > 0.5 || (vp.height - h).abs() > 0.5 => {
-                self.end_pan();
                 self.vp = Some(vp.with_size(w, h));
                 self.dirty = true;
             }
@@ -1893,8 +1870,7 @@ impl GraphPage {
             .iter()
             .map(|row| (row.id, t.series[row.color % t.series.len()]))
             .collect();
-        if !controls || !self.draw_pan(f, r, &vp, &colors) {
-            self.picture = None;
+        if !controls || !self.draw_picture(f, r, &vp, &colors) {
             self.draw_plots(&mut f.cv, f.text, t, r, &vp, &colors);
         }
         self.key_to_plots(f, r, &vp, &colors);
@@ -3104,22 +3080,18 @@ mod tests {
 
     /// The page drawn into `pm`, 760x700, and its accessible nodes.
     fn draw_into(g: &mut GraphPage, pm: &mut tiny_skia::Pixmap) -> Vec<ui::Node> {
-        draw_with_input(g, pm, &ui::Input::default())
-    }
-
-    fn draw_with_input(
-        g: &mut GraphPage,
-        pm: &mut tiny_skia::Pixmap,
-        input: &ui::Input,
-    ) -> Vec<ui::Node> {
-        let (mut text, mut icons) = (crate::text::Text::new(), ui::Icons::default());
+        let (mut text, mut icons, input) = (
+            crate::text::Text::new(),
+            ui::Icons::default(),
+            ui::Input::default(),
+        );
         let mut scrolls = std::collections::HashMap::new();
         let mut f = Frame::new(
             crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
             &mut text,
             &mut icons,
             crate::theme::Theme::new(false, None),
-            input,
+            &input,
             &mut scrolls,
             true,
         );
@@ -3449,7 +3421,7 @@ mod tests {
     }
 
     #[test]
-    fn releasing_or_recolouring_a_drag_drops_the_picture_before_the_worker_replies() {
+    fn release_keeps_the_picture_until_the_plot_or_colour_changes() {
         let (mut g, _) = heavy_page();
         let (mut toasts, mut focus) = (Vec::new(), None);
         let mut cx = Cx {
@@ -3462,33 +3434,28 @@ mod tests {
         frame_nodes(&mut g);
         let first = g.held_jobs.as_mut().unwrap().pop().unwrap();
         g.plot_done(first.seq, Some(first.graph.plot(&first.vp)), &mut cx);
-        let press = ui::Input {
-            pressed: Some(canvas_id()),
-            ..Default::default()
-        };
-        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
-        draw_with_input(&mut g, &mut pm, &press);
-        assert!(g.picture.is_some(), "prepared on press");
         let draw = |page: &mut GraphPage| {
             let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
             draw_into(page, &mut pm);
             pm
         };
+        let rest = draw(&mut g);
+        assert!(g.picture.is_some());
         let id = g.rows[0].id;
-        for colour in [false, true] {
-            g.drag(canvas_id(), g.canvas, 0.0, 0.0, 7.4, -3.2, true, &mut cx);
-            let moved = draw(&mut g);
-            assert!(g.picture.is_some());
-            if colour {
-                g.update(Msg::Color(id, 2), &mut cx);
-            } else {
-                g.drag(canvas_id(), g.canvas, 0.0, 0.0, 0.0, 0.0, false, &mut cx);
-            }
-            let fresh = draw(&mut g);
-            assert!(g.picture.is_none());
-            assert!(moved.data() != fresh.data());
-            assert!(fresh.data() == draw(&mut g).data());
-        }
+        g.drag(canvas_id(), g.canvas, 0.0, 0.0, 7.4, -3.2, true, &mut cx);
+        let moved = draw(&mut g);
+        assert!(moved.data() != rest.data());
+        g.drag(canvas_id(), g.canvas, 0.0, 0.0, 0.0, 0.0, false, &mut cx);
+        assert!(g.picture.is_some());
+        assert!(moved.data() == draw(&mut g).data());
+        g.update(Msg::Color(id, 2), &mut cx);
+        assert!(g.picture.is_none());
+        let fresh = draw(&mut g);
+        assert!(moved.data() != fresh.data());
+        let next = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        g.plot_done(next.seq, Some(next.graph.plot(&next.vp)), &mut cx);
+        assert!(g.picture.is_none());
+        assert!(fresh.data() != draw(&mut g).data());
     }
 
     /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
