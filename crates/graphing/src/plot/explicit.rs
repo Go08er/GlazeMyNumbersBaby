@@ -53,7 +53,7 @@
 //! Without an interval form (a bare [`Program`], as in this module's
 //! tests) the heuristic sampler is used throughout.
 
-use super::{Cancel, Guess, IntervalFn, PlotOptions, Polyline, axis_point, signed_area};
+use super::{Cancel, Guess, IntervalFn, PlotOptions, Polyline, axis_point, scaled_area};
 use crate::compile::{Input, Program};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, derivs_valid};
@@ -1391,7 +1391,7 @@ impl<'a> ExplicitSampler<'a> {
                 .collect();
             poly.push(axis_point(self.axis, last.0, edge));
             poly.push(axis_point(self.axis, first.0, edge));
-            let area = signed_area(&poly);
+            let area = scaled_area(&poly, axis_point(self.axis, self.t_px, self.d_px));
             if area.abs() <= 0.0 {
                 continue;
             }
@@ -1773,7 +1773,7 @@ mod tests {
         s.run();
         let polys = s.fill_polygons(false);
         assert_eq!(polys.len(), 1);
-        assert!(signed_area(&polys[0]) > 0.0);
+        assert!(crate::plot::signed_area(&polys[0]) > 0.0);
     }
 
     #[test]

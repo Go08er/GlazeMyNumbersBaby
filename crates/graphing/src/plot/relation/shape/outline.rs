@@ -18,9 +18,9 @@
 
 use super::grid::Grid;
 use super::groups::Groups;
-use super::{sort_by, stop_at};
+use super::{Picture, sort_by, stop_at};
 use crate::plot::relation::Cancel;
-use crate::plot::{Point, Polyline};
+use crate::plot::{Point, Polyline, scaled_area};
 
 const NONE: u32 = u32::MAX;
 
@@ -113,7 +113,9 @@ impl Outline {
     }
 
     /// The merged polygons. (Of a cancelled plot they may be anything.)
-    pub(super) fn polygons(mut self, grid: &Grid, cancel: &Cancel<'_>) -> Vec<Polyline> {
+    pub(super) fn polygons(mut self, picture: &Picture, cancel: &Cancel<'_>) -> Vec<Polyline> {
+        let grid = &picture.grid;
+        let scale = Point::new(1.0 / picture.scale.x_per_px, 1.0 / picture.scale.y_per_px);
         let mut twin = self.join(grid, cancel);
         self.take_out_dead_ends(&mut twin, cancel);
         let mut out = Vec::new();
@@ -124,7 +126,7 @@ impl Outline {
             let polygon = self.walk(start, grid, cancel);
             // (One that turns clockwise is what lines that pass each other
             // by less than they may be off by leave between them: nothing.)
-            if polygon.len() >= 3 && turns_left(&polygon) {
+            if polygon.len() >= 3 && scaled_area(&polygon, scale) > 0.0 {
                 out.push(polygon);
             }
         }
@@ -221,15 +223,6 @@ impl Outline {
         out.shrink_to_fit();
         out
     }
-}
-
-/// Whether a polygon turns counter-clockwise.
-fn turns_left(polygon: &[Point]) -> bool {
-    let first = polygon[0];
-    let cross = |w: &[Point]| {
-        (w[0].x - first.x) * (w[1].y - first.y) - (w[1].x - first.x) * (w[0].y - first.y)
-    };
-    polygon.windows(2).map(cross).sum::<f64>() > 0.0
 }
 
 /// Whether `b` is on the way straight from `a` to `c`, along an axis.

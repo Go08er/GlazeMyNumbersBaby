@@ -395,11 +395,11 @@ impl<'a> Drawing<'a> {
             overlaps::drop_repeated_points(&mut shape.curves, self.picture.scale, cancel);
         }
         shape.curves.shrink_to_fit();
-        shape.fill = fill.polygons(&self.picture.grid, cancel);
+        shape.fill = fill.polygons(&self.picture, cancel);
         shape.unknown = self
             .picture
             .rest(&unknown, cancel)
-            .polygons(&self.picture.grid, cancel);
+            .polygons(&self.picture, cancel);
         // (Cancelled, any of these may have been left half done.)
         if cancel.is_set() {
             return Shape::default();

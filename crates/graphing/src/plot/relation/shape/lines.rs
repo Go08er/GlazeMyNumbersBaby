@@ -20,8 +20,8 @@ pub(super) struct Piece {
 const NONE: u32 = u32::MAX;
 
 /// The lines the drawn ones of `pieces` make. One that closes ends with the
-/// very point it starts with. The points on edges are numbered from the
-/// left, so a line starts at its left end, whatever order the cells came in.
+/// very point it starts with. An open line starts at whichever end was
+/// added to the grid first.
 pub(super) fn join(grid: &Grid, pieces: &[Piece], cancel: &Cancel<'_>) -> Vec<Polyline> {
     // At each point the pieces that end there: at most two, one from each
     // side of the edge it is on.

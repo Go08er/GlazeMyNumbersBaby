@@ -284,17 +284,20 @@ fn the_judge_notices_nothing_drawn() {
     }
 }
 
-/// The lower left quarter of the screen is inside at any scale, even when
-/// the area of the quarter in world coordinates underflows or overflows.
+/// Both the quadrant and an explicit half-plane keep their area on screen
+/// even when it underflows or overflows in world coordinates.
 #[test]
 fn the_quadrant_is_filled_at_every_scale() {
     let mut graph = graphing::Graph::new();
     graph.add_equation("max(x,y)<0");
+    graph.add_equation("x<y");
     let mut view = Viewport::default_for_size(640.0, 400.0);
     for r in [1.0, 1e-170, 1e170] {
         view.set_display_ranges(-r, r, -r, r).unwrap();
         let plots = graph.plot(&view);
-        let plot = &plots[0].plot;
-        assert!(!plot.fill.is_empty(), "empty quadrant at ±{r:e}");
+        for (p, share) in plots.iter().zip([0.25, 0.5]) {
+            let (area, _) = Drawing::new(&p.plot, &view).areas_px();
+            assert!((area - share * view.width * view.height).abs() < 1.0, "{area} at ±{r:e}");
+        }
     }
 }
