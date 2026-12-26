@@ -112,7 +112,7 @@ pub struct Scope<'a> {
     /// `T`: the tokens, the theme's merged over the base ones.
     pub t: &'a Tokens,
     pub ctx: &'a Ctx,
-    pub paints_behind_keys: bool,
+    pub function_tiles: bool,
     /// The rows above this one, resolved (the theme's values merged in).
     pub done: &'a BTreeMap<&'static str, Value>,
 }
@@ -1039,9 +1039,9 @@ pub static ROWS: &[Row] = &[
         s.key(Fill::none(), s.t.colors.fg, font)
     }),
     row("keys.func", Kind::KeyControl, |s| {
-        // A label that reads on our window may vanish on a theme's
-        // picture. Keep 0.4's tile unless the theme gives its own fill.
-        let tile = if s.paints_behind_keys {
+        // A theme can rely on 0.4's tile for contrast, on the window
+        // or in a flyout. Its own key fill still takes precedence.
+        let tile = if s.function_tiles {
             Fill::color(s.t.colors.surface2)
         } else {
             Fill::none()
