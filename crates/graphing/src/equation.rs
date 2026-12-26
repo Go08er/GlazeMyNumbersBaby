@@ -11,6 +11,7 @@
 use crate::ast::{Expr, Func};
 use crate::compile::{CompileOptions, Program};
 use crate::error::{EquationError, ErrorCode, SyntaxErrorCode};
+use crate::flat::{self, Asks, View};
 use crate::lexer::{ParseOptions, RelOp};
 use crate::parser::{ParsedInput, parse_input};
 use crate::plot::{IntervalFn, RelationFn};
@@ -498,43 +499,49 @@ impl Part {
     }
 }
 
-/// `e` as `c·v + r` with c and r free of the variable `v` (`is_var`), if
-/// it is linear in it.
-fn linear(e: &Expr, is_var: &dyn Fn(&Expr) -> bool) -> Option<(Part, Part)> {
+/// `e` as `c·v + r` with c and r free of the variable `v` (`var`), if it is
+/// linear in it.
+fn linear(e: &Expr, var: View<'static>) -> Option<(Part, Part)> {
     use crate::ast::BinOp::{Add, Div, Mul, Sub};
-    if !e.any(is_var) {
-        return Some((Part::Zero, Part::Tree(e.clone())));
-    }
-    if is_var(e) {
-        return Some((Part::One, Part::Zero));
-    }
-    Some(match e {
-        Expr::Neg(a) => {
-            let (c, r) = linear(a, is_var)?;
-            (c.neg(), r.neg())
-        }
-        Expr::Bin(op @ (Add | Sub), a, b) => {
-            let ((ca, ra), (cb, rb)) = (linear(a, is_var)?, linear(b, is_var)?);
-            if *op == Add {
-                (ca.add(cb), ra.add(rb))
-            } else {
-                (ca.sub(cb), ra.sub(rb))
-            }
-        }
-        Expr::Bin(Mul, a, b) if !a.any(is_var) => {
-            let (c, r) = linear(b, is_var)?;
-            (c.times(a, true), r.times(a, true))
-        }
-        Expr::Bin(Mul, a, b) if !b.any(is_var) => {
-            let (c, r) = linear(a, is_var)?;
-            (c.times(b, false), r.times(b, false))
-        }
-        Expr::Bin(Div, a, b) if !b.any(is_var) => {
-            let (c, r) = linear(a, is_var)?;
-            (c.over(b), r.over(b))
-        }
-        _ => return None,
-    })
+    let free = |e: flat::Part<'_>| !e.any(|p| p.view() == var);
+    e.flat().part().up_some_by(
+        |e| {
+            Some(match e.view() {
+                _ if free(e) => Asks::Nothing((Part::Zero, Part::Tree(e.tree()))),
+                v if v == var => Asks::Nothing((Part::One, Part::Zero)),
+                View::Neg(_) | View::Bin(Add | Sub, ..) => Asks::Children,
+                View::Bin(Mul, a, b) if free(a) => Asks::Only(b),
+                View::Bin(Mul | Div, a, b) if free(b) => Asks::Only(a),
+                _ => return None,
+            })
+        },
+        |e, below| {
+            Some(match e.view() {
+                View::Bin(op @ (Add | Sub), ..) => {
+                    let ((ca, ra), (cb, rb)) = below.two();
+                    if op == Add {
+                        (ca.add(cb), ra.add(rb))
+                    } else {
+                        (ca.sub(cb), ra.sub(rb))
+                    }
+                }
+                View::Bin(op, a, b) => {
+                    let (c, r) = below.one();
+                    let (first, k) = if free(a) { (true, a) } else { (false, b) };
+                    let k = k.tree();
+                    if op == Div {
+                        (c.over(&k), r.over(&k))
+                    } else {
+                        (c.times(&k, first), r.times(&k, first))
+                    }
+                }
+                _ => {
+                    let (c, r) = below.one();
+                    (c.neg(), r.neg())
+                }
+            })
+        },
+    )
 }
 
 /// The sign of a coefficient c (free of x, y and sliders) when c is proven
@@ -579,9 +586,9 @@ fn coefficient_sign(c: &Expr) -> Option<f64> {
 /// sign)`. A coefficient exactly 0 (`y·(0.1 + 0.2 − 0.3) = x`) drops the
 /// variable: there is nothing to solve for, and the relation stays
 /// implicit (here x = 0).
-fn solve_linear(lhs: &Expr, rhs: &Expr, var_is: &dyn Fn(&Expr) -> bool) -> Option<(Expr, f64)> {
+fn solve_linear(lhs: &Expr, rhs: &Expr, var: View<'static>) -> Option<(Expr, f64)> {
     let diff = Expr::bin(crate::ast::BinOp::Sub, lhs.clone(), rhs.clone());
-    let (c, r) = linear(&diff, var_is)?;
+    let (c, r) = linear(&diff, var)?;
     let c = c.expr();
     if c.contains_x() || c.contains_y() || !c.variables().is_empty() {
         return None;
@@ -664,7 +671,7 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
         }
         // Prefer a function of x (analysis works on those): solve for y when
         // the equation is linear in y, e.g. `x = 2y` or `x + y = 1`.
-        if let Some((sol, _)) = solve_linear(lhs, rhs, &is_y)
+        if let Some((sol, _)) = solve_linear(lhs, rhs, View::Y)
             && !sol.contains_y()
         {
             return Ok(Form::Explicit {
@@ -684,7 +691,7 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
                 f: lhs.clone(),
             });
         }
-        if let Some((sol, _)) = solve_linear(lhs, rhs, &is_x)
+        if let Some((sol, _)) = solve_linear(lhs, rhs, View::X)
             && !sol.contains_x()
         {
             return Ok(Form::Explicit {
@@ -714,7 +721,8 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
             greater: !greater_than,
             strict,
         })
-    } else if let Some((sol, c)) = solve_linear(lhs, rhs, &is_y).filter(|(s, _)| !s.contains_y()) {
+    } else if let Some((sol, c)) = solve_linear(lhs, rhs, View::Y).filter(|(s, _)| !s.contains_y())
+    {
         // c·y + r ⋚ 0: dividing by a negative c flips the direction.
         Some(ExplicitBound {
             axis: Axis::X,
@@ -736,7 +744,8 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
             greater: !greater_than,
             strict,
         })
-    } else if let Some((sol, c)) = solve_linear(lhs, rhs, &is_x).filter(|(s, _)| !s.contains_x()) {
+    } else if let Some((sol, c)) = solve_linear(lhs, rhs, View::X).filter(|(s, _)| !s.contains_x())
+    {
         Some(ExplicitBound {
             axis: Axis::Y,
             f: sol,

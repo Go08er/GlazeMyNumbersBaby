@@ -57,7 +57,6 @@ calls crates/graphing/src/compile.rs fold_literals::go
 calls crates/graphing/src/compile.rs lower_in
 calls crates/graphing/src/diff.rs d
 calls crates/graphing/src/diff.rs d_call
-calls crates/graphing/src/equation.rs linear
 calls crates/graphing/src/interval/taylor.rs beside
 calls crates/graphing/src/interval/taylor.rs call
 calls crates/graphing/src/interval/taylor.rs close_sum
