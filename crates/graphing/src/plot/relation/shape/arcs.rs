@@ -827,7 +827,12 @@ impl<'a> Tracer<'a> {
         // On dense curves a more accurate guess saves extra searches
         // for a bracket. A fill needs the work for its outline too.
         // Either way the bracket or residual must prove the place.
-        let close = self.place(line) / if self.want == Want::Zero { 1024.0 } else { 512.0 };
+        let precision = if self.want == Want::Zero {
+            1024.0
+        } else {
+            512.0
+        };
+        let close = self.place(line) / precision;
         let mut best = 0.5 * (a + b);
         let mut moved = 0;
         for _ in 0..GUESSES {
