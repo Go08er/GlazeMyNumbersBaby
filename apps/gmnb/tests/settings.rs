@@ -240,8 +240,9 @@ fn settings_has_a_sound_switch_and_a_volume_slider() {
     };
     let missing = |class: &str| {
         let env = [("GMNB_PREFS", "1"), ("GMNB_FOCUS", class)];
-        run(&display, &env, 4_000)
-            .contains(&format!("GMNB_FOCUS: nothing focusable with class {class}"))
+        let err = run_until(&display, &env, 60_000, Some("GMNB_FOCUS:"));
+        assert!(err.contains("GMNB_FOCUS:"), "{class}: {err}");
+        err.contains(&format!("GMNB_FOCUS: nothing focusable with class {class}"))
     };
     assert!(
         missing("wc-no-such-row"),
