@@ -830,3 +830,74 @@ fn a_guess_goes_with_the_second_picture() {
         "{said}"
     );
 }
+
+fn themed(display: &Path, name: &str, source: &str, mode: &str, size: &str) -> Pixbuf {
+    let folder = Profile::new(name);
+    std::fs::write(folder.0.join("theme.luau"), source).unwrap();
+    let dir = folder.0.to_string_lossy().to_string();
+    let env = [("GMNB_THEME", "dev"), ("GMNB_THEME_DIR", dir.as_str())];
+    pictured(display, name, mode, "", size, &env)
+}
+
+/// A theme of 0.4's whose keys are pills (`keys.radius = 999`) and that
+/// says nothing of their backgrounds: 7 and 9 lie on what 8 lies on. The
+/// digits' plate takes the keys' radius, and as one piece it becomes a
+/// circle that leaves its corner digits outside.
+#[test]
+fn the_corner_digits_of_a_theme_with_pill_keys_lie_on_their_plate() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let pills = "return { api = 1, name = 'Pills', style = function()
+        return { keys = { radius = 999 } } end }";
+    let p = themed(&display, "pills", pills, "standard", "360x600");
+    // Above the label, in the middle of each key.
+    let [seven, eight, nine] = [49, 136, 223].map(|x| pixel(&p, x, 350));
+    assert_eq!([seven, nine], [eight, eight]);
+    // The same paper between 7 and 8, ending before the operators' rail.
+    assert_eq!(pixel(&p, 93, 350), eight);
+    let between = pixel(&p, 267, 350);
+    assert_ne!(eight, between);
+    assert_ne!(pixel(&p, 310, 350), between);
+}
+
+/// In the smallest Scientific window the 8 has to shrink to fit.
+/// A theme can ask to keep its own size even on short keys.
+#[test]
+fn the_short_pad_fits_a_label_unless_the_theme_sets_its_size() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let plain = pictured(&display, "fit", "scientific", "", "300x400", &[]);
+    let short = "return { api = 1, name = 'Short', style = function()
+        return { keys = { short = { below = 60 } } } end }";
+    let own = themed(&display, "short", short, "scientific", "300x400");
+    let height = |p| {
+        let (_, top, _, bottom) = ink(p, pixel(p, 132, 326), (132, 317, 169, 336));
+        assert!(bottom > top, "the 8 is missing");
+        bottom - top + 1
+    };
+    assert!(height(&plain) < height(&own), "both 8s the same size");
+}
+
+/// A theme of 0.4's that paints a dark sky and leaves the keys to the base
+/// look, as the theme guide's own "Night" does, in the light look: CE is
+/// there to be read. Its label is dark, for the tile it had.
+#[test]
+fn a_function_key_reads_over_a_themes_own_background() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let night = "return { api = 1, name = 'Night', layers = { background = {
+        draw = function(draw, frame)
+            draw:rect(0, 0, frame.width, frame.height, '#10131c')
+        end } } }";
+    let p = themed(&display, "night", night, "standard", "360x600");
+    // Inside CE, left of its label.
+    let under = pixel(&p, 108, 235);
+    let (l, _, r, _) = ink(&p, under, (110, 220, 164, 250));
+    assert!(r > l, "nothing of CE is seen on {under:?}");
+}

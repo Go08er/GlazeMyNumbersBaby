@@ -616,18 +616,14 @@ popover keypad {
 .wc-plate-num {
   background-color: var(--gmnb-keys-plates-number-color);
   background-image: var(--gmnb-keys-plates-number-image);
-  border-radius: var(--gmnb-keys-radius);
 }
 .wc-plate-op {
   background-color: var(--gmnb-keys-plates-operator-color);
   background-image: var(--gmnb-keys-plates-operator-image);
-  border-radius: var(--gmnb-keys-radius);
 }
 
 /* The graph's keypad has the corners of its own keys. */
-.wc-graph-pad,
-.wc-graph-pad .wc-plate-num,
-.wc-graph-pad .wc-plate-op {
+.wc-graph-pad {
   border-radius: var(--gmnb-keys-pad-radius);
 }
 

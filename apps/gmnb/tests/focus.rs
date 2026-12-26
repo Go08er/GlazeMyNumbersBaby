@@ -172,4 +172,48 @@ fn the_base_looks_ring_stands_off_equals() {
     let [rail, gap, ring, outer, beyond] = above;
     assert!(near(rail, gap) && near(rail, beyond), "{above:?}");
     assert!(near(ring, outer) && !near(ring, rail), "{above:?}");
+
+    // On a see-through window the keypad draws an edge just inside
+    // and outside the stylesheet's ring. Both must move with it.
+    let (p, [x, y, w, _]) = pictured(
+        &display,
+        "wc-eq",
+        &[
+            ("GMNB_THEME", "base"),
+            ("GMNB_DARK", "1"),
+            ("GMNB_OPACITY", "0.3"),
+        ],
+    );
+    let above = [1, 2, 3, 4, 5, 6].map(|by| pixel(&p, x + w / 2, y - by));
+    let [rail, inside, ring, outer, outside, beyond] = above;
+    assert!(near(rail, beyond) && near(inside, outside), "{above:?}");
+    assert!(
+        near(ring, outer) && !near(inside, ring) && !near(inside, rail),
+        "{above:?}"
+    );
+}
+
+/// A theme's own ring keeps its offset even on a lit key.
+#[test]
+fn a_themes_ring_touches_equals_when_asked() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let folder = Profile::new("ring");
+    std::fs::write(
+        folder.path("theme.luau"),
+        "return { api = 1, name = 'Ring', style = function()
+        return { focus = { color = '#ff0000', width = 3, offset = 3 } } end }",
+    )
+    .unwrap();
+    let (p, [x, y, w, _]) = pictured(
+        &display,
+        "wc-eq",
+        &[
+            ("GMNB_THEME", "dev"),
+            ("GMNB_THEME_DIR", &folder.0.to_string_lossy()),
+        ],
+    );
+    assert!(near(pixel(&p, x + w / 2, y - 1), [255, 0, 0]));
 }

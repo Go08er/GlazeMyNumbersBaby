@@ -1619,7 +1619,7 @@ impl GraphPage {
                 let kid = id(("gpad", ri, ci));
                 f.key(
                     kid,
-                    cell,
+                    ui::KeyCell::new(cell, &GRAPH_PAD_PLATES, ri as i32, ci as i32, mg::PAD_GAP),
                     label,
                     icon,
                     look,

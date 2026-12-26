@@ -876,14 +876,17 @@ shrunk to the key's width less 8, and to 0.8 of its height (as its icon
 is; not one that `keys.short` gives a size); superscripts and subscripts
 are 62% of the label's size, raised 0.36 of it or lowered 0.16.
 
-In the base look the keys have no tiles of their own: the digits share a
-plate, the operators another, and the function keys lie on the window. A
+In the base look the digits share a plate, the operators another, and
+the function keys lie on the window. If a theme paints behind the keys
+(`colors.bg`, `window.background`, a `background` layer or `keys.plates.under`),
+each function key has a `surface2` tile unless the theme gives it a
+background of its own (`keys.func.background = {}` leaves it bare). A
 class that a theme gives a `background` (a clear one too) has tiles
 instead and no plate, so a theme that wants every key to be a tile writes
-one for `number`, `func` and `operator`. The plates have the keys' corners
-(`keys.radius`; on the graphing page `keys.pad.radius`), and lie under
-what a `keypad` layer draws. A state's `brightness` on a key without a
-background changes its label alone.
+one for `number`, `func` and `operator`. A plate takes the keys' radius
+(`keys.radius`, or `keys.pad.radius` on the graphing page), up to half the
+shorter side of a key. It lies under what a `keypad` layer draws.
+A state's `brightness` on a key without a background changes its label alone.
 
 Keys shrink with the window, down to the least window, 300×400, where
 Scientific's and Programmer's are some fifteen pixels high in the base
@@ -1666,14 +1669,10 @@ changing the saved choice.
   says whether the window is the one in use.
 - **0.5 has a new base look**, and a theme that leaves parts of it alone
   gets those: other greys, rounder corners, smaller labels on the function
-  keys and larger digits, and no tiles under the keys but plates they
-  share ([Keys](#keys)). A theme that gives its key classes backgrounds
-  keeps its tiles. One that draws a background and leaves the keys to the
-  base look now has the function keys' labels straight on what it draws;
-  for tiles as they were:
-  `keys = { number = { background = c.surface }, func = { background =
-  c.surface2 }, operator = { background = c.surface2 } }`, with
-  `c = ctx.base.colors`.
+  keys and larger digits, and shared plates for the digits and operators
+  ([Keys](#keys)). A theme that gives its key classes backgrounds keeps
+  its tiles. One that paints behind the keys and leaves the function
+  keys to the base look keeps their tiles too.
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 
