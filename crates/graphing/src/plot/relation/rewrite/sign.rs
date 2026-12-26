@@ -17,7 +17,9 @@ impl Rewriter<'_> {
             return Some(any);
         }
         if s.line
-            && let Some(any) = self.sign_of_powers(&p, s)
+            && let Some(any) = self
+                .sign_of_powers(&p, s)
+                .or_else(|| self.sign_of_quotient(e, &p, s))
         {
             return Some(any);
         }
@@ -29,6 +31,35 @@ impl Rewriter<'_> {
             let square = self.as_factor(&root)?.powi(2, &self.work)?;
             self.sign_by_range(&square.scale(c, &self.work)?, s)
         })
+    }
+
+    /// Put a sum over one denominator when that shortens it. The two
+    /// signs of the denominator are disjoint, neither draws a line, and
+    /// the domain as typed still rules out holes in either case.
+    fn sign_of_quotient(&mut self, e: &Expr, p: &Poly, s: Sign) -> Option<Any> {
+        if p.len() < 2 {
+            return None;
+        }
+        let under = p.common().negative();
+        if under.is_one() {
+            return None;
+        }
+        let over = p.over(&under.pow(-1)?)?;
+        let a = self.written(&over, &under)?;
+        let b = self.term(Rat::int(1), &under)?;
+        // Count the division too: just moving it isn't a simplification.
+        if a.depth_and_size().1 + b.depth_and_size().1 + 1 >= e.depth_and_size().1
+            && self.read(&a, false)?.only_term().is_none()
+        {
+            return None;
+        }
+        Some(vec![
+            vec![
+                Claim::Sign(a.clone(), s),
+                Claim::bound(neg(b.clone()), true),
+            ],
+            vec![Claim::Sign(neg(a), s), Claim::bound(b, true)],
+        ])
     }
 
     /// In a product O·E² only the odd powers decide the sign away from
