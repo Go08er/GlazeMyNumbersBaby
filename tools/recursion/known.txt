@@ -17,12 +17,6 @@ calls crates/appcore/src/dbus.rs Reader::value
 calls crates/appcore/src/dbus.rs Value::unwrap_variant
 calls crates/appcore/src/dbus.rs complete_type
 calls crates/appcore/src/settings.rs without_nul
-calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::ftoe_button_toggled
-calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::on_button_pressed
-calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::set_is_f_to_e_checked
-calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::set_is_programmer
-calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::set_is_scientific
-calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::set_is_standard
 calls crates/gmnb-theme/src/css.rs emit
 calls crates/gmnb-theme/src/schema.rs check
 calls crates/gmnb-theme/src/schema.rs neutral

@@ -509,48 +509,43 @@ impl StandardCalculatorViewModel {
         }
     }
 
-    /// `IsStandard` setter (+ `HandlePropertySideEffects`).
-    fn set_is_standard(&mut self, value: bool) {
-        if self.is_standard != value {
-            self.is_standard = value;
-            if value {
-                self.set_is_scientific(false);
-                self.set_is_programmer(false);
-            }
-            if self.is_standard {
-                self.on_button_pressed(Button::IsStandardMode.id() as i32);
-            }
+    /// `IsStandard = true` (+ `HandlePropertySideEffects`). (Upstream each
+    /// mode's setter turns the other two off through theirs; nothing else
+    /// ever turns one off.)
+    fn enter_standard(&mut self) {
+        if !self.is_standard {
+            self.is_standard = true;
+            self.is_scientific = false;
+            self.leave_programmer();
+            self.on_button_pressed(Button::IsStandardMode.id() as i32);
         }
     }
 
-    /// `IsScientific` setter (+ `HandlePropertySideEffects`).
-    fn set_is_scientific(&mut self, value: bool) {
-        if self.is_scientific != value {
-            self.is_scientific = value;
-            if value {
-                self.set_is_standard(false);
-                self.set_is_programmer(false);
-            }
-            if self.is_scientific {
-                self.on_button_pressed(Button::IsScientificMode.id() as i32);
-            }
+    /// `IsScientific = true`, as [`enter_standard`](Self::enter_standard).
+    fn enter_scientific(&mut self) {
+        if !self.is_scientific {
+            self.is_scientific = true;
+            self.is_standard = false;
+            self.leave_programmer();
+            self.on_button_pressed(Button::IsScientificMode.id() as i32);
         }
     }
 
-    /// `IsProgrammer` setter (+ `HandlePropertySideEffects`).
-    fn set_is_programmer(&mut self, value: bool) {
-        if self.is_programmer != value {
-            self.is_programmer = value;
-            if !self.is_programmer {
-                self.set_is_bit_flip_checked(false);
-            }
-            if value {
-                self.set_is_standard(false);
-                self.set_is_scientific(false);
-            }
-            if self.is_programmer {
-                self.on_button_pressed(Button::IsProgrammerMode.id() as i32);
-            }
+    /// `IsProgrammer = true`, as [`enter_standard`](Self::enter_standard).
+    fn enter_programmer(&mut self) {
+        if !self.is_programmer {
+            self.is_programmer = true;
+            self.is_standard = false;
+            self.is_scientific = false;
+            self.on_button_pressed(Button::IsProgrammerMode.id() as i32);
+        }
+    }
+
+    /// `IsProgrammer = false`, which takes the bit-flip keypad with it.
+    fn leave_programmer(&mut self) {
+        if self.is_programmer {
+            self.is_programmer = false;
+            self.set_is_bit_flip_checked(false);
         }
     }
 
@@ -613,19 +608,19 @@ impl StandardCalculatorViewModel {
 
         match target_state {
             CalcMode::Standard => {
-                self.set_is_standard(true);
+                self.enter_standard();
                 self.reset_radix_and_update_memory(true);
                 self.set_precision(STANDARD_MODE_PRECISION);
                 self.update_max_int_digits();
             }
             CalcMode::Scientific => {
-                self.set_is_scientific(true);
+                self.enter_scientific();
                 self.resync_scientific_engine();
                 self.reset_radix_and_update_memory(true);
                 self.set_precision(SCIENTIFIC_MODE_PRECISION);
             }
             CalcMode::Programmer => {
-                self.set_is_programmer(true);
+                self.enter_programmer();
                 self.resync_programmer_engine();
                 self.reset_radix_and_update_memory(false);
                 self.set_precision(PROGRAMMER_MODE_PRECISION);
@@ -1130,24 +1125,31 @@ impl StandardCalculatorViewModel {
                 || cmdenum == Button::IsProgrammerMode.id() as i32)
                 && self.is_f_to_e_checked
             {
-                self.set_is_f_to_e_checked(false);
+                // `IsFToEChecked = false`, whose toggle sends F-E.
+                self.is_f_to_e_checked = false;
+                self.send_button(Button::FToE.id() as i32);
             }
-
-            let is_angle = cmdenum == cmd::DEG || cmdenum == cmd::RAD || cmdenum == cmd::GRAD;
-            if is_angle {
-                self.current_angle_type = cmdenum;
-            }
-
-            self.is_operator_command = !is_digit_or_backspace(cmdenum);
-
-            if self.is_last_operation_history_load && !is_angle {
-                self.is_f_to_e_enabled = true;
-                self.is_last_operation_history_load = false;
-            }
-
-            self.end_entry_for(cmdenum);
-            self.send_command(cmdenum);
+            self.send_button(cmdenum);
         }
+    }
+
+    /// The end of `OnButtonPressed`, for every button but Memory: sends it to
+    /// the engine.
+    fn send_button(&mut self, cmdenum: i32) {
+        let is_angle = cmdenum == cmd::DEG || cmdenum == cmd::RAD || cmdenum == cmd::GRAD;
+        if is_angle {
+            self.current_angle_type = cmdenum;
+        }
+
+        self.is_operator_command = !is_digit_or_backspace(cmdenum);
+
+        if self.is_last_operation_history_load && !is_angle {
+            self.is_f_to_e_enabled = true;
+            self.is_last_operation_history_load = false;
+        }
+
+        self.end_entry_for(cmdenum);
+        self.send_command(cmdenum);
     }
 
     /// `ResetRadixAndUpdateMemory(bool resetRadix)`.
