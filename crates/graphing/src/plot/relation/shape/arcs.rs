@@ -1144,10 +1144,23 @@ impl<'a> Tracer<'a> {
                 return;
             }
             let arc = &arcs[*arc];
+            // Each line across this cell meets the curve at most once.
+            // Where a piece spans a possible touch, that zero is its own.
+            let spans = |a, b| {
+                let at = |id| coordinate(self.grid.at(id), arc.along);
+                let (a, b) = (at(a), at(b));
+                all[pieces.clone()].iter().any(|p| {
+                    p.drawn
+                        && !self.is_point(p)
+                        && at(p.ends[0]) <= a.min(b)
+                        && at(p.ends[1]) >= a.max(b)
+                })
+            };
             let missing = |&id: &u32| {
                 let p = self.grid.at(id);
                 self.known(id).is_some_and(|s| s.zero)
                     && !seen[id as usize]
+                    && !spans(id, id)
                     && !self.is_ruled_out(&Rect::point(p.x, p.y))
             };
             let corner = arc.ring.iter().copied().find(missing);
@@ -1157,6 +1170,7 @@ impl<'a> Tracer<'a> {
                     && !self.is_filled(a)
                     && !self.has_other_side(a, b, beside)
                     && !e.zeros.clone().any(|z| seen[z as usize])
+                    && !spans(a, b)
                     && !self.is_ruled_out(&self.side_between(a, b))
             });
             if (corner.is_some() || within)
