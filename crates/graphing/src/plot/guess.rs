@@ -883,8 +883,6 @@ mod tests {
             // (0 but for a rounding here and there.)
             ("ln(abs(x))+ln(abs(y))=ln(x*y)", 0.5),
             ("sin(2x*y)=2sin(x*y)*cos(x*y)", 1.0),
-            ("(sin(x)+10^17)-10^17=0", 0.0),
-            ("10^17+sin(x*y)=10^17+0.1sin(x)", 0.0),
             ("sin(10^17*x*y)=0", 0.0),
             ("exp(-(99*x)^2)=exp(-2*(99*x)^2)*(2+sin(y))", 0.0),
         ] {
@@ -895,6 +893,27 @@ mod tests {
             // What isn't filled for that reason is said to be unclear.
             let unclear = share(&guess.unclear);
             assert_eq!(unclear > 0.9, filled == 0.0, "{text}: {unclear}");
+        }
+        // As typed these round to 0 throughout. Once the two large
+        // constants cancel exactly the samples can see the lines.
+        let (vp, opts, cancel) = (view(), opts(), Cancel(None));
+        let within = Area::new(&[whole()], smallest_cell(&vp).1, &cancel);
+        for text in ["(sin(x)+10^17)-10^17=0", "10^17+sin(x*y)=10^17+0.1sin(x)"] {
+            let eq = Equation::parse(text).unwrap();
+            let field =
+                relation::Field::new(eq.implicit().unwrap(), &CompileOptions::default()).unwrap();
+            let typed = Sampled {
+                flat: Some(&field),
+                ..Sampled::typed(field.program())
+            };
+            let raw = of_lines(typed.cost(), &[typed], &within, &vp, &opts, &cancel);
+            assert!(
+                share(&raw.fill) < 0.05 && share(&raw.unclear) > 0.9,
+                "{text}"
+            );
+            let guess = guess_in(text, &[whole()], &opts);
+            assert!(guess.fill.is_empty() && !guess.curves.is_empty(), "{text}");
+            assert!(share(&guess.unclear) < 0.05, "{text}");
         }
     }
 

@@ -1,9 +1,10 @@
-//! The rules for e < 0 and e ≤ 0: where the sign is settled all over, or all
-//! but where e is 0. Any other region is as easily proven as typed.
+//! The rules for e < 0 and e ≤ 0.
 
 use super::poly::Poly;
 use super::{Any, Claim, Rewriter, Sign, none_of, number, truth, zero_at};
 use crate::ast::Expr;
+use crate::big::Rat;
+use crate::simplify::neg;
 
 impl Rewriter<'_> {
     /// e < 0 or e ≤ 0 by one rule, or `None` where none applies.
@@ -15,6 +16,13 @@ impl Rewriter<'_> {
         if let Some(any) = self.sign_of_choice(&p, s) {
             return Some(any);
         }
+        if s.line
+            && let Some(any) = self
+                .sign_of_powers(&p, s)
+                .or_else(|| self.sign_of_quotient(e, &p, s))
+        {
+            return Some(any);
+        }
         let d = self.multiplied_out(&p)?;
         self.sign_by_range(&d, s).or_else(|| {
             // c·s², written out: x⁴ + y⁴ − 2x²y².
@@ -23,6 +31,69 @@ impl Rewriter<'_> {
             let square = self.as_factor(&root)?.powi(2, &self.work)?;
             self.sign_by_range(&square.scale(c, &self.work)?, s)
         })
+    }
+
+    /// Put a sum over one denominator when that shortens it. The two
+    /// signs of the denominator are disjoint, neither draws a line, and
+    /// the domain as typed still rules out holes in either case.
+    fn sign_of_quotient(&mut self, e: &Expr, p: &Poly, s: Sign) -> Option<Any> {
+        if p.len() < 2 {
+            return None;
+        }
+        let under = p.common().negative();
+        if under.is_one() {
+            return None;
+        }
+        let over = p.over(&under.pow(-1)?)?;
+        let a = self.written(&over, &under)?;
+        let b = self.term(Rat::int(1), &under)?;
+        // Count the division too: just moving it isn't a simplification.
+        if a.depth_and_size().1 + b.depth_and_size().1 + 1 >= e.depth_and_size().1
+            && self.read(&a, false)?.only_term().is_none()
+        {
+            return None;
+        }
+        // A factor shared with the denominator could put the numerator's
+        // line along a hole. Leave the division in place in that case.
+        if self.cancelled(e, p).is_some() {
+            return None;
+        }
+        Some(vec![
+            vec![
+                Claim::Sign(a.clone(), s),
+                Claim::bound(neg(b.clone()), true),
+            ],
+            vec![Claim::Sign(neg(a), s), Claim::bound(b, true)],
+        ])
+    }
+
+    /// In a product O·E² only the odd powers decide the sign away from
+    /// E = 0. A strict test leaves a dashed line there. A closed one adds
+    /// just the part of that line outside the area already filled.
+    fn sign_of_powers(&mut self, p: &Poly, s: Sign) -> Option<Any> {
+        let (m, c) = p.only_term()?;
+        if !m.factors().any(|(_, k)| k > 1) || !m.negative().is_one() {
+            return None;
+        }
+        let (odd, even) = m.by_parity();
+        let odd = self.term(Rat::int(1), &odd)?;
+        let odd = if c.is_negative() { neg(odd) } else { odd };
+        let area = Claim::Sign(odd.clone(), s);
+        if even.is_one() {
+            return Some(vec![vec![area]]);
+        }
+        let even = self.term(Rat::int(1), &even)?;
+        if s.strict {
+            Some(vec![vec![area, Claim::NonZero(even, true)]])
+        } else if self.may_fill(&even) {
+            // The odd part's edge could then run through the fill.
+            None
+        } else {
+            Some(vec![
+                vec![area],
+                vec![Claim::Zero(even), Claim::bound(neg(odd), true)],
+            ])
+        }
     }
 
     /// Where the values' ends decide: a sum never below 0 is ≤ 0 only where

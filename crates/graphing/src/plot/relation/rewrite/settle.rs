@@ -399,7 +399,7 @@ impl Rewriter<'_> {
 
     /// Whether `e` may be 0 over an area, as |x| − x and ⌊x⌋ − ⌊y⌋ are:
     /// `false` is certain of any area intervals can prove.
-    fn may_fill(&mut self, e: &Expr) -> bool {
+    pub(super) fn may_fill(&mut self, e: &Expr) -> bool {
         self.piece_may_fill(e, 1 << MOST_CHOICES)
     }
 

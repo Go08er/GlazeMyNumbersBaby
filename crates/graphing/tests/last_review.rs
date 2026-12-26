@@ -1,0 +1,184 @@
+//! The last review before 0.5.0: ordinary graphs, at the view a graph opens
+//! with, that 0.4.2 drew without a word and that are now shown as guesses,
+//! as too fine to draw, or with lines that belong to nothing. Each test
+//! failed when it was written.
+
+use graphing::{Graph, Plot, Point, Viewport};
+
+fn opening_view() -> Viewport {
+    Viewport::default_for_size(1280.0, 800.0)
+}
+
+fn plot(text: &str) -> Plot {
+    let mut g = Graph::new();
+    let id = g.add_equation(text);
+    assert!(g.error(id).is_none(), "{text}");
+    g.plot(&opening_view()).remove(0).plot
+}
+
+/// How long the lines are, in pixels of the opening view (40 to a unit).
+fn length_px(lines: &[Vec<Point>]) -> f64 {
+    let steps = lines.iter().flat_map(|l| l.windows(2));
+    40.0 * steps
+        .map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y))
+        .sum::<f64>()
+}
+
+/// Those of `texts` that are partly a guess, and by how much.
+fn guessed(texts: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for text in texts {
+        let guess = plot(text).guess;
+        let (line, areas) = (length_px(&guess.curves), guess.fill.len());
+        if line > 0.0 || areas > 0 {
+            found.push(format!("{text}: {line:.0} px of line, {areas} areas"));
+        }
+    }
+    found
+}
+
+/// A region ends without a line where its formula stops being defined
+/// (ruling 2): no solution of √(xy) = 2 is on an axis.
+#[test]
+fn the_edge_of_a_domain_is_no_line() {
+    // Each with the edges of its domain: x or y, and where.
+    let regions: [(&str, &[(char, f64)]); 6] = [
+        ("sqrt(x*y)<2", &[('x', 0.0), ('y', 0.0)]),
+        ("sqrt(4-y)<x^2", &[('y', 4.0)]),
+        ("sqrt(1-x)+y^2<3", &[('x', 1.0)]),
+        ("x^2+sqrt(1-y)<=3", &[('y', 1.0)]),
+        ("sqrt(4-x)+sqrt(4-y)<3", &[('x', 4.0), ('y', 4.0)]),
+        ("arccos(x/4)<y^2", &[('x', 4.0)]),
+    ];
+    let mut found = Vec::new();
+    for (text, edges) in regions {
+        let curves = plot(text).curves;
+        for &(axis, at) in edges {
+            let on = |p: &Point| (if axis == 'x' { p.x } else { p.y }) == at;
+            let along: Vec<Vec<Point>> = curves
+                .iter()
+                .flat_map(|l| l.windows(2))
+                .filter(|p| p.iter().all(on))
+                .map(<[Point]>::to_vec)
+                .collect();
+            let px = length_px(&along);
+            if px > 1.0 {
+                found.push(format!("{text}: {px:.0} px along {axis} = {at}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Curves that touch a line of the grid from one side, or cross there.
+#[test]
+fn a_curve_that_turns_back_on_the_grid_is_no_guess() {
+    let found = guessed(&[
+        "abs(y)=abs(cos(x))",
+        "abs(y)=abs(sin(x))",
+        "abs(y)=2*abs(sin(x))",
+        "abs(sin(x))+abs(y)=1",
+        "abs(y)=1-cos(x)",
+        "abs(y)=abs(x^2-3)",
+        "abs(y)=abs(x^3-x)",
+        "abs(y)<abs(sin(x))",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A line that lies along the grid, in an equation with x or y on both
+/// sides: (x + y)² = x² + y² is the two axes, x² + y² = x² + 4 is y = ±2.
+#[test]
+fn a_line_along_the_grid_is_no_guess() {
+    let found = guessed(&[
+        "(x+y)^2=x^2+y^2",
+        "(x+y)^2=(x-y)^2",
+        "(x+y)^2=x^2+2*x*y+4",
+        "(x+1)^2=x^2+2*x+y^2",
+        "x^2+y^2=x^2+4",
+        "y*(x^2+1)=2*x^2+2",
+        "(x+y)^3=x^3+y^3",
+        "sin(x)^2+cos(x)^2=y^2",
+        "e^(x+y)=e^x*e^2",
+        "sqrt(x^2*y^2)=abs(x)",
+        "(x+y)^2<x^2+2*x*y+4",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The boundary of a quotient's region, along a line of the grid.
+#[test]
+fn a_quotients_boundary_is_no_guess() {
+    let found = guessed(&[
+        "(x+y)/(x-y)>1",
+        "(x+y)/(x-y)<1",
+        "x/(x-y)>1",
+        "x/(x+y)<1",
+        "(x+2*y)/(x+y)>1",
+        "y/(x-y)>-1",
+        "1/(x-y)>1/x",
+        "(x^2+y^2)/(x^2-y^2)>1",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The boundary of a region where the formula has a zero of a higher order.
+#[test]
+fn a_multiple_zero_is_no_guess() {
+    let found = guessed(&[
+        "x^3>0",
+        "sin(x)<x",
+        "tan(x)>x",
+        "x^2*(x-3)<0",
+        "(x-2)^2*(x+1)>0",
+        "y*(x+y)^2<0",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A circle isn't too fine to draw, nor a curve beside its asymptote.
+#[test]
+fn a_whole_curve_leaves_nothing_out() {
+    let texts = [
+        "abs(y)=sqrt(5-x^2)",
+        "abs(x)=sqrt(7-y^2)",
+        "abs(y-1.5)=sqrt(3-x^2)",
+        "x*ln(y)=2",
+        "y*ln(x)=2",
+    ];
+    let vp = opening_view();
+    let found: Vec<_> = texts.iter().filter(|t| plot(t).leaves_out(&vp)).collect();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A traced label has as many digits as its point needs, no more (rulings
+/// 82 and 90): beside the step at 6/2.3 = 2.60869…, 2.608 is on y = 5.
+#[test]
+fn a_label_beside_a_step_is_short() {
+    let vp = opening_view();
+    let mut found = Vec::new();
+    for (text, slope) in [("y=floor(2.3*x)", 2.3), ("y=floor(3*x)", 3.0)] {
+        let mut g = Graph::new();
+        g.add_equation(text);
+        let plots = g.plot(&vp);
+        // Between two steps, a pixel or two to the left and the right.
+        for step in 1..6 {
+            for beside in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+                for up in [0.1, 0.3, 0.7, 0.9] {
+                    let px = 640.0 + 40.0 * f64::from(step) / slope + beside;
+                    let py = 400.0 - 40.0 * (f64::from(step) - up);
+                    let Some((_, t)) = g.trace(&vp, &plots, px, py, 20.0) else {
+                        continue;
+                    };
+                    let label = t.text();
+                    if label.chars().count() > 20 {
+                        found.push(format!("{text}: {label}"));
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert!(found.is_empty(), "{found:#?}");
+}

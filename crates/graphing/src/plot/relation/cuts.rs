@@ -881,7 +881,8 @@ impl Cuts {
     ) -> Option<Cut> {
         let n = self.sites.len();
         let mut all: [Vec<Option<Span>>; 2] = [vec![None; n], vec![None; n]];
-        for (p, spans) in self.cover(r, work, &mut [false; 4]).iter() {
+        let (cover, _) = self.cover(r, work);
+        for (p, spans) in cover.iter() {
             // (No point has a value outside of `whole`.)
             let Some(v) = within(&p.v, whole.iv) else {
                 continue;
@@ -927,8 +928,7 @@ impl Cuts {
         let first = out.len();
         let mut work = 0;
         if whole.dec > Dec::Ill && !whole.is_empty() {
-            let mut omitted = [false; 4];
-            let cover = self.cover(r, &mut work, &mut omitted);
+            let (cover, omitted) = self.cover(r, &mut work);
             // (Both enclose F there, and so does what they share.)
             let values = |is_inner: bool| {
                 let parts = cover.parts.iter();
@@ -956,8 +956,9 @@ impl Cuts {
         Parts::one(work)
     }
 
-    /// (Adds its work to `work`.)
-    fn cover(&self, r: &Rect, work: &mut usize, omitted: &mut [bool; 4]) -> Cover {
+    /// The cover and the edges its interior proof may omit.
+    fn cover(&self, r: &Rect, work: &mut usize) -> (Cover, [bool; 4]) {
+        let mut omitted = [false; 4];
         let n = self.sites.len();
         let mut done: Vec<Cover> = Vec::with_capacity(self.nodes.len());
         for (i, node) in self.nodes.iter().enumerate() {
@@ -990,12 +991,12 @@ impl Cuts {
             for (k, site) in self.sites.iter().enumerate() {
                 if site.arg == i {
                     *work += site.work() * c.parts.len();
-                    c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)), omitted);
+                    c = site.cut(&c, k, node.slope.filter(|s| s.has_edges(r)), &mut omitted);
                 }
             }
             done.push(c);
         }
-        done.swap_remove(self.root)
+        (done.swap_remove(self.root), omitted)
     }
 
     fn function(&self, f: Func, v: &DecInterval, site: usize, spans: &[Span]) -> DecInterval {

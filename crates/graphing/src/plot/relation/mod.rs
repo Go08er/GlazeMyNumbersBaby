@@ -209,7 +209,6 @@ pub(crate) enum Want {
     NotPositive,
     /// Defined, whatever its value (a factor's domain, kept when the
     /// relation is rewritten without it).
-    #[cfg_attr(not(test), allow(dead_code))]
     Defined,
 }
 

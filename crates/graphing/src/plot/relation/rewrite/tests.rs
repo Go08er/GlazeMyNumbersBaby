@@ -165,6 +165,16 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("(x^2-y^2)/(x-y)=1", "x+y-1 = 0, [x-y != 0]"),
     ("x*(1/x)=1", "[0 = 0], [x != 0]"),
     ("x*y=x", "x = 0 or y-1 = 0"),
+    ("(x+y)^2=x^2+y^2", "x = 0 or y = 0"),
+    ("x^2+y^2=x^2+4", "y^2-4 = 0"),
+    ("y*(x^2+1)=2*x^2+2", "y-2 = 0"),
+    ("sqrt(x^2*y^2)=abs(x)", "x = 0 or y^2-1 = 0"),
+    ("(x+y)^2<x^2+2*x*y+4", "y^2-4 < 0"),
+    ("log(x)<x/1", "-x+log(x) < 0"),
+    ("5<(x-0.5)^2/1+(y+2.5)^2/1", "-(x-0.5)^2-(y+2.5)^2+5 < 0"),
+    ("ln(x)+y^2<=ln(x)+4", "y^2-4 <= 0, [-x < 0]"),
+    ("x^0=y", "-y+1 = 0, [x != 0]"),
+    ("1^x=y^2+1", "y = 0"),
     ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
     ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
     ("x*y/x=1", "y-1 = 0, [x != 0]"),
@@ -243,6 +253,15 @@ const REWRITTEN: &[(&str, &str)] = &[
     // ≠ 0 as < 0 or > 0: with a line (once) where F is 0, without one at a
     // pole.
     ("0<(x-y)^2", "x-y < 0 or [-(x-y) < 0]"),
+    ("0<x^3", "-x < 0"),
+    ("x^2*(x-3)<0", "x-3 < 0, x < 0 or x-3 < 0, [-x < 0]"),
+    ("x^2*y<=0", "y <= 0 or x = 0, [-y < 0]"),
+    ("0<=x^2*y", "-y <= 0 or x = 0, [y < 0]"),
+    (
+        "(x+y)/(x-y)<1",
+        "2*y < 0, [-(x-y) < 0] or -(2*y) < 0, [x-y < 0]",
+    ),
+    ("x/(x-y)<=1", "y <= 0, [-(x-y) < 0] or -y <= 0, [x-y < 0]"),
     ("0<(x^2+y^2-1)^2", "x^2+y^2-1 < 0 or [-(x^2+y^2-1) < 0]"),
     ("0<1/(x-y)^2", "[x-y < 0] or [-(x-y) < 0]"),
     ("2x^2*y<x^4+y^2", "x^2-y < 0 or [-(x^2-y) < 0]"),
@@ -293,7 +312,6 @@ const TYPED: &[&str] = &[
     "x*y<1",
     "abs(x)+abs(y)<1",
     "0<x*y<1",
-    "x^0=y",
     "root(x,y)=0",
     "log(x,y)=0",
     "y=abs(x)",
@@ -309,8 +327,10 @@ const TYPED: &[&str] = &[
     "sin(x)=cos(floor(y))",
     "sin(x)<sin(y)",
     "x/y<0",
+    "x/y<1",
+    "1/x+1/y<1",
     "(x^2-4)/(x-2)<y",
-    "x^2*y<=0",
+    "abs(x-y)*max(x,y)-y^3<abs(x)*(x^2-y^2)/(x^2-2x*y+y^2)",
     "max(x,y)<0",
     "abs(x)+x<abs(y)+y",
 ];
@@ -393,6 +413,12 @@ fn areas_open_where_they_meet_stay_as_typed() {
 fn regions_have_their_lines_and_no_others() {
     let wrong = drawn_otherwise(&[
         ("(x-y)^2>0", 256.0, DIAGONAL),
+        ("x^2*y<0", 128.0, 24.0),
+        ("x^2*y<=0", 128.0, 24.0),
+        ("(x-2)^2*(x+1)>0", 144.0, 32.0),
+        ("(x-2)^2*(x+1)>=0", 144.0, 16.0),
+        ("(x+y)/(x-y)>1", 64.0, 16.0),
+        ("(x^2+y^2)/(x^2-y^2)>1", 128.0, 16.0),
         ("(x^2+y^2-1)^2>0", 256.0, 2.0 * std::f64::consts::PI),
         ("1/(x-y)^2>0", 256.0, 0.0),
         ("x^4+y^4<=2x^2*y^2", 0.0, 2.0 * DIAGONAL),
@@ -500,6 +526,7 @@ fn a_decimal_slider_is_rewritten_as_its_number_is() {
         "(x^2-y^2)/(x-d*y)=1",
         "x/(x-d)+y/(y-d)=1",
         "(x+y)/(x^2+y^2-d)=1",
+        "1<(x+d*y)/(x-y)",
     ]
     .into_iter()
     .filter(as_typed)
@@ -1119,8 +1146,27 @@ mod oracle {
     /// Relations for every rule beyond [`REWRITTEN`]'s, their domains' ends
     /// at the points tried.
     const MORE: &[&str] = &[
+        // Terms that cancel, including ones with holes.
+        "(x+y)^2=(x-y)^2",
+        "(x+1)^2=x^2+2*x+y^2",
+        "(x+y)^3=x^3+y^3",
+        "x^2+y^2+1/x=x^2+4+1/x",
+        "y*(x^2-1)=2*x^2-2",
+        "abs(x)<sqrt(x^2*y^2)",
+        "sqrt(x+1)=sqrt(y-2)",
+        "1^(1/x)=y^2+1",
+        "1^ln(x)<=y+1",
+        "(x+d)^2=x^2+2*d*x+y^2",
         // Powers and roots, by what the exponent is.
         "x^(2/3)=0",
+        "0<(x-2)^2*(x+1)",
+        "y*(x+y)^2<0",
+        "(x+y)*y*(x+y)<=0",
+        "0<=x^4*y^3",
+        "0<x^2*(x-1)^2*y",
+        "(x-1)^4*ln(y)^3<=0",
+        "(x-1)^2*(1/y+1)^3<=0",
+        "x^2*y<=0<=x^2*y",
         "x^(-2)*y=0",
         "x^0=1",
         "x^y=0",
@@ -1244,6 +1290,16 @@ mod oracle {
         "sin(x)<=-1",
         "cosh(x)<=1",
         "(x-1)/(x-1)<=1",
+        "1<(x+y)/(x-y)",
+        "x/(x+y)<1",
+        "1<(x+2*y)/(x+y)",
+        "-1<y/(x-y)",
+        "1/x<1/(x-y)",
+        "1<(x^2+y^2)/(x^2-y^2)",
+        "1<(x+d*y)/(x-y)",
+        "(x-y)/(x-y)<=1",
+        "(sqrt(x)+y)/(sqrt(x)-y)<1",
+        "(x+y)/(x-y)<1<=(x-y)/(x+y)",
         // |·|, max, min and sign, in curves and regions.
         "x*abs(x)-x^2<=0<=abs(x)-x",
         "0<=abs(x)-x<=abs(y)-y",
