@@ -60,7 +60,10 @@ pub mod text {
     /// Where a glyph is drawn across: the nearest quarter pixel, a tie (or
     /// what the two apps' arithmetic makes of one) to the left.
     pub fn quarter(x: f32) -> f32 {
-        (x * 4.0 - 0.05).round() / 4.0
+        // Allow a twentieth of a quarter pixel for the two text engines
+        // to disagree on a tie.
+        const TIE: f32 = 0.05;
+        (x * 4.0 - TIE).round() / 4.0
     }
 
     /// The calculator display's value: largest size and weight.
@@ -299,6 +302,7 @@ pub mod controls {
     /// The largest a label or icon is in a key `height` high: the tallest
     /// label, `|x|`, stays inside it.
     pub fn key_label_most(height: f32) -> f32 {
+        // Leave a tenth of the height free above and below.
         (height * 0.8).max(super::text::BUTTON_MIN_SIZE)
     }
 
@@ -534,9 +538,12 @@ pub mod programmer {
     /// `row` high: less of both in a short window, where they would leave
     /// the bits no room.
     pub fn bit_row(row: f32) -> (f32, f32) {
+        // Keep at least three fifths for the bit. Past 24 px each
+        // four more pixels give it one more pixel of inset on each side.
+        const INSET_START: f32 = 24.0;
         (
             BIT_INDEX_H.min(row * 0.4),
-            ((row - 24.0) / 4.0).clamp(1.0, BIT_INSET_Y),
+            ((row - INSET_START) / 4.0).clamp(1.0, BIT_INSET_Y),
         )
     }
 }
