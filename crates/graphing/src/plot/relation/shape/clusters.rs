@@ -1042,7 +1042,12 @@ fn middle(r: &Rect) -> Point {
 fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
     let holds = |r: &Rect| {
         let v = p.enclose(r);
-        v.dec >= Dec::Dac && if fill { v.lt0() } else { v.lo() >= 0.0 }
+        v.dec >= Dec::Dac
+            && if fill {
+                v.lt0() || p.condition.want == Want::NotPositive && v.iv == Interval::point(0.0)
+            } else {
+                v.lo() >= 0.0
+            }
     };
     [Axis::X, Axis::Y].into_iter().any(|axis| {
         let [a, b] = r.sides(axis);

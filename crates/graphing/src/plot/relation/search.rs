@@ -1088,7 +1088,7 @@ impl<'a> Search<'a> {
             if let Some(across) = axis
                 && one.line
                 && matches!(one.want, Want::Negative | Want::NotPositive)
-                && let Some(found) = self.monotone(c, condition, one, gradient, across)
+                && let Some(found) = self.flat_crossing(c, condition, one, gradient, across)
             {
                 return found;
             }
@@ -1140,12 +1140,11 @@ impl<'a> Search<'a> {
         Found::Open(Some(along))
     }
 
-    /// A slope can reach zero without changing sign. Opposite sides
-    /// prove a crossing on every transverse line. An analytic function
-    /// that differs at its ends cannot be constant on any subinterval,
-    /// so the zero is unique. Without a slope bound we can draw only
-    /// a straight line or a cell small enough to need no chord proof.
-    fn monotone(
+    /// Opposite sides prove a crossing on every transverse line. In a
+    /// smallest cell several crossings look like one. A longer straight
+    /// arc still needs uniqueness: a monotone analytic function differing
+    /// at its ends cannot be constant on any subinterval.
+    fn flat_crossing(
         &mut self,
         c: Cell,
         condition: usize,
@@ -1153,29 +1152,63 @@ impl<'a> Search<'a> {
         gradient: Gradient,
         across: Axis,
     ) -> Option<Found> {
-        let [dx, dy] = gradient;
-        let (d, parallel) = if across == Axis::X {
-            (dx, dy)
-        } else {
-            (dy, dx)
+        let (i, width, floor, full) = match across {
+            Axis::X => (0, c.kx, self.floor.0, c.ky == self.arc.1),
+            Axis::Y => (1, c.ky, self.floor.1, c.kx == self.arc.0),
         };
-        if (d.lo() < 0.0 && d.hi() > 0.0)
-            || (!within(c, self.floor) && parallel != Interval::point(0.0))
-        {
+        let d = gradient[i];
+        let turns = d.lo() < 0.0 && d.hi() > 0.0;
+        let flat = gradient[1 - i] == Interval::point(0.0);
+        let small = within(c, self.floor);
+        if !small && (!flat || turns && (!full || width > floor)) {
             return None;
         }
         let along = other(across);
         let costs = one.field.costs();
         self.spend(2 * costs.enclosure);
-        let sides = c
-            .rect()
-            .sides(along)
-            .map(|r| one.of(&one.field.enclose(&r)));
+        let edges = c.rect().sides(along);
+        let ends = edges.map(|r| one.field.enclose(&r));
+        let sides = ends.map(|v| one.of(&v));
+        if sides.contains(&Truth::Unknown) {
+            return None;
+        }
+        let mut gradient = gradient;
+        if turns && sides[0] == sides[1] {
+            // Each half is within this much of its outer edge. Near a
+            // flat crossing, prove the neighbours by narrowing across.
+            let reach = (d * Interval::point(0.5 * exp2(width))).mig_mag().1;
+            if ends.iter().any(|v| v.iv.mig_mag().0 <= reach) {
+                // Narrow only once per tile, before splitting along.
+                if !flat || !full || ends.iter().any(|v| v.iv.contains_zero()) {
+                    return None;
+                }
+                // At a turn leave the strip for the probes in the shape.
+                if width == floor {
+                    self.spend(2 * costs.gradient);
+                    let [a, b] = edges.map(|r| one.field.gradient(&r));
+                    if a?[i].gt0() != b?[i].gt0() {
+                        return None;
+                    }
+                }
+                return self
+                    .thin_halves(c, across, THIN)
+                    .map(|_| Found::AtEdge(across));
+            }
+        } else if turns {
+            if !small {
+                return None;
+            }
+            // Only the direction between opposite sides is known.
+            gradient[i] = if sides[0] == Truth::True {
+                Interval::new(0.0, d.hi())
+            } else {
+                Interval::new(d.lo(), 0.0)
+            };
+        }
         match sides {
             [Truth::False, Truth::False] => Some(Found::Outside),
             [Truth::True, Truth::True] => Some(Found::Is(State::Inside)),
-            [Truth::Unknown, _] | [_, Truth::Unknown] => None,
-            _ => one.field.analytic().then_some(Found::Arc(Arc {
+            _ => (small || one.field.analytic()).then_some(Found::Arc(Arc {
                 cell: c,
                 state: State::Arc {
                     condition,
