@@ -21,7 +21,7 @@
 //! At a step or a pole a field isn't continuous, and nothing is joined.
 
 use super::arcs::Arcs;
-use super::grid::Grid;
+use super::grid::{Grid, corners};
 use super::groups::Groups;
 use super::lines::Piece;
 use super::outline::{Outline, Ring};
@@ -30,6 +30,7 @@ use crate::equation::Axis;
 use crate::interval::{Dec, Interval};
 use crate::plot::relation::{Cancel, Want};
 use crate::plot::{Point, Polyline};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// Largest size of a group a line runs through (pixels).
@@ -250,7 +251,11 @@ impl Group<'_> {
     fn draw(&self, pen: &mut Pen, dots: &mut Vec<Polyline>) -> bool {
         let fills = self.all[0].condition.want != Want::Zero;
         if !is_within(&self.bounds, ACROSS_PX, self.scale) {
-            return !fills && self.on_line(pen);
+            return if fills {
+                self.strip(pen)
+            } else {
+                self.on_line(pen)
+            };
         }
         let sides = self.sides();
         if self.ends.is_empty() {
@@ -298,6 +303,67 @@ impl Group<'_> {
             place = self.turn(probe, ways[0], ways[1]).unwrap_or(place);
         }
         self.lead(&lines, Some(place), &sides, pen)
+    }
+
+    /// A strip empty on both sides can hide a line of solutions for ≤,
+    /// but not for <. A filled strip can hide a gap. Keep the whole group
+    /// open if an edge comes to it or we find even one point in the gap.
+    fn strip(&self, pen: &mut Pen) -> bool {
+        let [p] = self.all else { return false };
+        if !self.ends.is_empty()
+            || self.arcs.exhausted
+            || !p.condition.line
+            || self
+                .cells
+                .iter()
+                .any(|u| self.scale.size(&u.cell.rect()) > 1.0)
+        {
+            return false;
+        }
+        let sides = self.sides();
+        let fill = !sides.is_empty();
+        if !fill && (p.condition.want != Want::Negative || self.cells.iter().any(|u| u.exists)) {
+            return false;
+        }
+        let beside: HashSet<_> = sides.into_iter().flat_map(|(a, b, _)| [a, b]).collect();
+        for u in &self.cells {
+            // At most one enclosure of the interior, seven samples,
+            // four corners and six sides.
+            if p.budget.cancel.is_set() || !p.budget.has(18 * p.costs.enclosure + 5 * p.costs.value)
+            {
+                return false;
+            }
+            let r = u.cell.rect();
+            let inside = r.without_ends(Axis::X).without_ends(Axis::Y);
+            if p.enclose(&inside).dec < Dec::Dac || !matches_strip(p, &r, fill) {
+                return false;
+            }
+            // Where a slanting strip meets the frame, one of its
+            // opposite corners can be off the last filled edge.
+            let ends = corners(&r);
+            let near = ends.map(|q| {
+                u.ring
+                    .iter()
+                    .any(|id| beside.contains(id) && pen.grid.at(*id) == q)
+            });
+            let across = near[0] && near[2]
+                || near[1] && near[3]
+                || (0..4).any(|k| {
+                    let j = (k + 2) % 4;
+                    near[k] && p.holds_on(&Rect::point(ends[j].x, ends[j].y))
+                });
+            if !across && !thin(p, &r, fill) {
+                return false;
+            }
+        }
+        if fill {
+            pen.rings.extend(
+                self.cells
+                    .iter()
+                    .map(|u| u.ring.iter().map(|&id| (id, true)).collect()),
+            );
+        }
+        true
     }
 
     /// The slopes may say nothing on a whole line of zeros, as at
@@ -938,4 +1004,53 @@ fn between(a: Point, b: Point, t: f64) -> Point {
 
 fn middle(r: &Rect) -> Point {
     Point::new(r.x.mid(), r.y.mid())
+}
+
+/// Bound the strip by sides at most two cells apart. A whole side may
+/// already have a definite sign where neither of its cells does.
+fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
+    let holds = |r: &Rect| {
+        let v = p.enclose(r);
+        v.dec >= Dec::Dac && if fill { v.lt0() } else { v.lo() >= 0.0 }
+    };
+    [Axis::X, Axis::Y].into_iter().any(|axis| {
+        let [a, b] = r.sides(axis);
+        let [lo, hi] = [holds(&a), holds(&b)];
+        let outer = |s: Rect, sign: f64| match axis {
+            Axis::X => Rect {
+                y: Interval::point(s.y.lo() + sign * r.y.width()),
+                ..s
+            },
+            Axis::Y => Rect {
+                x: Interval::point(s.x.lo() + sign * r.x.width()),
+                ..s
+            },
+        };
+        lo && hi || lo && holds(&outer(b, 1.0)) || hi && holds(&outer(a, -1.0))
+    })
+}
+
+/// Try the centre and the turning point of a parabola through three
+/// values on each axis. Only an enclosure decides whether it is a gap.
+fn matches_strip(p: &Probe, r: &Rect, fill: bool) -> bool {
+    let at = |q: Point| {
+        let v = p.enclose(&Rect::point(q.x, q.y));
+        v.dec >= Dec::Dac && if fill { !v.gt0() } else { !v.lt0() }
+    };
+    let mid = middle(r);
+    if !at(mid) {
+        return false;
+    }
+    let m = p.value(mid.x, mid.y);
+    [Axis::X, Axis::Y].into_iter().all(|axis| {
+        let [a, b] = r.sides(axis).map(|s| middle(&s));
+        let [u, v] = [a, b].map(|q| p.value(q.x, q.y));
+        let check = |y: f64| if fill { y > 0.0 } else { y < 0.0 };
+        if check(u) && !at(a) || check(v) && !at(b) {
+            return false;
+        }
+        let (u, v) = (u - m, v - m);
+        let t = 0.5 + 0.25 * (u - v) / (u + v);
+        !(0.0..=1.0).contains(&t) || at(between(a, b, t))
+    })
 }

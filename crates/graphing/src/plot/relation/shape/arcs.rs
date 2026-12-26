@@ -85,7 +85,7 @@ pub(super) struct Arcs {
     pub edges: Vec<Edge>,
     /// Cells of arcs that couldn't be drawn as promised.
     pub unproven: Vec<Unproven>,
-    /// Some of them for want of work.
+    /// The search or drawing ran out of work.
     pub exhausted: bool,
 }
 

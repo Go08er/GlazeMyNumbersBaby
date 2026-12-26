@@ -1756,6 +1756,19 @@ fn a_touch_from_inside_can_be_a_whole_excluded_segment() {
     }
 }
 
+/// A parabola turns between the grid lines. Its two roots are much
+/// closer than a pixel but the interval between them is real.
+#[test]
+fn a_thin_gap_or_area_stays_visible_or_unknown() {
+    for op in [">", "<"] {
+        let q = Point::new(1.1, 0.33);
+        let p = whole(&format!("(x-1.1)^2{op}10^-9"));
+        if winding(&p.unknown, q) == 0 {
+            assert_eq!(winding(&p.fill, q), i32::from(op == "<"));
+        }
+    }
+}
+
 #[test]
 fn a_line_that_a_field_only_touches_is_drawn() {
     let far = |v: f64, to: f64| (v - to).abs() * PX;
