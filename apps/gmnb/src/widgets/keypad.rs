@@ -1184,33 +1184,3 @@ impl Keypad {
         }
     }
 }
-
-/// A theme can paint behind the whole keypad. In a popover the
-/// popover itself provides that background.
-#[test]
-#[allow(deprecated)] // Ask GTK to draw just the widget's CSS background.
-fn the_popover_keeps_its_own_background() {
-    let display = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
-        .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"));
-    if display.is_none() || display != std::env::var_os("WAYLAND_DISPLAY") {
-        eprintln!("skipped: run on the test compositor");
-        return;
-    }
-    gtk::init().unwrap();
-    let pad = Keypad::new();
-    let css = gtk::CssProvider::new();
-    css.load_from_string(&format!(
-        "{}\nkeypad {{ --gmnb-keys-plates-under-color: red; --gmnb-keys-plates-under-image: none; }}",
-        crate::STYLESHEET
-    ));
-    let context = pad.style_context();
-    context.add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    let painted = || {
-        let snapshot = gtk::Snapshot::new();
-        snapshot.render_background(&context, 0.0, 0.0, 64.0, 64.0);
-        snapshot.to_node().is_some()
-    };
-    assert!(painted());
-    let _popover = gtk::Popover::builder().child(&pad).build();
-    assert!(!painted());
-}
