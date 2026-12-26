@@ -5,7 +5,7 @@
 %global debug_package %{nil}
 
 Name:           gmnb
-Version:        0.4.2
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        GlazeMyNumbers,Baby: a pointlessly beautiful calculator
 # The Inter, Noto subset, Outfit, Ysabeau Office, Zen Maru Gothic and Jersey 10 typefaces embedded
@@ -114,7 +114,7 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
-* Mon Dec 28 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.0-1
+* Tue Dec 29 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.0-1
 - Graphing: equations in x and y and inequalities are drawn by a new
   plotter that proves where the line runs. What it can't prove within
   its work is drawn as a marked guess, with a key on the graph, and a

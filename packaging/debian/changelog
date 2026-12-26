@@ -15,7 +15,7 @@ gmnb (0.5.0-1) unstable; urgency=medium
   * GMNB: 0.2's palette is no longer carried over; a settings file of
     0.2 is kept as settings.json.0.2. GMNB_PALETTE is gone.
 
- -- Go08er <Go08er@users.noreply.github.com>  Mon, 28 Dec 2026 12:00:00 +0000
+ -- Go08er <Go08er@users.noreply.github.com>  Tue, 29 Dec 2026 12:00:00 +0000
 
 gmnb (0.4.2-1) unstable; urgency=medium
 

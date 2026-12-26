@@ -39,19 +39,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>Standard mode with history</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-standard.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-standard.png</image>
     </screenshot>
     <screenshot>
       <caption>Graphing</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-graphing.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-graphing.png</image>
     </screenshot>
     <screenshot>
       <caption>Programmer mode</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-programmer.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-programmer.png</image>
     </screenshot>
     <screenshot>
       <caption>Live currency conversion</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-currency.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-currency.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -68,7 +68,7 @@
     <color type="primary" scheme_preference="dark">#2a2a30</color>
   </branding>
   <releases>
-    <release version="0.5.0" date="2026-12-28">
+    <release version="0.5.0" date="2026-12-29">
       <description>
         <p>Released with GMNB 0.5.0. Proven graphs of equations in x and y, and a new plain look.</p>
         <ul>
