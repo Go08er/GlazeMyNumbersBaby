@@ -703,20 +703,19 @@ impl<'a> Tracer<'a> {
                 let (all, own) = self
                     .probe
                     .enclose_with_slopes(&r, |v| Side::of(v, want).is_none());
-                if let Some(side) = Side::of(&all, want) {
-                    self.touched |= side.zero && self.may_touch(line, a.t, b.t, TOUCHES);
-                } else if all.dec >= Dec::Dac
+                // The curve can touch from either side. Accept the opposite
+                // sign only where it must run into this cell, or we could
+                // miss an isolated point or a whole excluded line. A change
+                // of side can then only be at a zero endpoint.
+                let inward = all.dec >= Dec::Dac
                     && one_sign(all.iv)
                     && !a.side.snapped
                     && !b.side.snapped
                     && !(a.side.zero && b.side.zero)
-                    && rises_inward == (all.hi() <= 0.0)
-                {
-                    // The curve can touch the edge from either side.
-                    // It must run into this cell: otherwise the touch
-                    // could be an isolated point or an excluded line.
-                    // A change of side can only be at a zero endpoint.
-                    self.touched = true;
+                    && rises_inward == (all.hi() <= 0.0);
+                if Side::of(&all, want).is_some() || inward {
+                    self.touched |=
+                        all.iv.contains_zero() && self.may_touch(line, a.t, b.t, TOUCHES);
                 } else {
                     let (along, across) =
                         own.map_or((slope, Interval::ENTIRE), |s| turned(s.gradient, line.runs));
