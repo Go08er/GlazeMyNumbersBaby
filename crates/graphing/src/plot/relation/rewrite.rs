@@ -498,6 +498,11 @@ impl<'a> Rewriter<'a> {
         } else {
             claims.push(vec![claim]);
         }
+        if helped && !self.nonzero.is_empty() {
+            for c in claims.iter_mut().flatten() {
+                self.hide_holes(c)?;
+            }
+        }
         // (As typed it is its own domain: said twice, both would be open at
         // its edge.)
         (helped || domain.is_empty()).then_some(Rewritten {

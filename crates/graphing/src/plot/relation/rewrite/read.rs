@@ -280,6 +280,7 @@ impl Rewriter<'_> {
             return None;
         };
         let size = sub(*a.clone(), *b.clone()).depth_and_size().1;
+        let shorter = |a: Expr| (a.depth_and_size().1 < size).then_some(a);
         // Two nonnegative sides have the same order as their squares:
         // √(x²y²) = |x| becomes x²(y² − 1) = 0.
         let root = |x: &Expr| matches!(x, Expr::Call(Func::Sqrt | Func::Abs, _));
@@ -289,12 +290,17 @@ impl Rewriter<'_> {
         } else {
             self.read(e, false)?
         };
+        // Divide out a hole before multiplying out the numerator.
+        if let Some(less) = self.cancelled(e, &p).and_then(shorter)
+            && self.read(&less, false)?.common().negative().is_one()
+        {
+            return Some(less);
+        }
         let d = self.multiplied_out(&p)?;
         let m = d.common();
         if !m.negative().is_one() {
             return None;
         }
-        let shorter = |a: Expr| (a.depth_and_size().1 < size).then_some(a);
         if d.len() > 1 && !m.is_one() {
             let factor = self.term(Rat::int(1), &m)?;
             return shorter(mul(factor, self.expr(&d.over(&m)?)?));
