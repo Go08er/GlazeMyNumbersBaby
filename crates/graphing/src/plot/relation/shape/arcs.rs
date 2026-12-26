@@ -849,11 +849,12 @@ impl<'a> Tracer<'a> {
     /// zero is as near as [`PLACE`] says. (That takes one enclosure, where
     /// the signs on both sides of `t` take two.)
     fn is_near(&self, line: Line, t: f64, slope: Interval) -> bool {
-        if slope.contains_zero() {
-            return false;
-        }
         let p = line.point(t);
         let v = self.probe.enclose(&Rect::point(p.x, p.y));
+        if slope.contains_zero() {
+            // On a plateau an exact zero can be far from its edge.
+            return v.iv == Interval::point(0.0) && self.probe.condition.field.analytic();
+        }
         (v.iv / slope).mig_mag().1 <= self.place(line)
     }
 
