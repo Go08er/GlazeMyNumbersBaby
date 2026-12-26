@@ -901,3 +901,42 @@ fn a_function_key_reads_over_a_themes_own_background() {
     let (l, _, r, _) = ink(&p, under, (110, 220, 164, 250));
     assert!(r > l, "nothing of CE is seen on {under:?}");
 }
+
+/// The least of CE that must be seen: something, on what it lies on.
+fn ce_is_read(p: &Pixbuf) {
+    // Inside CE, left of its label.
+    let under = pixel(p, 108, 235);
+    let (l, _, r, _) = ink(p, under, (110, 220, 164, 250));
+    assert!(r > l, "nothing of CE is seen on {under:?}");
+}
+
+/// In 0.4 the function keys' tile was `surface2`: a theme could make it
+/// dark there and give the labels a light colour. The tile is gone and the
+/// colour is kept, light on the light window.
+#[test]
+fn a_function_key_reads_with_the_tile_colour_a_theme_gives() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let tiles = "return { api = 1, name = 'Tiles', style = function()
+        return { colors = { surface2 = '#24406e' }, keys = { func = { color = '#ffffff' } } }
+        end }";
+    ce_is_read(&themed(&display, "tiles", tiles, "standard", "360x600"));
+}
+
+/// A theme whose `style` fails has the base look's keys and still its own
+/// background: the function keys have to be read over that too.
+#[test]
+fn a_function_key_reads_over_a_background_whose_style_failed() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let failing = "return { api = 1, name = 'Failing',
+        style = function() error('on purpose') end,
+        layers = { background = { draw = function(draw, frame)
+            draw:rect(0, 0, frame.width, frame.height, '#10131c')
+        end } } }";
+    ce_is_read(&themed(&display, "failing", failing, "standard", "360x600"));
+}
