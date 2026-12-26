@@ -1851,6 +1851,48 @@ mod tests {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 200.0, 200.0)
     }
 
+    #[test]
+    fn a_drag_ends_on_release_or_a_change_of_look_even_before_a_worker_replies() {
+        let display = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY");
+        if display.is_none() || display != std::env::var_os("WAYLAND_DISPLAY") {
+            eprintln!("skipped: needs the private test display");
+            return;
+        }
+        gtk::init().unwrap();
+        let window = gtk::Window::new();
+        let view = GraphView::default();
+        window.set_child(Some(&view));
+        gtk::prelude::WidgetExt::realize(&window);
+        let style = Rc::new(Style::base(&Default::default()));
+        view.set_style(&style);
+        let look = Look::of(&style);
+        let mut graph = Graph::new();
+        let id = graph.add_equation("sin(20x)*sin(20y)=0.1");
+        let from = canvas();
+        let mut moved = from;
+        moved.pan_pixels(1.4, 3.0);
+        let imp = view.imp();
+        let mut jobs = imp.jobs.borrow_mut();
+        let Plan::Worker(job, _, _) = jobs.request(&graph, &from) else {
+            panic!("expected a worker");
+        };
+        jobs.finish(job, Some(graph.plot(&from)));
+        assert!(matches!(jobs.request(&graph, &moved), Plan::Worker(..)));
+        drop(jobs);
+        let draw = || view.draw_pan(&gtk::Snapshot::new(), &style, &look, &moved);
+        for change in 0..3 {
+            imp.jobs.borrow_mut().set_panning(true);
+            assert!(draw().is_some() && imp.picture.borrow().is_some());
+            match change {
+                0 => view.end_pan(),
+                1 => view.set_color(id, [1.0, 0.0, 0.0]),
+                _ => view.set_style(&style),
+            }
+            assert!(draw().is_none() && imp.picture.borrow().is_none());
+        }
+        window.destroy();
+    }
+
     /// A line's dashes go on from group to group, as they would along all
     /// of it, and begin anew at the next line; in one path they do so by
     /// themselves.
