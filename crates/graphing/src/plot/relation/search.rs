@@ -785,8 +785,20 @@ impl<'a> Search<'a> {
         self.spend(costs.enclosure);
         match only_edge(c, &self.out.sides[side].field, &slopes.gradient) {
             Some(across) => self.look_at_edge(c, across),
-            // (0 on an upper edge, the next cell's own; or, monotone in both
-            // variables, at a corner: the line goes on in the cells beside.)
+            // Only the lower corner belongs to this cell. If both slopes
+            // can turn there, the level need not continue into a neighbour
+            // at all, as at the minimum of |x| + |y|.
+            None if v.lo() == 0.0 && slopes.gradient.into_iter().all(Interval::gt0) => {
+                self.spend(costs.gradient);
+                let field = &self.out.sides[side].field;
+                let beside = field.gradient(&c.rect().and_beside());
+                if beside.is_none_or(|g| g.into_iter().all(Interval::contains_zero)) {
+                    Found::Open(None)
+                } else {
+                    Found::Outside
+                }
+            }
+            // Any remaining zeros are on an upper edge.
             None if is_monotone && v.lo() >= 0.0 => Found::Outside,
             None => self.look_for_side(c, side, v.iv, &slopes),
         }

@@ -137,3 +137,17 @@ fn a_proven_crossing_does_not_need_an_exact_value_at_the_root() {
         );
     }
 }
+
+#[test]
+fn each_isolated_corner_of_a_jump_is_accounted_for() {
+    let p = plot("ceil(abs(abs(x)-1)+abs(abs(y)-1))=0");
+    for x in [-1.0, 1.0] {
+        for y in [-1.0, 1.0] {
+            let near = |q: &graphing::Point| (q.x - x).abs().max((q.y - y).abs()) < 0.05;
+            assert!(
+                p.curves.iter().chain(&p.unknown).flatten().any(near),
+                "{x}, {y}"
+            );
+        }
+    }
+}
