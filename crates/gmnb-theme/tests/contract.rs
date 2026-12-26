@@ -4,7 +4,8 @@
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; what
 //! a module's trap ends; what `frame.settled` is; which of the base look's
-//! plates a theme's keys leave; the globals a theme's Luau has; and the upgrade
+//! plates a theme's keys leave, and what 0.4 drew that stays on a theme's own
+//! colours; the globals a theme's Luau has; and the upgrade
 //! from 0.4 of a built-in theme's folder, one with a file that can't be read
 //! for the moment, one made read-only, and one in a themes folder made
 //! read-only, for which GMNB's own copy is served meanwhile; a theme GMNB
@@ -19,6 +20,7 @@ use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::install::{self, Record};
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self, BUILT_IN, BuiltIn, Source, Theme};
+use gmnb_theme::types::Value;
 use gmnb_theme::{Ctx, Engine, Op, OptionValue, ThemeError, ThemeValue};
 
 /// A folder of the test's own, gone when dropped.
@@ -364,6 +366,94 @@ fn a_function_key_keeps_its_tile_where_a_theme_relies_on_it() {
                 "{key}: {style} {layers}"
             );
         }
+    }
+}
+
+/// Nothing but its fill tells which of History and Memory is open. A theme
+/// of 0.4 could colour the panel and rely on the accent to show it.
+#[test]
+fn the_chosen_tab_keeps_the_accent_on_a_themes_own_panel() {
+    for (style, accent) in [
+        ("", false),
+        ("colors = { accent = '#d83b6f' }", false),
+        ("colors = { bg = '#10131c' }", false),
+        ("colors = { surface = '#24406e' }", true),
+        ("colors = { surface2 = '#24406e' }", true),
+        ("panel = { background = '#24406e' }", true),
+        ("panel = { sheet = { background = '#24406e' } }", true),
+        (
+            "panel = { tabs = { item = { background = '#24406e' } } }",
+            true,
+        ),
+    ] {
+        let dir = Dir::new("chosen-tab");
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = 'T', style = function() return {{ {style} }} end }}"
+            ),
+        );
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        assert!(resolved.notes.is_empty(), "{style}: {:#?}", resolved.notes);
+        let c = &resolved.style.tokens.colors;
+        let (fill, text) = if accent {
+            (c.accent, c.on_accent)
+        } else {
+            (c.surface2, c.fg)
+        };
+        let chosen = &resolved.style.control("panel.tabs.item").unwrap().checked;
+        let expected = gmnb_theme::types::State::filled(fill, text);
+        assert_eq!(*chosen, expected, "{style}");
+    }
+
+    // The theme's own tab still comes first.
+    let dir = Dir::new("chosen-tab-own");
+    dir.put(
+        "theme.luau",
+        "return { api = 1, name = 'T', style = function() return {
+            panel = { background = '#24406e', tabs = { item = { checked = { background = '#ffffff' } } } },
+        } end }",
+    );
+    let mut theme = Theme::load_ready(dir.source()).unwrap();
+    let item = theme
+        .style(&Ctx::default())
+        .unwrap()
+        .style
+        .control("panel.tabs.item")
+        .unwrap();
+    let own = item
+        .checked
+        .background
+        .as_ref()
+        .and_then(|fill| fill.as_color());
+    assert_eq!(own, Some(gmnb_theme::types::WHITE));
+}
+
+/// The panel was `surface2` in 0.4. A theme that made that dark could give
+/// the panel light text.
+#[test]
+fn the_panel_keeps_a_themes_own_surface2() {
+    for (style, surface2) in [
+        ("", false),
+        ("colors = { surface = '#24406e' }", false),
+        ("colors = { surface2 = '#24406e' }", true),
+    ] {
+        let dir = Dir::new("panel");
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = 'T', style = function() return {{ {style} }} end }}"
+            ),
+        );
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        let c = &resolved.style.tokens.colors;
+        let expected = if surface2 { c.surface2 } else { c.surface };
+        let Some(Value::Surface(panel)) = resolved.style.get("panel") else {
+            panic!("{style}: the panel is no surface");
+        };
+        assert_eq!(panel.background.as_color(), Some(expected), "{style}");
     }
 }
 
