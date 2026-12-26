@@ -11,6 +11,7 @@ use gtk::glib;
 use super::fit::{self, FitLabel};
 use super::icon::paths;
 use crate::access;
+use crate::inert::{own_handler, unheard};
 use crate::menu;
 use crate::theme::Hub;
 use crate::window::{follow_icon, icon_button, scroller};
@@ -190,11 +191,13 @@ impl CalcPanel {
         }
         memory_only.set_visible(false);
         // Stays on: it is the only one.
-        memory_only.connect_active_name_notify(|g| {
+        let (own, id) = own_handler();
+        own.set(memory_only.connect_active_name_notify(move |g| {
             if g.active_name().is_none() {
-                g.set_active_name(Some("memory"));
+                unheard(g, &id, || g.set_active_name(Some("memory")));
             }
-        });
+        }))
+        .unwrap();
 
         let history_list = list();
         let memory_list = list();

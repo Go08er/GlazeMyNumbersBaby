@@ -5,10 +5,6 @@
 calls apps/dgmnb/src/a11y.rs exported::walk
 calls apps/dgmnb/src/graph.rs GraphPage::replot
 calls apps/dgmnb/src/graph.rs GraphPage::start_worker
-calls apps/gmnb/src/inert.rs descendant
-calls apps/gmnb/src/inert.rs keep_selections
-calls apps/gmnb/src/inert.rs mark
-calls apps/gmnb/src/inert.rs refuse_insensitive_values::patch
 calls apps/gmnb/src/prefs.rs find_by_class
 calls apps/gmnb/src/theme.rs Hub::apply
 calls apps/gmnb/src/theme.rs Hub::restyle
