@@ -250,7 +250,7 @@ impl Group<'_> {
     fn draw(&self, pen: &mut Pen, dots: &mut Vec<Polyline>) -> bool {
         let fills = self.all[0].condition.want != Want::Zero;
         if !is_within(&self.bounds, ACROSS_PX, self.scale) {
-            return false;
+            return !fills && self.on_line(pen);
         }
         let sides = self.sides();
         if self.ends.is_empty() {
@@ -298,6 +298,45 @@ impl Group<'_> {
             place = self.turn(probe, ways[0], ways[1]).unwrap_or(place);
         }
         self.lead(&lines, Some(place), &sides, pen)
+    }
+
+    /// The slopes may say nothing on a whole line of zeros, as at
+    /// x = 0 in √(x²y²) = |x|. A proven line down the middle of a strip
+    /// at most a pixel on either side covers it as in a one-pixel cell.
+    fn on_line(&self, pen: &mut Pen) -> bool {
+        let Rect { x, y } = self.bounds;
+        let line = if x.width() <= 2.0 * self.scale.x_per_px {
+            Rect {
+                x: Interval::point(x.mid()),
+                y,
+            }
+        } else if y.width() <= 2.0 * self.scale.y_per_px {
+            Rect {
+                x,
+                y: Interval::point(y.mid()),
+            }
+        } else {
+            return false;
+        };
+        if !self.all[0].condition.line || !self.all.iter().all(|p| p.holds_on(&line)) {
+            return false;
+        }
+        let a = Point::new(line.x.lo(), line.y.lo());
+        let b = Point::new(line.x.hi(), line.y.hi());
+        let ends = [pen.point(a), pen.point(b)];
+        pen.pieces.push(Piece {
+            ends,
+            inner: 0..0,
+            drawn: true,
+        });
+        for e in self.ends {
+            let p = Point::new(e.at.x.clamp(a.x, b.x), e.at.y.clamp(a.y, b.y));
+            if p != e.at {
+                let to = pen.point(p);
+                pen.pieces.push(self.piece(e, to, 0..0));
+            }
+        }
+        true
     }
 
     /// Leads the lines through, those that meet by way of `place`, and fills
