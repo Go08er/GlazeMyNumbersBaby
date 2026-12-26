@@ -1756,6 +1756,31 @@ fn a_touch_from_inside_can_be_a_whole_excluded_segment() {
     }
 }
 
+fn check_gap(vp: Viewport) {
+    for (text, x) in [("abs(x)>0.01", 0.0), ("abs(x-1.1)>0.01", 1.1)] {
+        let p = proven(text, &vp);
+        for y in [-0.7, 0.0, 0.7] {
+            assert_eq!(winding(&p.fill, Point::new(x, y)), 0, "{text}");
+            for d in [-0.01, 0.01] {
+                assert!(distance(&p.curves, Point::new(x + d, y)) < 0.01, "{text}");
+                assert_eq!(winding(&p.fill, Point::new(x + 2.0 * d, y)), 1, "{text}");
+            }
+        }
+    }
+}
+
+/// Both edges belong to the plot even when only 0.8 pixels apart.
+#[test]
+fn a_narrow_gap_at_opening_has_both_lines() {
+    check_gap(Viewport::default_for_size(1280.0, 800.0));
+}
+
+/// At this magnification the same gap is eight pixels wide.
+#[test]
+fn a_gap_wider_than_two_pixels_stays_open() {
+    check_gap(Viewport::fit_square(0.0, 0.0, 1.0, 1280.0, 800.0));
+}
+
 /// The roots lie between the grid lines, much closer than a pixel.
 /// The interval between them is real even at a sharp or flat turn.
 #[test]
