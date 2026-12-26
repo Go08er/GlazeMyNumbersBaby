@@ -1650,7 +1650,12 @@ impl GraphPage {
         colors: &[(EquationId, Color)],
     ) -> bool {
         let (scale, bgra) = (f.cv.scale, f.cv.bgra);
-        let Some((from, dx, dy)) = self.jobs.pan_from(vp, f64::from(scale)) else {
+        let (from, dx, dy) = if f.input.pressed == Some(canvas_id()) && self.jobs.can_prepare_pan(vp)
+        {
+            (*vp, 0.0, 0.0)
+        } else if let Some(pan) = self.jobs.pan_from(vp, f64::from(scale)) {
+            pan
+        } else {
             return false;
         };
         let (surface, series) = (f.t.surface, f.t.series);
@@ -3095,18 +3100,22 @@ mod tests {
 
     /// The page drawn into `pm`, 760x700, and its accessible nodes.
     fn draw_into(g: &mut GraphPage, pm: &mut tiny_skia::Pixmap) -> Vec<ui::Node> {
-        let (mut text, mut icons, input) = (
-            crate::text::Text::new(),
-            ui::Icons::default(),
-            ui::Input::default(),
-        );
+        draw_with_input(g, pm, &ui::Input::default())
+    }
+
+    fn draw_with_input(
+        g: &mut GraphPage,
+        pm: &mut tiny_skia::Pixmap,
+        input: &ui::Input,
+    ) -> Vec<ui::Node> {
+        let (mut text, mut icons) = (crate::text::Text::new(), ui::Icons::default());
         let mut scrolls = std::collections::HashMap::new();
         let mut f = Frame::new(
             crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
             &mut text,
             &mut icons,
             crate::theme::Theme::new(false, None),
-            &input,
+            input,
             &mut scrolls,
             true,
         );
@@ -3449,6 +3458,13 @@ mod tests {
         frame_nodes(&mut g);
         let first = g.held_jobs.as_mut().unwrap().pop().unwrap();
         g.plot_done(first.seq, Some(first.graph.plot(&first.vp)), &mut cx);
+        let press = ui::Input {
+            pressed: Some(canvas_id()),
+            ..Default::default()
+        };
+        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+        draw_with_input(&mut g, &mut pm, &press);
+        assert!(g.picture.is_some(), "prepared on press");
         let draw = |page: &mut GraphPage| {
             let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
             draw_into(page, &mut pm);

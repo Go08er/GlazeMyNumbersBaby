@@ -127,6 +127,12 @@ impl PlotJobs {
         }
     }
 
+    /// A press already repaints DGMNB. Keep that drawing for the first
+    /// move only when the next view won't be plotted inline.
+    pub fn can_prepare_pan(&self, view: &Viewport) -> bool {
+        self.too_long && self.of == Some(*view) && self.running.is_none()
+    }
+
     /// The last plot's view and its offset in whole device pixels. Always
     /// translate from the original, so small moves add up without drift.
     pub fn pan_from(&self, view: &Viewport, scale: f64) -> Option<(Viewport, f64, f64)> {
