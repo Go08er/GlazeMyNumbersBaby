@@ -72,6 +72,22 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.5.0" date="2026-12-28">
+      <description>
+        <p>Proven graphs of equations in x and y, a new plain look, and themes that keep moving.</p>
+        <ul>
+          <li>Graphing: an equation that isn't "y = …", and an inequality, are drawn by a new plotter that proves where the line runs. 0.4.2 sampled a grid: it missed fine rings and broke curves where they cross.</li>
+          <li>What can't be proven with the work it is given is drawn as a best guess: a thinner line in a less vivid colour, or a fainter area; stripes where not even samples tell. A small key in the graph's corner says which is which, and a second, more thorough picture follows in the background.</li>
+          <li>While you drag a graph that takes time to draw, its last picture moves with the pointer until the new one is ready.</li>
+          <li>A theme that moves now does so for as long as its window can be seen, not only for 45 seconds after the last key, and so uses the processor all that time; its motion switch stops it. Dapple always has a gentle breeze.</li>
+          <li>A new plain look: the digits on one plate, the operators on another, the function keys on the window, larger digits and rounder corners.</li>
+          <li>A theme that paints behind the keypad and leaves the function keys alone keeps their tiles of 0.4.2.</li>
+          <li>The Vulkan acceleration setting says that Off turns on software rendering, and, where NVIDIA's driver draws with OpenGL, that keys can turn black there.</li>
+          <li>0.2's palette is no longer carried over; a settings file of 0.2 is kept as settings.json.0.2.</li>
+        </ul>
+        <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-23">
       <description>
         <p>Two new themes, and a keyboard that works as in Windows Calculator nearly everywhere.</p>

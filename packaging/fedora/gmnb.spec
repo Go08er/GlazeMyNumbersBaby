@@ -114,6 +114,20 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
+* Mon Dec 28 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.0-1
+- Graphing: equations in x and y and inequalities are drawn by a new
+  plotter that proves where the line runs. What it can't prove within
+  its work is drawn as a marked guess, with a key on the graph, and a
+  second picture with more work follows in the background
+- Dragging a graph that takes time to draw moves its last picture
+  until the new one is ready
+- GMNB: a theme that moves keeps moving for as long as its window can
+  be seen, and uses the processor all that time; its motion switch
+  stops it
+- A new plain look in both apps: the digits and the operators on
+  plates of their own, the function keys on the window
+- GMNB: 0.2's palette is no longer carried over; a settings file of
+  0.2 is kept as settings.json.0.2. GMNB_PALETTE is gone
 * Wed Dec 23 2026 Go08er <Go08er@users.noreply.github.com> - 0.4.2-1
 - GMNB comes with Aurora, Dapple and Glaze. Sprinkles and Swirls are no
   longer installed or restored; folders users already have stay
