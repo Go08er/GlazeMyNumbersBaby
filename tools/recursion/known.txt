@@ -10,7 +10,6 @@ calls apps/gmnb/src/window.rs exact_text
 calls crates/gmnb-theme/src/css.rs emit
 calls crates/gmnb-theme/src/schema.rs check
 calls crates/gmnb-theme/src/schema.rs neutral
-calls crates/gmnb-theme/src/style.rs unknown
 calls crates/gmnb-theme/src/value.rs ThemeValue as Drop::drop
 calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants

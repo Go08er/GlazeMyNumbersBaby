@@ -2,7 +2,7 @@
 //! theme's tokens merged over it, `E0` worked out from those, the theme's
 //! elements merged over that and checked, giving a typed [`Style`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 
 use crate::ThemeValue;
 use crate::check::{Notes, join};
@@ -209,7 +209,7 @@ pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
             }
         }
     }
-    unknown(schema::tree(), theme, "", &mut notes);
+    unknown(schema::tree(), theme, &mut notes);
     Resolved {
         style: Style {
             dark: ctx.dark,
@@ -222,23 +222,49 @@ pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
 }
 
 /// Notes the keys no row accounts for, under the nodes that are only
-/// parents (a row's own check notes the keys of its value).
-fn unknown(node: &Node, given: &ThemeValue, path: &str, notes: &mut Notes) {
-    if node.children.is_empty() {
-        return;
-    }
-    let ThemeValue::Map(m) = given else {
-        if node.row.is_none() {
-            notes.push(path, format!("expected a table, got {}", given.type_name()));
-        }
-        return;
-    };
-    for (key, value) in m {
+/// parents (a row's own check notes the keys of its value), in the order the
+/// theme's tables have them.
+fn unknown(tree: &Node, theme: &ThemeValue, notes: &mut Notes) {
+    // The tables being read, outermost first: each one's node, path and
+    // entries still to come.
+    let mut open = Vec::new();
+    open.extend(entries(tree, theme, "", notes).map(|m| (tree, String::new(), m)));
+    while let Some((node, path, rest)) = open.last_mut() {
+        let node = *node;
+        let Some((key, value)) = rest.next() else {
+            open.pop();
+            continue;
+        };
+        let at = join(path, key);
         match node.children.get(key.as_str()) {
-            Some(child) => unknown(child, value, &join(path, key), notes),
+            Some(child) => {
+                if let Some(rest) = entries(child, value, &at, notes) {
+                    open.push((child, at, rest));
+                }
+            }
             None if node.row.is_some() => {}
             None if path.is_empty() && TOKEN_TABLES.contains(&key.as_str()) => {}
-            None => notes.push(&join(path, key), "unknown key"),
+            None => notes.push(&at, "unknown key"),
+        }
+    }
+}
+
+/// The entries of `given`, a table for `node` at `path`, if `node` has
+/// children for them to be; one that should be a table and isn't is noted.
+fn entries<'a>(
+    node: &Node,
+    given: &'a ThemeValue,
+    path: &str,
+    notes: &mut Notes,
+) -> Option<btree_map::Iter<'a, String, ThemeValue>> {
+    match given {
+        _ if node.children.is_empty() => None,
+        ThemeValue::Map(m) => Some(m.iter()),
+        _ => {
+            if node.row.is_none() {
+                notes.push(path, format!("expected a table, got {}", given.type_name()));
+            }
+            None
         }
     }
 }
