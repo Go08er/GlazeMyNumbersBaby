@@ -1893,26 +1893,75 @@ mod tests {
     /// Lays the page out `w` wide (keep on top if `compact`), as a frame
     /// does: the hits it draws.
     fn laid_out(p: &mut CalcPage, w: f32, compact: bool) -> Vec<ui::Hit> {
-        let mut pm = tiny_skia::Pixmap::new(w as u32, 700).unwrap();
-        let (mut text, mut icons, input) = (
-            crate::text::Text::new(),
-            ui::Icons::default(),
-            ui::Input::default(),
-        );
+        painted(p, w, 700.0, compact, &ui::Input::default()).0
+    }
+
+    fn painted(
+        p: &mut CalcPage,
+        w: f32,
+        h: f32,
+        compact: bool,
+        input: &ui::Input,
+    ) -> (Vec<ui::Hit>, tiny_skia::Pixmap) {
+        let mut pm = tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
+        let (mut text, mut icons) = (crate::text::Text::new(), ui::Icons::default());
         let mut scrolls = std::collections::HashMap::new();
         let mut f = Frame::new(
             crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
             &mut text,
             &mut icons,
             crate::theme::Theme::new(false, None),
-            &input,
+            input,
             &mut scrolls,
             false,
         );
-        let area = Rect::new(0.0, 46.0, w, 654.0);
+        let area = Rect::new(0.0, 46.0, w, h - 46.0);
         p.view(&mut f, area, compact);
         p.overlay(&mut f, area);
-        f.hits.clone()
+        let hits = f.hits.clone();
+        drop(f);
+        (hits, pm)
+    }
+
+    #[test]
+    fn the_smallest_scientific_pad_fits_the_digits_and_sets_the_ring_off_equals() {
+        let mut p = CalcPage::new(None);
+        p.set_mode(CalcMode::Scientific);
+        let input = ui::Input {
+            focus: Some(id(("keypad", B::Equals.id()))),
+            focus_visible: true,
+            ..Default::default()
+        };
+        let (hits, pm) = painted(&mut p, 300.0, 400.0, false, &input);
+        let key = |b: B| {
+            hits.iter()
+                .find(|h| h.id == id(("keypad", b.id())))
+                .unwrap()
+                .full
+                .snapped()
+        };
+        let pixel = |x: f32, y: f32| pm.pixel(x as u32, y as u32).unwrap();
+        let (eight, nine, times) = (key(B::Eight), key(B::Nine), key(B::Multiply));
+        let paper = pixel(eight.x, eight.cy());
+        let between = pixel((nine.right() + times.x) / 2.0, eight.cy());
+        assert_ne!(paper, between);
+        assert_eq!(pixel((eight.right() + nine.x) / 2.0, eight.cy()), paper);
+
+        // Rows of ink across the 8, with room above and below.
+        let ink = |y| {
+            (eight.x as u32..eight.right() as u32)
+                .any(|x| pixel(x as f32, y).red() < paper.red() / 2)
+        };
+        assert!(ink(eight.cy()));
+        assert!(!ink(eight.y) && !ink(eight.bottom() - 1.0));
+
+        // From the top of "=" outwards, rail, ring, rail.
+        let eq = key(B::Equals);
+        let above = |dy| pixel(eq.cx(), eq.y - dy);
+        let rail = above(1.0);
+        assert_ne!(rail, between);
+        assert_ne!(rail, above(3.0));
+        assert_eq!(rail, above(6.0));
     }
 
     /// What the hit `which` sends, clicked, in `hits`.
