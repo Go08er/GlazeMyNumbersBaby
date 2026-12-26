@@ -936,8 +936,10 @@ impl<'a> Search<'a> {
     /// Looks at a cell that is outside the relation but maybe for its own edge
     /// `across` a variable. All along that edge, a relation is a line.
     fn look_at_edge(&mut self, c: Cell, across: Axis) -> Found {
-        if self.is_edge_done(c, across) {
-            return Found::Outside;
+        match self.edge_done(c, across) {
+            Truth::True => return Found::Outside,
+            Truth::Unknown if within(c, self.arc) => return Found::Open(Some(other(across))),
+            _ => {}
         }
         let (all, r) = (self.all, c.rect());
         let [edge, _] = r.sides(other(across));
@@ -988,8 +990,9 @@ impl<'a> Search<'a> {
     /// Whether a cell's own edge `across` a variable needs nothing of its own,
     /// where a condition jumps along it: no point of it is in the relation,
     /// or the strip on its other side is inside and the fill ends there. (Else
-    /// the relation may be the edge and nothing beside it.)
-    fn is_edge_done(&mut self, c: Cell, across: Axis) -> bool {
+    /// the relation may be the edge and nothing beside it.) If the strip
+    /// is undecided, divide along the edge: a single point can keep it open.
+    fn edge_done(&mut self, c: Cell, across: Axis) -> Truth {
         let all = self.all;
         let [edge, _] = c.rect().sides(other(across));
         self.spend(cost(all));
@@ -997,7 +1000,7 @@ impl<'a> Search<'a> {
             .iter()
             .any(|cond| cond.of(&cond.field.enclose(&edge)) == Truth::False)
         {
-            return true;
+            return Truth::True;
         }
         // Only the fill right beside the edge matters. A boundary may
         // cross the rest of the neighbour (√(xy) < 2 along either axis).
@@ -1007,12 +1010,22 @@ impl<'a> Search<'a> {
             Axis::X => r.x = beside(edge.x.lo()),
             Axis::Y => r.y = beside(edge.y.lo()),
         }
-        all.iter().all(|cond| {
+        let mut result = Truth::True;
+        for cond in all {
             let v = cond.field.enclose(&r);
             let (truth, known) = cond.decide(&r, &v, &mut self.parts);
             self.spend(known.work + cond.field.costs().enclosure);
-            truth == Truth::True
-        })
+            match truth {
+                Truth::False => return Truth::False,
+                // If the edge itself holds, it is a whole line of zeros.
+                Truth::Unknown if cond.line && (cond.want == Want::Zero || v.lo() >= 0.0) => {
+                    return Truth::False;
+                }
+                Truth::Unknown => result = Truth::Unknown,
+                Truth::True => {}
+            }
+        }
+        result
     }
 
     /// A cell to be divided beside one of its edges, if the condition's field
