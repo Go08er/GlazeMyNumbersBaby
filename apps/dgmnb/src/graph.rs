@@ -1930,14 +1930,9 @@ impl GraphPage {
         vp: &Viewport,
         colors: &[(EquationId, Color)],
     ) {
-        // (Until a second picture has come, or it is known that none does, it
-        // stays as it is: it would come and go again at each move.)
-        if self.jobs.is_settled() {
-            let left_out = self.jobs.left_out(vp);
-            if left_out != self.noted.0 {
-                let news = left_out.is_news(&self.noted.0);
-                self.noted = (left_out, news);
-            }
+        if let Some(left_out) = self.jobs.key_update(vp, &self.noted.0) {
+            let news = left_out.is_news(&self.noted.0);
+            self.noted = (left_out, news);
         }
         let left_out = self.noted.0.clone();
         if left_out.is_empty() {
@@ -3581,5 +3576,45 @@ mod tests {
         }
         assert_eq!(seen, [(true, true, false), (false, false, false)]);
         assert!(g.held_jobs.as_ref().unwrap().is_empty(), "no third");
+    }
+
+    /// Waiting to announce the second picture must not leave the first
+    /// picture labelled with an equation that has already been replaced.
+    #[test]
+    fn the_key_for_a_previous_equation_leaves_with_its_picture() {
+        let old = "sin(1000x*y)=0";
+        let new = "sin(x^2+y^2)=cos(x*y)";
+        let mut g = GraphPage::for_test(session::from_list(old));
+        g.held_jobs = Some(Vec::new());
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        let mut show_first = |g: &mut GraphPage| {
+            frame_nodes(g);
+            let job = g.held_jobs.as_mut().unwrap().pop().expect("a picture");
+            let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
+            g.plot_done(job.seq, plots, &mut cx);
+            frame_nodes(g)
+                .into_iter()
+                .find(|n| n.role == accesskit::Role::Status)
+                .expect("a key for the picture shown")
+                .label
+        };
+
+        assert!(show_first(&mut g).contains(old));
+        g.graph.set_equation_text(g.rows[0].id, new);
+        g.graph_changed();
+        let key = show_first(&mut g);
+        assert!(!g.jobs.is_settled(), "the second picture is still due");
+        assert!(
+            !key.contains(old),
+            "the stripes and their equation are gone"
+        );
+        assert!(key.contains(new), "the first picture has its own key");
     }
 }

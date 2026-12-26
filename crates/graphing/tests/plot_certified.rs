@@ -322,3 +322,47 @@ fn drawn_and_traced_values_lie_in_the_enclosure() {
     let t = g.trace(&v, &plots, px, py, 10.0).unwrap().1;
     assert_eq!((t.x, t.y), (-1000.0, -10.0));
 }
+
+#[test]
+fn rounding_at_an_ordinary_hole_needs_no_guess() {
+    let v = Viewport::default_for_size(640.0, 400.0);
+    for text in ["y=x/x", "y=sin(x)/x", "y=(1-cos(x))/x^2"] {
+        let p = geometry(text, &v);
+        assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+        assert_eq!(p.holes.len(), 1, "{text}");
+    }
+}
+
+/// A logarithm keeps falling towards its pole. Its height a little
+/// farther away need not be possible at the end of the stroke.
+#[test]
+fn an_ordinary_logarithm_needs_no_guess_beside_its_pole() {
+    let default = Viewport::default_for_size(640.0, 400.0);
+    let tall = Viewport::new(-16.0, 16.0, -50.0, 50.0, 640.0, 400.0);
+    for (text, view) in [
+        ("y=log(abs(x-1.1))", default),
+        ("y=log(x^2-1)", default),
+        ("y=ln(abs(x-1.1))", tall),
+    ] {
+        let p = geometry(text, &view);
+        assert_eq!(p.curves.len(), 2, "{text}");
+        assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+    }
+}
+
+/// A pole or an oscillation can change height even a fraction of a
+/// pixel from a break.
+#[test]
+fn an_ordinary_pole_or_oscillation_needs_no_guess() {
+    let default = Viewport::default_for_size(640.0, 400.0);
+    let moved = Viewport::new(-8.3, 10.7, -9.25, 8.25, 760.0, 700.0);
+    for (text, v) in [
+        ("x=ln(abs(y-1.1))", default),
+        ("y=abs(x-1.1)^(-0.1)", default),
+        ("y=sin(1/x)", default),
+        ("y=1000*sin(1/(x-3.14))", moved),
+    ] {
+        let p = geometry(text, &v);
+        assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+    }
+}

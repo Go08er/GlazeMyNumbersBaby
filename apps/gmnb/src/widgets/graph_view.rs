@@ -747,21 +747,19 @@ impl GraphView {
         }
     }
 
-    /// Other plots are shown: their paths are to be made, and the key shows,
-    /// and assistive technology is told, of which equations not all is certain,
-    /// once that is settled.
+    /// When the plots change, refresh their paths, key and description.
     fn plots_changed(&self) {
         let imp = self.imp();
         imp.paths.forget();
         let Some(vp) = imp.vp.get() else { return };
-        if !imp.jobs.borrow().is_settled() {
+        let Some(left_out) = imp
+            .jobs
+            .borrow_mut()
+            .key_update(&vp, &imp.left_out.borrow())
+        else {
             return;
-        }
-        let left_out = imp.jobs.borrow().left_out(&vp);
+        };
         let before = imp.left_out.replace(left_out.clone());
-        if before == left_out {
-            return;
-        }
         let note = left_out.spoken();
         self.update_property(&[gtk::accessible::Property::Description(&note)]);
         if left_out.is_news(&before) {

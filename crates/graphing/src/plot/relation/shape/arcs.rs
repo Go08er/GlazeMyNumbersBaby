@@ -33,11 +33,9 @@
 //! back at the edge, as |y| does at y = 0. If F is proven to be 0 all along
 //! the edge, that is a line; else the cell is unknown.
 //!
-//! **The budget.** Each edge and each arc has an even share of what is left
-//! when its turn comes, or one look where that is more. It begins no look
-//! once that is used, so a hard one runs out alone. And none begins where
-//! the budget doesn't pay for all that a look can cost, which is ten times
-//! what most take.
+//! **The budget.** The largest cells go first. Each edge and each arc gets
+//! at most [`LOOKS`] looks, so a hard one can run out alone. No look starts
+//! unless the remaining budget covers everything it might cost.
 
 use super::grid::Grid;
 use super::lines::Piece;
@@ -412,8 +410,9 @@ impl<'a> Tracer<'a> {
         }
         list.edges = self.edges(&arcs);
         // The largest first, so that little is left where the work ends.
-        let area = |k: usize| arcs[k].rect.x.width() * arcs[k].rect.y.width();
-        let smaller = |a: &usize, b: &usize| area(*a).total_cmp(&area(*b)).then(b.cmp(a));
+        // The area is 2^(kx + ky), even when that number won't fit a double.
+        let power = |k: usize| arcs[k].cell.kx + arcs[k].cell.ky;
+        let smaller = |a: &usize, b: &usize| power(*a).cmp(&power(*b)).then(b.cmp(a));
         list.open = (0..arcs.len()).collect();
         sort_by(&mut list.open, &smaller, cancel);
         list.arcs = arcs;
