@@ -1,6 +1,11 @@
 # What recursion.py still finds. The list only gets shorter: what is new here is
 # written without recursion, and what is gone is taken out.
 #
+# The one that stays: the egg library calls it back for each class it adds or
+# joins, which is what it does itself, and it ends after that one step. The
+# reason stands at the function; `modify_ends_after_one_step` there counts.
+calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
+#
 # Functions that call themselves, directly or through others.
 calls apps/dgmnb/src/a11y.rs exported::walk
 calls apps/dgmnb/src/graph.rs GraphPage::replot
@@ -168,7 +173,6 @@ calls crates/graphing/src/plot/relation/tape.rs Builder::expr
 calls crates/graphing/src/plot/relation/tape.rs Builder::power
 calls crates/graphing/src/plot/relation/tape.rs tests::exponent
 calls crates/graphing/src/plot/relation/tape.rs tests::random
-calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
 calls crates/graphing/src/simplify/lang.rs add
 calls crates/graphing/src/simplify/lang.rs build
 calls crates/graphing/src/simplify/lang.rs size::go
