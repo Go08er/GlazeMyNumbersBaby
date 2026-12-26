@@ -53,6 +53,11 @@ impl Rewriter<'_> {
         {
             return None;
         }
+        // A factor shared with the denominator could put the numerator's
+        // line along a hole. Leave the division in place in that case.
+        if self.cancelled(e, p).is_some() {
+            return None;
+        }
         Some(vec![
             vec![
                 Claim::Sign(a.clone(), s),

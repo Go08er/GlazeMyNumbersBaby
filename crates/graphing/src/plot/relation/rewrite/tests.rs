@@ -333,6 +333,7 @@ const TYPED: &[&str] = &[
     "x/y<1",
     "1/x+1/y<1",
     "(x^2-4)/(x-2)<y",
+    "abs(x-y)*max(x,y)-y^3<abs(x)*(x^2-y^2)/(x^2-2x*y+y^2)",
     "max(x,y)<0",
     "abs(x)+x<abs(y)+y",
 ];
