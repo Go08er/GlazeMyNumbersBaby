@@ -16,7 +16,7 @@
 //!
 //! A crossing needs two proven sides. A small value of F can locate a
 //! zero between them, but cannot establish one at a minimum. When a
-//! corner's enclosure straddles zero, try exact fractions before leaving
+//! corner's enclosure straddles zero, try bracketing a crossing before leaving
 //! the cell unknown.
 //!
 //! **Chords.** How far the curve may be from the chord between two of its
@@ -143,6 +143,8 @@ pub(super) struct Side {
     inside: bool,
     /// F may be 0.
     zero: bool,
+    /// A nearby crossing was proven. Its place is this point within PLACE.
+    snapped: bool,
 }
 
 impl Side {
@@ -162,6 +164,7 @@ impl Side {
         Some(Side {
             inside,
             zero: v.iv.contains_zero(),
+            snapped: false,
         })
     }
 }
@@ -187,6 +190,8 @@ impl Line {
 /// A point of a [`Line`], and the side it is on.
 #[derive(Clone, Copy)]
 struct Mark {
+    /// A nearby crossing was proven. Its place is this point within PLACE.
+    snapped: bool,
     t: f64,
     inside: bool,
 }
@@ -585,8 +590,12 @@ impl<'a> Tracer<'a> {
         let line = self.line(e.ends);
         let [Some(a), Some(b)] = [e.ends.0, e.ends.1].map(|id| {
             let t = coordinate(self.grid.at(id), line.runs);
-            let inside = self.corner(id)?.inside;
-            Some(Mark { t, inside })
+            let side = self.corner(id)?;
+            Some(Mark {
+                t,
+                inside: side.inside,
+                snapped: side.snapped,
+            })
         }) else {
             return false;
         };
@@ -603,20 +612,54 @@ impl<'a> Tracer<'a> {
         if let Some(side) = self.known(id) {
             return Some(side);
         }
-        let side = self.side(self.grid.at(id))?;
+        let side = self.at_grid(self.grid.at(id))?;
         self.sides.insert(id, side);
         Some(side)
     }
 
     fn side(&self, p: Point) -> Option<Side> {
         let v = self.probe.enclose(&Rect::point(p.x, p.y));
-        Side::of(&v, self.want).or_else(|| {
-            let sign = self.probe.exact_sign(p)?;
-            Some(Side {
-                inside: sign < 0 || sign == 0 && self.want == Want::NotPositive,
-                zero: sign == 0,
+        Side::of(&v, self.want)
+    }
+
+    /// A crossing can be too near a grid corner to tell its side. Use
+    /// the corner as the crossing's place only with a bracket around it.
+    fn at_grid(&self, p: Point) -> Option<Side> {
+        if let Some(side) = self.side(p) {
+            return Some(side);
+        }
+        let r = Rect::point(p.x, p.y);
+        [Axis::X, Axis::Y]
+            .into_iter()
+            .any(|axis| self.crosses(&r, axis))
+            .then_some(Side {
+                inside: self.want == Want::NotPositive,
+                zero: true,
+                snapped: true,
             })
-        })
+    }
+
+    /// Opposite signs on either side of a point or a stretch of edge.
+    /// Every perpendicular through it then meets the curve within PLACE.
+    fn crosses(&self, r: &Rect, across: Axis) -> bool {
+        let t = extent(r, across).lo();
+        let near = self.tolerance(PLACE, across) * 0.5;
+        let along = other(across);
+        let strip = rect(across, Interval::new(t - near, t + near), extent(r, along));
+        let [a, b] = strip.sides(along).map(|end| self.probe.enclose(&end));
+        ((a.lt0() && b.gt0()) || (a.gt0() && b.lt0()))
+            && self.probe.enclose(&strip).dec >= Dec::Dac
+            && self.all.iter().enumerate().all(|(k, c)| {
+                if k == self.condition {
+                    return true;
+                }
+                let cost = c.field.costs().enclosure;
+                if !self.probe.budget.has(cost) {
+                    return false;
+                }
+                self.probe.budget.spend(cost);
+                c.holds_on(&strip)
+            })
     }
 
     /// Add crossings in order. Halve a stretch until the field is proven
@@ -635,15 +678,30 @@ impl<'a> Tracer<'a> {
                 if let Some(side) = Side::of(&all, want) {
                     self.touched |= side.zero && self.may_touch(line, a.t, b.t, TOUCHES);
                 } else {
-                    slope = own.map_or(slope, |s| turned(s.gradient, line.runs).0);
-                    if !one_sign(slope) {
+                    let (along, across) =
+                        own.map_or((slope, Interval::ENTIRE), |s| turned(s.gradient, line.runs));
+                    slope = along;
+                    // A curve nearly tangent to the edge may cross it
+                    // repeatedly. Stop only if the whole stretch has a
+                    // proven crossing across it. The residual is a hint
+                    // for when to try the proof.
+                    let axis = other(line.runs);
+                    let near = self.tolerance(PLACE, axis) * across.mig_mag().0 * 0.5;
+                    if !one_sign(slope) && all.iv.mig_mag().1 <= near && self.crosses(&r, axis) {
+                        self.touched |=
+                            a.inside == b.inside && self.may_touch(line, a.t, b.t, TOUCHES);
+                    } else if !one_sign(slope) {
                         let t = 0.5 * (a.t + b.t);
                         if t <= a.t || b.t <= t || !self.may_look() {
                             return None;
                         }
-                        let Side { inside, zero } = self.side(line.point(t))?;
+                        let Side {
+                            inside,
+                            zero,
+                            snapped,
+                        } = self.at_grid(line.point(t))?;
                         self.touched |= zero;
-                        let m = Mark { t, inside };
+                        let m = Mark { t, inside, snapped };
                         later.push((m, b, Interval::ENTIRE));
                         next = Some((a, m, Interval::ENTIRE));
                         continue;
@@ -651,7 +709,13 @@ impl<'a> Tracer<'a> {
                 }
             }
             if a.inside != b.inside {
-                let t = self.zero(line, a, b, slope)?;
+                let t = if a.snapped {
+                    a.t
+                } else if b.snapped {
+                    b.t
+                } else {
+                    self.zero(line, a, b, slope)?
+                };
                 self.grid.add(line.point(t));
             }
             next = later.pop();
@@ -896,8 +960,12 @@ impl<'a> Tracer<'a> {
         let runs = other(arc.along);
         let line = Line { runs, at: t };
         let edges = extent(&arc.rect, runs);
-        let [low, high] = [(edges.lo(), arc.rises()), (edges.hi(), !arc.rises())]
-            .map(|(t, inside)| Mark { t, inside });
+        let [low, high] =
+            [(edges.lo(), arc.rises()), (edges.hi(), !arc.rises())].map(|(t, inside)| Mark {
+                t,
+                inside,
+                snapped: false,
+            });
         Some(line.point(self.zero(line, low, high, arc.by_across)?))
     }
 

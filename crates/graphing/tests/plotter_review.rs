@@ -151,3 +151,16 @@ fn each_isolated_corner_of_a_jump_is_accounted_for() {
         }
     }
 }
+
+#[test]
+fn crossings_at_corners_and_beside_an_edge_stay_certain() {
+    for text in [
+        "x^(2/3)+y^(2/3)=4",
+        "ln(x)+ln(y)=0",
+        "sin(20*x)=y^2",
+        "x^3+0.1*x=27.3",
+    ] {
+        let p = plot(text);
+        assert!(!p.curves.is_empty() && p.unknown.is_empty(), "{text}: {} unknown", p.unknown.len());
+    }
+}

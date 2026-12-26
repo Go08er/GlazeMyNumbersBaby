@@ -343,19 +343,7 @@ impl Field {
 
     /// F at the rational point (x, y), as [`IntervalFn::exact_at_xy`].
     pub(crate) fn exact_at(&self, x: Q, y: Q) -> Option<Q> {
-        let value = self.tree.exact_at_xy(x, y)?;
-        let Some(level) = self.level else {
-            return Some(value);
-        };
-        if !level.at.is_point() {
-            return None;
-        }
-        let at = Q::from_f64(level.at.lo())?;
-        if level.missing {
-            at.sub(value)
-        } else {
-            value.sub(at)
-        }
+        self.tree.exact_at_xy(x, y)
     }
 
     pub(crate) fn costs(&self) -> Costs {
