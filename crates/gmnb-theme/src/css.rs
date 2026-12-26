@@ -496,6 +496,7 @@ pub fn emit(path: &str, kind: &Kind, value: &Value, out: &mut BTreeMap<String, S
             put(out, path, "width", px(r.width));
             put(out, path, "color", color(r.color));
             put(out, path, "offset", px(r.offset));
+            put(out, path, "lit-gap", px(r.lit_gap));
         }
         (_, Value::Text(t)) => {
             put(out, path, "color", color(t.color));

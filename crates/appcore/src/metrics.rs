@@ -38,23 +38,35 @@ pub mod text {
     /// `text.caption`.
     pub const CAPTION: TextStyle = TextStyle::new(12.0, 500.0);
     /// `text.key`.
-    pub const KEY: TextStyle = TextStyle::new(19.0, 400.0);
+    pub const KEY: TextStyle = TextStyle::new(17.0, 400.0);
     /// `text.title`.
-    pub const TITLE: TextStyle = TextStyle::new(17.0, 600.0);
+    pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
+    /// Where the title stops shrinking beside the header's buttons.
+    pub const TITLE_MIN_SIZE: f32 = 11.0;
 
     /// A number key's label is `KEY` this much larger.
-    pub const NUMBER_KEY_SIZE_ADD: f32 = 2.0;
+    pub const NUMBER_KEY_SIZE_ADD: f32 = 7.0;
     /// A number key's label weight.
-    pub const NUMBER_KEY_WEIGHT: f32 = 500.0;
+    pub const NUMBER_KEY_WEIGHT: f32 = 400.0;
+    /// Inter's open 3, 4, 6 and 9: the digits on the number keys...
+    pub const OPEN_DIGITS: &str = "ss01";
+    /// ...and in every value, there of one width too.
+    pub const VALUE_FEATURES: [&str; 2] = ["tnum", OPEN_DIGITS];
     /// A paragraph's line height, times its size, rounded.
     pub const PARAGRAPH_LINE: f32 = 1.4;
     /// A button's label shrinks to fit down to this size.
     pub const BUTTON_MIN_SIZE: f32 = 10.0;
 
+    /// Where a glyph is drawn across: the nearest quarter pixel, a tie (or
+    /// what the two apps' arithmetic makes of one) to the left.
+    pub fn quarter(x: f32) -> f32 {
+        (x * 4.0 - 0.05).round() / 4.0
+    }
+
     /// The calculator display's value: largest size and weight.
-    pub const DISPLAY_VALUE: TextStyle = TextStyle::new(52.0, 400.0);
+    pub const DISPLAY_VALUE: TextStyle = TextStyle::new(60.0, 300.0);
     /// The compact (keep on top) display's value.
-    pub const DISPLAY_VALUE_COMPACT: TextStyle = TextStyle::new(40.0, 400.0);
+    pub const DISPLAY_VALUE_COMPACT: TextStyle = TextStyle::new(44.0, 300.0);
     /// Where the display value stops shrinking.
     pub const DISPLAY_MIN_SIZE: f32 = 16.0;
     /// Where a long expression stops shrinking.
@@ -108,19 +120,19 @@ pub mod text {
 /// `shape.*` and the other corner radii, and the icons' stroke.
 pub mod shape {
     /// `shape.radius`: keys, buttons, date and unit buttons.
-    pub const RADIUS: f32 = 8.0;
+    pub const RADIUS: f32 = 12.0;
     /// `shape.row_radius`: list rows.
-    pub const ROW_RADIUS: f32 = 6.0;
+    pub const ROW_RADIUS: f32 = 8.0;
     /// A text field's radius (same value as the rows').
-    pub const FIELD_RADIUS: f32 = 6.0;
-    /// `shape.card_radius`: panels, cards, popovers, the graph.
-    pub const CARD_RADIUS: f32 = 12.0;
+    pub const FIELD_RADIUS: f32 = 8.0;
+    /// `shape.card_radius`: panels, cards, popovers.
+    pub const CARD_RADIUS: f32 = 16.0;
     /// A popup card's radius (same value as `CARD_RADIUS`).
-    pub const POPUP_RADIUS: f32 = 12.0;
+    pub const POPUP_RADIUS: f32 = 16.0;
     /// `menu` radius: the display's right-click menu.
-    pub const MENU_RADIUS: f32 = 10.0;
+    pub const MENU_RADIUS: f32 = 12.0;
     /// `panel.sheet` radius: the narrow window's bottom sheet.
-    pub const SHEET_RADIUS: f32 = 14.0;
+    pub const SHEET_RADIUS: f32 = 18.0;
     /// `converter.chip` radius.
     pub const CHIP_RADIUS: f32 = 14.0;
     /// `toast` radius.
@@ -149,10 +161,12 @@ pub mod shape {
 pub mod focus {
     /// The ring's line width.
     pub const WIDTH: f32 = 2.0;
-    /// The ring's distance from the control.
+    /// The ring's outer edge from the control's, and its corners' radius
+    /// beyond the control's.
     pub const OFFSET: f32 = 2.0;
-    /// The ring's corner radius is the control's plus this.
-    pub const RADIUS_GROW: f32 = 2.0;
+    /// It stands this much further off a control filled with the accent
+    /// ("="), which would only look a little larger with it.
+    pub const LIT_GAP: f32 = 2.0;
     /// A scroll view's ring: its distance inside the view...
     pub const SCROLL_INSET: f32 = 3.0;
     /// ...and its corner radius.
@@ -276,9 +290,18 @@ pub mod controls {
     /// A key or control that is disabled is faded to this alpha.
     pub const DISABLED_ALPHA: f32 = 0.35;
     /// `keys.icon` size.
-    pub const KEY_ICON: f32 = 20.0;
+    pub const KEY_ICON: f32 = 24.0;
     /// A key's label is shrunk to fit inside its width less this.
     pub const KEY_LABEL_MARGIN: f32 = 8.0;
+    /// A key's icon shrunk to fit keeps a line at least this wide.
+    pub const KEY_ICON_LINE_MIN: f32 = 1.2;
+
+    /// The largest a label or icon is in a key `height` high: the tallest
+    /// label, `|x|`, stays inside it.
+    pub fn key_label_most(height: f32) -> f32 {
+        (height * 0.8).max(super::text::BUTTON_MIN_SIZE)
+    }
+
     /// `field` padding, left and right.
     pub const FIELD_PAD_X: f32 = 10.0;
     /// `field` height in a dialog-like place (the unit search).
@@ -361,16 +384,17 @@ pub mod calc {
     }
 
     /// The wide window's side panel strip; the panel is drawn
-    /// `PANEL_MARGIN_LEFT` narrower than it.
+    /// `PANEL_MARGIN_RIGHT` narrower than it.
     pub const PANEL_W: f32 = 300.0;
-    /// The space between the page and the panel.
-    pub const PANEL_MARGIN_LEFT: f32 = 8.0;
+    /// The space between the panel and the window's right edge.
+    pub const PANEL_MARGIN_RIGHT: f32 = 8.0;
     /// `layout.calculator.margin`: left and right...
     pub const MARGIN_X: f32 = 8.0;
     /// ...top and bottom.
     pub const MARGIN_Y: f32 = 4.0;
-    /// The panel's top and bottom margin.
-    pub const PANEL_MARGIN_Y: f32 = 4.0;
+    /// The panel's top and bottom margin: it ends where the keypad does.
+    pub const PANEL_MARGIN_TOP: f32 = 4.0;
+    pub const PANEL_MARGIN_BOTTOM: f32 = MARGIN_Y + KEYPAD_PAD_Y;
     /// `display.heights`.
     pub const DISPLAY_H_STANDARD: f32 = 116.0;
     pub const DISPLAY_H_SCIENTIFIC: f32 = 104.0;
@@ -502,6 +526,19 @@ pub mod programmer {
     pub const BIT_GAP: f32 = 2.0;
     pub const BIT_INDEX_H: f32 = 16.0;
     pub const BIT_INSET_Y: f32 = 4.0;
+    /// A bit's and an index's digits are no larger than their height times
+    /// this.
+    pub const BIT_TEXT_FILL: f32 = 1.1;
+
+    /// The index's height and a bit button's inset in a row of the grid
+    /// `row` high: less of both in a short window, where they would leave
+    /// the bits no room.
+    pub fn bit_row(row: f32) -> (f32, f32) {
+        (
+            BIT_INDEX_H.min(row * 0.4),
+            ((row - 24.0) / 4.0).clamp(1.0, BIT_INSET_Y),
+        )
+    }
 }
 
 /// The date page.
@@ -737,7 +774,7 @@ pub mod graph {
     pub const ANALYSIS_CARD_INSET: f32 = 4.0;
     pub const ANALYSIS_CARD_GAP: f32 = 6.0;
     pub const ANALYSIS_GRID_SHARE: f32 = 0.6;
-    /// `graph.canvas.radius`, as the same value as `CARD_RADIUS`.
+    /// `graph.canvas.radius`.
     pub const CANVAS_RADIUS: f32 = 12.0;
     /// `graph.canvas.grid_minor` and `grid_major` alphas, dark and light.
     pub const GRID_MINOR_ALPHA: (f32, f32) = (0.05, 0.06);
@@ -838,8 +875,8 @@ mod tests {
             (text::STRONG, 15.0, 600.0),
             (text::SMALL, 13.0, 400.0),
             (text::CAPTION, 12.0, 500.0),
-            (text::KEY, 19.0, 400.0),
-            (text::TITLE, 17.0, 600.0),
+            (text::KEY, 17.0, 400.0),
+            (text::TITLE, 15.0, 600.0),
         ];
         for (style, size, weight) in all {
             assert_eq!(style, TextStyle::new(size, weight));

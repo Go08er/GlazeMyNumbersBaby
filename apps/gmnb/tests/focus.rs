@@ -153,3 +153,23 @@ fn the_base_looks_ring_has_no_edge() {
         pixel(&p, x - 4, mid)
     );
 }
+
+/// Round "=", filled with the accent, the ring stands 2 px further off, so
+/// that it reads as a ring. Above the key, on the operators' rail: the rail
+/// 1 and 2 px out, the ring 3 and 4 px out, the rail again at 5.
+#[test]
+fn the_base_looks_ring_stands_off_equals() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let (p, [x, y, w, _h]) = pictured(
+        &display,
+        "wc-eq",
+        &[("GMNB_THEME", "base"), ("GMNB_DARK", "1")],
+    );
+    let above = [1, 2, 3, 4, 5].map(|by| pixel(&p, x + w / 2, y - by));
+    let [rail, gap, ring, outer, beyond] = above;
+    assert!(near(rail, gap) && near(rail, beyond), "{above:?}");
+    assert!(near(ring, outer) && !near(ring, rail), "{above:?}");
+}

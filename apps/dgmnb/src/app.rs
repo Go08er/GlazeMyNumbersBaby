@@ -11,7 +11,9 @@ use appcore::access::{AccessKeys, Step, Target};
 use appcore::graph::NumberPrecision;
 use appcore::history;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
-use appcore::metrics::{controls as ctl, nav as mnav, shape, toast as mtoast, window as wm};
+use appcore::metrics::{
+    controls as ctl, nav as mnav, shape, text as txt, toast as mtoast, window as wm,
+};
 use appcore::modes::{Group, PageKind, ViewMode};
 use appcore::settings::{HasPages, PageStates};
 use appcore::{Key, KeyPress, Named};
@@ -2787,18 +2789,6 @@ pub(crate) fn draw_header(
             Msg::Nav(true),
             None,
         );
-        f.label(
-            Rect::new(
-                x + wm::HEADER_TITLE_GAP,
-                r.y,
-                wm::HEADER_TITLE_W,
-                ctl::ICON_BUTTON,
-            ),
-            mode.title(),
-            TITLE,
-            t.fg,
-            Align::Start,
-        );
     }
     // Window controls on the right, page actions before them.
     let mut rx = r.right();
@@ -2901,7 +2891,13 @@ pub(crate) fn draw_header(
         }
     }
     // Everything else in the header drags the window.
-    let _ = rx;
+    if !settings && !compact {
+        let x = x + wm::HEADER_TITLE_GAP;
+        let w = (rx - x).min(wm::HEADER_TITLE_W);
+        let room = Rect::new(x, r.y, w, ctl::ICON_BUTTON);
+        let min = txt::TITLE_MIN_SIZE;
+        f.label_fit(room, mode.title(), TITLE, min, t.fg, Align::Start);
+    }
 }
 
 pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool) {

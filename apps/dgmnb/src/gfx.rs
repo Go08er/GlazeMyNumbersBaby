@@ -65,6 +65,11 @@ impl Rect {
             (self.h - 2.0 * dy).max(0.0),
         )
     }
+    /// Its edges on whole pixels, where GMNB lays a keypad's keys out.
+    pub fn snapped(&self) -> Rect {
+        let (x, y) = (self.x.round(), self.y.round());
+        Rect::new(x, y, self.right().round() - x, self.bottom().round() - y)
+    }
     pub fn intersect(&self, o: &Rect) -> Option<Rect> {
         let (x0, y0) = (self.x.max(o.x), self.y.max(o.y));
         let (x1, y1) = (self.right().min(o.right()), self.bottom().min(o.bottom()));

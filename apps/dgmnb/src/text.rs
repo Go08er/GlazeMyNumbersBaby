@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use appcore::metrics::text::{OPEN_DIGITS, VALUE_FEATURES};
 use swash::scale::{Render, ScaleContext, Source};
 use swash::shape::{Direction, ShapeContext};
 use swash::text::Script;
@@ -30,8 +31,8 @@ pub struct Style {
     /// Logical pixels.
     pub size: f32,
     pub weight: f32,
-    /// Tabular (fixed-width) digits.
-    pub tabular: bool,
+    /// Inter's OpenType features to set it with.
+    pub features: &'static [&'static str],
 }
 
 impl Style {
@@ -39,11 +40,17 @@ impl Style {
         Style {
             size,
             weight,
-            tabular: false,
+            features: &[],
         }
     }
+    /// A value: its digits open and of one width.
     pub const fn tabular(mut self) -> Style {
-        self.tabular = true;
+        self.features = &VALUE_FEATURES;
+        self
+    }
+    /// A number key: its digits open.
+    pub const fn open_digits(mut self) -> Style {
+        self.features = &[OPEN_DIGITS];
         self
     }
 }
@@ -358,8 +365,8 @@ impl Text {
         let vars = self.variations(font, style.size, style.weight);
         let fref = self.fonts[font as usize];
         let mut features: Vec<Setting<u16>> = Vec::new();
-        if style.tabular && font == 0 {
-            features.push(Setting::from(("tnum", 1u16)));
+        if font == 0 {
+            features.extend(style.features.iter().map(|&n| Setting::from((n, 1u16))));
         }
         let mut shaper = self
             .shape
@@ -428,10 +435,9 @@ impl Text {
         for g in &line.glyphs {
             let px = (x + g.x) * s;
             let py = ((y + g.y) * s).round();
-            // Quarter-pixel horizontal positioning.
-            let q = ((px - px.floor()) * 4.0).round() as i32;
-            let ix = px.floor() as i32 + q / 4;
-            let subpx = (q % 4) as u8;
+            let px = appcore::metrics::text::quarter(px);
+            let ix = px.floor() as i32;
+            let subpx = ((px - px.floor()) * 4.0) as u8;
             let key = Key {
                 font: g.font,
                 id: g.id,

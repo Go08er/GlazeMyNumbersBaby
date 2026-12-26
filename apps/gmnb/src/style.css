@@ -102,12 +102,11 @@ window.gmnb headerbar > windowhandle > box > widget > box.end {
   margin: 0;
 }
 
-/* text header.title .wc-title line=1 */
-.wc-title {
+/* text header.title fitlabel.wc-title */
+fitlabel.wc-title {
   color: var(--gmnb-header-title-color);
   font-family: var(--gmnb-header-title-font-family);
   font-size: var(--gmnb-header-title-font-size);
-  line-height: var(--gmnb-header-title-line-height);
   font-weight: var(--gmnb-header-title-font-weight);
   font-style: var(--gmnb-header-title-font-style);
   letter-spacing: var(--gmnb-header-title-letter-spacing);
@@ -115,7 +114,6 @@ window.gmnb headerbar > windowhandle > box > widget > box.end {
   font-variation-settings: var(--gmnb-header-title-font-variations);
   text-shadow: var(--gmnb-header-title-text-shadow);
   margin: var(--gmnb-header-title-margin);
-  padding-top: var(--gmnb-header-title-text-nudge);
 }
 /* end text */
 
@@ -605,6 +603,33 @@ button.wc-window-button.wc-close:checked:disabled pathicon {
    tools/theming/control_css.py from the line that opens them: a
    control's resting properties, one rule per state combination, and the
    rules that keep a covered (not disabled) control looking as it did. */
+
+keypad,
+.wc-graph-pad {
+  background-color: var(--gmnb-keys-plates-under-color);
+  background-image: var(--gmnb-keys-plates-under-image);
+  border-radius: var(--gmnb-keys-radius);
+}
+popover keypad {
+  background: none;
+}
+.wc-plate-num {
+  background-color: var(--gmnb-keys-plates-number-color);
+  background-image: var(--gmnb-keys-plates-number-image);
+  border-radius: var(--gmnb-keys-radius);
+}
+.wc-plate-op {
+  background-color: var(--gmnb-keys-plates-operator-color);
+  background-image: var(--gmnb-keys-plates-operator-image);
+  border-radius: var(--gmnb-keys-radius);
+}
+
+/* The graph's keypad has the corners of its own keys. */
+.wc-graph-pad,
+.wc-graph-pad .wc-plate-num,
+.wc-graph-pad .wc-plate-op {
+  border-radius: var(--gmnb-keys-pad-radius);
+}
 
 button.wc-key {
   border: none;
@@ -4010,6 +4035,14 @@ window.gmnb.own-focus :focus:focus-visible:not(text):not(entry):not(spinbutton):
   outline-width: var(--gmnb-focus-width);
   outline-color: var(--gmnb-focus-color);
   outline-offset: calc(var(--gmnb-focus-offset) - var(--gmnb-focus-width));
+}
+
+/* Round one filled with the accent it stands off, in the plain look. */
+window.gmnb.own-focus button.wc-eq:focus:focus-visible,
+window.gmnb.own-focus button.wc-on:focus:focus-visible,
+window.gmnb.own-focus button:checked:not(.wc-icon-button):focus:focus-visible,
+window.gmnb.own-focus toggle-group:not(.wc-panel-tabs)>toggle:checked:focus:focus-visible {
+  outline-offset: calc(var(--gmnb-focus-offset) - var(--gmnb-focus-width) + var(--gmnb-focus-lit-gap));
 }
 
 /* -------------------------------------------------------- scrollbars */

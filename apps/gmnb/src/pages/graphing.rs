@@ -16,7 +16,7 @@ use adw::prelude::*;
 use appcore::KeyPress;
 use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction, Named};
-use appcore::keys::GRAPH_PAD;
+use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg};
 use appcore::modes::ViewMode;
 use gmnb_theme::Style;
@@ -29,6 +29,7 @@ use crate::menu;
 use crate::widgets::fit::{self, Align, FitLabel};
 use crate::widgets::graph_view::GraphView;
 use crate::widgets::icon::{PathIcon, paths};
+use crate::widgets::keypad::plate_widget;
 use crate::widgets::width_bin::WidthBin;
 
 struct Row {
@@ -746,6 +747,9 @@ impl GraphingPage {
     }
 
     fn build_pad(self: &Rc<Self>, pad: &gtk::Grid) {
+        for p in &GRAPH_PAD_PLATES {
+            pad.attach(&plate_widget(p), p.col, p.row, p.cols, p.rows);
+        }
         for (r, row) in GRAPH_PAD.iter().enumerate() {
             for (c, (label, insert)) in row.iter().enumerate() {
                 // DGMNB's key: its label set with the capitals centred,
@@ -762,6 +766,7 @@ impl GraphingPage {
                 };
                 if *label == "⌫" {
                     let icon = PathIcon::new(paths::BACKSPACE, ctl::KEY_ICON as i32);
+                    icon.set_loose(true);
                     b.set_child(Some(&icon));
                     self.icons
                         .borrow_mut()

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use appcore::KeyPress;
 use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
-use appcore::keys::GRAPH_PAD;
+use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{graph as mg, shape, text as txt};
 use appcore::plots::{LeftOut, Pass, Plan, PlotJobs};
 use graphing::analysis::KeyGraphFeatures;
@@ -1579,6 +1579,7 @@ impl GraphPage {
         let rows = GRAPH_PAD.len();
         let cols = GRAPH_PAD[0].len();
         f.group(id("graph-pad"), accesskit::Role::Group, "Keypad", r);
+        f.plates(r, (rows, cols), mg::PAD_GAP, &GRAPH_PAD_PLATES);
         for (ri, row) in GRAPH_PAD.iter().enumerate() {
             for (ci, (label, insert)) in row.iter().enumerate() {
                 let cell = r.cell(rows, cols, ri, ci, mg::PAD_GAP);

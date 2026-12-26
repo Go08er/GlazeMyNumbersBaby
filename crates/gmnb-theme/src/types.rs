@@ -348,6 +348,9 @@ pub struct FocusRing {
     /// A line along both sides of the ring, around a keypad's keys: a
     /// ring that may lie on its own colour stays seen.
     pub edge: Option<Border>,
+    /// How much further out it is round a control filled with the accent:
+    /// the plain look's, none in a ring a theme writes.
+    pub lit_gap: f32,
 }
 
 /// How a control differs while in a state. What is `None` stays as it is

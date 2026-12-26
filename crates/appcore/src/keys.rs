@@ -92,6 +92,51 @@ fn k(id: B, label: &str, kind: KeyKind, tip: &str) -> Key {
 /// (key, row, col)
 pub type Layout = Vec<(Key, i32, i32)>;
 
+/// A plate: the cells joined into one piece behind a keypad's keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plate {
+    /// `Number` (the digits' plate) or `Operator` (the operators' rail).
+    pub kind: KeyKind,
+    pub row: i32,
+    pub col: i32,
+    pub rows: i32,
+    pub cols: i32,
+}
+
+/// The plates of a keypad: one under each block of number keys, one under
+/// the operators and the equals key that ends them. Each is the largest
+/// rectangle that starts at its first free cell, widest first. Function
+/// keys and toggles have none: they sit on the window.
+pub fn plates(cells: impl Iterator<Item = (KeyKind, i32, i32)>) -> Vec<Plate> {
+    let mut free: Vec<(KeyKind, i32, i32)> = cells
+        .filter_map(|(kind, row, col)| match kind {
+            Num => Some((Num, row, col)),
+            Op | Equ => Some((Op, row, col)),
+            Fn_ | Tog => None,
+        })
+        .collect();
+    free.sort_by_key(|c| (c.1, c.2));
+    let mut out = Vec::new();
+    while let Some(&(kind, row, col)) = free.first() {
+        let has = |r, c| free.contains(&(kind, r, c));
+        let cols = (1..).find(|n| !has(row, col + n)).unwrap_or(1);
+        let rows = (1..)
+            .find(|n| !(0..cols).all(|c| has(row + n, col + c)))
+            .unwrap_or(1);
+        free.retain(|&(k, r, c)| {
+            k != kind || !(row..row + rows).contains(&r) || !(col..col + cols).contains(&c)
+        });
+        out.push(Plate {
+            kind,
+            row,
+            col,
+            rows,
+            cols,
+        });
+    }
+    out
+}
+
 pub fn standard() -> Layout {
     let rows: [[Key; 4]; 6] = [
         [
@@ -651,6 +696,25 @@ pub const GRAPH_PAD: &[&[(&str, &str)]] = &[
     ],
 ];
 
+/// The graphing keypad's plates ([`plates`]): under the digits with the
+/// point and the comma, and under ÷, ×, − and +.
+pub const GRAPH_PAD_PLATES: [Plate; 2] = [
+    Plate {
+        kind: Num,
+        row: 2,
+        col: 0,
+        rows: 4,
+        cols: 3,
+    },
+    Plate {
+        kind: Op,
+        row: 2,
+        col: 3,
+        rows: 4,
+        cols: 1,
+    },
+];
+
 /// Spoken name for a graphing keypad key.
 pub fn graph_pad_name(label: &str) -> &str {
     match label {
@@ -801,6 +865,50 @@ mod tests {
                 assert!(!k.accessible_name().is_empty());
             }
         }
+    }
+
+    /// Each keypad's plates: (operators' rail or digits' plate, row, column,
+    /// rows, columns). The flyouts' keys are all functions: none.
+    #[test]
+    fn the_keys_share_plates() {
+        let of = |cells: Vec<(KeyKind, i32, i32)>| -> Vec<_> {
+            plates(cells.into_iter())
+                .iter()
+                .map(|p| (p.kind, p.row, p.col, p.rows, p.cols))
+                .collect()
+        };
+        let laid = |l: Layout| of(l.iter().map(|(k, r, c)| (k.kind, *r, *c)).collect());
+        assert_eq!(laid(standard()), [(Op, 1, 3, 5, 1), (Num, 2, 0, 4, 3)]);
+        assert_eq!(laid(scientific()), [(Op, 2, 4, 5, 1), (Num, 3, 1, 4, 3)]);
+        // Programmer's A to F run beside the digits as a plate of their own.
+        assert_eq!(
+            laid(programmer()),
+            [(Num, 0, 0, 6, 1), (Op, 1, 4, 5, 1), (Num, 2, 1, 4, 3)]
+        );
+        let converter = converter();
+        let cells = converter.iter().map(|(k, r, c, ..)| (k.kind, *r, *c));
+        assert_eq!(of(cells.collect()), [(Num, 1, 0, 4, 3)]);
+        for flyout in [trig(), functions(), bitwise()] {
+            assert!(laid(flyout).is_empty());
+        }
+    }
+
+    /// The graphing keypad's two plates are the ones its digits, with the
+    /// point and the comma, and its four operators would get.
+    #[test]
+    fn the_graphing_keypads_plates_are_under_its_digits_and_operators() {
+        let cells = GRAPH_PAD.iter().enumerate().flat_map(|(r, row)| {
+            row.iter().enumerate().map(move |(c, (label, _))| {
+                let kind = match *label {
+                    "÷" | "×" | "−" | "+" => Op,
+                    "." | "," => Num,
+                    l if l.parse::<u8>().is_ok() => Num,
+                    _ => Fn_,
+                };
+                (kind, r as i32, c as i32)
+            })
+        });
+        assert_eq!(plates(cells), GRAPH_PAD_PLATES);
     }
 
     #[test]

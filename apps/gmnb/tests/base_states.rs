@@ -162,16 +162,16 @@ fn a_long_history_result_is_shrunk_to_its_row() {
         return;
     };
     let p = pictured(&display, "history", "scientific", "9^99=", "760x640", &[]);
-    let bg = pixel(&p, 750, 125);
-    // The first row's result line, right of the panel's left edge.
-    let (l, t, r, b) = ink(&p, bg, (480, 119, 752, 148));
+    let bg = pixel(&p, 742, 125);
+    // The first row's result line, right of the panel's left edge (460).
+    let (l, t, r, b) = ink(&p, bg, (472, 119, 744, 148));
     assert!(r > l, "no text in the row's result line");
     assert!(
         b - t < 10,
         "the result is {} px high ({l},{t} to {r},{b}): not shrunk to its row",
         b - t + 1
     );
-    assert!(l <= 490, "the result starts at {l}: it is cut at its start");
+    assert!(l <= 482, "the result starts at {l}: it is cut at its start");
 }
 
 /// Programmer, 64 binary digits: DGMNB sets the list's last row at 7 px
