@@ -13,9 +13,6 @@ calls apps/gmnb/src/prefs.rs find_by_class
 calls apps/gmnb/src/theme.rs Hub::apply
 calls apps/gmnb/src/theme.rs Hub::restyle
 calls apps/gmnb/src/window.rs exact_text
-calls crates/appcore/src/dbus.rs Reader::value
-calls crates/appcore/src/dbus.rs Value::unwrap_variant
-calls crates/appcore/src/dbus.rs complete_type
 calls crates/appcore/src/settings.rs without_nul
 calls crates/gmnb-theme/src/css.rs emit
 calls crates/gmnb-theme/src/schema.rs check
@@ -276,7 +273,6 @@ calls crates/graphing/tests/review11_primitives.py F
 calls crates/graphing/tests/simplify_rules.rs sample
 
 # Types that contain themselves.
-type appcore::dbus::Value
 type crossfuzz::generate::T
 type gmnb_theme::schema::Node
 type gmnb_theme::types::Value
