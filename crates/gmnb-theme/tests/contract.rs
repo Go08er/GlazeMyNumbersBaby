@@ -327,6 +327,46 @@ fn a_key_class_with_its_own_background_has_no_plate() {
     }
 }
 
+/// Function labels have to read both on the keypad and in a flyout.
+/// A theme of 0.4 could rely on the tile by changing its colour or by
+/// painting behind it. A clear key fill still leaves the label bare.
+#[test]
+fn a_function_key_keeps_its_tile_where_a_theme_relies_on_it() {
+    let layer = "layers = { background = { draw = function() end } }";
+    for (style, layers, tile) in [
+        ("", "", false),
+        ("colors = { bg = '#10131c' }", "", true),
+        ("colors = { surface2 = '#24406e' }", "", true),
+        ("window = { background = '#10131c' }", "", true),
+        ("popover = { background = '#10131c' }", "", true),
+        ("keys = { plates = { under = '#10131c' } }", "", true),
+        ("", layer, true),
+        ("keys = { func = { background = {} } }", layer, false),
+    ] {
+        let dir = Dir::new("function-tiles");
+        let source = format!(
+            "return {{ api = 1, name = 'T', style = function() return {{ {style} }} end, {layers} }}"
+        );
+        dir.put("theme.luau", source);
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        assert!(resolved.notes.is_empty(), "{style}: {:#?}", resolved.notes);
+        let expected = if tile {
+            resolved.style.tokens.colors.surface2
+        } else {
+            gmnb_theme::types::TRANSPARENT
+        };
+        for key in ["keys.func", "keys.short.func"] {
+            let func = resolved.style.control(key).unwrap();
+            assert_eq!(
+                func.background.as_color(),
+                Some(expected),
+                "{key}: {style} {layers}"
+            );
+        }
+    }
+}
+
 /// What a theme's Luau has, besides the API's own globals: the list
 /// `lib.rs` gives, and no more.
 #[test]

@@ -79,32 +79,38 @@ mod imp {
         // GTK uses this for both hover and a click, including where
         // the press ends. Leave the button's allocation alone.
         fn contains(&self, x: f64, y: f64) -> bool {
-            if self.parent_contains(x, y) {
-                return true;
-            }
-            let obj = self.obj();
-            let Some((plate, joins)) = self.joins.get() else {
-                return false;
+            let Some((_, joins)) = self.joins.get().filter(|(p, _)| p.is_mapped()) else {
+                return self.parent_contains(x, y);
             };
-            if !plate.is_mapped() {
-                return false;
-            }
+            let obj = self.obj();
             let Some(parent) = obj.parent() else {
                 return false;
             };
-            // Compare in the pad's coordinates. On release GTK can
-            // turn a midpoint at -2 in the button into -2.0000002.
+            // Pressed keys can shrink about their centre. Their bounds
+            // in the grid shrink too, but their own size stays put. Use
+            // that size for the click, right through to the release.
+            let Some(face) = obj.compute_bounds(&*obj) else {
+                return false;
+            };
             let point = graphene::Point::new(x as f32, y as f32);
-            let (Some(rect), Some(at)) = (
-                obj.compute_bounds(&parent),
+            let (Some(centre), Some(at)) = (
+                obj.compute_point(&parent, &face.center()),
                 obj.compute_point(&parent, &point),
             ) else {
                 return false;
             };
+            // Grids place edges on whole pixels. Wayland gives pointer
+            // positions in 256ths. Undo the transform's rounding error
+            // on both, or the exact midpoint can fall between two keys.
+            let offset = |at: f32, centre: f32, size: f32| {
+                (at * 256.0).round() / 256.0 - (centre - size / 2.0).round()
+            };
+            let (w, h) = (face.width(), face.height());
+            let x = offset(at.x(), centre.x(), w);
+            let y = offset(at.y(), centre.y(), h);
             let half = gap(&parent) / 2.0;
             let [l, t, r, b] = joins.map(|joined| if joined { half } else { 0.0 });
-            let (x, y) = (at.x() - rect.x(), at.y() - rect.y());
-            x >= -l && y >= -t && x < rect.width() + r && y < rect.height() + b
+            x >= -l && y >= -t && x < w + r && y < h + b
         }
     }
 }

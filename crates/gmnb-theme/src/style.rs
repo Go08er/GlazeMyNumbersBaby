@@ -187,10 +187,16 @@ pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool
         }
     };
     let tokens = Tokens::merged(ctx, theme, &mut notes);
-    let paints_behind_keys = layer
-        || ["colors.bg", "window.background", "keys.plates.under"]
-            .iter()
-            .any(|path| lookup(theme, path).is_some());
+    let function_tiles = layer
+        || [
+            "colors.bg",
+            "colors.surface2",
+            "window.background",
+            "popover.background",
+            "keys.plates.under",
+        ]
+        .iter()
+        .any(|path| lookup(theme, path).is_some());
     let mut values: BTreeMap<&'static str, Value> = BTreeMap::new();
     for row in ROWS {
         let given = lookup(theme, row.path);
@@ -201,7 +207,7 @@ pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool
                     t: &tokens,
                     ctx,
                     done: &values,
-                    paints_behind_keys,
+                    function_tiles,
                 });
                 let value = match given {
                     Some(v) => schema::check(&row.kind, v, &base, row.path, &also, &mut notes),
