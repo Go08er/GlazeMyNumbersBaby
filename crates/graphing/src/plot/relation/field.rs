@@ -314,7 +314,6 @@ impl Field {
     ///
     /// Costs two enclosures at points, one where neither derivative keeps
     /// its sign, and none where nothing bounds a derivative that doesn't.
-    #[cfg_attr(not(any(test, feature = "mpfr-oracle")), allow(dead_code))]
     pub(crate) fn tighten(
         &self,
         r: &Rect,
@@ -326,7 +325,7 @@ impl Field {
         if rest.iv.is_entire() {
             return *v;
         }
-        let at = |x: f64, y: f64| self.tape.enclose(&Rect::point(x, y));
+        let at = |x: f64, y: f64| self.enclose(&Rect::point(x, y));
         let low = at(x.least, y.least);
         let high = if (x.most, y.most) == (x.least, y.least) {
             low

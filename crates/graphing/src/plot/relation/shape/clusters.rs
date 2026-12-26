@@ -461,10 +461,15 @@ impl Group<'_> {
     }
 
     /// Whether every field is defined and continuous on each of the cells.
+    /// A continuous strict domain condition can still have a hole.
     fn is_continuous(&self) -> bool {
         let is = |u: &&Unknown| {
             let r = u.cell.rect();
-            self.all.iter().all(|p| p.enclose(&r).dec >= Dec::Dac)
+            self.all.iter().all(|p| {
+                let v = p.enclose(&r);
+                let c = p.condition;
+                v.dec >= Dec::Dac && (c.line || c.want != Want::Negative || v.lt0())
+            })
         };
         self.cells.iter().all(is)
     }

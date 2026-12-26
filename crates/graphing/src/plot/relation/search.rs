@@ -688,6 +688,19 @@ impl<'a> Search<'a> {
                     {
                         return self.look_at_edge(c, across);
                     }
+                    // Clearing a denominator can put the same quantity in
+                    // several terms. Before leaving a cell open at a hole,
+                    // use the slopes we already have to bound their sum.
+                    if cond.want == Want::Zero
+                        && all.len() > 1
+                        && within(c, self.floor)
+                        && let Some(slopes) = &slopes
+                    {
+                        self.spend(2 * costs.enclosure);
+                        if cond.field.tighten(&r, &v, slopes.gradient).ne0() {
+                            return Found::Outside;
+                        }
+                    }
                     // (A second one has no slopes: it isn't asked for them.)
                     alone = open.is_none();
                     told_apart = self.parts.iter().all(|p| cond.of(p) != Truth::Unknown);

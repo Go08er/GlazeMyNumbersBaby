@@ -185,6 +185,12 @@ fn lower(
             Claim::Zero(e) => (e.clone(), Want::Zero),
             Claim::Sign(e, s) if s.strict => (e.clone(), Want::Negative),
             Claim::Sign(e, _) => (e.clone(), Want::NotPositive),
+            // Their many zeros would give the reciprocal a cut at each.
+            // The negative square is continuous there and just as strict.
+            Claim::NonZero(e @ Expr::Call(Func::Sin | Func::Cos, _), false) => (
+                crate::simplify::neg(crate::simplify::pow_rat(e.clone(), 2, 1)),
+                Want::Negative,
+            ),
             Claim::NonZero(e, _) => (div(number(1), e.clone()), Want::Defined),
             Claim::Defined(e) => (e.clone(), Want::Defined),
         };
