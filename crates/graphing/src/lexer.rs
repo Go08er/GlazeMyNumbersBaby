@@ -5,7 +5,7 @@
 //! may type or paste (`π`, `×`, `÷`, `−`, `≤`, `≥`, `√`, `∛`, `²`, `⁻¹`,
 //! `𝑥`, `𝑦`).
 
-use crate::ast::{Constant, FUNCTION_NAMES, Func};
+use crate::ast::{Constant, FUNCTION_NAMES, Func, Lit};
 use crate::error::{EquationError, SyntaxErrorCode};
 use std::ops::Range;
 
@@ -60,7 +60,8 @@ impl RelOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
-    Num(f64),
+    /// A number: its double, and what it stands for exactly.
+    Num(f64, Lit),
     /// A parameter variable name (already split from letter runs).
     Var(String),
     X,
@@ -238,25 +239,6 @@ pub(crate) fn is_letter(c: char) -> bool {
 }
 
 pub(crate) fn tokenize(input: &str, opts: ParseOptions) -> Result<Vec<Token>, EquationError> {
-    tokenize_with(input, opts, &mut None)
-}
-
-/// Each numeric literal's value and its text (digits and `.`), in order:
-/// the exact decimal the parsed double stands for.
-pub(crate) fn literal_texts(
-    input: &str,
-    opts: ParseOptions,
-) -> Result<Vec<(f64, String)>, EquationError> {
-    let mut lits = Some(Vec::new());
-    tokenize_with(input, opts, &mut lits)?;
-    Ok(lits.unwrap_or_default())
-}
-
-fn tokenize_with(
-    input: &str,
-    opts: ParseOptions,
-    lits: &mut Option<Vec<(f64, String)>>,
-) -> Result<Vec<Token>, EquationError> {
     let chars: Vec<char> = input.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -274,92 +256,16 @@ fn tokenize_with(
         }
         // Numbers.
         if c.is_ascii_digit() || c == decimal_sep {
-            let mut seen_dot = false;
-            let mut digits = String::new();
-            let mut any_digit = false;
-            while i < chars.len() {
-                let d = chars[i];
-                if d.is_ascii_digit() {
-                    digits.push(d);
-                    any_digit = true;
-                    i += 1;
-                } else if d == decimal_sep {
-                    if seen_dot {
-                        // `7.3.2`
-                        let mut end = i + 1;
-                        while end < chars.len()
-                            && (chars[end].is_ascii_digit() || chars[end] == decimal_sep)
-                        {
-                            end += 1;
-                        }
-                        return Err(EquationError::syntax(
-                            SyntaxErrorCode::TooManyDecimalPoints,
-                            start..end,
-                        ));
-                    }
-                    seen_dot = true;
-                    digits.push('.');
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            if !any_digit {
-                return Err(EquationError::syntax(
-                    SyntaxErrorCode::DecimalPointWithoutDigits,
-                    start..i,
-                ));
-            }
-            // Rounded on entry, under a digit limit: from here on the
-            // number is the rounded decimal.
-            if let Some(n) = opts.literal_digits {
-                digits = round_decimal(&digits, n);
-            }
-            let v: f64 = digits
-                .parse()
-                .map_err(|_| EquationError::syntax(SyntaxErrorCode::InvalidToken, start..i))?;
-            if let Some(l) = lits.as_mut() {
-                l.push((v, digits.clone()));
-            }
+            let tok = number(&chars, &mut i, decimal_sep, opts.literal_digits)?;
             out.push(Token {
-                tok: Tok::Num(v),
+                tok,
                 span: start..i,
             });
             continue;
         }
         // Superscript runs: x², x⁻¹, x⁽²⁺¹⁾ → ^( ... ).
         if superscript_value(c).is_some() {
-            let mut inner = String::new();
-            while let Some(v) = chars.get(i).and_then(|&ch| superscript_value(ch)) {
-                inner.push(v);
-                i += 1;
-            }
-            let inner_opts = ParseOptions {
-                decimal_comma: false,
-                ..opts
-            };
-            let sub = tokenize_with(&inner, inner_opts, lits).map_err(|e| EquationError {
-                code: e.code,
-                span: start..i,
-            })?;
-            out.push(Token {
-                tok: Tok::Caret,
-                span: start..start + 1,
-            });
-            out.push(Token {
-                tok: Tok::LParen,
-                span: start..start,
-            });
-            for t in sub {
-                out.push(Token {
-                    tok: t.tok,
-                    span: start..i,
-                });
-            }
-            out.push(Token {
-                tok: Tok::RParen,
-                span: i..i,
-            });
+            superscript(&chars, &mut i, opts.literal_digits, &mut out)?;
             continue;
         }
         if c == 'π' || c == 'Π' {
@@ -470,6 +376,78 @@ fn tokenize_with(
     Ok(out)
 }
 
+/// Reads the number at `i`: digits and at most one `decimal_sep`.
+fn number(
+    chars: &[char],
+    i: &mut usize,
+    decimal_sep: char,
+    digits_kept: Option<u8>,
+) -> Result<Tok, EquationError> {
+    let start = *i;
+    let in_number = |c: &char| c.is_ascii_digit() || *c == decimal_sep;
+    let typed: String = chars[start..]
+        .iter()
+        .take_while(|c| in_number(c))
+        .map(|&c| if c == decimal_sep { '.' } else { c })
+        .collect();
+    *i += typed.len();
+    let error = |code| Err(EquationError::syntax(code, start..start + typed.len()));
+    if typed.matches('.').count() > 1 {
+        // `7.3.2`
+        return error(SyntaxErrorCode::TooManyDecimalPoints);
+    }
+    if typed == "." {
+        return error(SyntaxErrorCode::DecimalPointWithoutDigits);
+    }
+    // Rounded on entry, under a digit limit: from here on the number is the
+    // rounded decimal.
+    let digits = match digits_kept {
+        Some(n) => round_decimal(&typed, n),
+        None => typed.clone(),
+    };
+    match digits.parse() {
+        Ok(v) => Ok(Tok::Num(v, Lit::typed(v, &digits))),
+        Err(_) => error(SyntaxErrorCode::InvalidToken),
+    }
+}
+
+/// Reads the raised characters at `i` as an exponent in parentheses: x², x⁻¹,
+/// x⁽²⁺¹⁾ → `^( … )`.
+fn superscript(
+    chars: &[char],
+    i: &mut usize,
+    digits_kept: Option<u8>,
+    out: &mut Vec<Token>,
+) -> Result<(), EquationError> {
+    let start = *i;
+    let raised: Vec<char> = chars[start..]
+        .iter()
+        .map_while(|&c| superscript_value(c))
+        .collect();
+    let end = start + raised.len();
+    *i = end;
+    let mut push = |tok, span| out.push(Token { tok, span });
+    push(Tok::Caret, start..start + 1);
+    push(Tok::LParen, start..start);
+    let mut k = 0;
+    while let Some(c) = raised.get(k) {
+        let sign = match c {
+            '+' => Tok::Plus,
+            '-' => Tok::Minus,
+            '(' => Tok::LParen,
+            ')' => Tok::RParen,
+            _ => {
+                push(number(&raised, &mut k, '.', digits_kept)?, start..end);
+                continue;
+            }
+        };
+        push(sign, start..end);
+        k += 1;
+    }
+    push(Tok::RParen, end..end);
+    Ok(())
+}
+
 /// Splits a run of letters into function names, constants and single-letter
 /// variables (implicit multiplication: `xy` = x·y, `xsinx` = x·sin x).
 /// Handles `_` subscripts on the last letter (`a_1`, `k_max`) and `log_b`.
@@ -538,7 +516,6 @@ fn split_letter_run(
             // Subscripted variable name: letter '_' alphanumerics.
             let us = *i;
             *i += 1;
-            let sub_start = *i;
             let braced = chars.get(*i) == Some(&'{');
             if braced {
                 *i += 1;
@@ -565,7 +542,6 @@ fn split_letter_run(
                     span_start..end,
                 ));
             }
-            let _ = sub_start;
             let name = format!("{c}_{sub}");
             out.push(Token {
                 tok: Tok::Var(name),
@@ -589,13 +565,6 @@ fn split_letter_run(
         p += 1;
     }
     Ok(())
-}
-
-pub(crate) fn next_non_space(chars: &[char], mut i: usize) -> Option<char> {
-    while i < chars.len() && chars[i].is_whitespace() {
-        i += 1;
-    }
-    chars.get(i).copied()
 }
 
 /// True when the previous token cannot end an operand, i.e. a following
@@ -624,9 +593,20 @@ fn out_is_operand_start(out: &[Token]) -> bool {
     }
 }
 
+pub(crate) fn next_non_space(chars: &[char], mut i: usize) -> Option<char> {
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    chars.get(i).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exact(v: f64) -> Tok {
+        Tok::Num(v, Lit::Exact)
+    }
 
     fn toks(s: &str) -> Vec<Tok> {
         tokenize(s, ParseOptions::default())
@@ -645,7 +625,7 @@ mod tests {
         assert_eq!(toks("exp"), vec![Tok::Func(Func::Exp)]);
         assert_eq!(toks("ex"), vec![Tok::Const(Constant::E), Tok::X]);
         assert_eq!(toks("pi"), vec![Tok::Const(Constant::Pi)]);
-        assert_eq!(toks("2π"), vec![Tok::Num(2.0), Tok::Const(Constant::Pi)]);
+        assert_eq!(toks("2π"), vec![exact(2.0), Tok::Const(Constant::Pi)]);
         assert_eq!(toks("a_1"), vec![Tok::Var("a_1".into())]);
         assert_eq!(toks("𝑥"), vec![Tok::X]);
     }
@@ -654,7 +634,7 @@ mod tests {
     fn superscripts() {
         assert_eq!(
             toks("x²"),
-            vec![Tok::X, Tok::Caret, Tok::LParen, Tok::Num(2.0), Tok::RParen]
+            vec![Tok::X, Tok::Caret, Tok::LParen, exact(2.0), Tok::RParen]
         );
         assert_eq!(
             toks("x⁻¹"),
@@ -663,7 +643,7 @@ mod tests {
                 Tok::Caret,
                 Tok::LParen,
                 Tok::Minus,
-                Tok::Num(1.0),
+                exact(1.0),
                 Tok::RParen
             ]
         );
@@ -702,9 +682,9 @@ mod tests {
             vec![
                 Tok::Func(Func::Root),
                 Tok::LParen,
-                Tok::Num(2.5),
+                exact(2.5),
                 Tok::Comma,
-                Tok::Num(3.0),
+                exact(3.0),
                 Tok::RParen
             ]
         );
@@ -741,18 +721,25 @@ mod tests {
             literal_digits: Some(TI84_DIGITS),
             ..Default::default()
         };
-        let nums =
-            |s: &str, o: ParseOptions| -> Vec<(f64, String)> { literal_texts(s, o).unwrap() };
+        // The numbers, and the digits of those that aren't their double.
+        let nums = |s: &str, opts: ParseOptions| -> Vec<(f64, Option<String>)> {
+            let of = |t: Token| match t.tok {
+                Tok::Num(v, lit) => Some((v, lit.digits().map(str::to_string))),
+                _ => None,
+            };
+            let toks = tokenize(s, opts).unwrap();
+            toks.into_iter().filter_map(of).collect()
+        };
         assert_eq!(
             nums("1.0000000000000001*x-1*x", ti),
-            vec![(1.0, "1".to_string()), (1.0, "1".to_string())]
+            [(1.0, None), (1.0, None)]
         );
         // Superscripts too.
-        assert_eq!(nums("x^1.0000000000000001+x²", ti)[0].1, "1");
+        assert_eq!(nums("x^1.0000000000000001+x²", ti)[0].1, None);
         // Off: the decimal typed.
         assert_eq!(
             nums("1.0000000000000001", ParseOptions::default())[0].1,
-            "1.0000000000000001"
+            Some("1.0000000000000001".to_string())
         );
     }
 }

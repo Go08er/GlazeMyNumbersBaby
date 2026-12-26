@@ -25,18 +25,15 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::vec::Drain;
 
-pub(crate) mod lexer;
-pub mod parser;
-
 /// An expression.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
     /// Never empty.
-    nodes: Vec<Node>,
+    pub(crate) nodes: Vec<Node>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Node {
+pub(crate) struct Node {
     what: What,
     /// The nodes of its subexpression, itself included.
     size: u32,
@@ -44,7 +41,7 @@ struct Node {
 
 /// What a node is. Its children are the subexpressions right before it.
 #[derive(Clone, Debug, PartialEq)]
-enum What {
+pub(crate) enum What {
     Num(f64, Lit),
     Const(Constant),
     X,
@@ -58,7 +55,7 @@ enum What {
 
 /// An expression or a subexpression of one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Part<'a>(&'a [Node]);
+pub struct Part<'a>(pub(crate) &'a [Node]);
 
 /// The outermost node of a [`Part`], with its children.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,7 +123,7 @@ impl Expr {
 }
 
 /// Adds the node that covers everything in the list from `start` on.
-fn cover(nodes: &mut Vec<Node>, what: What, start: usize) {
+pub(crate) fn cover(nodes: &mut Vec<Node>, what: What, start: usize) {
     let size = (nodes.len() - start + 1) as u32;
     nodes.push(Node { what, size });
 }
@@ -294,9 +291,10 @@ impl From<Part<'_>> for ast::Expr {
 mod tests {
     use super::*;
     use crate::lexer::ParseOptions;
+    use crate::parser::parse_flat;
 
     fn read(text: &str) -> Expr {
-        let parsed = parser::parse_input(text, ParseOptions::default()).unwrap();
+        let parsed = parse_flat(text, ParseOptions::default()).unwrap();
         parsed.sides.into_iter().next().unwrap()
     }
 

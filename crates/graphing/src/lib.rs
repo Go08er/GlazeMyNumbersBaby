@@ -93,10 +93,14 @@ pub mod graph;
 pub mod grid;
 pub mod interval;
 pub mod lexer;
+#[cfg(test)]
+mod old;
 pub mod parser;
 pub mod plot;
 pub mod simplify;
 pub mod strings;
+#[cfg(test)]
+mod texts;
 pub mod trace;
 pub mod variable;
 pub mod viewport;
