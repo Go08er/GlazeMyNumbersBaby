@@ -1660,6 +1660,10 @@ mod oracle {
             "0<(x-y)^2/(x+y)",
             "0<x^3/(y-1)",
             "0<x^2*y/(x-1)",
+            "0<(x+y)/(x-y)<5",
+            "0<x/(x+y)<3",
+            "0<(4*x-y)/(x+4*y-0.5)<1.5",
+            "1<=(x+y)/(x-y)<=2",
         ] {
             let any = rewritten(text, TrigUnit::Radians).expect(text);
             assert_eq!(fault(text, &any, TrigUnit::Radians), None, "{text}");
