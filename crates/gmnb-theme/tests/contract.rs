@@ -367,6 +367,63 @@ fn a_function_key_keeps_its_tile_where_a_theme_relies_on_it() {
     }
 }
 
+/// Nothing but its fill tells which of History and Memory is open. A theme
+/// of 0.4 could colour the panel and rely on the accent to show it.
+#[test]
+fn the_chosen_tab_keeps_the_accent_on_a_themes_own_panel() {
+    for (style, accent) in [
+        ("", false),
+        ("colors = { accent = '#d83b6f' }", false),
+        ("colors = { bg = '#10131c' }", false),
+        ("colors = { surface = '#24406e' }", true),
+        ("colors = { surface2 = '#24406e' }", true),
+        ("panel = { background = '#24406e' }", true),
+        ("panel = { sheet = { background = '#24406e' } }", true),
+    ] {
+        let dir = Dir::new("chosen-tab");
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = 'T', style = function() return {{ {style} }} end }}"
+            ),
+        );
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&Ctx::default()).unwrap();
+        assert!(resolved.notes.is_empty(), "{style}: {:#?}", resolved.notes);
+        let c = &resolved.style.tokens.colors;
+        let (fill, text) = if accent {
+            (c.accent, c.on_accent)
+        } else {
+            (c.surface2, c.fg)
+        };
+        let chosen = &resolved.style.control("panel.tabs.item").unwrap().checked;
+        let expected = gmnb_theme::types::State::filled(fill, text);
+        assert_eq!(*chosen, expected, "{style}");
+    }
+
+    // The theme's own tab still comes first.
+    let dir = Dir::new("chosen-tab-own");
+    dir.put(
+        "theme.luau",
+        "return { api = 1, name = 'T', style = function() return {
+            panel = { background = '#24406e', tabs = { item = { checked = { background = '#ffffff' } } } },
+        } end }",
+    );
+    let mut theme = Theme::load_ready(dir.source()).unwrap();
+    let item = theme
+        .style(&Ctx::default())
+        .unwrap()
+        .style
+        .control("panel.tabs.item")
+        .unwrap();
+    let own = item
+        .checked
+        .background
+        .as_ref()
+        .and_then(|fill| fill.as_color());
+    assert_eq!(own, Some(gmnb_theme::types::WHITE));
+}
+
 /// What a theme's Luau has, besides the API's own globals: the list
 /// `lib.rs` gives, and no more.
 #[test]
