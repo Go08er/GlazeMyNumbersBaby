@@ -1650,14 +1650,14 @@ impl GraphPage {
         colors: &[(EquationId, Color)],
     ) -> bool {
         let (scale, bgra) = (f.cv.scale, f.cv.bgra);
-        let (from, dx, dy) = if f.input.pressed == Some(canvas_id()) && self.jobs.can_prepare_pan(vp)
-        {
-            (*vp, 0.0, 0.0)
-        } else if let Some(pan) = self.jobs.pan_from(vp, f64::from(scale)) {
-            pan
-        } else {
-            return false;
-        };
+        let (from, dx, dy) =
+            if f.input.pressed == Some(canvas_id()) && self.jobs.can_prepare_pan(vp) {
+                (*vp, 0.0, 0.0)
+            } else if let Some(pan) = self.jobs.pan_from(vp, f64::from(scale)) {
+                pan
+            } else {
+                return false;
+            };
         let (surface, series) = (f.t.surface, f.t.series);
         if self.picture.as_ref().is_some_and(|p| {
             p.scale != scale || p.bgra != bgra || p.surface != surface || p.series != series
