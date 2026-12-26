@@ -13,7 +13,6 @@ calls apps/gmnb/src/prefs.rs find_by_class
 calls apps/gmnb/src/theme.rs Hub::apply
 calls apps/gmnb/src/theme.rs Hub::restyle
 calls apps/gmnb/src/window.rs exact_text
-calls crates/appcore/src/settings.rs without_nul
 calls crates/gmnb-theme/src/css.rs emit
 calls crates/gmnb-theme/src/schema.rs check
 calls crates/gmnb-theme/src/schema.rs neutral

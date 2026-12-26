@@ -205,26 +205,30 @@ impl<T: HasPages> Store<T> {
 pub fn without_nul(value: &mut serde_json::Value) -> bool {
     use serde_json::Value;
     let clean = |s: &str| s.replace('\0', "\u{fffd}");
-    match value {
-        Value::String(s) if s.contains('\0') => {
-            *s = clean(s);
-            true
-        }
-        Value::Array(list) => list.iter_mut().fold(false, |any, v| without_nul(v) | any),
-        Value::Object(map) => {
-            let mut any = false;
-            if map.keys().any(|k| k.contains('\0')) {
-                let old = std::mem::take(map);
-                for (k, v) in old {
-                    let k = if k.contains('\0') { clean(&k) } else { k };
-                    map.insert(k, v);
-                }
+    let mut any = false;
+    let mut todo = vec![value];
+    while let Some(value) = todo.pop() {
+        match value {
+            Value::String(s) if s.contains('\0') => {
+                *s = clean(s);
                 any = true;
             }
-            map.values_mut().fold(any, |any, v| without_nul(v) | any)
+            Value::Array(list) => todo.extend(list),
+            Value::Object(map) => {
+                if map.keys().any(|k| k.contains('\0')) {
+                    let old = std::mem::take(map);
+                    for (k, v) in old {
+                        let k = if k.contains('\0') { clean(&k) } else { k };
+                        map.insert(k, v);
+                    }
+                    any = true;
+                }
+                todo.extend(map.values_mut());
+            }
+            _ => {}
         }
-        _ => false,
     }
+    any
 }
 
 /// `json` (a page's state kept as JSON text: the calculator's) with each
