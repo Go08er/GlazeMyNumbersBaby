@@ -824,6 +824,32 @@ mod tests {
         assert!(jobs.is_settled());
     }
 
+    /// Removing every equation and adding one again is still an edit.
+    /// The first picture of the new equation already shows a guess.
+    #[test]
+    fn the_key_returns_with_a_new_equation_after_clearing_the_graph() {
+        let vp = Viewport::default_for_size(640.0, 400.0);
+        let mut graph = Graph::new();
+        let mut jobs = PlotJobs::default();
+        let id = graph.add_equation("y=x");
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        graph.remove_equation(id);
+        jobs.graph_changed();
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        let empty = jobs.left_out(&vp);
+        assert!(empty.is_empty());
+
+        graph.add_equation("sin(x^2+y^2)=cos(x*y)");
+        jobs.graph_changed();
+        let Plan::Worker(job, cancel, pass) = jobs.request(&graph, &vp) else {
+            panic!("expected the first picture on a worker");
+        };
+        assert!(jobs.finish(job, pass.plot(&graph, &vp, &cancel)));
+        let first = jobs.left_out(&vp);
+        assert!(!first.is_empty());
+        assert_eq!(jobs.key_update(&vp, &empty), Some(first));
+    }
+
     /// The two pictures as a worker makes them: more work leaves no guess.
     #[test]
     fn a_dense_relation_is_whole_the_second_time() {
