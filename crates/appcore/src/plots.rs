@@ -215,19 +215,15 @@ impl PlotJobs {
         std::mem::take(&mut self.again)
     }
 
-    /// The relations that show a guess in `view` because they ran out of
-    /// work, but for those that would still be nearly all guessed with more.
-    /// (What can't be decided for another reason stays so with any work.)
+    /// Relations that ran out of work with some but not nearly all of the
+    /// view open. Samples can miss every isolated point in an open area.
     fn worth_more(&self, view: &Viewport) -> Vec<EquationId> {
-        let left_out = self.left_out(view);
-        let all = (view.x_max - view.x_min) * (view.y_max - view.y_min);
         let ran_out = self.plots.iter().filter(|p| {
             // (Unknown areas are a relation's alone.)
             let open = &p.plot.unknown;
             p.plot.has_missing_data
-                && !open.is_empty()
-                && left_out.0.iter().any(|left| left.equation.0 == p.id)
-                && area_in(open, view) <= WORTH_MORE * all
+                && has_area(open, view)
+                && share_in(open, view) <= WORTH_MORE
         });
         ran_out.map(|p| p.id).collect()
     }
@@ -266,13 +262,15 @@ fn has_area(areas: &[Polyline], view: &Viewport) -> bool {
     areas.iter().any(|area| is_in(area, view))
 }
 
-/// How much of `view` those `areas` cover. (Their sides are upright and
-/// level, or nearly all: moved to the view's edge, what is beyond it has no
-/// area.)
-fn area_in(areas: &[Polyline], view: &Viewport) -> f64 {
+/// The fraction of `view` those `areas` cover. Scale each axis before
+/// multiplying: the view's area in graph units can be zero or infinite.
+/// Nearly all sides are upright or level, so clipping their points to the
+/// view leaves what is beyond it with no area.
+fn share_in(areas: &[Polyline], view: &Viewport) -> f64 {
     let inside = |p: &Point| {
-        let x = p.x.clamp(view.x_min, view.x_max);
-        Point::new(x, p.y.clamp(view.y_min, view.y_max))
+        let x = (p.x - view.x_min) / view.x_span();
+        let y = (p.y - view.y_min) / view.y_span();
+        Point::new(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
     };
     let areas = areas.iter().map(|area| area.iter().map(inside).collect());
     total_area(&areas.collect::<Vec<_>>())
@@ -652,6 +650,16 @@ mod tests {
         matches!(plan, Plan::Worker(_, _, Pass::First))
     }
 
+    #[test]
+    fn the_open_share_is_independent_of_the_axes_units() {
+        for r in [1e-170, 1.0, 1e170] {
+            let vp = Viewport::new(-r, r, -r, r, 640.0, 400.0);
+            let half = [(-r, -r), (r, -r), (r, 0.0), (-r, 0.0)];
+            let open = half.map(|(x, y)| Point::new(x, y)).to_vec();
+            assert_eq!(share_in(&[open], &vp), 0.5);
+        }
+    }
+
     /// Moving the view leaves the key alone until the second picture.
     /// Moving a slider can change it even though all the texts are alike.
     #[test]
@@ -726,7 +734,7 @@ mod tests {
     }
 
     /// There is no second picture where it would show no more: of what can't
-    /// be decided, of what is nearly all open after the first, of a guess
+    /// be decided, of what is nearly all open after the first, of an area
     /// that isn't in view, and of an explicit curve, which has a budget of
     /// another kind. Nor another after one that failed.
     #[test]
