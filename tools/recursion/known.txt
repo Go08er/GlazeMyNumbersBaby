@@ -129,8 +129,6 @@ calls crates/graphing/src/plot/relation/tape.rs Builder::expr
 calls crates/graphing/src/plot/relation/tape.rs Builder::power
 calls crates/graphing/src/plot/relation/tape.rs tests::exponent
 calls crates/graphing/src/plot/relation/tape.rs tests::random
-calls crates/graphing/src/simplify/limit.rs asy
-calls crates/graphing/src/simplify/limit.rs log_part
 calls crates/graphing/tests/certify_mutants.rs visit
 calls crates/graphing/tests/crossfuzz/generate.rs Gen::ordinary
 calls crates/graphing/tests/crossfuzz/generate.rs T::at
