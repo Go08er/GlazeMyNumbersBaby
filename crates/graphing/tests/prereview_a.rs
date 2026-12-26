@@ -2,6 +2,8 @@
 //! panel's findings, pinned. The soundness findings (F1, F3) are in the
 //! certificate corpus and replay (`certify_corpus.rs`, `certify_replay.rs`).
 
+mod cpu;
+
 use graphing::analysis::{AnalysisError, KeyGraphFeatures, Monotonicity, analyze};
 use graphing::compile::CompileOptions;
 use graphing::equation::Equation;
@@ -72,13 +74,13 @@ fn l1_approximate_multiples_keep_their_mark() {
 
 /// F4 (and pre-review D, M1, L1): the slowest functions known take about
 /// a second at most on a fast machine, and a cancelled analysis returns
-/// soon after the flag, whenever it is set (generous limits: slow and
-/// shared machines run this too).
+/// soon after the flag, whenever it is set (generous limits: slow machines
+/// run this too; in processor time, since shared ones do as well).
 #[test]
 fn f4_heavy_analyses_are_bounded_and_cancel_promptly() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let sum = |n: usize, f: &dyn Fn(usize) -> String| (1..=n).map(f).collect::<Vec<_>>().join("+");
     let list = |n: usize, f: &dyn Fn(usize) -> String| {
@@ -116,24 +118,27 @@ fn f4_heavy_analyses_are_bounded_and_cancel_promptly() {
     for src in &cases {
         let eq = Arc::new(Equation::parse(&format!("y={src}")).unwrap());
         let opts = CompileOptions::default();
-        let t = Instant::now();
-        let r = analyze(&eq, &opts);
-        let took = t.elapsed().as_secs_f64();
+        let (r, took) = cpu::timed(|| analyze(&eq, &opts));
+        let took = took.as_secs_f64();
         assert_eq!(r.analysis_error, AnalysisError::NoError, "{src}");
         assert!(took < slow, "{src}: {took:.2} s");
         for at in [50, 200, 500] {
             let cancel = Arc::new(AtomicBool::new(false));
             let (e, c) = (eq.clone(), cancel.clone());
+            let (tell, told) = std::sync::mpsc::channel();
             let worker = std::thread::spawn(move || {
+                tell.send(cpu::ThreadClock::mine()).unwrap();
                 let opts = CompileOptions::default();
                 let r = graphing::analysis::analyze_cancellable(&e, &opts, Some(&c));
-                (r.is_none(), Instant::now())
+                (r.is_none(), cpu::ThreadClock::mine().read().unwrap())
             });
+            let clock = told.recv().unwrap();
             std::thread::sleep(Duration::from_millis(at));
-            let set = Instant::now();
+            let set = clock.read();
             cancel.store(true, Ordering::Relaxed);
             let (cancelled, done) = worker.join().unwrap();
-            let after = done.saturating_duration_since(set);
+            // (Ended before the flag was set, it ran on for nothing.)
+            let after = set.map_or(Duration::ZERO, |set| done.saturating_sub(set));
             if std::env::var_os("LAG_VERBOSE").is_some() {
                 println!(
                     "{:.30}: cancel at {at} ms: {after:?} later (None: {cancelled})",
