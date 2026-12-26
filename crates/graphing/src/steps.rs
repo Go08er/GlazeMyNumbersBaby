@@ -138,11 +138,9 @@ fn true_values(e: &Expr, opts: CompileOptions<'_>) -> String {
     let u = opts.trig_unit;
     let bound = truth::bind_variables(e, &opts);
     put(&mut out, &bound);
-    put(&mut out, truth::rational(e));
     for x in POINTS {
         put(&mut out, truth::reval(&bound, x, u));
         put(&mut out, truth::reval_typed(&bound, x, u));
-        put(&mut out, truth::eb(&bound, x, u));
     }
     out
 }
