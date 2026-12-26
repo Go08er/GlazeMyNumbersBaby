@@ -213,13 +213,21 @@ fn exponent_at_least(v: f64) -> i32 {
 }
 
 /// When rounding to `t` crosses a jump, try one more digit on the side
-/// of the drawn point `q`. At the very edge of the tracing radius even
-/// that can be too far, so also try rounding q to the size of the gap.
-fn beside_jump(t: f64, q: f64, n: i32) -> [(f64, i32); 2] {
+/// of the drawn point `q`, or as many as fit in the remaining radius.
+/// At the very edge we may need a decimal that rounds back to q.
+fn beside_jump(t: f64, q: f64, n: i32, room: f64) -> [(f64, i32); 2] {
     let gap = (q - t).abs();
+    let n = if room > 0.0 {
+        n.min(exponent_at_least(room))
+    } else {
+        n
+    };
     let extra = (n - 1).max(-323);
     let inside = t + gap.max(pow10(extra)).copysign(q - t);
-    [(inside, extra), (q, (exponent_at_least(gap) - 1).max(-323))]
+    [
+        (inside, extra),
+        (q, (exponent_at_least(ulp(q)) - 1).max(-323)),
+    ]
 }
 
 fn round_to(v: f64, precision: f64) -> f64 {
@@ -483,9 +491,11 @@ fn iterations(iv: &IntervalFn, most: usize) -> usize {
 /// traced coordinate's units per pixel over the other's): elsewhere the
 /// point in the pointer's column is as good, and a wandering Newton on a
 /// long, wiggly f (79 terms of sin(x^k)) cost tens of milliseconds a
-/// pointer move. Stops once a step no longer halves the miss.
+/// pointer move. Near a pole a full step can jump past it. Try half
+/// that step if it didn't halve the miss, within the same work.
 fn solve_near(iv: &IntervalFn, t: f64, d: f64, tol: f64, ratio: f64) -> Option<f64> {
     let mut t = t;
+    let mut from = t;
     let mut miss = f64::INFINITY;
     for i in 0..iterations(iv, 32) {
         let s = iv.series(t, t, 1);
@@ -496,15 +506,20 @@ fn solve_near(iv: &IntervalFn, t: f64, d: f64, tol: f64, ratio: f64) -> Option<f
         if i == 0 && (dv.abs() * ratio).partial_cmp(&2.0) != Some(std::cmp::Ordering::Greater) {
             return None;
         }
-        if (v - d).abs() <= tol || (v - d).abs() > 0.5 * miss {
+        if (v - d).abs() <= tol {
             break;
         }
-        miss = (v - d).abs();
-        let next = t - (v - d) / dv;
+        let next = if (v - d).abs() > 0.5 * miss {
+            from.midpoint(t)
+        } else {
+            from = t;
+            miss = (v - d).abs();
+            t - (v - d) / dv
+        };
         if !next.is_finite() {
             return None;
         }
-        if next == t {
+        if next == t || next == from {
             break;
         }
         t = next;
@@ -712,7 +727,8 @@ pub fn nearest_point(
                         let (t, d) = point(c.0.0, c.0.1);
                         let missed = best.is_none() && distance <= radius_px;
                         if t != qt && ((d - qd).abs() > d_px || missed) {
-                            for (x, n) in beside_jump(t, qt, n0) {
+                            let room = (radius_px - distance) * t_px;
+                            for (x, n) in beside_jump(t, qt, n0, room) {
                                 let Some(c) = at_step(x, n) else { continue };
                                 offer(index, c, 0.0, &mut best);
                                 if best.is_some() && (point(c.0.0, c.0.1).1 - qd).abs() <= d_px {

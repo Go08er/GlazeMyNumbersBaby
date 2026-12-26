@@ -67,14 +67,23 @@ fn tracing_a_region_near_the_end_of_a_step() {
         }
         // In reach of the step, but just out of reach of x = 0.999.
         let point = d.trace_point(3.4995, 0.0).expect("the end of the step");
-        assert!(
-            0.999 < point.x && point.x < 1.0 && point.y == 0.0,
-            "{point:?}"
-        );
+        assert_eq!(point.text(), "(0.9999, 0.00)");
     }
     let d = Drawn::new("x<4*ceil(y)", vp, Relations::Proven);
     let point = d.trace_point(0.0, -1.05).expect("the step at x = 0");
     assert_eq!(point.text(), "(0.00, −0.999)");
+}
+
+#[test]
+fn tracing_a_steep_boundary_beside_a_pole() {
+    let mut vp = Viewport::default_for_size(777.0, 555.0);
+    vp.zoom_about(0.0, 0.0, 2.5);
+    for text in ["y=tan(x)", "y>=tan(x)"] {
+        let d = Drawn::new(text, vp, Relations::Proven);
+        let point = d.trace_point(1.8, -23.0).expect("just past π/2");
+        assert!(point.distance_px < 3.0, "{point:?}");
+        assert!((point.x.tan() - point.y).abs() < 1e-10, "{point:?}");
+    }
 }
 
 #[test]
