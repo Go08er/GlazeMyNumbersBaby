@@ -173,5 +173,7 @@ owner's rulings after it, which are kept outside this repository.
 - **Libraries:** wasmtime stays on its 36 LTS line. ureq uses AWS-LC. winit
   isn't forked; `THIRD-PARTY-LICENSES.txt` and the README carry the source
   offer for its LGPL file.
-- **Graphing:** `certify/` is the only analysis engine. Certified plots of
-  implicit equations and inequalities are for 0.5 or later.
+- **Graphing:** `certify/` is the only analysis engine. One plotter draws
+  implicit equations and inequalities, proven by interval arithmetic, with
+  its work counted, not timed; what it doesn't prove is drawn as a guess
+  and marked as one.
