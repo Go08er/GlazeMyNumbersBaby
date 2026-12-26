@@ -212,6 +212,16 @@ fn exponent_at_least(v: f64) -> i32 {
     if pow10(n) < v { n + 1 } else { n }
 }
 
+/// When rounding to `t` crosses a jump, try one more digit on the side
+/// of the drawn point `q`. At the very edge of the tracing radius even
+/// that can be too far, so also try rounding q to the size of the gap.
+fn beside_jump(t: f64, q: f64, n: i32) -> [(f64, i32); 2] {
+    let gap = (q - t).abs();
+    let extra = (n - 1).max(-323);
+    let inside = t + gap.max(pow10(extra)).copysign(q - t);
+    [(inside, extra), (q, (exponent_at_least(gap) - 1).max(-323))]
+}
+
 fn round_to(v: f64, precision: f64) -> f64 {
     if precision > 0.0 && precision.is_finite() {
         let r = (v / precision).round() * precision;
@@ -600,14 +610,10 @@ pub fn nearest_point(
                 if !hole_near && near.is_none_or(|(d, _)| d > reach) {
                     continue;
                 }
-                let snap = |t: f64| -> Option<Candidate> {
+                let at_step = |t: f64, n: i32| -> Option<Candidate> {
                     if !t.is_finite() {
                         return None;
                     }
-                    let n = match iv {
-                        Some(iv) => step_exponent(iv, t, n0, t_px, d_px),
-                        None => n0,
-                    };
                     // The decimal shown, and its enclosure: the double
                     // itself when exact, else the doubles either side.
                     let shown = Decimal::round(t, n).0;
@@ -640,6 +646,13 @@ pub fn nearest_point(
                         Axis::Y => (pow10(n0), pow10(n)),
                     };
                     Some((point(t, d), steps, axis, value))
+                };
+                let snap = |t: f64| {
+                    let n = match iv {
+                        Some(iv) if t.is_finite() => step_exponent(iv, t, n0, t_px, d_px),
+                        _ => n0,
+                    };
+                    at_step(t, n)
                 };
                 // Directly above/below (or beside) the pointer.
                 let pt = if axis == Axis::X { cx } else { cy };
@@ -692,10 +705,21 @@ pub fn nearest_point(
                 // (Not needed when the point in the pointer's column is
                 // within half a pixel of it: nothing along the curve is nearer
                 // by more than that.)
-                if let Some((_, q)) = near.filter(|_| !on_it) {
+                if let Some((distance, q)) = near.filter(|_| !on_it) {
                     let (qt, qd) = point(q.x, q.y);
                     if let Some(c) = snap(qt) {
                         offer(index, c, 0.0, &mut best);
+                        let (t, d) = point(c.0.0, c.0.1);
+                        let missed = best.is_none() && distance <= radius_px;
+                        if t != qt && ((d - qd).abs() > d_px || missed) {
+                            for (x, n) in beside_jump(t, qt, n0) {
+                                let Some(c) = at_step(x, n) else { continue };
+                                offer(index, c, 0.0, &mut best);
+                                if best.is_some() && (point(c.0.0, c.0.1).1 - qd).abs() <= d_px {
+                                    break;
+                                }
+                            }
+                        }
                     }
                     // A chord a pixel wide can cross the whole view (1e20·x):
                     // where along it the curve itself meets that point's
