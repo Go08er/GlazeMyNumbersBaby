@@ -1672,3 +1672,14 @@ mod oracle {
         assert!(empty.len() <= MORE.len() / 12, "{empty:?}");
     }
 }
+
+#[test]
+fn products_and_denominators_also_have_to_fit_their_exponents() {
+    // x^(2^30) is representable. Its square and the difference between
+    // its exponent and that of its reciprocal are not.
+    let p = poly::Mono::atom(0).pow(1 << 30).unwrap();
+    assert!(p.pow(2).is_none());
+    assert!(p.times(&p).is_none());
+    assert!(p.over(&p.pow(-1).unwrap()).is_none());
+    assert!(p.pow(-2).is_none());
+}

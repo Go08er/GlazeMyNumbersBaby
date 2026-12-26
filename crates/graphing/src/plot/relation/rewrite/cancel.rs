@@ -29,7 +29,7 @@ impl Fraction {
     fn times(&mut self, factor: &Poly, k: i32, r: &Rewriter<'_>) -> Option<()> {
         let power = factor.powi(k, &r.work)?;
         let (m, c) = power.only_term()?;
-        self.m = self.m.times(m);
+        self.m = self.m.times(m)?;
         self.over = self.over.scale(c, &r.work)?;
         Some(())
     }
@@ -44,11 +44,11 @@ impl Rewriter<'_> {
             return None;
         }
         let m = p.common();
-        let over = p.over(&m);
+        let over = p.over(&m)?;
         let mut f = Fraction { over, m };
         // (x²/x is x as soon as it is read.)
         let mut changed = f.under().is_one() && is_divided(e, false);
-        for q in self.divisors(&f) {
+        for q in self.divisors(&f)? {
             while let Some(mut less) = self.divided_above(&f, &q) {
                 let below = self.divide_below(&mut less, &q)?;
                 // (−q alone is as simple as it gets.)
@@ -70,10 +70,10 @@ impl Rewriter<'_> {
 
     /// What may divide it: what isn't 0 by the domain, and what is above the
     /// line and a factor of a denominator, as x − 1 is of x² − 1.
-    fn divisors(&mut self, f: &Fraction) -> Vec<Poly> {
+    fn divisors(&mut self, f: &Fraction) -> Option<Vec<Poly>> {
         let mut all = self.nonzero.clone();
         let under = f.under();
-        let above = f.over.common().times(&f.m.positive());
+        let above = f.over.common().times(&f.m.positive())?;
         let mut factors: Vec<Poly> = above.factors().map(|(n, _)| self.inside(n)).collect();
         for (n, _) in under.factors() {
             let d = self.inside(n);
@@ -89,7 +89,7 @@ impl Rewriter<'_> {
                 }
             }
         }
-        all
+        Some(all)
     }
 
     /// The atom `n` as a polynomial: a sum multiplied out.
@@ -115,7 +115,7 @@ impl Rewriter<'_> {
         let (n, less) = self.sum_divided(&f.m, q)?;
         let mut f = Fraction {
             over: f.over.clone(),
-            m: f.m.over(&Mono::atom(n)),
+            m: f.m.over(&Mono::atom(n))?,
         };
         f.times(&self.as_factor(&less)?, 1, self)?;
         Some(f)
@@ -126,7 +126,7 @@ impl Rewriter<'_> {
     fn divide_below(&mut self, f: &mut Fraction, q: &Poly) -> Option<bool> {
         for (n, _) in f.under().factors() {
             if let Some(less) = self.inside(n).divided(q, &self.work) {
-                f.m = f.m.times(&Mono::atom(n));
+                f.m = f.m.times(&Mono::atom(n))?;
                 f.times(&self.as_factor(&less)?, -1, self)?;
                 return Some(true);
             }
@@ -158,7 +158,7 @@ impl Rewriter<'_> {
     fn solved(&self, d: &Poly, v: &Expr) -> Option<Expr> {
         let n = self.atoms.iter().position(|a| a.e == *v)?;
         let (with, without) = d.parted(|m| m.exponent(n) == 1);
-        let a = self.expr(&with.over(&Mono::atom(n)))?;
+        let a = self.expr(&with.over(&Mono::atom(n))?)?;
         let b = self.expr(&without.neg())?;
         let once = !with.is_zero() && ![&a, &b].iter().any(|e| e.any(&|n| n == v));
         once.then(|| div(b, a))
@@ -196,7 +196,7 @@ impl Rewriter<'_> {
         let n = factor.only_term()?.0.single();
         let (with, without) = p.parted(|m| n.is_some_and(|n| m.exponent(n) > 0));
         let mut sum = with.mul(&factor.powi(-1, &self.work)?, &self.work)?;
-        let parts = without.beside_each(under);
+        let parts = without.beside_each(under)?;
         let each = parts.iter().map(|(d, part)| {
             let one = Rat::int(1);
             if let Some(less) = self.part_divided(part, q) {
@@ -204,7 +204,7 @@ impl Rewriter<'_> {
             }
             // (Or the denominators beside it: y·(x² − 1) by x − 1.)
             let (n, less) = self.sum_divided(d, q)?;
-            let rest = Poly::term(one, d.over(&Mono::atom(n)));
+            let rest = Poly::term(one, d.over(&Mono::atom(n))?);
             let less = self.as_factor(&less)?.mul(&rest, &self.work)?;
             less.mul(part, &self.work)
         });
@@ -225,7 +225,7 @@ impl Rewriter<'_> {
         if let Some((m, c)) = p.only_term()
             && let Some((n, less)) = self.sum_divided(m, q)
         {
-            let rest = Poly::term(c.clone(), m.over(&Mono::atom(n)));
+            let rest = Poly::term(c.clone(), m.over(&Mono::atom(n))?);
             return self.as_factor(&less)?.mul(&rest, &self.work);
         }
         self.multiplied_out(p)?.divided(q, &self.work)
@@ -238,7 +238,7 @@ impl Rewriter<'_> {
     /// brought to this side, is one sum times that: `(eˣ − y)·(x² − 4) + 1`.
     pub(super) fn written(&mut self, p: &Poly, under: &Mono) -> Option<Expr> {
         let (mut loose, mut sum) = (Poly::zero(), None);
-        for (d, part) in p.beside_each(under) {
+        for (d, part) in p.beside_each(under)? {
             let part = self.opened_sums(&part)?;
             let d = Poly::term(Rat::int(1), d);
             if part.len() > 1 && d.as_constant().is_none() {
