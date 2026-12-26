@@ -120,7 +120,7 @@ done
   its work is drawn as a marked guess, with a key on the graph, and a
   second picture with more work follows in the background
 - Dragging a graph that takes time to draw moves its last picture
-  until the new one is ready
+  until a new one is drawn
 - GMNB: a theme that moves keeps moving for as long as its window can
   be seen, and uses the processor all that time; its motion switch
   stops it

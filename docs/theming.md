@@ -1027,9 +1027,9 @@ The canvas, drawn on screen and again for *Copy image*:
 
 Curve colours are `colors.series`; line width and dashes are the user's
 graph settings. The key in the graph's lower left corner, shown while
-part of the graph in view isn't certain, has the corners, font and shadow of
-`graph.canvas.trace.bubble`, the canvas's background (the last colour of
-a gradient), `fg` for its words and a 1-pixel `border`.
+part of the graph in view isn't certain, has the corners, font and
+shadow of `graph.canvas.trace.bubble`, the canvas's background (the last
+colour of a gradient), `fg` for its words and a 1-pixel `border`.
 
 ---------------------------------------------------------------------------
 
