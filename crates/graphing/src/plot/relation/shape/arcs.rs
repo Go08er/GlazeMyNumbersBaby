@@ -809,7 +809,9 @@ impl<'a> Tracer<'a> {
             self.probe.value(p.x, p.y)
         };
         let (mut at_a, mut at_b) = (value(a), value(b));
-        let close = self.place(line) / 1024.0;
+        // Stop well before the step is lost to rounding.
+        // The bracket or residual still has to prove the place.
+        let close = self.place(line) / 512.0;
         let mut best = 0.5 * (a + b);
         let mut moved = 0;
         for _ in 0..GUESSES {
