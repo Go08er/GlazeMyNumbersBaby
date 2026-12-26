@@ -322,3 +322,13 @@ fn drawn_and_traced_values_lie_in_the_enclosure() {
     let t = g.trace(&v, &plots, px, py, 10.0).unwrap().1;
     assert_eq!((t.x, t.y), (-1000.0, -10.0));
 }
+
+/// At 10⁻¹⁰ the two terms are nearly 1/2 and 100/101. Even a
+/// subpixel peak reaches almost ten pixels above y = 1 in this view.
+#[test]
+fn a_peak_beside_a_hole_is_drawn_or_left_uncertain() {
+    let v = Viewport::default_for_size(640.0, 400.0);
+    let p = geometry("y=(1-cos(x))/x^2+1/(1+10^18*x^2)", &v);
+    let reached = p.curves.iter().flatten().any(|point| point.y > 1.4);
+    assert!(reached || p.has_missing_data || !p.guess.is_empty());
+}
