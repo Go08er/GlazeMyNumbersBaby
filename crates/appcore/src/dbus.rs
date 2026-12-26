@@ -728,7 +728,9 @@ fn encode_call(
 enum Todo<'s> {
     /// Values of the types in a signature, one after the other.
     Values(&'s str, Depth),
-    /// An array's elements, as many as there are up to `end`.
+    /// An array's elements, as many as there are up to `end`. (The
+    /// reading always comes to it: every type takes a byte at least, and
+    /// `take` and `align` stop at the array's end.)
     Elements {
         ty: &'s str,
         depth: Depth,
@@ -1043,6 +1045,9 @@ fn decode(data: &[u8]) -> io::Result<Message> {
 
 /// One setting from the XDG Settings portal (`org.freedesktop.appearance`
 /// keys like `color-scheme` and `accent-color`), maybe in variant wrappers.
+/// Read it through `as_…`, [`prefers_dark`] or [`accent_color`]: `==` with a
+/// value from [`watch_portal_settings`], or from another version of the
+/// portal, would count the wrappers.
 pub fn portal_setting(conn: &mut Connection, namespace: &str, key: &str) -> Option<Value> {
     let call = |conn: &mut Connection, method| {
         conn.call(
@@ -1606,6 +1611,23 @@ mod tests {
         body.u32(1);
         body.u32(42);
         assert!(decode(&reply("au", body.0)).is_err());
+
+        // One that ends in the middle of an element, a whole one before it
+        // and enough bytes after it: an integer, a text, a struct's second
+        // field, an array's own element.
+        let ends_inside = |sig: &str, len: u32, words: &[u32]| {
+            let mut body = Writer(Vec::new());
+            body.u32(len);
+            body.align(alignment(&sig[1..]));
+            words.iter().for_each(|word| body.u32(*word));
+            let whole = decode(&reply(sig, body.0.clone()));
+            assert!(whole.is_err(), "{sig} of {len} bytes: {whole:?}");
+        };
+        let a = u32::from_le_bytes([b'a', 0, 0, 0]);
+        ends_inside("au", 6, &[1, 2, 3]);
+        ends_inside("as", 13, &[1, a, 1, a]);
+        ends_inside("a(uu)", 12, &[1, 2, 3, 4]);
+        ends_inside("aau", 14, &[4, 1, 4, 2]);
     }
 
     #[test]
