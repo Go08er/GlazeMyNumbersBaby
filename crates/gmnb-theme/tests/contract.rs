@@ -20,7 +20,6 @@ use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::install::{self, Record};
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self, BUILT_IN, BuiltIn, Source, Theme};
-use gmnb_theme::types::Value;
 use gmnb_theme::{Ctx, Engine, Op, OptionValue, ThemeError, ThemeValue};
 
 /// A folder of the test's own, gone when dropped.
@@ -428,33 +427,6 @@ fn the_chosen_tab_keeps_the_accent_on_a_themes_own_panel() {
         .as_ref()
         .and_then(|fill| fill.as_color());
     assert_eq!(own, Some(gmnb_theme::types::WHITE));
-}
-
-/// The panel was `surface2` in 0.4. A theme that made that dark could give
-/// the panel light text.
-#[test]
-fn the_panel_keeps_a_themes_own_surface2() {
-    for (style, surface2) in [
-        ("", false),
-        ("colors = { surface = '#24406e' }", false),
-        ("colors = { surface2 = '#24406e' }", true),
-    ] {
-        let dir = Dir::new("panel");
-        dir.put(
-            "theme.luau",
-            format!(
-                "return {{ api = 1, name = 'T', style = function() return {{ {style} }} end }}"
-            ),
-        );
-        let mut theme = Theme::load_ready(dir.source()).unwrap();
-        let resolved = theme.style(&Ctx::default()).unwrap();
-        let c = &resolved.style.tokens.colors;
-        let expected = if surface2 { c.surface2 } else { c.surface };
-        let Some(Value::Surface(panel)) = resolved.style.get("panel") else {
-            panic!("{style}: the panel is no surface");
-        };
-        assert_eq!(panel.background.as_color(), Some(expected), "{style}");
-    }
 }
 
 /// What a theme's Luau has, besides the API's own globals: the list

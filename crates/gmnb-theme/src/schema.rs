@@ -1128,16 +1128,8 @@ pub static ROWS: &[Row] = &[
     }),
     // -- History and memory panel.
     row("panel", Kind::Surface, |s| {
-        // 0.4's was surface2. A theme's own can be what makes the
-        // panel's text readable.
-        let c = &s.t.colors;
-        let fill = if s.theme_gives(&["colors.surface2"]) {
-            c.surface2
-        } else {
-            c.surface
-        };
         Value::Surface(Surface {
-            background: Fill::color(fill),
+            background: Fill::color(s.t.colors.surface),
             border: None,
             shadow: Vec::new(),
             radius: Radius::all(s.t.shape.card_radius),
