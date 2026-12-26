@@ -19,6 +19,8 @@ among them, with history, memory, keep-on-top, copy and paste, and Windows
 Calculator's keyboard shortcuts. The arithmetic is the original's: its
 arbitrary-precision engine (`Ratpack` and `CalcManager`) was ported
 function for function and is checked against the real C++ engine.
+Graphing draws as certain only what interval arithmetic proves, and
+marks the rest as a guess ([differences.md](docs/differences.md)).
 
 > Not affiliated with or endorsed by Microsoft. Based on
 > [microsoft/calculator](https://github.com/microsoft/calculator) (MIT).
@@ -142,9 +144,11 @@ A folder holds one of the two files, not both.
   <img src="docs/screenshots/dgmnb-programmer.png" width="24%" alt="DGMNB Programmer, dark">
 </p>
 
-DGMNB has no themes. It is light or dark, following your desktop, in your
-desktop's accent colour if it shares one (kept readable). It uses no
-graphics card, has no animations and takes no processor time while idle.
+DGMNB has no themes. It has the plain look the two apps share: the digits
+on one plate, the operators on another, the function keys on the window.
+It is light or dark, following your desktop, in your desktop's accent
+colour if it shares one (kept readable). It uses no graphics card, has no
+animations and takes no processor time while idle.
 
 - Each start of DGMNB opens a window of its own, with its own history and
   settings; the last one closed saves them.
@@ -278,7 +282,7 @@ Flatpak manifests and the desktop and metainfo files.
 crates/ratpack, calcmanager    The original engine, ported (arbitrary precision)
 crates/calcvm, unitconv,       The view models: calculator, converter (and
   datecalc, copypaste            currency), date, paste validation
-crates/graphing                Parser, sampler, certified analysis
+crates/graphing                Parser, proven plotters, certified analysis
 crates/crmath                  CORE-MATH's correctly rounded functions (vendored C)
 crates/appcore                 What the twins share that isn't drawing
 crates/gmnb-theme, gmnb-media, GMNB's themes: Luau sandbox, theme API, WebAssembly
