@@ -950,7 +950,7 @@ impl<'a> Search<'a> {
 
     /// Whether a cell's own edge `across` a variable needs nothing of its own,
     /// where a condition jumps along it: no point of it is in the relation,
-    /// or the cell on its other side is inside and the fill ends there. (Else
+    /// or the strip on its other side is inside and the fill ends there. (Else
     /// the relation may be the edge and nothing beside it.)
     fn is_edge_done(&mut self, c: Cell, across: Axis) -> bool {
         let all = self.all;
@@ -962,11 +962,14 @@ impl<'a> Search<'a> {
         {
             return true;
         }
-        let next = match across {
-            Axis::X => Cell { i: c.i - 1, ..c },
-            Axis::Y => Cell { j: c.j - 1, ..c },
-        };
-        let r = next.rect();
+        // Only the fill right beside the edge matters. A boundary may
+        // cross the rest of the neighbour (√(xy) < 2 along either axis).
+        let beside = |at: f64| Interval::new(at.next_down(), at);
+        let mut r = edge;
+        match across {
+            Axis::X => r.x = beside(edge.x.lo()),
+            Axis::Y => r.y = beside(edge.y.lo()),
+        }
         all.iter().all(|cond| {
             let v = cond.field.enclose(&r);
             let (truth, known) = cond.decide(&r, &v, &mut self.parts);
