@@ -2,13 +2,13 @@
 //! theme's tokens merged over it, `E0` worked out from those, the theme's
 //! elements merged over that and checked, giving a typed [`Style`].
 
-use std::collections::{BTreeMap, btree_map};
+use std::collections::BTreeMap;
 
-use crate::ThemeValue;
 use crate::check::{Notes, join};
 use crate::schema::{self, Holds, Place, ROWS, Scope, places};
 use crate::tokens::{Ctx, TOKEN_TABLES, Tokens};
 use crate::types::*;
+use crate::{Given, ThemeValue};
 
 /// A checked style: the tokens, and every element's value by its path.
 /// Widgets that draw themselves read it; the stylesheet's custom
@@ -34,7 +34,7 @@ pub struct Resolved {
 impl Style {
     /// The base look for `ctx`: what a theme returning `{}` resolves to.
     pub fn base(ctx: &Ctx) -> Style {
-        resolve(ctx, &ThemeValue::Map(BTreeMap::new())).style
+        resolve_with_background(ctx, Given::EMPTY, false).style
     }
 
     /// The value at a path of the schema; `None` for a path that isn't
@@ -161,7 +161,7 @@ impl Style {
 }
 
 /// What a theme gave at `path`, if anything.
-pub(crate) fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeValue> {
+pub(crate) fn lookup<'a>(style: Given<'a>, path: &str) -> Option<Given<'a>> {
     let mut v = style;
     for part in path.split('.') {
         v = v.get(part)?;
@@ -173,14 +173,13 @@ pub(crate) fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeV
 /// Nothing a theme returns makes this fail: what is wrong is noted and
 /// its base value stays.
 pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
-    resolve_with_background(ctx, theme, false)
+    resolve_with_background(ctx, theme.given(), false)
 }
 
-pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool) -> Resolved {
+pub(crate) fn resolve_with_background(ctx: &Ctx, theme: Given<'_>, layer: bool) -> Resolved {
     let mut notes = Notes::default();
-    let empty = ThemeValue::Map(BTreeMap::new());
     let theme = match theme {
-        ThemeValue::Map(_) => theme,
+        Given::Map(_) => theme,
         other => {
             notes.push(
                 "style",
@@ -189,7 +188,7 @@ pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool
                     other.type_name()
                 ),
             );
-            &empty
+            Given::EMPTY
         }
     };
     let tokens = Tokens::merged(ctx, theme, &mut notes);
@@ -247,7 +246,7 @@ pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool
 /// Notes the keys no row accounts for, in the tables that aren't a row's
 /// value (a row's own check notes the keys of its value), in the order the
 /// theme's tables have them.
-fn unknown(theme: &ThemeValue, notes: &mut Notes) {
+fn unknown(theme: Given<'_>, notes: &mut Notes) {
     // The tables being read, outermost first: each one's path and place, and
     // its entries still to come.
     let mut open = Vec::new();
@@ -261,12 +260,12 @@ fn unknown(theme: &ThemeValue, notes: &mut Notes) {
         };
         let at = join(path, key);
         // (By its name first: a key can have a dot in it.)
-        if place.children.contains(key.as_str()) {
+        if place.children.contains(key) {
             let child = &places()[at.as_str()];
             if let Some(rest) = entries(child, value, &at, notes) {
                 open.push((at, child, rest));
             }
-        } else if !place.is_row && !(path.is_empty() && TOKEN_TABLES.contains(&key.as_str())) {
+        } else if !place.is_row && !(path.is_empty() && TOKEN_TABLES.contains(&key)) {
             notes.push(&at, "unknown key");
         }
     }
@@ -276,13 +275,13 @@ fn unknown(theme: &ThemeValue, notes: &mut Notes) {
 /// follow it; one that should be a table and isn't is noted.
 fn entries<'a>(
     place: &Place,
-    given: &'a ThemeValue,
+    given: Given<'a>,
     path: &str,
     notes: &mut Notes,
-) -> Option<btree_map::Iter<'a, String, ThemeValue>> {
+) -> Option<impl Iterator<Item = (&'a str, Given<'a>)> + use<'a>> {
     match given {
         _ if place.children.is_empty() => None,
-        ThemeValue::Map(m) => Some(m.iter()),
+        Given::Map(m) => Some(m.iter()),
         _ => {
             if !place.is_row {
                 notes.push(path, format!("expected a table, got {}", given.type_name()));

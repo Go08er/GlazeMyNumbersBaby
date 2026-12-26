@@ -22,10 +22,10 @@ use gmnb_sound::{
 };
 use mlua::{Lua, Table, Value};
 
-use crate::ThemeValue;
 use crate::check::{Note, Notes};
 use crate::events::{Action, Cause, Event, EventKind, KeyKind, Page, Source, Via};
 use crate::theme::{Theme, safe_relative};
+use crate::{Given, List, ThemeValue};
 
 // ---- Events, as sound takes them ------------------------------------------------
 
@@ -1153,35 +1153,35 @@ fn read_file(file: &Value, options: &Value, notes: &mut Notes) -> Declared {
 // These arrive converted (`ThemeValue`), like the rest of the theme table.
 
 /// A Sound: what `gmnb.synth` and `gmnb.sound` return.
-fn sound_id(v: &ThemeValue) -> Option<SoundId> {
-    let ThemeValue::Map(m) = v else {
+fn sound_id(v: Given<'_>) -> Option<SoundId> {
+    let Given::Map(m) = v else {
         return None;
     };
-    if m.get("kind").and_then(ThemeValue::as_str) != Some("sound") {
+    if m.get("kind").and_then(Given::as_str) != Some("sound") {
         return None;
     }
     match m.get("id") {
-        Some(ThemeValue::Int(id)) => u32::try_from(*id).ok().map(SoundId),
+        Some(Given::Int(id)) => u32::try_from(id).ok().map(SoundId),
         _ => None,
     }
 }
 
 /// A number in `min..=max`, clamped with a note.
-fn bounded(v: &ThemeValue, path: &str, min: f32, max: f32, notes: &mut Notes) -> Option<f32> {
+fn bounded(v: Given<'_>, path: &str, min: f32, max: f32, notes: &mut Notes) -> Option<f32> {
     crate::check::number(v, path, f64::from(min), f64::from(max), notes).map(|n| n as f32)
 }
 
 /// A number, or a range `{ low, high }`.
-fn varied(v: &ThemeValue, path: &str, min: f32, max: f32, notes: &mut Notes) -> Option<Varied> {
+fn varied(v: Given<'_>, path: &str, min: f32, max: f32, notes: &mut Notes) -> Option<Varied> {
     match v {
-        ThemeValue::Array(pair) if pair.len() == 2 => {
-            let low = bounded(&pair[0], &format!("{path}[1]"), min, max, notes)?;
-            let high = bounded(&pair[1], &format!("{path}[2]"), min, max, notes)?;
+        Given::Array(_) | Given::Map(_) => {
+            let Some([low, high]) = crate::check::list(v).and_then(List::exactly) else {
+                notes.push(path, "expected a number or a range { low, high }");
+                return None;
+            };
+            let low = bounded(low, &format!("{path}[1]"), min, max, notes)?;
+            let high = bounded(high, &format!("{path}[2]"), min, max, notes)?;
             Some(Varied::Range(low.min(high), low.max(high)))
-        }
-        ThemeValue::Array(_) | ThemeValue::Map(_) => {
-            notes.push(path, "expected a number or a range { low, high }");
-            None
         }
         other => bounded(other, path, min, max, notes).map(Varied::One),
     }
@@ -1190,7 +1190,7 @@ fn varied(v: &ThemeValue, path: &str, min: f32, max: f32, notes: &mut Notes) -> 
 /// The volume, rate, pan and delay of an entry or a play, onto `entry`.
 /// `ranges`: whether a value may be a range (in the table) or must be one
 /// number (from `sound`).
-fn play_fields(v: &ThemeValue, path: &str, ranges: bool, entry: &mut Entry, notes: &mut Notes) {
+fn play_fields(v: Given<'_>, path: &str, ranges: bool, entry: &mut Entry, notes: &mut Notes) {
     let field = |key: &str, min: f32, max: f32, notes: &mut Notes| -> Option<Varied> {
         let value = v.get(key)?;
         let path = format!("{path}.{key}");
@@ -1208,8 +1208,8 @@ fn play_fields(v: &ThemeValue, path: &str, ranges: bool, entry: &mut Entry, note
         entry.rate = rate;
     }
     match v.get("pan") {
-        Some(ThemeValue::String(s)) if ranges && s == "position" => entry.pan = Pan::Position,
-        Some(ThemeValue::String(_)) if ranges => notes.push(
+        Some(Given::String(s)) if ranges && s == "position" => entry.pan = Pan::Position,
+        Some(Given::String(_)) if ranges => notes.push(
             &format!("{path}.pan"),
             "expected a number, a range or \"position\"",
         ),
@@ -1227,10 +1227,10 @@ fn play_fields(v: &ThemeValue, path: &str, ranges: bool, entry: &mut Entry, note
     }
 }
 
-fn unknown(v: &ThemeValue, path: &str, known: &[&str], notes: &mut Notes) {
-    if let ThemeValue::Map(m) = v {
+fn unknown(v: Given<'_>, path: &str, known: &[&str], notes: &mut Notes) {
+    if let Given::Map(m) = v {
         for key in m.keys() {
-            if !known.contains(&key.as_str()) {
+            if !known.contains(&key) {
                 notes.push(&format!("{path}.{key}"), "unknown key");
             }
         }
@@ -1238,8 +1238,8 @@ fn unknown(v: &ThemeValue, path: &str, known: &[&str], notes: &mut Notes) {
 }
 
 /// One entry of the `sounds` table.
-fn slot(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Slot> {
-    if let ThemeValue::Bool(false) = v {
+fn slot(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Slot> {
+    if let Given::Bool(false) = v {
         return Some(Slot::Silent);
     }
     if let Some(id) = sound_id(v) {
@@ -1260,7 +1260,7 @@ fn slot(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Slot> {
     );
     let sounds: Vec<SoundId> = match (sound_id(given), given) {
         (Some(id), _) => vec![id],
-        (None, ThemeValue::Array(list)) => {
+        (None, Given::Array(list)) => {
             let mut ids = Vec::new();
             for (i, s) in list.iter().enumerate() {
                 match sound_id(s) {
@@ -1296,17 +1296,17 @@ fn slot(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Slot> {
 }
 
 /// The theme table's `sounds`, checked: which sound for which event.
-pub fn parse_table(v: Option<&ThemeValue>, notes: &mut Notes) -> SoundTable {
+pub fn parse_table(v: Option<Given<'_>>, notes: &mut Notes) -> SoundTable {
     let mut table = SoundTable::default();
     let entries = match v {
         None => return table,
-        Some(ThemeValue::Map(entries)) => entries,
+        Some(Given::Map(entries)) => entries,
         Some(_) => {
             notes.push("sounds", "expected a table of sounds by event");
             return table;
         }
     };
-    for (name, entry) in entries {
+    for (name, entry) in entries.iter() {
         let path = format!("sounds.{name}");
         match EventName::parse(name) {
             Some(event) => {
@@ -1334,7 +1334,7 @@ pub enum Choice {
 
 /// One play: a sound, or `{ sound = …, volume = …, rate = …, pan = …,
 /// delay = … }` with single numbers.
-fn play(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Play> {
+fn play(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Play> {
     let mut entry = Entry::plain(SoundId::NONE);
     let sound = match sound_id(v) {
         Some(id) => id,
@@ -1368,10 +1368,10 @@ fn play(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Play> {
 
 /// Checks what a theme's `sound` function returned.
 pub fn parse_choice(v: &ThemeValue, notes: &mut Notes) -> Choice {
-    match v {
-        ThemeValue::Nil => Choice::Table,
-        ThemeValue::Bool(false) => Choice::Silence,
-        ThemeValue::Array(list) => {
+    match v.given() {
+        Given::Nil => Choice::Table,
+        Given::Bool(false) => Choice::Silence,
+        Given::Array(list) => {
             let plays: Vec<Play> = list
                 .iter()
                 .enumerate()
@@ -1384,7 +1384,7 @@ pub fn parse_choice(v: &ThemeValue, notes: &mut Notes) -> Choice {
             }
         }
         // The empty table is an empty list: nothing chosen.
-        ThemeValue::Map(m) if m.is_empty() => Choice::Table,
+        Given::Map(m) if m.is_empty() => Choice::Table,
         other => match play(other, "sound()", notes) {
             Some(play) => Choice::Plays(vec![play]),
             None => Choice::Table,

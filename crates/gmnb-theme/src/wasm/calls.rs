@@ -34,7 +34,7 @@ use crate::draw::{self, BlendMode, Op, PictureDraw, Shared, Stroke};
 use crate::picture::{ImageId, PictureKind};
 use crate::tokens::{Colors, Tokens};
 use crate::types::Rgba;
-use crate::{Ctx, ThemeValue};
+use crate::{Ctx, Given, List, ThemeValue};
 
 /// Every name this file adds to [`super::IMPORTS`].
 pub(super) const IMPORTS: &[&str] = &[
@@ -542,7 +542,8 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let radius = draw::radius_of(what, [tl, tr, br, bl]).map_err(mlua_error)?;
             let tree = value(&mut c, what, shadow)?;
             let mut rec = s.recorder.borrow_mut();
-            let shadow = draw::shadow_tree(what, &tree.unwrap_or_default()).map_err(mlua_error)?;
+            let shadow =
+                draw::shadow_tree(what, tree.unwrap_or_default().given()).map_err(mlua_error)?;
             rec.push(
                 what,
                 Op::Shadow {
@@ -561,18 +562,18 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, list: i32| -> Result<()> {
             let what = "push_shadow";
             let s = shared(&mut c)?;
-            let mut tree = value(&mut c, what, list)?;
-            let entries = match tree.as_mut() {
-                Some(ThemeValue::Array(entries)) => std::mem::take(entries),
+            let tree = value(&mut c, what, list)?.unwrap_or_default();
+            let entries = match tree.given() {
+                Given::Array(entries) => entries,
                 // A table that isn't a list holds none.
-                Some(ThemeValue::Map(_)) => Vec::new(),
+                Given::Map(_) => List::EMPTY,
                 _ => return Err(fail("draw:push_shadow: expected a list of shadows")),
             };
             draw::shadow_count(what, entries.len()).map_err(mlua_error)?;
             let mut rec = s.recorder.borrow_mut();
             rec.ready(what).map_err(mlua_error)?;
             let mut shadows = Vec::with_capacity(entries.len());
-            for entry in &entries {
+            for entry in entries.iter() {
                 shadows.push(draw::shadow_tree(what, entry).map_err(mlua_error)?);
             }
             draw::push_shadows(&mut rec, shadows).map_err(mlua_error)

@@ -25,11 +25,11 @@ use std::sync::OnceLock;
 
 use appcore::metrics;
 
-use crate::ThemeValue;
 use crate::check::{self, Notes, join};
 use crate::style::lookup;
 use crate::tokens::{Ctx, Tokens};
 use crate::types::*;
+use crate::{Given, List};
 
 /// The kind of value at a path: how it is checked, merged and written.
 #[derive(Clone, Copy, Debug)]
@@ -137,7 +137,7 @@ pub struct Scope<'a> {
     pub t: &'a Tokens,
     pub ctx: &'a Ctx,
     /// What the theme's `style` returned.
-    pub theme: &'a ThemeValue,
+    pub theme: Given<'a>,
     /// The theme draws a background layer.
     pub layer: bool,
     /// The rows above this one, resolved (the theme's values merged in),
@@ -1802,29 +1802,29 @@ impl Table {
     /// `also`: keys of `v` that are rows of their own.
     pub fn check(
         &self,
-        v: &ThemeValue,
+        v: Given<'_>,
         base: Option<&Parts>,
         path: &str,
         also: &[&str],
         notes: &mut Notes,
     ) -> Option<Parts> {
-        if self.optional && *v == ThemeValue::Bool(false) {
+        if self.optional && matches!(v, Given::Bool(false)) {
             return None;
         }
-        let ThemeValue::Map(given) = v else {
+        let Given::Map(given) = v else {
             notes.push(path, format!("expected a table, got {}", v.type_name()));
             return base.cloned();
         };
         let onto = base.cloned().unwrap_or_else(|| self.neutral());
         let before = notes.list.len();
         let mut out = onto.clone();
-        for (key, value) in given {
+        for (key, value) in given.iter() {
             let at = join(path, key);
-            match self.parts.iter().find(|(name, _)| name == key) {
+            match self.parts.iter().find(|(name, _)| *name == key) {
                 Some((name, kind)) => {
                     out.insert(name, check(kind, value, &onto[name], &at, &[], notes));
                 }
-                None if also.contains(&key.as_str()) => {}
+                None if also.contains(&key) => {}
                 None => notes.push(&at, "unknown key"),
             }
         }
@@ -1839,7 +1839,7 @@ impl Table {
 /// their own.
 pub fn check(
     kind: &Kind,
-    v: &ThemeValue,
+    v: Given<'_>,
     base: &Value,
     path: &str,
     also: &[&str],
@@ -1848,7 +1848,7 @@ pub fn check(
     let Kind::Opt(inner) = kind else {
         return check_present(kind, v, base, path, also, notes);
     };
-    if *v == ThemeValue::Bool(false) {
+    if matches!(v, Given::Bool(false)) {
         return Value::Absent;
     }
     let onto = match base {
@@ -1868,7 +1868,7 @@ pub fn check(
 /// [`check`], for a kind that isn't an `Opt`.
 fn check_present(
     kind: &Kind,
-    v: &ThemeValue,
+    v: Given<'_>,
     base: &Value,
     path: &str,
     also: &[&str],
@@ -1915,7 +1915,7 @@ fn check_present(
             }
             Value::Words(out)
         }
-        Kind::Dash => match check::list(v) {
+        Kind::Dash => match check::list(v).and_then(List::exactly) {
             Some([dash, gap]) => {
                 let (min, max) = check::EXTENT;
                 let dash = check::number(dash, &format!("{path}[1]"), min, max, notes);
