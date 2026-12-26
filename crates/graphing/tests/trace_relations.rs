@@ -53,6 +53,16 @@ impl Drawn {
 
 const PLOTTERS: [Relations; 2] = [Relations::Sampled, Relations::Proven];
 
+/// One pixel past the end of a step, the next step is 80 pixels away.
+/// Rounding x up to the jump must not lose the step beside the pointer.
+#[test]
+fn tracing_a_region_near_the_end_of_a_step() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let d = Drawn::new("y>=4*floor(x)", vp, Relations::Proven);
+    let point = d.trace_point(1.05, 0.0).expect("the step at y = 0");
+    assert!(point.distance_px < 2.0, "{point:?}");
+}
+
 #[test]
 fn exact_points_read_as_exact() {
     for relations in PLOTTERS {
