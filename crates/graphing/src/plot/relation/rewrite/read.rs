@@ -280,6 +280,7 @@ impl Rewriter<'_> {
             return None;
         };
         let size = sub(*a.clone(), *b.clone()).depth_and_size().1;
+        let shorter = |a: Expr| (a.depth_and_size().1 < size).then_some(a);
         // Two nonnegative sides have the same order as their squares:
         // √(x²y²) = |x| becomes x²(y² − 1) = 0.
         let root = |x: &Expr| matches!(x, Expr::Call(Func::Sqrt | Func::Abs, _));
@@ -289,22 +290,37 @@ impl Rewriter<'_> {
         } else {
             self.read(e, false)?
         };
+        // Divide out a hole before multiplying out the numerator.
+        if let Some(less) = self.cancelled(e, &p).and_then(shorter)
+            && self.read(&less, false)?.common().negative().is_one()
+        {
+            return Some(less);
+        }
         let d = self.multiplied_out(&p)?;
         let m = d.common();
         if !m.negative().is_one() {
             return None;
         }
-        let shorter = |a: Expr| (a.depth_and_size().1 < size).then_some(a);
         if d.len() > 1 && !m.is_one() {
             let factor = self.term(Rat::int(1), &m)?;
             return shorter(mul(factor, self.expr(&d.over(&m)?)?));
         }
         for (n, _) in p.terms().flat_map(|(m, _)| m.factors()) {
             let a = &self.atoms[n];
-            if a.head == Head::Sum
-                && let Some(q) = d.divided(&a.args[0], &self.work)
-                && let Some(product) = shorter(mul(a.e.clone(), self.expr(&q)?))
-            {
+            if a.head != Head::Sum {
+                continue;
+            }
+            // Take out every copy: leaving one x − 1 in the quotient
+            // hides that the whole factor is a square.
+            let Some(mut q) = d.divided(&a.args[0], &self.work) else {
+                continue;
+            };
+            let mut k = 1;
+            while let Some(less) = q.divided(&a.args[0], &self.work) {
+                q = less;
+                k += 1;
+            }
+            if let Some(product) = shorter(mul(pow_rat(a.e.clone(), k, 1), self.expr(&q)?)) {
                 return Some(product);
             }
         }

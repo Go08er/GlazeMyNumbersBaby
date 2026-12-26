@@ -44,7 +44,9 @@ fn typed(text: &str) -> All {
     let sides: Vec<&str> = text.split('<').collect();
     let claim = |w: &[&str]| {
         let (l, r) = (w[0].trim_start_matches('='), w[1].trim_start_matches('='));
-        Claim::sign(minus(l, r), !w[1].starts_with('='))
+        // Keep both sides, even zero, as equation::condition does.
+        let g = Expr::bin(crate::ast::BinOp::Sub, side(l), side(r));
+        Claim::sign(g, !w[1].starts_with('='))
     };
     sides.windows(2).map(claim).collect()
 }
@@ -280,22 +282,26 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("max(x,y,1)<=1", "[x-1 <= 0], [y-1 <= 0]"),
     ("3-2*max(x,1)<0", "-(2*x)+3 < 0"),
     // Its edge where the other condition isn't defined: dashed or none.
-    ("x<0<=1/x^2", "x < 0"),
-    ("x<=0<=1/x^2", "[x < 0]"),
-    ("x<=0<=1+ln(-x)^2", "[x < 0]"),
+    ("x<0<=1/x^2", "x-0 < 0"),
+    ("x<=0<=1/x^2", "[x-0 < 0]"),
+    ("x<=0<=1+ln(-x)^2", "[x-0 < 0]"),
     (
         "sin(x)<0<1/x^2",
-        "sin(x) < 0, [x < 0] or sin(x) < 0, [-x < 0]",
+        "sin(x)-0 < 0, [x < 0] or sin(x)-0 < 0, [-x < 0]",
     ),
     (
         "(e^x-1)*y<=0<1/x^2",
-        "(e^x-1)*y <= 0, [x < 0] or (e^x-1)*y <= 0, [-x < 0]",
+        "(e^x-1)*y-0 <= 0, [x < 0] or (e^x-1)*y-0 <= 0, [-x < 0]",
+    ),
+    (
+        "(x^2-4)/(x-2)<y",
+        "x-y+2 < 0, [x-2 < 0] or x-y+2 < 0, [-(x-2) < 0]",
     ),
     // Neither above 0 nor below it, by one condition or by two.
     ("sqrt(x)*sqrt(y)<=0", "x = 0, [-y <= 0] or y = 0, [-x <= 0]"),
     ("sqrt(x)*abs(y)<=0", "x = 0 or y = 0, [-x <= 0]"),
     ("0<=x*y<=0", "x = 0 or y = 0"),
-    ("0<=x*y<=0<=x", "x = 0 or y = 0, [-x <= 0]"),
+    ("0<=x*y<=0<=x", "x = 0 or y = 0, [0-x <= 0]"),
     ("0<=abs(x)*y<=0", "x = 0 or y = 0"),
 ];
 
@@ -329,7 +335,8 @@ const TYPED: &[&str] = &[
     "x/y<0",
     "x/y<1",
     "1/x+1/y<1",
-    "(x^2-4)/(x-2)<y",
+    "0<x^2*y/x",
+    "0<(x^2+2*x+1)/(y-x)<=(x+1)/(x+2*y)",
     "abs(x-y)*max(x,y)-y^3<abs(x)*(x^2-y^2)/(x^2-2x*y+y^2)",
     "max(x,y)<0",
     "abs(x)+x<abs(y)+y",
@@ -415,6 +422,10 @@ fn regions_have_their_lines_and_no_others() {
         ("(x-y)^2>0", 256.0, DIAGONAL),
         ("x^2*y<0", 128.0, 24.0),
         ("x^2*y<=0", 128.0, 24.0),
+        ("x^2*y>=x^2", 112.0, 25.0),
+        ("x^2*y<=4*x^2", 192.0, 20.0),
+        ("x^2*y^2<=4*x^2", 64.0, 44.0),
+        ("y*(x-1)^2<=(x-1)^2", 144.0, 23.0),
         ("(x-2)^2*(x+1)>0", 144.0, 32.0),
         ("(x-2)^2*(x+1)>=0", 144.0, 16.0),
         ("(x+y)/(x-y)>1", 64.0, 16.0),
@@ -1627,6 +1638,39 @@ mod oracle {
     #[test]
     fn random_relations_have_their_lines() {
         random_ones_have_their_lines(random_relation);
+    }
+
+    #[test]
+    fn rewritten_edges_belong_to_the_typed_relation() {
+        for text in [
+            "0<x^2/x",
+            "0<x^3/x^2",
+            "(x^2+x)/x<1",
+            "(x-1)*x/(x-1)<1",
+            "1/x<1/x+x",
+            "ln(x)<ln(x)+2*x",
+            "0<x^2*ln(x)^2*y",
+            "2<(x^2-1)/(x-1)",
+            "(x^2-1)/(x-1)<=x+1",
+            "x<0<1/x^2",
+            "x^2<=x^2*y",
+            "x^2*y<=4*x^2",
+            "x^2*y^2<=4*x^2",
+            "y*(x-1)^2<=(x-1)^2",
+            "y*(x-1)^2<=x^2-2*x+1",
+            "0<(x-y)^2/(x+y)",
+            "0<x^3/(y-1)",
+            "0<x^2*y/(x-1)",
+            "0<(x+y)/(x-y)<5",
+            "0<x/(x+y)<3",
+            "0<(4*x-y)/(x+4*y-0.5)<1.5",
+            "1<=(x+y)/(x-y)<=2",
+        ] {
+            let any = rewritten(text, TrigUnit::Radians).expect(text);
+            assert_eq!(fault(text, &any, TrigUnit::Radians), None, "{text}");
+            let wrong = wrong_lines(text, &any);
+            assert!(wrong.is_empty(), "{text}: {wrong:?}");
+        }
     }
 
     #[test]
