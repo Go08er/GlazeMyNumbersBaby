@@ -798,8 +798,12 @@ impl GraphView {
         let before = imp.left_out.replace(left_out.clone());
         let note = left_out.spoken();
         self.update_property(&[gtk::accessible::Property::Description(&note)]);
-        if left_out.is_news(&before) {
-            self.announce(&note, gtk::AccessibleAnnouncementPriority::Medium);
+        if left_out.is_news(&before)
+            && let Some(window) = self.root()
+        {
+            // From the window: GTK drops what a widget says before a screen
+            // reader has asked for it, and nobody may have been to the graph.
+            crate::a11y::announce(window.upcast_ref::<gtk::Widget>(), &note);
         }
     }
 

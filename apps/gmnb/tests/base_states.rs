@@ -764,6 +764,22 @@ fn nothing_announced_crashes_without_an_accessibility_service() {
     }
 }
 
+/// The same of the graph's key, news as it appears: a relation drawn whole
+/// until its variable makes it too fine to draw. It speaks from the graph,
+/// which in the app has been clicked or dragged by then.
+#[test]
+fn the_graphs_key_appears_without_an_accessibility_service() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let more = [("GMNB_EQUATIONS", "sin(a*x*y)=0.3")];
+    let steps = "guess:off;a11yon;varfocus;varpaste:200;varenter;guess:on;wait:300;state";
+    let said = stepped(&display, "key", steps, &more);
+    assert!(said.contains("; key Too fine to draw"), "{said}");
+    assert!(said.contains("GMNB_STEPS: state "), "{said}");
+}
+
 /// In a narrow window Graphing's switch is one Tab stop, and Space goes
 /// over to its other half with the focus, once however long it is held. On
 /// Date, Down chooses the other calculation, as in Windows' combo box, and
