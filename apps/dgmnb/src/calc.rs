@@ -2486,6 +2486,26 @@ mod tests {
         assert!(stops.contains(&memory) && !stops.contains(&history));
     }
 
+    /// The digits' plate is one surface: a click on it between two keys
+    /// reaches one of them.
+    #[test]
+    fn a_click_between_two_keys_of_a_plate_reaches_one() {
+        let hits = laid_out(&mut CalcPage::new(None), 360.0, false);
+        let key = |b: B| {
+            let which = id(("keypad", b.id()));
+            hits.iter().find(|h| h.id == which).unwrap().rect
+        };
+        let (seven, eight, four) = (key(B::Seven), key(B::Eight), key(B::Four));
+        let beside = ((seven.right() + eight.x) / 2.0, seven.cy());
+        let below = (seven.cx(), (seven.bottom() + four.y) / 2.0);
+        for (x, y) in [beside, below] {
+            assert!(
+                hits.iter().any(|h| h.rect.contains(x, y)),
+                "no key takes a click at {x}, {y}"
+            );
+        }
+    }
+
     /// A result too long for its place shows its end as it is typed, and
     /// Left and Right scroll it by 70 % of what shows, to its start and
     /// back; one that an operator gives shows its start. One that fits
