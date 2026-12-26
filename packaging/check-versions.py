@@ -44,14 +44,15 @@ SCREENSHOT = re.compile(r"^https://raw\.githubusercontent\.com/Go08er/GlazeMyNum
 def git_sources(node):
     """Every source of a Flatpak manifest (a module's, a nested module's)
     that is a git checkout of this repository."""
-    if isinstance(node, dict):
-        if node.get("type") == "git" and REPO in str(node.get("url", "")):
-            yield node
-        for value in node.values():
-            yield from git_sources(value)
-    elif isinstance(node, list):
-        for value in node:
-            yield from git_sources(value)
+    todo = [node]  # what is left to look at, the next one last
+    while todo:
+        node = todo.pop()
+        if isinstance(node, dict):
+            if node.get("type") == "git" and REPO in str(node.get("url", "")):
+                yield node
+            node = list(node.values())
+        if isinstance(node, list):
+            todo += reversed(node)
 
 
 def first(pattern, path, what):

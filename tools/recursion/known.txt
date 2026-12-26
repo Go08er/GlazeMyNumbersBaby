@@ -295,8 +295,6 @@ calls crates/unitconv/src/view_model.rs UnitConverterViewModel::send_command
 calls crates/unitconv/src/view_model.rs UnitConverterViewModel::set_selected_currency_units
 calls crates/unitconv/src/view_model.rs UnitConverterViewModel::set_selected_units
 calls crates/unitconv/src/view_model.rs UnitConverterViewModel::update_currency_formatter
-calls packaging/check-versions.py git_sources
-calls tools/native/atspi.py walk
 
 # Types that contain themselves.
 type appcore::dbus::Value

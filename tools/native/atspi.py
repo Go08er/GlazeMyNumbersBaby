@@ -64,10 +64,7 @@ def find_app(name, wait=15.0):
     sys.exit(f"atspi: no application matching {name!r} on the accessibility bus")
 
 
-def walk(node, depth=0):
-    if depth > 40:
-        return
-    yield node
+def children(node):
     try:
         n = node.get_child_count()
     except GLib.Error:
@@ -78,7 +75,21 @@ def walk(node, depth=0):
         except GLib.Error:
             continue
         if child is not None:
-            yield from walk(child, depth + 1)
+            yield child
+
+
+def walk(node):
+    """`node` and all below it, 40 deep at most, each before its children."""
+    yield node
+    levels = [children(node)]  # the children still to come, of each one inside
+    while levels:
+        child = next(levels[-1], None)
+        if child is None:
+            levels.pop()
+            continue
+        yield child
+        if len(levels) < 40:
+            levels.append(children(child))
 
 
 def text_of(node):
