@@ -1491,20 +1491,31 @@ impl Hub {
     /// its accent, where its `visible` and its tiles do (only the style's
     /// subscribers were told, and Settings' rows and tiles stayed as they
     /// were).
-    fn apply(&self, drag: bool) {
-        let ctx = self.ctx();
-        let ctx_changed = *self.frame_ctx.borrow() != ctx;
-        if ctx_changed {
-            self.frame_ctx.replace(ctx.clone());
+    fn apply(&self, mut drag: bool) {
+        // How many times the `ctx` changed: twice, if it did again as the
+        // theme was unloaded.
+        let mut changes = 0;
+        loop {
+            let ctx = self.ctx();
+            let ctx_changed = *self.frame_ctx.borrow() != ctx;
+            if ctx_changed {
+                self.frame_ctx.replace(ctx.clone());
+                changes += 1;
+            }
+            if self.restyle(&ctx, ctx_changed, drag) {
+                break;
+            }
+            drag = false;
         }
-        self.restyle(&ctx, ctx_changed, drag);
-        if ctx_changed {
+        for _ in 0..changes {
             tell_all(&self.ctx_subscribers, &self.style());
         }
     }
 
     /// [`Hub::apply`]'s style, for `ctx` (`ctx_changed`: from the last).
-    fn restyle(&self, ctx: &Ctx, ctx_changed: bool, drag: bool) {
+    /// `false`: it unloaded the theme, and the style is to be worked out
+    /// again without it.
+    fn restyle(&self, ctx: &Ctx, ctx_changed: bool, drag: bool) -> bool {
         let mut stats = self.stats.get();
         let mut unload = None;
         let resolved = {
@@ -1564,7 +1575,7 @@ impl Hub {
             // for this session (the next start loads it again).
             self.unload(why);
             self.unloaded();
-            return self.apply(false);
+            return false;
         }
         // Frames are told `ctx` too: one that changed redraws the layers,
         // whether or not the style did.
@@ -1573,7 +1584,9 @@ impl Hub {
         }
         // A `style` that failed leaves the last one that worked standing
         // (the base look, if none did).
-        let Some(resolved) = resolved else { return };
+        let Some(resolved) = resolved else {
+            return true;
+        };
         {
             let mut notes = self.notes.borrow_mut();
             for note in resolved.notes.list {
@@ -1590,6 +1603,7 @@ impl Hub {
             self.sync_windows(&style);
             self.notify(&style);
         }
+        true
     }
 
     /// Writes the style to the providers: the whole of it to the main one,
