@@ -246,7 +246,9 @@ impl Rewriter<'_> {
     }
 
     pub(super) fn term(&self, c: Rat, m: &Mono) -> Option<Expr> {
-        self.spend(c.bits() as usize / 16);
+        // Even for 1, exact_number finds the leading 64 bits by long
+        // division. The size of the coefficient adds to that cost.
+        self.spend(6 + c.bits() as usize / 16);
         let (mut over, mut under) = (exact_number(c)?, number(1));
         for (n, k) in m.factors() {
             self.spend_copy(&self.atoms[n].e);
