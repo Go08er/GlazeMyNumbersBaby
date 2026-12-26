@@ -1,0 +1,356 @@
+//! What every step between a text and its analysis comes to, for a rewrite to
+//! be held to: results to the last bit, errors, and the work counted.
+//!
+//! `STEPS=/tmp/new.txt cargo test --release -p graphing --lib steps:: --
+//! --ignored` writes a line for each text, angle unit and step: a hash of all
+//! that came out. The same from the code as it was before, and the two files
+//! must be equal. `STEPS_TEXT='sin(x)/x'` prints that text's results in full
+//! instead, to see where they part. `STEPS_MADE=1000` adds as many made texts,
+//! `STEPS_PART=0/4` takes every fourth from the first on.
+//!
+//! It goes when the last function that calls itself does.
+
+use crate::analysis::{exact, truth};
+use crate::ast::Expr;
+use crate::certify::cert::{R, Toward};
+use crate::certify::{self, Fun, expand, fun, growth, pole, side};
+use crate::compile::{self, CompileOptions, Program};
+use crate::interval::{Ctx, Interval, taylor};
+use crate::lexer::ParseOptions;
+use crate::parser::parse_input;
+use crate::simplify::{self, Dir, Settings};
+use crate::texts::{Random, in_the_files, made};
+use crate::{Equation, TrigUnit, diff};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+type Step = (&'static str, fn(&Expr, CompileOptions<'_>) -> String);
+
+/// What is asked of every expression: a side, or what is plotted for it.
+const STEPS: &[Step] = &[
+    ("tree", tree),
+    ("compile", programs),
+    ("values", values),
+    ("diff", derivatives),
+    ("exact", exactly),
+    ("truth", true_values),
+    ("taylor", series),
+    ("simplify", simplified),
+    ("proofs", proofs),
+    ("forms", forms),
+    ("poles", poles),
+    ("tails", tails),
+    ("sides", sides),
+];
+
+const POINTS: [f64; 9] = [0.0, 1.0, -1.0, 0.5, -2.5, 3.0, 1e-9, 1e8, -1e300];
+
+fn boxes() -> [Interval; 8] {
+    let inf = f64::INFINITY;
+    [
+        (0.5, 0.75),
+        (-1.0, 1.0),
+        (0.0, 0.0),
+        (2.0, 3.0),
+        (-3.0, -2.5),
+        (1.0, 1.0 + 1e-10),
+        (1000.0, inf),
+        (-inf, inf),
+    ]
+    .map(|(a, b)| Interval::new(a, b))
+}
+
+/// Writes one more result.
+fn put(out: &mut String, result: impl std::fmt::Debug) {
+    writeln!(out, "{result:?}").unwrap();
+}
+
+fn tree(e: &Expr, _: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    put(&mut out, (e.formula(), e.to_string(), e.depth_and_size()));
+    put(&mut out, (e.contains_x(), e.contains_y(), e.variables()));
+    let mut visited = Vec::new();
+    e.visit(&mut |n| visited.push(n.depth_and_size()));
+    put(&mut out, visited);
+    put(&mut out, e.swap_xy());
+    // A sum is replaced and what it is replaced by isn't entered.
+    let sums = |n: &Expr| match n {
+        Expr::Bin(crate::ast::BinOp::Add, a, _) => Some(Expr::Neg(a.clone())),
+        _ => None,
+    };
+    put(&mut out, e.map(&sums));
+    out
+}
+
+fn programs(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    put(&mut out, Program::compile(e, &opts));
+    put(&mut out, Program::compile_typed(e, &opts));
+    put(&mut out, compile::fold_literals(e, &opts));
+    put(&mut out, compile::typed_enclosure(e, &opts));
+    out
+}
+
+fn values(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let Ok(p) = Program::compile_typed(e, &opts) else {
+        return "doesn't compile".into();
+    };
+    for x in POINTS {
+        for y in [0.0, -1.5] {
+            put(&mut out, p.eval(x, y).to_bits());
+            put(&mut out, (p.eval_extended(x, y), p.undecided(x, y)));
+        }
+    }
+    out
+}
+
+/// With budgets that run out at every place there is.
+fn derivatives(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let unit = opts.trig_unit;
+    let (first, left) = diff::derivative_counted(e, unit, diff::DEFAULT_MAX_NODES);
+    put(&mut out, (&first, left));
+    if let Some(d) = &first {
+        put(&mut out, diff::derivative_counted(d, unit, 20_000));
+    }
+    let spent = diff::DEFAULT_MAX_NODES - left;
+    for budget in (0..spent.min(40)).chain(spent.saturating_sub(3)..=spent) {
+        put(&mut out, diff::derivative_counted(e, unit, budget));
+    }
+    out
+}
+
+fn exactly(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let half = simplify::Q::new(-1, 2).unwrap();
+    let points = [exact::Ex::int(0), exact::Ex::int(1), exact::Ex::int(3)];
+    for x in points.into_iter().chain([exact::Ex::q(half)]) {
+        put(&mut out, exact::eval(e, x, opts.trig_unit, opts.variables));
+    }
+    out
+}
+
+fn true_values(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let u = opts.trig_unit;
+    let bound = truth::bind_variables(e, &opts);
+    put(&mut out, &bound);
+    put(&mut out, truth::rational(e));
+    for x in POINTS {
+        put(&mut out, truth::reval(&bound, x, u));
+        put(&mut out, truth::reval_typed(&bound, x, u));
+        put(&mut out, truth::eb(&bound, x, u));
+    }
+    out
+}
+
+/// As the certifier asks, as the plotter does, and as a probe for poles.
+fn series(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let plain = Ctx::new(opts);
+    let plotter = Ctx {
+        steady_constants: true,
+        close_sums: true,
+        ..plain
+    };
+    let probe = Ctx {
+        pole_probe: true,
+        ..plain
+    };
+    for x in boxes() {
+        for ctx in [plain, plotter, probe] {
+            for n in [0, 1, 3] {
+                put(&mut out, taylor(e, x, n, &ctx));
+            }
+        }
+    }
+    out
+}
+
+fn simplified(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    put(&mut out, simplify::simplify(e, &Settings::new(&opts)));
+    out
+}
+
+fn proofs(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let s = Settings::new(&opts);
+    put(&mut out, simplify::prove_parity(e, &s));
+    put(&mut out, simplify::prove_period(e, &s));
+    for dir in [Dir::PosInf, Dir::NegInf] {
+        put(&mut out, simplify::limit_at(e, dir, &s));
+    }
+    put(&mut out, simplify::limit::centres(e));
+    put(&mut out, simplify::rational_form(e));
+    put(&mut out, simplify::period::affine(e));
+    put(&mut out, simplify::period::exact_constant(e));
+    out
+}
+
+fn forms(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let f = Fun::new(e, opts, 1000, None);
+    put(&mut out, (&f.expr, fun::recentre(&f.expr)));
+    put(&mut out, (fun::affine(&f.expr), fun::centres(&f)));
+    put(&mut out, fun::zero_factors(&f.expr));
+    put(&mut out, f.factors(&f.expr));
+    put(&mut out, fun::rational_derivs(&f.expr));
+    put(&mut out, fun::rational_numerators(&f.expr));
+    put(&mut out, (f.singular_args(), f.kink_args()));
+    let kinks = f.kink_args().into_iter().map(|a| (a, true, false));
+    let kinks: Vec<_> = kinks.collect();
+    for left in [true, false] {
+        put(&mut out, fun::one_sided(&f.expr, &kinks, left));
+    }
+    put(&mut out, f.evals());
+    out
+}
+
+/// With budgets that run out at every place there is: which one is asked
+/// first shows in where it stops.
+fn poles(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    for x in &boxes()[..6] {
+        for budget in [0, 1, 2, 3, 4, 6, 9, 1000] {
+            let f = Fun::new(e, opts, budget, None);
+            put(&mut out, (pole::pole(&f, &f.expr, *x), f.evals()));
+            let f = Fun::new(e, opts, budget, None);
+            put(&mut out, (pole::pole_free(&f, &f.expr, *x), f.evals()));
+            let f = Fun::new(e, opts, budget, None);
+            let end = pole::end_pole(&f, &f.expr, *x, x.lo());
+            put(&mut out, (end, f.evals()));
+        }
+    }
+    out
+}
+
+fn tails(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let f = Fun::new(e, opts, 1000, None);
+    for right in [true, false] {
+        for m in [16.0, 1e6] {
+            put(&mut out, expand::Ex::new(&f, right, m).of(&f.expr));
+            put(&mut out, expand::line(&f, right, m));
+        }
+    }
+    let ends = [
+        Toward::PosInf,
+        Toward::NegInf,
+        Toward::Right(R(0.0)),
+        Toward::Left(R(1.0)),
+    ];
+    for at in ends {
+        for over_x in [false, true] {
+            put(&mut out, growth::limit(&f, at, over_x));
+        }
+    }
+    put(&mut out, f.evals());
+    out
+}
+
+fn sides(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let f = Fun::new(e, opts, 5000, None);
+    put(&mut out, side::sides(&f));
+    put(&mut out, simplify::side_conditions(&f.expr));
+    put(&mut out, side::domain(&f).row);
+    put(&mut out, f.evals());
+    out
+}
+
+/// The certificate and the panel written from it, and certificates whose
+/// budget runs out.
+fn analysis(eq: &Equation, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let whole = crate::analysis::analyze_certified(eq, &opts, None);
+    put(&mut out, whole);
+    for budget in [30, 1000] {
+        put(&mut out, certify::certify_equation(eq, opts, budget, None));
+    }
+    out
+}
+
+/// What `step` came to, or that it panicked.
+fn come_to(step: impl Fn() -> String) -> String {
+    catch_unwind(AssertUnwindSafe(step)).unwrap_or_else(|_| "panicked".into())
+}
+
+/// Every step's name and results for `text`, if it is an equation.
+fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
+    let Ok(eq) = Equation::parse(text) else {
+        return Vec::new();
+    };
+    let opts = CompileOptions {
+        trig_unit: unit,
+        ..CompileOptions::default()
+    };
+    let parsed = parse_input(text, eq.parse_options()).unwrap();
+    let plotted = eq.explicit().map(|(_, f)| f).or(eq.implicit());
+    let mut asked: Vec<&Expr> = Vec::new();
+    for e in parsed.sides.iter().chain(plotted) {
+        if !asked.contains(&e) {
+            asked.push(e);
+        }
+    }
+    let mut out = Vec::new();
+    for (i, e) in asked.into_iter().enumerate() {
+        for (name, step) in STEPS {
+            out.push((format!("{name}{i}"), come_to(|| step(e, opts))));
+        }
+    }
+    out.push(("analysis".into(), come_to(|| analysis(&eq, opts))));
+    out
+}
+
+/// The equations among the texts, one for each that is read alike.
+fn equations(extra: usize) -> Vec<String> {
+    let mut texts = in_the_files();
+    let mut r = Random(20_261_226);
+    texts.extend((0..extra).map(|_| made(&mut r, &[String::new()])));
+    let mut seen = BTreeSet::new();
+    let form = |t: &String| {
+        let parsed = parse_input(t, ParseOptions::default()).ok()?;
+        Some(format!(
+            "{:?} {:?}",
+            parsed.sides,
+            Equation::parse(t).ok()?.relations()
+        ))
+    };
+    texts.retain(|t| form(t).is_some_and(|f| seen.insert(f)));
+    texts
+}
+
+#[test]
+#[ignore = "writes a file, to compare with the same from other code"]
+fn write() {
+    let var = |name: &str| std::env::var(name).ok();
+    let units = [TrigUnit::Radians, TrigUnit::Degrees];
+    if let Some(text) = var("STEPS_TEXT") {
+        for unit in units {
+            for (name, results) in steps(&text, unit) {
+                println!("{unit:?} {name}\n{results}");
+            }
+        }
+        return;
+    }
+    let part = var("STEPS_PART").unwrap_or("0/1".into());
+    let (from, by) = part.split_once('/').unwrap();
+    let extra = var("STEPS_MADE").map_or(0, |n| n.parse().unwrap());
+    let texts = equations(extra);
+    let texts = texts.iter().skip(from.parse().unwrap());
+    let mut out = String::new();
+    for text in texts.step_by(by.parse().unwrap()) {
+        for unit in units {
+            for (name, results) in steps(text, unit) {
+                let mut hash = DefaultHasher::new();
+                results.hash(&mut hash);
+                writeln!(out, "{text}\t{unit:?}\t{name}\t{:016x}", hash.finish()).unwrap();
+            }
+        }
+    }
+    std::fs::write(var("STEPS").expect("STEPS=file"), out).unwrap();
+}

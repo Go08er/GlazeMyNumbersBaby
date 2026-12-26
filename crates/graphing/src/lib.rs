@@ -98,6 +98,8 @@ mod old;
 pub mod parser;
 pub mod plot;
 pub mod simplify;
+#[cfg(test)]
+mod steps;
 pub mod strings;
 #[cfg(test)]
 mod texts;

@@ -40,6 +40,20 @@ pub fn derivative_bounded(e: &Expr, unit: TrigUnit, max_nodes: usize) -> Option<
     d(e, &mut cx)
 }
 
+/// [`derivative_bounded`], and what is left of the budget, spent or not.
+#[cfg(test)]
+pub(crate) fn derivative_counted(
+    e: &Expr,
+    unit: TrigUnit,
+    max_nodes: usize,
+) -> (Option<Expr>, usize) {
+    let mut cx = Cx {
+        k: unit.to_radians_factor(),
+        left: max_nodes,
+    };
+    (d(e, &mut cx), cx.left)
+}
+
 /// Differentiation context: the angle-unit factor and the remaining budget.
 struct Cx {
     k: f64,
