@@ -1020,7 +1020,9 @@ impl<'a> Search<'a> {
             && self.thin_halves(c, other(along), DEEPER).is_some()
             && c.rect().sides(along).iter().any(|edge| {
                 self.spend(field.costs().enclosure);
-                let v = field.enclose(edge);
+                // F is constant along it. Enclosing a whole edge can
+                // still lose that fact in a difference such as y - y.
+                let v = field.enclose(&Rect::point(edge.x.mid(), edge.y.mid()));
                 v.iv.contains_zero() && !v.iv.is_point()
             })
         {
