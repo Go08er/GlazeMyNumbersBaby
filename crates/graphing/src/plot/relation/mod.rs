@@ -322,7 +322,9 @@ impl Condition {
             Want::Zero => v == 0.0,
             Want::Negative => v < 0.0,
             Want::NotPositive => v <= 0.0,
-            Want::Defined => v.is_finite(),
+            // Program::eval returns infinity for a defined value beyond
+            // the doubles' range. Only NaN means undefined.
+            Want::Defined => !v.is_nan(),
         }
     }
 

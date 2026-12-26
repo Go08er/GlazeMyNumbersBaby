@@ -1368,13 +1368,7 @@ impl<'a> Search<'a> {
     fn seems_to_hold(&mut self, x: f64, y: f64) -> bool {
         self.all.iter().all(|c| {
             self.spend(c.field.costs().value);
-            let v = c.field.value(x, y);
-            match c.want {
-                Want::Zero => v == 0.0,
-                Want::Negative => v < 0.0,
-                Want::NotPositive => v <= 0.0,
-                Want::Defined => !v.is_nan(),
-            }
+            c.seems_to_hold(x, y)
         })
     }
 
