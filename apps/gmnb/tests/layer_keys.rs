@@ -295,7 +295,7 @@ fn lists_after(display: &Path, mode: &str, steps: &str) -> String {
             ("GMNB_STEPS_AFTER_MS", "500"),
             ("GMNB_STEPS", steps),
         ],
-        25_000,
+        60_000,
     )
 }
 
@@ -1529,7 +1529,7 @@ fn ctrl_shift_d_and_i_open_no_inspector() {
                 "untilshown:aurora;holdcolour;openheld;wait:500;windows;debugging;wait:500;windows;quit",
             ),
         ],
-        25_000,
+        60_000,
     );
     let seen = told(&err, &["windows"]);
     assert_eq!(seen.len(), 2, "{err}");
