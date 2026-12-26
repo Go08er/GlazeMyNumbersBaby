@@ -155,6 +155,15 @@ fn region_claims(
     let mut any = r.parted(lines);
     for all in &mut any {
         all.extend(typed.iter().cloned());
+        // A surviving line already requires its own domain. Asking for
+        // x > 0 beside log(x) < x leaves two conditions open at x = 0.
+        if !domain.is_empty() && all.len() > 1 {
+            let mut carried = All::new();
+            for c in all.iter().filter(|c| c.has_line()) {
+                r.domain(c.expr(), &mut carried);
+            }
+            all.retain(|c| !carried.contains(c));
+        }
         // Everywhere: 0 ≤ 0.
         if all.is_empty() {
             all.push(Claim::bound(number(0), false));
