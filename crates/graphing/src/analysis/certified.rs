@@ -23,6 +23,7 @@
 //! the row is unknown); equal texts never make two numbers one.
 
 use std::cell::OnceCell;
+use std::convert::Infallible;
 use std::sync::atomic::AtomicBool;
 
 use super::exact::{self, Ex};
@@ -33,6 +34,7 @@ use super::{
 };
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::certify::fun::{Fun, at_path};
+use crate::certify::pole::{self, Found};
 use crate::certify::rows::EndSrc;
 use crate::certify::{
     self, Analysis, Bound, Certificate, Claim, Dir, Enc, ExtKind, Piece, Region, Row, Spot,
@@ -841,19 +843,22 @@ impl<'a> Ctx<'a> {
     /// factor exactly 0 and the others finite there (f′ = e⁻ˣ·(1 − x) at
     /// 1).
     fn zero_at(&self, e: &Expr, at: Ex, x: Enc) -> bool {
-        if let Some(v) = self.eval(e, at) {
-            return v.is_zero();
-        }
-        match e {
-            Expr::Neg(a) => self.zero_at(a, at, x),
-            Expr::Bin(BinOp::Mul, a, b) => {
-                (self.zero_at(a, at, x) && self.finite_on(b, x, false))
-                    || (self.zero_at(b, at, x) && self.finite_on(a, x, false))
+        let rule = |e| {
+            if let Some(v) = self.eval(e, at) {
+                return Ok(Found::Is(v.is_zero()));
             }
-            Expr::Bin(BinOp::Div, a, b) => self.zero_at(a, at, x) && self.finite_on(b, x, true),
-            Expr::Bin(BinOp::Add | BinOp::Sub, _, _) => self.common_factor_zero(e, at, x),
-            _ => false,
-        }
+            Ok::<_, Infallible>(match e {
+                Expr::Neg(a) => Found::As(a),
+                Expr::Bin(BinOp::Mul, a, b) => Found::Either(a, b, false),
+                Expr::Bin(BinOp::Div, a, b) => Found::With(a, true, b),
+                Expr::Bin(BinOp::Add | BinOp::Sub, _, _) => {
+                    Found::Is(self.common_factor_zero(e, at, x))
+                }
+                _ => Found::Is(false),
+            })
+        };
+        let Ok(zero) = pole::has(e, rule, |nonzero, b| Ok(self.finite_on(b, x, nonzero)));
+        zero
     }
 
     /// A sum whose terms share a factor c (eˣ·(1 − x) written out as

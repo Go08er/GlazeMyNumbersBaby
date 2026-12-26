@@ -80,36 +80,34 @@ fn vanishes(f: &Fun<'_>, mut g: &Expr, n: Interval) -> Result<bool, Stop> {
     Ok(true)
 }
 
-/// Holds of a part on N, continuous there.
-type Holds = fn(&Fun<'_>, &Expr, Interval) -> Result<bool, Stop>;
-
-/// How it is found whether a part has a pole.
-enum Found<'e> {
+/// How it is found whether a part has what is looked for (a pole, a zero),
+/// where `H` is a condition on the part beside it.
+pub(crate) enum Found<'e, H> {
     /// It is known.
     Is(bool),
     /// As this one has.
     As(&'e Expr),
     /// If this one has and the condition holds of the other.
-    With(&'e Expr, Holds, &'e Expr),
+    With(&'e Expr, H, &'e Expr),
     /// If either one has and the condition holds of the other.
-    Either(&'e Expr, &'e Expr, Holds),
+    Either(&'e Expr, &'e Expr, H),
 }
 
-/// Whether e has a pole in N, by the `rule` for each part. What is asked,
-/// and in which order, is what the budget is spent on: a condition only
-/// once the pole beside it is found, the second way only if the first fails.
-fn has_pole<'e>(
-    f: &Fun<'_>,
+/// Whether e has what is looked for, by the `rule` for each part. What is
+/// asked, and in which order, is what the budget is spent on: a condition
+/// only once the part beside it has it, the second way only if the first
+/// fails.
+pub(crate) fn has<'e, H: Copy, S>(
     e: &'e Expr,
-    n: Interval,
-    rule: impl Fn(&'e Expr) -> Result<Found<'e>, Stop>,
-) -> Result<bool, Stop> {
-    enum Todo<'e> {
+    rule: impl Fn(&'e Expr) -> Result<Found<'e, H>, S>,
+    holds: impl Fn(H, &'e Expr) -> Result<bool, S>,
+) -> Result<bool, S> {
+    enum Todo<'e, H> {
         Look(&'e Expr),
-        /// If there is one so far: does this hold as well?
-        And(Holds, &'e Expr),
-        /// If there is none so far: the second of [`Found::Either`].
-        Or(&'e Expr, Holds, &'e Expr),
+        /// If found so far: does this hold as well?
+        And(H, &'e Expr),
+        /// If not found so far: the second of [`Found::Either`].
+        Or(&'e Expr, H, &'e Expr),
     }
     let mut found = false;
     let mut todo = vec![Todo::Look(e)];
@@ -118,19 +116,30 @@ fn has_pole<'e>(
             Todo::Look(e) => match rule(e)? {
                 Found::Is(known) => found = known,
                 Found::As(a) => todo.push(Todo::Look(a)),
-                Found::With(a, holds, b) => {
-                    todo.extend([Todo::And(holds, b), Todo::Look(a)]);
-                }
-                Found::Either(a, b, holds) => {
-                    todo.extend([Todo::Or(b, holds, a), Todo::And(holds, b), Todo::Look(a)])
+                Found::With(a, h, b) => todo.extend([Todo::And(h, b), Todo::Look(a)]),
+                Found::Either(a, b, h) => {
+                    todo.extend([Todo::Or(b, h, a), Todo::And(h, b), Todo::Look(a)])
                 }
             },
-            Todo::And(holds, b) => found = found && holds(f, b, n)?,
+            Todo::And(h, b) => found = found && holds(h, b)?,
             Todo::Or(..) if found => {}
-            Todo::Or(a, holds, b) => todo.extend([Todo::And(holds, b), Todo::Look(a)]),
+            Todo::Or(a, h, b) => todo.extend([Todo::And(h, b), Todo::Look(a)]),
         }
     }
     Ok(found)
+}
+
+/// Holds of a part on N, continuous there.
+type Holds = fn(&Fun<'_>, &Expr, Interval) -> Result<bool, Stop>;
+
+/// Whether e has a pole in N, by the `rule` for each part.
+fn has_pole<'e>(
+    f: &Fun<'_>,
+    e: &'e Expr,
+    n: Interval,
+    rule: impl Fn(&'e Expr) -> Result<Found<'e, Holds>, Stop>,
+) -> Result<bool, Stop> {
+    has(e, rule, |holds, e| holds(f, e, n))
 }
 
 /// |e| → ∞ at the one excluded point in N (approached from both sides).
