@@ -325,17 +325,18 @@ impl Group<'_> {
         if !fill && (p.condition.want != Want::Negative || self.cells.iter().any(|u| u.exists)) {
             return false;
         }
+        let mut touched = false;
         let beside: HashSet<_> = sides.into_iter().flat_map(|(a, b, _)| [a, b]).collect();
         for u in &self.cells {
-            // At most one enclosure of the interior, seven samples,
-            // four corners and six sides.
-            if p.budget.cancel.is_set() || !p.budget.has(18 * p.costs.enclosure + 5 * p.costs.value)
+            // One interior, eleven points and their surroundings,
+            // four opposite corners and at most six sides.
+            if p.budget.cancel.is_set() || !p.budget.has(33 * p.costs.enclosure + 9 * p.costs.value)
             {
                 return false;
             }
             let r = u.cell.rect();
             let inside = r.without_ends(Axis::X).without_ends(Axis::Y);
-            if p.enclose(&inside).dec < Dec::Dac || !matches_strip(p, &r, fill) {
+            if p.enclose(&inside).dec < Dec::Dac || !matches_strip(p, &r, fill, &mut touched) {
                 return false;
             }
             // Where a slanting strip meets the frame, one of its
@@ -355,6 +356,11 @@ impl Group<'_> {
             if !across && !thin(p, &r, fill) {
                 return false;
             }
+        }
+        // A parabola can miss a sharp or very flat turn. With no sign
+        // of a touch at any of the points, the strip stays open.
+        if !touched {
+            return false;
         }
         if fill {
             pen.rings.extend(
@@ -1032,20 +1038,40 @@ fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
 
 /// Try the centre and the turning point of a parabola through three
 /// values on each axis. Only an enclosure decides whether it is a gap.
-fn matches_strip(p: &Probe, r: &Rect, fill: bool) -> bool {
-    let at = |q: Point| {
+fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
+    let mut at = |q: Point| {
         let v = p.enclose(&Rect::point(q.x, q.y));
-        v.dec >= Dec::Dac && if fill { !v.gt0() } else { !v.lt0() }
+        let opposite = if fill { v.gt0() } else { v.lt0() };
+        if v.dec < Dec::Dac || opposite {
+            return false;
+        }
+        *touched |= !v.ne0();
+        // A strict inequality may exclude the touching line, but
+        // where it excludes a whole neighbourhood there is a gap.
+        if fill && p.condition.want == Want::Negative && v.lo() >= 0.0 {
+            let near = |t: f64| Interval::new(t.next_down(), t.next_up());
+            let area = Rect {
+                x: near(q.x),
+                y: near(q.y),
+            };
+            return p.enclose(&area).lo() < 0.0;
+        }
+        true
     };
     let mid = middle(r);
     if !at(mid) {
         return false;
     }
+    let check = |y: f64| if fill { y >= 0.0 } else { y <= 0.0 };
+    for q in corners(r) {
+        if check(p.value(q.x, q.y)) && !at(q) {
+            return false;
+        }
+    }
     let m = p.value(mid.x, mid.y);
     [Axis::X, Axis::Y].into_iter().all(|axis| {
         let [a, b] = r.sides(axis).map(|s| middle(&s));
         let [u, v] = [a, b].map(|q| p.value(q.x, q.y));
-        let check = |y: f64| if fill { y > 0.0 } else { y < 0.0 };
         if check(u) && !at(a) || check(v) && !at(b) {
             return false;
         }

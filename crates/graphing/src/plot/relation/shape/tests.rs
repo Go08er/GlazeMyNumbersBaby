@@ -1756,15 +1756,21 @@ fn a_touch_from_inside_can_be_a_whole_excluded_segment() {
     }
 }
 
-/// A parabola turns between the grid lines. Its two roots are much
-/// closer than a pixel but the interval between them is real.
+/// The roots lie between the grid lines, much closer than a pixel.
+/// The interval between them is real even at a sharp or flat turn.
 #[test]
 fn a_thin_gap_or_area_stays_visible_or_unknown() {
-    for op in [">", "<"] {
+    for text in [
+        "(x-1.1)^2>10^-9",
+        "(x-1.1)^2<10^-9",
+        "abs(x-1.1)>10^-6",
+        "(x-1.1)^4<10^-16",
+        "abs(max((x-1.1)^2-10^-9,0))>0",
+    ] {
         let q = Point::new(1.1, 0.33);
-        let p = whole(&format!("(x-1.1)^2{op}10^-9"));
+        let p = whole(text);
         if winding(&p.unknown, q) == 0 {
-            assert_eq!(winding(&p.fill, q), i32::from(op == "<"));
+            assert_eq!(winding(&p.fill, q), i32::from(text.contains('<')), "{text}");
         }
     }
 }
