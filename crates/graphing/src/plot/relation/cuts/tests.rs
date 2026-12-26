@@ -766,6 +766,7 @@ fn nesting_remainders_does_not_double_the_cut_argument_at_each_step() {
     };
     let (four, eight) = (largest(4), largest(8));
     assert!(eight <= 2 * four, "{four} nodes at four, {eight} at eight");
+    assert!(largest(32) <= 4 * eight);
 }
 
 #[test]
@@ -1362,7 +1363,7 @@ mod oracle {
             ("mod(x,y)=1", |c| {
                 let x = c.nodes.iter().position(|n| matches!(n.op, Op::X));
                 for n in &mut c.nodes {
-                    if let Op::Remainder(_, b) = &mut n.op {
+                    if let Op::Remainder(_, b, _) = &mut n.op {
                         *b = x.expect("x is in it");
                     }
                 }

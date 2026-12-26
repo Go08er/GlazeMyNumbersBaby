@@ -678,9 +678,10 @@ enum Op {
     Add(usize, usize),
     Mul(usize, usize),
     Div(usize, usize),
-    /// A remainder: the first operand, known to be between 0 and the
-    /// second.
-    Remainder(usize, usize),
+    /// The expanded remainder, its divisor, and the original call. The
+    /// expansion shares both operands, but writing it out for another
+    /// cut's argument would duplicate them at every level of nesting.
+    Remainder(usize, usize, Expr),
     /// Any other operation, x and y standing for its operands.
     Other(IntervalFn, usize, Option<usize>),
 }
@@ -713,7 +714,7 @@ impl Op {
             Op::X | Op::Y | Op::Const(..) => (0, PART_WORK),
             Op::Neg(a) | Op::Sign(a) | Op::Kept(a, ..) => (parts(a), PART_WORK),
             Op::Cut(f, a, _) => (parts(a), cut_work(*f)),
-            Op::Add(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Remainder(a, b) => {
+            Op::Add(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Remainder(a, b, _) => {
                 (parts(a) * parts(b), PART_WORK)
             }
             Op::Other(f, a, b) => {
@@ -826,12 +827,11 @@ impl Cuts {
         match &self.nodes[n].op {
             Op::X => Expr::X,
             Op::Y => Expr::Y,
-            Op::Const(e, _) => e.clone(),
+            Op::Const(e, _) | Op::Remainder(_, _, e) => e.clone(),
             Op::Neg(a) => Expr::Neg(Box::new(self.tree(*a))),
             Op::Sign(a) => Expr::call1(Func::Sign, self.tree(*a)),
             Op::Cut(f, a, _) => Expr::call1(*f, self.tree(*a)),
-            // (A remainder is a − b·⌊a/b⌋ already.)
-            Op::Kept(a, ..) | Op::Remainder(a, _) => self.tree(*a),
+            Op::Kept(a, ..) => self.tree(*a),
             Op::Add(a, b) => bin(BinOp::Add, *a, *b),
             Op::Mul(a, b) => bin(BinOp::Mul, *a, *b),
             Op::Div(a, b) => bin(BinOp::Div, *a, *b),
@@ -964,7 +964,7 @@ impl Cuts {
                 Op::Add(a, b) => done[*a].pair(&done[*b], |a, b| Some(elem::add(a, b))),
                 Op::Mul(a, b) => done[*a].pair(&done[*b], |a, b| Some(elem::mul(a, b))),
                 Op::Div(a, b) => done[*a].pair(&done[*b], |a, b| Some(elem::div(a, b))),
-                Op::Remainder(a, b) => done[*a].pair(&done[*b], |a, b| {
+                Op::Remainder(a, b, _) => done[*a].pair(&done[*b], |a, b| {
                     let range = Interval::new(b.lo().min(0.0), b.hi().max(0.0));
                     within(a, range)
                 }),
@@ -1054,7 +1054,7 @@ impl Builder<'_> {
                 let multiple = self.either_order(Op::Mul, b, k);
                 let minus = self.neg(multiple);
                 let rest = self.either_order(Op::Add, a, minus);
-                self.node(Op::Remainder(rest, b))
+                self.node(Op::Remainder(rest, b, e.clone()))
             }
             LogBase => {
                 let ln = |a: &Expr| Expr::call1(Ln, a.clone());
@@ -1313,7 +1313,7 @@ fn same(a: &Op, b: &Op) -> bool {
         (Op::Add(a, b), Op::Add(c, d))
         | (Op::Mul(a, b), Op::Mul(c, d))
         | (Op::Div(a, b), Op::Div(c, d))
-        | (Op::Remainder(a, b), Op::Remainder(c, d)) => (a, b) == (c, d),
+        | (Op::Remainder(a, b, _), Op::Remainder(c, d, _)) => (a, b) == (c, d),
         (Op::Other(f, a, b), Op::Other(g, c, d)) => {
             (a, b) == (c, d) && same_tree(f.expr(), g.expr())
         }
