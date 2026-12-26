@@ -650,7 +650,21 @@ impl<'a> Tracer<'a> {
         let near = self.tolerance(PLACE, across) * 0.5;
         let along = other(across);
         let strip = rect(across, Interval::new(t - near, t + near), extent(r, along));
-        let [a, b] = strip.sides(along).map(|end| self.probe.enclose(&end));
+        let [a, b] = strip.sides(along).map(|end| {
+            // Across a whole edge the same variable can occur on both
+            // sides of a difference. Bound the difference by its slopes
+            // where the ordinary enclosures overlap.
+            let stretch = !extent(&end, along).is_point();
+            let (v, slopes) = self
+                .probe
+                .enclose_with_slopes(&end, |v| stretch && !v.ne0());
+            let Some(slopes) = slopes else { return v };
+            self.probe.budget.spend(2 * self.probe.costs.enclosure);
+            self.probe
+                .condition
+                .field
+                .tighten(&end, &v, slopes.gradient)
+        });
         ((a.lt0() && b.gt0()) || (a.gt0() && b.lt0()))
             && self.probe.enclose(&strip).dec >= Dec::Dac
             && self.others_hold(&strip)
@@ -695,7 +709,12 @@ impl<'a> Tracer<'a> {
                     // for when to try the proof.
                     let axis = other(line.runs);
                     let near = self.tolerance(PLACE, axis) * across.mig_mag().0 * 0.5;
-                    if !one_sign(slope) && all.iv.mig_mag().1 <= near && self.crosses(&r, axis) {
+                    // With cancellation even the residual on an exact
+                    // zero edge may be large. Its variation can still
+                    // be small. Only the strip proves the crossing.
+                    let close = all.iv.mig_mag().1 <= near
+                        || near > 0.0 && slope.mig_mag().1 * (b.t - a.t) * 0.5 <= near;
+                    if !one_sign(slope) && close && self.crosses(&r, axis) {
                         self.touched |= a.inside == b.inside;
                     } else if !one_sign(slope) {
                         let t = 0.5 * (a.t + b.t);
