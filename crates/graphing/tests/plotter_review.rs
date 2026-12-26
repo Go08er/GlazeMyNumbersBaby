@@ -40,3 +40,10 @@ fn doubt_at_a_minimum_cannot_rule_out_a_strip() {
     let p = plot("abs(x)+sqrt(2)<1.4142135623730951");
     assert!(!p.curves.is_empty() || !p.fill.is_empty() || !p.unknown.is_empty());
 }
+
+#[test]
+fn a_jump_can_touch_only_one_corner_of_every_cell_around_it() {
+    // |x| + |y| is non-negative and its ceiling is zero at the origin.
+    let p = plot("ceil(abs(x)+abs(y))=0");
+    assert!(!p.curves.is_empty() || !p.unknown.is_empty());
+}
