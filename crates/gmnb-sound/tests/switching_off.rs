@@ -38,6 +38,9 @@ fn settings(socket: &Path) -> Settings {
             cookie: vec![0; 256],
         },
         log: Some(std::sync::Arc::new(|_: &str| {})),
+        // The stand-in always answers, on a busy machine late: given up on,
+        // it would play nothing, and these tests are of what it plays.
+        server_limit: Duration::from_secs(60),
         ..Settings::default()
     }
 }
