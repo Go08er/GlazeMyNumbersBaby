@@ -76,7 +76,7 @@
       <description>
         <p>Proven graphs of equations in x and y, a new plain look, and themes that keep moving.</p>
         <ul>
-          <li>Graphing: an equation that isn't "y = …", and an inequality, are drawn by a new plotter that proves where the line runs. 0.4.2 sampled a grid: it missed fine rings and broke curves where they cross.</li>
+          <li>Graphing: an equation or inequality that can't be put as "y = …" or "x = …" is drawn by a new plotter that proves where the line runs. 0.4.2 sampled a grid: it missed fine rings and broke curves where they cross.</li>
           <li>What can't be proven with the work it is given is drawn as a best guess: a thinner line in a less vivid colour, or a fainter area; stripes where not even samples tell. A small key in the graph's corner says which is which, and a second, more thorough picture follows in the background.</li>
           <li>While you drag a graph that takes time to draw, its last picture moves with the pointer until the new one is ready.</li>
           <li>A theme that moves now does so for as long as its window can be seen, not only for 45 seconds after the last key, and so uses the processor all that time; its motion switch stops it. Dapple always has a gentle breeze.</li>

@@ -72,7 +72,7 @@
       <description>
         <p>Released with GMNB 0.5.0. Proven graphs of equations in x and y, and a new plain look.</p>
         <ul>
-          <li>Graphing: an equation that isn't "y = …", and an inequality, are drawn by a new plotter that proves where the line runs. 0.4.2 sampled a grid: it missed fine rings and broke curves where they cross.</li>
+          <li>Graphing: an equation or inequality that can't be put as "y = …" or "x = …" is drawn by a new plotter that proves where the line runs. 0.4.2 sampled a grid: it missed fine rings and broke curves where they cross.</li>
           <li>What can't be proven with the work it is given is drawn as a best guess: a thinner line in a less vivid colour, or a fainter area; stripes where not even samples tell. A small key in the graph's corner says which is which, and a second, more thorough picture follows in the background.</li>
           <li>While you drag a graph that takes time to draw, its last picture moves with the pointer until the new one is ready.</li>
           <li>A new plain look: the digits on one plate, the operators on another, the function keys on the window, larger digits and rounder corners.</li>
