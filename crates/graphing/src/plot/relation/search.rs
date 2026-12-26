@@ -955,6 +955,23 @@ impl<'a> Search<'a> {
             return Found::Open(steeper(c, &gradient));
         };
         let field = &one.field;
+        // On a line parallel to the grid the same uncertain sign can
+        // leave the entire edge open. Narrow the strip before drawing.
+        let parallel = match along {
+            Axis::X => gradient[0],
+            Axis::Y => gradient[1],
+        };
+        if one.line
+            && parallel == Interval::point(0.0)
+            && self.thin_halves(c, other(along), DEEPER).is_some()
+            && c.rect().sides(along).iter().any(|edge| {
+                self.spend(field.costs().enclosure);
+                let v = field.enclose(edge);
+                v.iv.contains_zero() && !v.iv.is_point()
+            })
+        {
+            return Found::AtEdge(other(along));
+        }
         let bend = self.bend(c, slopes.of_curve(along), along);
         let small = within(c, self.floor);
         let may_touch = one.want == Want::Zero && (v.lo() == 0.0 || v.hi() == 0.0);

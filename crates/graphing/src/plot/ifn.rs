@@ -186,7 +186,8 @@ impl IntervalFn {
         self.exact(x, None)
     }
 
-    /// [`IntervalFn::exact_at`] for a relation's field in x and y.
+    /// [`IntervalFn::exact_at`] for a relation's field in x and y, also
+    /// reading decimal literals as their exact fractions.
     pub(crate) fn exact_at_xy(&self, x: Q, y: Q) -> Option<Q> {
         self.exact(x, Some(y))
     }
@@ -194,6 +195,7 @@ impl IntervalFn {
     fn exact(&self, x: Q, y: Option<Q>) -> Option<Q> {
         fn ev(e: &Expr, x: Q, y: Option<Q>, f: &IntervalFn) -> Option<Q> {
             match e {
+                Expr::Num(v, lit) if y.is_some() => lit.q(*v),
                 Expr::Num(v, Lit::Exact) => Q::from_f64(*v),
                 Expr::X => Some(x),
                 Expr::Y => y,

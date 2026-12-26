@@ -179,6 +179,19 @@ impl<'a> Probe<'a> {
         self.condition.field.enclose(r)
     }
 
+    /// A grid corner can be an exact zero even with decimal coefficients.
+    /// Count a rational evaluation as in tracing.
+    fn exact_sign(&self, p: Point) -> Option<i32> {
+        use crate::simplify::Q;
+        let cost = 100 * self.costs.value;
+        if !self.budget.has(cost) {
+            return None;
+        }
+        self.budget.spend(cost);
+        let (x, y) = (Q::from_f64(p.x)?, Q::from_f64(p.y)?);
+        Some(self.condition.field.exact_at(x, y)?.signum())
+    }
+
     fn slopes(&self, r: &Rect) -> Option<FieldSlopes> {
         self.enclose_with_slopes(r, |_| true).1
     }

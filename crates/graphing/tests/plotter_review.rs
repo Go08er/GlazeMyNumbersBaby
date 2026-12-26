@@ -95,3 +95,45 @@ fn excluding_one_edge_keeps_the_other_zeros() {
         })));
     }
 }
+
+#[test]
+fn a_shifted_minimum_with_an_indeterminate_sign_stays_unknown() {
+    for test in ["<=1.414213562373095", "<1.4142135623730951"] {
+        let p = plot(&format!("abs(2*y-1)+sqrt(2){test}"));
+        assert!(p.curves.is_empty() && p.fill.is_empty(), "{test}");
+        // With 20 pixels per unit the whole strip is under half a pixel.
+        assert!(
+            p.unknown
+                .iter()
+                .flatten()
+                .all(|q| (q.y - 0.5).abs() < 0.0125)
+        );
+        assert!(
+            p.unknown
+                .iter()
+                .any(|area| { area.iter().any(|q| q.y <= 0.5) && area.iter().any(|q| q.y >= 0.5) }),
+            "{test}"
+        );
+    }
+}
+
+#[test]
+fn a_proven_crossing_does_not_need_an_exact_value_at_the_root() {
+    for text in [
+        "x^2+y^2=0.1",
+        "x*y=1/3",
+        "y<sin(x)+0.3",
+        "y=tan(x)",
+        // Exercise the relation plotter even for curves that can be
+        // solved explicitly in the forms above.
+        "(y-tan(x))^2=0",
+        "y+0*y^2<sin(x)+0.3",
+    ] {
+        let p = plot(text);
+        assert!(
+            !p.curves.is_empty() && p.unknown.is_empty(),
+            "{text}: {} unknown",
+            p.unknown.len()
+        );
+    }
+}
