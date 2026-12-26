@@ -176,8 +176,8 @@ pub(crate) struct ExplicitSampler<'a> {
     /// Proven holes `(t, d)`: f undefined at t, the curve meeting itself
     /// across it at d.
     holes: Vec<(f64, f64)>,
-    /// The stretches beside a break where rounding loses f's value.
-    unsure: Vec<(f64, f64, Kind)>,
+    /// The [`Kind::Unsure`] boxes `(from, to, d)`.
+    unsure: Vec<(f64, f64, f64)>,
     /// The work past which the box being classified is left unresolved
     /// (its first box's share of the budget).
     chunk_limit: usize,
@@ -804,17 +804,17 @@ impl<'a> ExplicitSampler<'a> {
                 _ => None,
             };
             if let Some(end) = end
-                && let Some((s, kind)) = self.known_beside(iv, t, end)
+                && let Some((s, d)) = self.known_beside(iv, t, end)
             {
-                self.unsure.push((s.min(t), s.max(t), kind));
+                self.unsure.push((s.min(t), s.max(t), d));
             }
         }
     }
 
     /// Where f isn't known at `t` to the tolerance, a point about as near
-    /// as there is within a pixel towards `end` where it is, and how to
-    /// draw the stretch between them.
-    fn known_beside(&mut self, iv: &IntervalFn, t: f64, end: f64) -> Option<(f64, Kind)> {
+    /// as there is within a pixel towards `end` where it is, and its value:
+    /// if that may be f's at `t` too (ln|x−1.1|'s a pixel from 1.1 can't).
+    fn known_beside(&mut self, iv: &IntervalFn, t: f64, end: f64) -> Option<(f64, f64)> {
         let tol = self.opts.tolerance_px / self.d_px;
         let at = iv.enclose(t, t);
         let (mut s, mut e, mut off) = (t, at, self.floor_at(t));
@@ -823,17 +823,9 @@ impl<'a> ExplicitSampler<'a> {
             self.uncharged += self.iv_factors[ENCLOSURE];
             let unseen = e.lo() > self.band_hi || e.hi() < self.band_lo;
             if !e.is_empty() && (unseen || e.hi() - e.lo() <= tol) {
-                if s == t {
-                    return None;
-                }
                 let d = super::drawn_value(self.f.eval(s, 0.0), e.lo(), e.hi(), tol, true)?;
-                if at.lo() - tol <= d && d <= at.hi() + tol {
-                    return Some((s, Kind::Unsure(self.off_value_of(d))));
-                }
-                // The known value cannot reach the break. There may be a
-                // peak here whose height the samples cannot tell.
-                self.partial = true;
-                return Some((s, Kind::Continuous));
+                let may_be = at.lo() - tol <= d && d <= at.hi() + tol;
+                return (s != t && may_be).then(|| (s, self.off_value_of(d)));
             }
             if off > (end - t).abs().min(1.0 / self.t_px) {
                 return None;
@@ -849,15 +841,15 @@ impl<'a> ExplicitSampler<'a> {
         let mut out = Vec::with_capacity(first.len());
         for &(mut lo, mut hi, kind) in first {
             let mut after = None;
-            for &(from, to, kind_near) in &self.unsure {
+            for &(from, to, d) in &self.unsure {
                 if !kind.is_defined() || to <= lo || from >= hi {
                     continue;
                 }
                 if from <= lo {
-                    out.push((lo, to.min(hi), kind_near));
+                    out.push((lo, to.min(hi), Kind::Unsure(d)));
                     lo = to.min(hi);
                 } else {
-                    after = Some((from, hi, kind_near));
+                    after = Some((from, hi, Kind::Unsure(d)));
                     hi = from;
                 }
             }

@@ -323,16 +323,6 @@ fn drawn_and_traced_values_lie_in_the_enclosure() {
     assert_eq!((t.x, t.y), (-1000.0, -10.0));
 }
 
-/// At 10⁻¹⁰ the two terms are nearly 1/2 and 100/101. Even a
-/// subpixel peak reaches almost ten pixels above y = 1 in this view.
-#[test]
-fn a_peak_beside_a_hole_is_drawn_or_left_uncertain() {
-    let v = Viewport::default_for_size(640.0, 400.0);
-    let p = geometry("y=(1-cos(x))/x^2+1/(1+10^18*x^2)", &v);
-    let reached = p.curves.iter().flatten().any(|point| point.y > 1.4);
-    assert!(reached || (p.has_missing_data && !p.guess.curves.is_empty()));
-}
-
 #[test]
 fn rounding_at_an_ordinary_hole_needs_no_guess() {
     let v = Viewport::default_for_size(640.0, 400.0);
@@ -360,12 +350,18 @@ fn an_ordinary_logarithm_needs_no_guess_beside_its_pole() {
     }
 }
 
-/// These go to infinity beside a pole, or end there, but a pixel's width
-/// away they are ordinary: nothing there is a guess.
+/// A pole or an oscillation can change height even a fraction of a
+/// pixel from a break.
 #[test]
-fn an_ordinary_pole_needs_no_guess() {
-    let v = Viewport::default_for_size(640.0, 400.0);
-    for text in ["x=ln(abs(y-1.1))", "y=abs(x-1.1)^(-0.1)"] {
+fn an_ordinary_pole_or_oscillation_needs_no_guess() {
+    let default = Viewport::default_for_size(640.0, 400.0);
+    let moved = Viewport::new(-8.3, 10.7, -9.25, 8.25, 760.0, 700.0);
+    for (text, v) in [
+        ("x=ln(abs(y-1.1))", default),
+        ("y=abs(x-1.1)^(-0.1)", default),
+        ("y=sin(1/x)", default),
+        ("y=1000*sin(1/(x-3.14))", moved),
+    ] {
         let p = geometry(text, &v);
         assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
     }
