@@ -313,6 +313,7 @@ impl Group<'_> {
         if !self.ends.is_empty()
             || self.arcs.exhausted
             || !p.condition.line
+            || !p.budget.has(p.costs.slopes)
             || self
                 .cells
                 .iter()
@@ -320,18 +321,42 @@ impl Group<'_> {
         {
             return false;
         }
+        // Where all chords along the strip are flat, the same interval
+        // across it needs checking only once.
+        let [dx, dy] = p
+            .slopes(&self.bounds)
+            .map(|s| s.gradient)
+            .unwrap_or([Interval::ENTIRE; 2]);
+        let flat = [dx, dy].contains(&Interval::point(0.0));
+        let mut checked = HashSet::new();
         let sides = self.sides();
         let fill = !sides.is_empty();
         if !fill && (p.condition.want != Want::Negative || self.cells.iter().any(|u| u.exists)) {
             return false;
         }
         let mut touched = false;
-        let beside: HashSet<_> = sides.into_iter().flat_map(|(a, b, _)| [a, b]).collect();
+        let mut beside = HashSet::new();
+        if !flat {
+            beside.extend(sides.into_iter().flat_map(|(a, b, _)| [a, b]));
+        }
         for u in &self.cells {
-            // One interior, eleven points and their surroundings,
+            if p.budget.cancel.is_set() {
+                return false;
+            }
+            if flat {
+                let c = u.cell;
+                let span = if dx == Interval::point(0.0) {
+                    (c.j, c.ky)
+                } else {
+                    (c.i, c.kx)
+                };
+                if !checked.insert(span) {
+                    continue;
+                }
+            }
+            // One interior, thirteen points and their surroundings,
             // four opposite corners and at most six sides.
-            if p.budget.cancel.is_set() || !p.budget.has(33 * p.costs.enclosure + 9 * p.costs.value)
-            {
+            if !p.budget.has(37 * p.costs.enclosure + 9 * p.costs.value) {
                 return false;
             }
             let r = u.cell.rect();
@@ -1039,6 +1064,7 @@ fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
 /// Try the centre and the turning point of a parabola through three
 /// values on each axis. Only an enclosure decides whether it is a gap.
 fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
+    let had_touch = *touched;
     let mut at = |q: Point| {
         let v = p.enclose(&Rect::point(q.x, q.y));
         let opposite = if fill { v.gt0() } else { v.lt0() };
@@ -1062,10 +1088,12 @@ fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
     if !at(mid) {
         return false;
     }
-    let check = |y: f64| if fill { y >= 0.0 } else { y <= 0.0 };
-    for q in corners(r) {
-        if check(p.value(q.x, q.y)) && !at(q) {
-            return false;
+    let check = |y: f64| (if fill { y > 0.0 } else { y < 0.0 }) || !had_touch && y == 0.0;
+    if !had_touch {
+        for q in corners(r) {
+            if check(p.value(q.x, q.y)) && !at(q) {
+                return false;
+            }
         }
     }
     let m = p.value(mid.x, mid.y);
@@ -1076,7 +1104,13 @@ fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
             return false;
         }
         let (u, v) = (u - m, v - m);
-        let t = 0.5 + 0.25 * (u - v) / (u + v);
-        !(0.0..=1.0).contains(&t) || at(between(a, b, t))
+        // A parabola through the three values. For a sharp turn
+        // also try the two straight sides of an absolute value: the
+        // longer arm gives the magnitude of both slopes.
+        let mut turn = |d: f64| {
+            let t = 0.5 + 0.25 * (u - v) / d;
+            !(0.0..=1.0).contains(&t) || at(between(a, b, t))
+        };
+        turn(u + v) && (had_touch || turn(u.abs().max(v.abs()).copysign(u + v)))
     })
 }
