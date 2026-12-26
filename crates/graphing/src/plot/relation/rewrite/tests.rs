@@ -173,6 +173,7 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("log(x)<x/1", "-x+log(x) < 0"),
     ("ln(x)+y^2<=ln(x)+4", "y^2-4 <= 0, [-x < 0]"),
     ("x^0=y", "-y+1 = 0, [x != 0]"),
+    ("1^x=y^2+1", "y = 0"),
     ("1/x+1/y=1", "-(x*y)+x+y = 0, [x != 0], [y != 0]"),
     ("sqrt(x)^2=y^2/y", "x-y = 0, [-x <= 0], [y != 0]"),
     ("x*y/x=1", "y-1 = 0, [x != 0]"),
@@ -1151,6 +1152,8 @@ mod oracle {
         "y*(x^2-1)=2*x^2-2",
         "abs(x)<sqrt(x^2*y^2)",
         "sqrt(x+1)=sqrt(y-2)",
+        "1^(1/x)=y^2+1",
+        "1^ln(x)<=y+1",
         "(x+d)^2=x^2+2*d*x+y^2",
         // Powers and roots, by what the exponent is.
         "x^(2/3)=0",

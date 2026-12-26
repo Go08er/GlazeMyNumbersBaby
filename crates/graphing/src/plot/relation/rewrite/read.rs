@@ -58,6 +58,8 @@ impl Rewriter<'_> {
                     let p = self.factor(a, deep && k > 0)?.powi(k, &self.work)?;
                     self.without_squares(p, deep)
                 }
+                // The exponent's domain stays with the original relation.
+                None if self.rational(a) == Some(Rat::int(1)) => Some(Poly::constant(Rat::int(1))),
                 None => Some(self.opaque(e)),
             },
             _ => Some(self.opaque(e)),
