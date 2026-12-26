@@ -104,9 +104,15 @@ and why.
   lines cross, meet or turn too sharply for the smallest cells, they are
   drawn across a group of cells a few pixels wide, between the points
   where they are proven to enter and leave it, not along a proven path.
-  The work is shared out among these equations, and counted rather than
-  timed, so a view is drawn the same on any machine. What it leaves
-  unknown is drawn from samples, as a guess.
+  In an inequality, a strip up to about two pixels wide between two
+  filled sides is filled without a proof, and not marked, where the
+  formula touches 0 there and no point outside the region is found in it
+  (`x^3-x^2<=0` at x = 0, `x+1/x>=2` at x = 1, `e^x>=x+1`): a real gap
+  narrower than that can be missed, and shows when zoomed in. With `<`,
+  the same strip between two empty sides is left empty. Curves (`=`) have
+  no such exception. The work is shared out among these equations, and
+  counted rather than timed, so a view is drawn the same on any machine.
+  What it leaves unknown is drawn from samples, as a guess.
 - **What isn't proven is shown as such.** Windows' engine reports it too
   (`hasSomeMissingDataOut`, `IGraphRenderer.h:25`), and its app receives
   that and doesn't use it, neither when it draws (`RenderMain.cpp:257`)

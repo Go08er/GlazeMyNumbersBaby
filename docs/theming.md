@@ -912,11 +912,11 @@ and make them short instead.
 
 | Path | Kind | Base | Notes |
 |---|---|---|---|
-| `panel` | Surface | background `surface`; radius `shape.card_radius`; padding 8; no border, no shadow | The wide window's panel |
+| `panel` | Surface | background `surface` (0.4's was `surface2`); radius `shape.card_radius`; padding 8; no border, no shadow | The wide window's panel |
 | `panel.sheet` | Surface | background `surface`; border `{ 1, border }`; radius 18; the popover's three-ring shadow; padding 8; margin `{ 0, 6, 6, 6 }` | The narrow window's bottom sheet |
 | `panel.tabs.stretch` | boolean | `true` | The History/Memory switch fills the panel's width, or hugs its labels |
 | `panel.tabs.gap` | number | 0 | |
-| `panel.tabs.item` | Control | min_height 34; padding `{ 0, 6 }`; radius `shape.radius`; `text.strong`; `fg`; no background; `checked = { background surface2, color fg }` | |
+| `panel.tabs.item` | Control | min_height 34; padding `{ 0, 6 }`; radius `shape.radius`; `text.strong`; `fg`; no background; `checked = { background surface2, color fg }` | The chosen tab. A theme that gives `colors.surface`, `colors.surface2`, `panel.background`, `panel.sheet.background` or `panel.tabs.item.background` (`colors = gmnb.base(…)` gives them all) gets `checked = { background accent, color on_accent }` instead, as in 0.4.2, unless it gives `checked` itself |
 | `panel.title` | Text | none: accepted and not drawn | |
 | `panel.row` | Control | radius `shape.row_radius`; min_height 64 (a memory row: 70); padding `{ 6, 10 }`; margin `{ 0, 0, 2, 0 }` | A history or memory row. No slide-in unless `motion.history_row` |
 | `panel.expression` | Text | `text.small`, `fg_dim` | |
@@ -1694,7 +1694,11 @@ changing the saved choice.
   was in 0.4.2:
   `keys = { number = { background = c.surface }, func = { background =
   c.surface2 }, operator = { background = c.surface2 } }`, with
-  `c = ctx.base.colors`.
+  `c = ctx.base.colors`. The chosen History or Memory tab has a quiet
+  fill (`surface2`) where 0.4.2 had the accent; a theme that gives the
+  panel, the tabs or `colors.surface` or `surface2` colours of its own,
+  as `colors = gmnb.base(…)` does, keeps the accent
+  ([History and memory panel](#history-and-memory-panel)).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 

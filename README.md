@@ -19,8 +19,9 @@ among them, with history, memory, keep-on-top, copy and paste, and Windows
 Calculator's keyboard shortcuts. The arithmetic is the original's: its
 arbitrary-precision engine (`Ratpack` and `CalcManager`) was ported
 function for function and is checked against the real C++ engine.
-Graphing draws as certain only what interval arithmetic proves, and
-marks the rest as a guess ([differences.md](docs/differences.md)).
+Graphing draws as certain what interval arithmetic proves and, but for
+narrow exceptions ([differences.md](docs/differences.md)), marks the rest
+as a guess.
 
 > Not affiliated with or endorsed by Microsoft. Based on
 > [microsoft/calculator](https://github.com/microsoft/calculator) (MIT).
