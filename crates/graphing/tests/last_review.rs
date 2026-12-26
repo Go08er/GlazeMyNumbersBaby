@@ -86,6 +86,26 @@ fn a_curve_that_turns_back_on_the_grid_is_no_guess() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// A line that lies along the grid, in an equation with x or y on both
+/// sides: (x + y)² = x² + y² is the two axes, x² + y² = x² + 4 is y = ±2.
+#[test]
+fn a_line_along_the_grid_is_no_guess() {
+    let found = guessed(&[
+        "(x+y)^2=x^2+y^2",
+        "(x+y)^2=(x-y)^2",
+        "(x+y)^2=x^2+2*x*y+4",
+        "(x+1)^2=x^2+2*x+y^2",
+        "x^2+y^2=x^2+4",
+        "y*(x^2+1)=2*x^2+2",
+        "(x+y)^3=x^3+y^3",
+        "sin(x)^2+cos(x)^2=y^2",
+        "e^(x+y)=e^x*e^2",
+        "sqrt(x^2*y^2)=abs(x)",
+        "(x+y)^2<x^2+2*x*y+4",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// The boundary of a quotient's region, along a line of the grid.
 #[test]
 fn a_quotients_boundary_is_no_guess() {
