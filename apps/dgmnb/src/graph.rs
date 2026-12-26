@@ -23,7 +23,7 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::app::{Cx, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
-use crate::gfx::{Color, Rect};
+use crate::gfx::{Canvas, Color, Rect};
 use crate::menu::Item;
 use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
 
@@ -136,7 +136,16 @@ pub struct GraphPage {
     last_field: Option<ui::Id>,
     /// Delivers worker results; always set in the app (tests plot inline).
     proxy: Option<EventLoopProxy<UserEvent>>,
-    drag_vp: Option<Viewport>,
+    picture: Option<PlotPicture>,
+}
+
+/// Just the plots. The grid, labels, key and trace are drawn in the new view.
+struct PlotPicture {
+    pixels: tiny_skia::Pixmap,
+    scale: f32,
+    bgra: bool,
+    surface: Color,
+    series: [Color; 6],
 }
 
 fn msg(m: Msg) -> AppMsg {
@@ -249,11 +258,19 @@ impl GraphPage {
     fn graph_changed(&mut self) {
         self.dirty = true;
         self.jobs.graph_changed();
+        self.picture = None;
+        self.trace = None;
+    }
+
+    fn end_pan(&mut self) {
+        self.jobs.set_panning(false);
+        self.picture = None;
     }
 
     /// Another page is shown: a plot still running is made again when this
     /// one is next drawn.
     pub fn left(&mut self) {
+        self.end_pan();
         if self.jobs.cancel() {
             self.dirty = true;
         }
@@ -299,7 +316,7 @@ impl GraphPage {
             vars: BTreeMap::new(),
             last_field: None,
             proxy,
-            drag_vp: None,
+            picture: None,
         };
         for eq in &saved {
             let id = page.graph.add_equation(&eq.text);
@@ -690,6 +707,7 @@ impl GraphPage {
             }
             Msg::StylePopup(p) => self.popup = p.map(Popup::Style),
             Msg::Color(id, c) => {
+                self.end_pan();
                 if let Some(r) = self.rows.iter_mut().find(|r| r.id == id) {
                     r.color = c;
                 }
@@ -710,6 +728,7 @@ impl GraphPage {
                 self.equations_reread();
             }
             Msg::Thickness(i) => {
+                self.end_pan();
                 self.line_width = graphing::graph::LINE_WIDTHS[i.min(3)];
             }
             Msg::ZoomIn => self.zoom(|vp| vp.zoom_in()),
@@ -856,12 +875,13 @@ impl GraphPage {
     ) {
         if hid == canvas_id() {
             if !active {
-                self.drag_vp = None;
+                self.end_pan();
                 return;
             }
             if let Some(vp) = self.vp.as_mut()
                 && (dx != 0.0 || dy != 0.0)
             {
+                self.jobs.set_panning(true);
                 vp.pan_pixels(dx as f64, dy as f64);
                 self.manual = true;
                 self.dirty = true;
@@ -1112,6 +1132,7 @@ impl GraphPage {
 
     /// A worker plot finished (`None`: it was cancelled): [`PlotJobs::finish`].
     pub fn plot_done(&mut self, seq: u64, plots: Option<Vec<EquationPlot>>, _cx: &mut Cx) {
+        self.picture = None;
         if self.jobs.finish(seq, plots) {
             self.dirty = true;
         } else {
@@ -1131,10 +1152,10 @@ impl GraphPage {
             return;
         }
         match self.jobs.request(&self.graph, &vp) {
-            Plan::Shown => self.update_trace(),
-            Plan::Wait => {}
+            Plan::Shown | Plan::Wait => {}
             Plan::Worker(seq, cancel, pass) => self.start_worker(seq, vp, cancel, pass),
         }
+        self.update_trace();
     }
 
     /// Heavy graph: plot on a worker and keep drawing the last result
@@ -1189,6 +1210,7 @@ impl GraphPage {
         } else if self.show_graph {
             self.draw_canvas(f, area, true);
         } else {
+            self.end_pan();
             self.side_panel(f, area);
         }
     }
@@ -1614,6 +1636,143 @@ impl GraphPage {
         self.canvas
     }
 
+    /// Copying the graph and drawing it at rest always take the direct path.
+    fn draw_pan(
+        &mut self,
+        f: &mut Frame,
+        r: Rect,
+        vp: &Viewport,
+        colors: &[(EquationId, Color)],
+    ) -> bool {
+        let (scale, bgra) = (f.cv.scale, f.cv.bgra);
+        let Some((from, dx, dy)) = self.jobs.pan_from(vp, f64::from(scale)) else {
+            return false;
+        };
+        let (surface, series) = (f.t.surface, f.t.series);
+        if self.picture.as_ref().is_some_and(|p| {
+            p.scale != scale || p.bgra != bgra || p.surface != surface || p.series != series
+        }) {
+            self.end_pan();
+            return false;
+        }
+        if self.picture.is_none() {
+            let size = |length: f32| (length * scale).ceil() as u32;
+            let Some(mut pixels) = tiny_skia::Pixmap::new(size(r.w), size(r.h)) else {
+                return false;
+            };
+            let mut cv = Canvas::new(pixels.as_mut(), scale, bgra);
+            let bounds = Rect::new(0.0, 0.0, r.w, r.h);
+            self.draw_plots(&mut cv, f.text, f.t, bounds, &from, colors);
+            self.picture = Some(PlotPicture {
+                pixels,
+                scale,
+                bgra,
+                surface,
+                series,
+            });
+        }
+        let picture = &self.picture.as_ref().unwrap().pixels;
+        let x = f64::from((r.x * scale).round()) + dx;
+        let y = f64::from((r.y * scale).round()) + dy;
+        f.cv.draw_pixmap(picture, x as i32, y as i32);
+        true
+    }
+
+    fn draw_plots(
+        &self,
+        cv: &mut Canvas,
+        text: &mut crate::text::Text,
+        t: crate::theme::Theme,
+        r: Rect,
+        vp: &Viewport,
+        colors: &[(EquationId, Color)],
+    ) {
+        for (i, ep) in self.jobs.plots.iter().enumerate() {
+            let color = colors
+                .iter()
+                .find(|c| c.0 == ep.id)
+                .map(|c| c.1)
+                .unwrap_or(t.series[i % t.series.len()]);
+            let path = |lines: &[graphing::Polyline], close: bool| {
+                let mut pb = PathBuilder::new();
+                for line in lines {
+                    for (k, p) in line.iter().enumerate() {
+                        let (sx, sy) = vp.to_screen(p.x, p.y);
+                        let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
+                        if k == 0 {
+                            pb.move_to(sx, sy);
+                        } else {
+                            pb.line_to(sx, sy);
+                        }
+                    }
+                    if close {
+                        pb.close();
+                    }
+                }
+                pb.finish()
+            };
+            let guess = &ep.plot.guess;
+            if let Some(p) = path(&ep.plot.fill, true) {
+                cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
+            }
+            if let Some(p) = path(&guess.fill, true) {
+                let opacity = mg::FILL_OPACITY * mg::GUESS_FILL;
+                cv.fill_path(&p, guess_color(color, t.surface).alpha(opacity));
+            }
+            if let Some(p) = path(session::striped(&ep.plot), true) {
+                let stripes = session::Stripes::of(i, vp);
+                cv.fill_striped(&p, color, &stripes, (r.x, r.y));
+            }
+            let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
+            if let Some(p) = path(&guess.curves, false) {
+                let width = session::guess_width(self.line_width as f32);
+                cv.stroke_path(&p, guess_color(color, t.surface), width, Some(dash));
+            }
+            if let Some(p) = path(&ep.plot.curves, false) {
+                cv.stroke_path(&p, color, self.line_width as f32, Some(dash));
+                // Dev hook (DGMNB_TEXT_BOXES): the curve's box, clipped to the plot.
+                let b = p.bounds();
+                let pad = self.line_width as f32 / 2.0;
+                let (x0, y0) = ((b.left() - pad).max(r.x), (b.top() - pad).max(r.y));
+                let (x1, y1) = (
+                    (b.right() + pad).min(r.x + r.w),
+                    (b.bottom() + pad).min(r.y + r.h),
+                );
+                let s = cv.scale;
+                let c8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                text.note_box(
+                    "curve",
+                    [
+                        (x0 * s).floor() as i32,
+                        (y0 * s).floor() as i32,
+                        ((x1 - x0) * s).ceil() as i32,
+                        ((y1 - y0) * s).ceil() as i32,
+                    ],
+                    "curve",
+                    Some([c8(color.0[0]), c8(color.0[1]), c8(color.0[2])]),
+                );
+            }
+            // A line of one point is a point alone (x² + y² = 0): a dot the
+            // size of the trace's.
+            let dot_r = graphing::graph::trace_point_radius(self.line_width) as f32;
+            for p in ep.plot.curves.iter().filter(|line| line.len() == 1) {
+                let (sx, sy) = vp.to_screen(p[0].x, p[0].y);
+                cv.circle(r.x + sx as f32, r.y + sy as f32, dot_r, color);
+            }
+            // Proven holes ((x²−1)/(x−1) at 1): open circles over the gap.
+            let hole_r = dot_r + 1.0;
+            for h in &ep.plot.holes {
+                let (sx, sy) = vp.to_screen(h.x, h.y);
+                let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
+                cv.circle(sx, sy, hole_r, t.surface);
+                if let Some(p) = PathBuilder::from_circle(sx, sy, hole_r) {
+                    let w = (self.line_width as f32 * 0.75).max(1.25);
+                    cv.stroke_path(&p, color, w, None);
+                }
+            }
+        }
+    }
+
     /// Undo the canvas resize an off-screen render (copy image) caused.
     pub fn restore_canvas_rect(&mut self, r: Rect) {
         self.canvas = r;
@@ -1715,89 +1874,9 @@ impl GraphPage {
             .iter()
             .map(|row| (row.id, t.series[row.color % t.series.len()]))
             .collect();
-        for (i, ep) in self.jobs.plots.iter().enumerate() {
-            let color = colors
-                .iter()
-                .find(|c| c.0 == ep.id)
-                .map(|c| c.1)
-                .unwrap_or(t.series[i % t.series.len()]);
-            let path = |lines: &[graphing::Polyline], close: bool| {
-                let mut pb = PathBuilder::new();
-                for line in lines {
-                    for (k, p) in line.iter().enumerate() {
-                        let (sx, sy) = vp.to_screen(p.x, p.y);
-                        let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
-                        if k == 0 {
-                            pb.move_to(sx, sy);
-                        } else {
-                            pb.line_to(sx, sy);
-                        }
-                    }
-                    if close {
-                        pb.close();
-                    }
-                }
-                pb.finish()
-            };
-            let guess = &ep.plot.guess;
-            if let Some(p) = path(&ep.plot.fill, true) {
-                f.cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
-            }
-            if let Some(p) = path(&guess.fill, true) {
-                let opacity = mg::FILL_OPACITY * mg::GUESS_FILL;
-                f.cv.fill_path(&p, guess_color(color, t.surface).alpha(opacity));
-            }
-            if let Some(p) = path(session::striped(&ep.plot), true) {
-                let stripes = session::Stripes::of(i, &vp);
-                f.cv.fill_striped(&p, color, &stripes, (r.x, r.y));
-            }
-            let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
-            if let Some(p) = path(&guess.curves, false) {
-                let width = session::guess_width(self.line_width as f32);
-                f.cv.stroke_path(&p, guess_color(color, t.surface), width, Some(dash));
-            }
-            if let Some(p) = path(&ep.plot.curves, false) {
-                f.cv.stroke_path(&p, color, self.line_width as f32, Some(dash));
-                // Dev hook (DGMNB_TEXT_BOXES): the curve's box, clipped to the plot.
-                let b = p.bounds();
-                let pad = self.line_width as f32 / 2.0;
-                let (x0, y0) = ((b.left() - pad).max(r.x), (b.top() - pad).max(r.y));
-                let (x1, y1) = (
-                    (b.right() + pad).min(r.x + r.w),
-                    (b.bottom() + pad).min(r.y + r.h),
-                );
-                let s = f.cv.scale;
-                let c8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                f.text.note_box(
-                    "curve",
-                    [
-                        (x0 * s).floor() as i32,
-                        (y0 * s).floor() as i32,
-                        ((x1 - x0) * s).ceil() as i32,
-                        ((y1 - y0) * s).ceil() as i32,
-                    ],
-                    "curve",
-                    Some([c8(color.0[0]), c8(color.0[1]), c8(color.0[2])]),
-                );
-            }
-            // A line of one point is a point alone (x² + y² = 0): a dot the
-            // size of the trace's.
-            let dot_r = graphing::graph::trace_point_radius(self.line_width) as f32;
-            for p in ep.plot.curves.iter().filter(|line| line.len() == 1) {
-                let (sx, sy) = vp.to_screen(p[0].x, p[0].y);
-                f.cv.circle(r.x + sx as f32, r.y + sy as f32, dot_r, color);
-            }
-            // Proven holes ((x²−1)/(x−1) at 1): open circles over the gap.
-            let hole_r = dot_r + 1.0;
-            for h in &ep.plot.holes {
-                let (sx, sy) = vp.to_screen(h.x, h.y);
-                let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
-                f.cv.circle(sx, sy, hole_r, t.surface);
-                if let Some(p) = PathBuilder::from_circle(sx, sy, hole_r) {
-                    let w = (self.line_width as f32 * 0.75).max(1.25);
-                    f.cv.stroke_path(&p, color, w, None);
-                }
-            }
+        if !controls || !self.draw_pan(f, r, &vp, &colors) {
+            self.picture = None;
+            self.draw_plots(&mut f.cv, f.text, t, r, &vp, &colors);
         }
         self.key_to_plots(f, r, &vp, &colors);
         // Trace.
