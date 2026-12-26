@@ -82,6 +82,16 @@ fn a_steep_semicircle_needs_no_extra_digits() {
     assert_eq!(point.text(), "(1.994, ≈0.15)");
 }
 
+/// A full Newton step has already found a point in reach. Halving
+/// the step here changes the label even though there is no pole.
+#[test]
+fn a_trace_in_reach_needs_no_second_try_on_a_smooth_curve() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let d = Drawn::new("y=ln(x^2+0.00001)", vp, Relations::Proven);
+    let point = d.trace_point(0.0, -10.0).unwrap();
+    assert_eq!(point.text(), "(0.0137, ≈−8.53)");
+}
+
 #[test]
 fn a_farther_line_cannot_hide_the_end_of_a_step() {
     let vp = Viewport::default_for_size(640.0, 400.0);

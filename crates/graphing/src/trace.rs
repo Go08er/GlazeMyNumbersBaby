@@ -482,34 +482,47 @@ fn iterations(iv: &IntervalFn, most: usize) -> usize {
     (3000 / iv.cost().max(1)).clamp(2, most)
 }
 
-/// Where the curve takes the value `d` (to within `tol`) near `t`: Newton
-/// steps, with f and f′ from the interval form. None where it isn't proven
-/// smooth. On a line steeper than 10¹⁶ each step can only cancel the
+/// Offer where the curve takes the value `d` (to within `tol`) near `t`:
+/// Newton steps with f and f′ from the interval form. Nothing where it
+/// isn't proven smooth. On a line steeper than 10¹⁶ each step can only cancel the
 /// leading digits of t (10³⁰⁰·x from 10⁻¹⁷ to 10⁻³⁰² takes about twenty).
 ///
 /// Only where the curve is steep there (`ratio`·|f′| over 2, `ratio` the
 /// traced coordinate's units per pixel over the other's): elsewhere the
 /// point in the pointer's column is as good, and a wandering Newton on a
 /// long, wiggly f (79 terms of sin(x^k)) cost tens of milliseconds a
-/// pointer move. Near a pole a full step can jump past it. Try half
-/// that step if it didn't halve the miss, within the same work.
-fn solve_near(iv: &IntervalFn, t: f64, d: f64, tol: f64, ratio: f64) -> Option<f64> {
+/// pointer move. Stop when a step fails to halve the miss. Only if
+/// nothing is then in reach, try half that step within the same work:
+/// a full step can jump past a pole.
+fn solve_near(
+    iv: &IntervalFn,
+    t: f64,
+    d: f64,
+    tol: f64,
+    ratio: f64,
+    mut offer: impl FnMut(f64) -> bool,
+) {
     let mut t = t;
     let mut from = t;
+    let mut retrying = false;
     let mut miss = f64::INFINITY;
     for i in 0..iterations(iv, 32) {
         let s = iv.series(t, t, 1);
         if !derivs_valid(&s, 1) {
-            return None;
+            return;
         }
         let (v, dv) = (s[0].iv.mid(), s[1].iv.mid());
         if i == 0 && (dv.abs() * ratio).partial_cmp(&2.0) != Some(std::cmp::Ordering::Greater) {
-            return None;
+            return;
         }
         if (v - d).abs() <= tol {
             break;
         }
         let next = if (v - d).abs() > 0.5 * miss {
+            if !retrying && offer(t) {
+                return;
+            }
+            retrying = true;
             from.midpoint(t)
         } else {
             from = t;
@@ -517,14 +530,14 @@ fn solve_near(iv: &IntervalFn, t: f64, d: f64, tol: f64, ratio: f64) -> Option<f
             t - (v - d) / dv
         };
         if !next.is_finite() {
-            return None;
+            return;
         }
         if next == t || next == from {
             break;
         }
         t = next;
     }
-    Some(t)
+    offer(t);
 }
 
 /// A candidate traced point: its world coordinates, the steps they are
@@ -725,11 +738,33 @@ pub fn nearest_point(
                 // by more than that.)
                 if let Some((distance, q)) = near.filter(|_| !on_it) {
                     let (qt, qd) = point(q.x, q.y);
-                    if let Some(c) = snap(qt) {
+                    let rounded = snap(qt);
+                    if let Some(c) = rounded {
                         offer(index, c, 0.0, &mut best);
+                    }
+                    // A chord a pixel wide can cross the whole view (1e20·x):
+                    // where along it the curve itself meets that point's
+                    // level.
+                    if let Some(iv) = iv {
+                        solve_near(iv, qt, qd, 0.01 * d_px, t_px / d_px, |t| {
+                            if let Some(c) = snap(t) {
+                                offer(index, c, 0.0, &mut best);
+                            }
+                            best.is_some()
+                        });
+                    }
+                    // Keep the usual precision on steep, continuous arcs.
+                    // At a jump f is defined across the step (Def), unlike
+                    // at a domain edge. Otherwise try extra digits only
+                    // when none of the usual points was in reach.
+                    if let Some(c) = rounded {
                         let (t, d) = point(c.0.0, c.0.1);
                         let missed = best.is_none() && distance <= radius_px;
-                        if t != qt && ((d - qd).abs() > d_px || missed) {
+                        let jump = (d - qd).abs() > d_px
+                            && iv
+                                .as_ref()
+                                .is_some_and(|iv| iv.enclose(t.min(qt), t.max(qt)).dec == Dec::Def);
+                        if t != qt && (missed || jump) {
                             let room = (radius_px - distance) * t_px;
                             for (x, n) in beside_jump(t, qt, n0, room) {
                                 let Some(c) = at_step(x, n) else { continue };
@@ -739,15 +774,6 @@ pub fn nearest_point(
                                 }
                             }
                         }
-                    }
-                    // A chord a pixel wide can cross the whole view (1e20·x):
-                    // where along it the curve itself meets that point's
-                    // level.
-                    if let Some(iv) = iv
-                        && let Some(t) = solve_near(iv, qt, qd, 0.01 * d_px, t_px / d_px)
-                        && let Some(c) = snap(t)
-                    {
-                        offer(index, c, 0.0, &mut best);
                     }
                 }
                 if let Some((key, _)) = best
