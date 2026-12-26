@@ -179,10 +179,12 @@ fn d(e: &Expr, cx: &mut Cx) -> Option<Expr> {
 }
 
 fn reduce(p: i128, q: i128) -> (i128, i128) {
-    fn gcd(a: i128, b: i128) -> i128 {
-        if b == 0 { a.abs() } else { gcd(b, a % b) }
+    // Their greatest common divisor.
+    let (mut a, mut b) = (p, q);
+    while b != 0 {
+        (a, b) = (b, a % b);
     }
-    let g = gcd(p, q).max(1);
+    let g = a.abs().max(1);
     (p / g, q / g)
 }
 

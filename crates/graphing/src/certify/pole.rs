@@ -67,15 +67,17 @@ fn simple_zero(f: &Fun<'_>, g: &Expr, n: Interval) -> Result<bool, Stop> {
 
 /// g is 0 at exactly one point of N, continuous there: g has a simple
 /// zero, or g = cⁿ (n a positive integer) with c having one.
-fn vanishes(f: &Fun<'_>, g: &Expr, n: Interval) -> Result<bool, Stop> {
-    if simple_zero(f, g, n)? {
-        return Ok(true);
+fn vanishes(f: &Fun<'_>, mut g: &Expr, n: Interval) -> Result<bool, Stop> {
+    while !simple_zero(f, g, n)? {
+        match g {
+            Expr::Neg(c) => g = c,
+            Expr::Bin(BinOp::Pow, c, p) => {
+                return Ok(whole_sign(p) == Some(true) && simple_zero(f, c, n)?);
+            }
+            _ => return Ok(false),
+        }
     }
-    Ok(match g {
-        Expr::Bin(BinOp::Pow, c, p) => whole_sign(p) == Some(true) && simple_zero(f, c, n)?,
-        Expr::Neg(c) => vanishes(f, c, n)?,
-        _ => false,
-    })
+    Ok(true)
 }
 
 /// |e| → ∞ at the one excluded point in N (approached from both sides).

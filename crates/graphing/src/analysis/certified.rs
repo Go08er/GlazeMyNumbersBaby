@@ -53,22 +53,30 @@ const MAX_ITEMS: usize = 20;
 
 /// The simplest rational in `[lo, hi]` (0 < lo ≤ hi): the one with the
 /// smallest denominator (Stern–Brocot), if it fits.
-fn simplest_pos(lo: Q, hi: Q, depth: u32) -> Option<Q> {
-    if depth > 64 {
-        return None;
+fn simplest_pos(mut lo: Q, mut hi: Q) -> Option<Q> {
+    // The whole parts lo and hi share, as continued fractions.
+    let mut shared = Vec::new();
+    let mut simplest = loop {
+        let fl = lo.numer().div_euclid(lo.denom());
+        if Q::int(fl) == lo {
+            break lo;
+        }
+        let up = Q::int(fl.checked_add(1)?);
+        if up <= hi {
+            break up;
+        }
+        if shared.len() == 64 {
+            return None;
+        }
+        // lo, hi in (fl, fl + 1).
+        let base = Q::int(fl);
+        (lo, hi) = (hi.sub(base)?.recip()?, lo.sub(base)?.recip()?);
+        shared.push(base);
+    };
+    while let Some(base) = shared.pop() {
+        simplest = base.add(simplest.recip()?)?;
     }
-    let fl = lo.numer().div_euclid(lo.denom());
-    if Q::int(fl) == lo {
-        return Some(lo);
-    }
-    let up = Q::int(fl.checked_add(1)?);
-    if up <= hi {
-        return Some(up);
-    }
-    // lo, hi in (fl, fl + 1).
-    let base = Q::int(fl);
-    let r = simplest_pos(hi.sub(base)?.recip()?, lo.sub(base)?.recip()?, depth + 1)?;
-    base.add(r.recip()?)
+    Some(simplest)
 }
 
 /// The simplest rational in `[lo, hi]`.
@@ -81,9 +89,9 @@ fn simplest(lo: f64, hi: f64) -> Option<Q> {
     }
     let (l, h) = (Q::from_f64(lo)?, Q::from_f64(hi)?);
     if hi < 0.0 {
-        simplest_pos(h.neg()?, l.neg()?, 0)?.neg()
+        simplest_pos(h.neg()?, l.neg()?)?.neg()
     } else {
-        simplest_pos(l, h, 0)
+        simplest_pos(l, h)
     }
 }
 
@@ -851,17 +859,11 @@ impl<'a> Ctx<'a> {
     /// A sum whose terms share a factor c (eˣ·(1 − x) written out as
     /// eˣ − x·eˣ): c finite on the box and the sum of the rest exactly 0.
     fn common_factor_zero(&self, e: &Expr, at: Ex, x: Enc) -> bool {
-        let mut ts = Vec::new();
-        terms(e, false, &mut ts);
-        let split: Vec<(bool, Vec<&Expr>)> = ts
-            .iter()
-            .map(|&(neg, t)| {
-                let mut neg = neg;
-                let mut fs = Vec::new();
-                factors(t, &mut neg, &mut fs);
-                (neg, fs)
-            })
-            .collect();
+        let split = terms(e).into_iter().map(|(subtracted, t)| {
+            let (negative, fs) = factors(t);
+            (subtracted != negative, fs)
+        });
+        let split: Vec<(bool, Vec<&Expr>)> = split.collect();
         let Some((_, first)) = split.first() else {
             return false;
         };
@@ -1349,34 +1351,35 @@ impl<'a> Ctx<'a> {
 }
 
 /// A sum's terms, with whether each is subtracted.
-fn terms<'e>(e: &'e Expr, neg: bool, out: &mut Vec<(bool, &'e Expr)>) {
-    match e {
-        Expr::Bin(BinOp::Add, a, b) => {
-            terms(a, neg, out);
-            terms(b, neg, out);
+fn terms(e: &Expr) -> Vec<(bool, &Expr)> {
+    let mut out = Vec::new();
+    let mut todo = vec![(false, e)];
+    while let Some((neg, e)) = todo.pop() {
+        match e {
+            Expr::Bin(BinOp::Add, a, b) => todo.extend([(neg, &**b), (neg, &**a)]),
+            Expr::Bin(BinOp::Sub, a, b) => todo.extend([(!neg, &**b), (neg, &**a)]),
+            Expr::Neg(a) => todo.push((!neg, a)),
+            _ => out.push((neg, e)),
         }
-        Expr::Bin(BinOp::Sub, a, b) => {
-            terms(a, neg, out);
-            terms(b, !neg, out);
-        }
-        Expr::Neg(a) => terms(a, !neg, out),
-        _ => out.push((neg, e)),
     }
+    out
 }
 
-/// A product's factors (negations folded into `neg`).
-fn factors<'e>(e: &'e Expr, neg: &mut bool, out: &mut Vec<&'e Expr>) {
-    match e {
-        Expr::Bin(BinOp::Mul, a, b) => {
-            factors(a, neg, out);
-            factors(b, neg, out);
+/// A product's factors, and whether their negations make it negative.
+fn factors(e: &Expr) -> (bool, Vec<&Expr>) {
+    let (mut neg, mut out) = (false, Vec::new());
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        match e {
+            Expr::Bin(BinOp::Mul, a, b) => todo.extend([&**b, &**a]),
+            Expr::Neg(a) => {
+                neg = !neg;
+                todo.push(a);
+            }
+            _ => out.push(e),
         }
-        Expr::Neg(a) => {
-            *neg = !*neg;
-            factors(a, neg, out);
-        }
-        _ => out.push(e),
     }
+    (neg, out)
 }
 
 fn piq_expr(v: PiQ) -> Option<Expr> {
@@ -2987,23 +2990,14 @@ fn constant_tail(cx: &Ctx<'_>, a: &Analysis, side: Tail, y: Enc) -> Option<Ex> {
 /// decimal): never a typed literal that shares its double (a = 1 beside a
 /// typed 1.0000000000000001, review 13).
 fn with_values(e: &Expr, vars: &dyn VariableValues) -> Expr {
-    let go = |a: &Expr| Box::new(with_values(a, vars));
-    match e {
-        Expr::Var(name) => {
-            let (v, lit) = crate::compile::slider(vars, name);
-            let whole = lit.is_exact() && v == v.trunc() && v.abs() <= 9007199254740992.0;
-            if whole || lit.digits().is_some() {
-                Expr::Num(v, lit)
-            } else {
-                e.clone()
-            }
-        }
-        Expr::Neg(a) => Expr::Neg(go(a)),
-        Expr::Degrees(a) => Expr::Degrees(go(a)),
-        Expr::Bin(op, a, b) => Expr::Bin(*op, go(a), go(b)),
-        Expr::Call(f, args) => Expr::Call(*f, args.iter().map(|a| with_values(a, vars)).collect()),
-        _ => e.clone(),
-    }
+    e.map(&|e| {
+        let Expr::Var(name) = e else {
+            return None;
+        };
+        let (v, lit) = crate::compile::slider(vars, name);
+        let whole = lit.is_exact() && v == v.trunc() && v.abs() <= 9007199254740992.0;
+        (whole || lit.digits().is_some()).then_some(Expr::Num(v, lit))
+    })
 }
 
 /// `y = m·x + b` in the panel's style: `y = x + 1`, `y = −2x`,

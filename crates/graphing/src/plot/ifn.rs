@@ -152,30 +152,21 @@ impl IntervalFn {
     /// the same weights, but Γ and nCr/nPr no dearer than a sine, as
     /// their interval forms are (their point forms are not).
     pub(crate) fn cost(&self) -> usize {
-        fn c(e: &Expr) -> usize {
-            match e {
-                Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => 1,
-                Expr::Neg(a) | Expr::Degrees(a) => 1 + c(a),
-                Expr::Bin(op, a, b) => {
-                    let own = match op {
-                        BinOp::Add | BinOp::Sub | BinOp::Mul => 1,
-                        BinOp::Div => 2,
-                        BinOp::Pow => 8,
-                    };
-                    own + c(a) + c(b)
-                }
-                Expr::Call(f, args) => {
-                    let own = match f {
-                        Func::Abs | Func::Floor | Func::Ceil | Func::Round | Func::Sign => 1,
-                        Func::Min | Func::Max | Func::Mod => 2,
-                        Func::NCr | Func::NPr => 16,
-                        _ => 8,
-                    };
-                    own + args.iter().map(c).sum::<usize>()
-                }
+        let mut all = 0;
+        self.expr.visit(&mut |e| {
+            all += match e {
+                Expr::Bin(BinOp::Div, ..) => 2,
+                Expr::Bin(BinOp::Pow, ..) => 8,
+                Expr::Call(f, _) => match f {
+                    Func::Abs | Func::Floor | Func::Ceil | Func::Round | Func::Sign => 1,
+                    Func::Min | Func::Max | Func::Mod => 2,
+                    Func::NCr | Func::NPr => 16,
+                    _ => 8,
+                },
+                _ => 1,
             }
-        }
-        c(&self.expr)
+        });
+        all
     }
 
     /// f at the rational `x` exactly where f is a rational function: +,

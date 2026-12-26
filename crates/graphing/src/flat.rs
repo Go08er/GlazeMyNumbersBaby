@@ -9,7 +9,8 @@
 //! To look at one or two levels, match on [`Part::view`]. To go through all
 //! of it there are two walks: [`Part::up`], where each node gets what its
 //! children came to, and [`Part::down`], where each node says whether its
-//! children are wanted. A walk that hands its children something of their
+//! children are wanted. [`Part::up_by`] is both: each node says first what
+//! it needs the values of. A walk that hands its children something of their
 //! own keeps a list of what is still to do:
 //!
 //! ```ignore
@@ -96,6 +97,51 @@ impl<'a> Iterator for FromLast<'a> {
     }
 }
 
+/// What the parts a node asked for came to, the first one's first.
+pub struct Below<'v, T>(Drain<'v, T>);
+
+impl<T> Iterator for Below<'_, T> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        self.0.next()
+    }
+}
+
+impl<T> Below<'_, T> {
+    /// The value of the only operand.
+    pub fn one(mut self) -> T {
+        debug_assert_eq!(self.0.len(), 1);
+        self.0.next().expect("a value for each operand")
+    }
+
+    /// The values of the two operands.
+    pub fn two(mut self) -> (T, T) {
+        let first = self.0.next().expect("a value for each operand");
+        (first, self.one())
+    }
+}
+
+/// What the value of a part is made of, see [`Part::up_by`].
+pub enum Asks<'a, T> {
+    /// The values of all its children.
+    Children,
+    /// The value of this part of it alone: the base of a power whose
+    /// exponent is read as typed, the u of `e^(ln u)`.
+    Only(Part<'a>),
+    /// No other: this is its value.
+    Nothing(T),
+}
+
+/// For [`Part::up_some_by`]: a power asks for its base alone (its exponent is
+/// read as typed), everything else for all its children.
+pub fn all_but_exponents<'a, T>(e: Part<'a>) -> Option<Asks<'a, T>> {
+    Some(match e.view() {
+        View::Bin(BinOp::Pow, base, _) => Asks::Only(base),
+        _ => Asks::Children,
+    })
+}
+
 /// How a walk down goes on after a node.
 pub enum Down<B> {
     /// Into its children.
@@ -118,6 +164,16 @@ impl Expr {
         nodes.reserve_exact(b.size() + 1);
         nodes.extend_from_slice(b.0);
         cover(&mut nodes, What::Bin(op), 0);
+        Expr { nodes }
+    }
+
+    /// The outermost node of `part` with `children` in place of its own.
+    pub fn with_children(part: Part<'_>, children: impl IntoIterator<Item = Expr>) -> Expr {
+        let mut children = children.into_iter();
+        let mut nodes = children.next().map_or(Vec::new(), |first| first.nodes);
+        children.for_each(|e| nodes.extend(e.nodes));
+        let root = part.0.last().expect("a part has a node");
+        cover(&mut nodes, root.what.clone(), 0);
         Expr { nodes }
     }
 }
@@ -179,7 +235,7 @@ impl<'a> Part<'a> {
     /// ends the walk.
     pub fn up<T, E>(
         self,
-        mut f: impl FnMut(Part<'a>, Drain<'_, T>) -> Result<T, E>,
+        mut f: impl FnMut(Part<'a>, Below<'_, T>) -> Result<T, E>,
     ) -> Result<T, E> {
         // What the subexpressions came to that no node covers yet, and
         // where each begins.
@@ -190,11 +246,72 @@ impl<'a> Part<'a> {
             while starts.last().is_some_and(|&s| s >= start) {
                 starts.pop();
             }
-            let value = f(Part(&self.0[start..=i]), values.drain(starts.len()..))?;
+            let below = Below(values.drain(starts.len()..));
+            let value = f(Part(&self.0[start..=i]), below)?;
             values.push(value);
             starts.push(start);
         }
         Ok(values.pop().expect("a part has a node"))
+    }
+
+    /// [`Part::up`], where one without a value ends the walk.
+    pub fn up_some<T>(self, mut f: impl FnMut(Part<'a>, Below<'_, T>) -> Option<T>) -> Option<T> {
+        self.up(|part, below| f(part, below).ok_or(())).ok()
+    }
+
+    /// The value of the whole, where each node says what it needs: `asks` is
+    /// called on a part before any below it, `f` with the values it asked
+    /// for. What nobody asks for isn't looked at. An error ends the walk.
+    pub fn up_by<T, E>(
+        self,
+        mut asks: impl FnMut(Part<'a>) -> Result<Asks<'a, T>, E>,
+        mut f: impl FnMut(Part<'a>, Below<'_, T>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        enum Todo<'a> {
+            Ask(Part<'a>),
+            /// The values from this one on are what it asked for.
+            Combine(Part<'a>, usize),
+        }
+        let mut values = Vec::new();
+        let mut todo = vec![Todo::Ask(self)];
+        while let Some(next) = todo.pop() {
+            let part = match next {
+                Todo::Ask(part) => part,
+                Todo::Combine(part, from) => {
+                    let value = f(part, Below(values.drain(from..)))?;
+                    values.push(value);
+                    continue;
+                }
+            };
+            let combine = Todo::Combine(part, values.len());
+            match asks(part)? {
+                Asks::Children => {
+                    todo.push(combine);
+                    todo.extend(part.children().map(Todo::Ask));
+                }
+                Asks::Only(one) => todo.extend([combine, Todo::Ask(one)]),
+                Asks::Nothing(value) => values.push(value),
+            }
+        }
+        Ok(values.pop().expect("the whole was asked for"))
+    }
+
+    /// [`Part::up_by`], where one without a value ends the walk.
+    pub fn up_some_by<T>(
+        self,
+        mut asks: impl FnMut(Part<'a>) -> Option<Asks<'a, T>>,
+        mut f: impl FnMut(Part<'a>, Below<'_, T>) -> Option<T>,
+    ) -> Option<T> {
+        let f = |part, below: Below<'_, T>| f(part, below).ok_or(());
+        self.up_by(|part| asks(part).ok_or(()), f).ok()
+    }
+
+    /// A copy with each part that `f` gives another for replaced by that.
+    /// What is replaced isn't looked into.
+    pub fn map(self, mut f: impl FnMut(Part<'a>) -> Option<Expr>) -> Expr {
+        let asks = |part| Ok::<_, Infallible>(f(part).map_or(Asks::Children, Asks::Nothing));
+        let Ok(e) = self.up_by(asks, |part, below| Ok(Expr::with_children(part, below)));
+        e
     }
 
     /// From the root down, each node before its children and the first child
@@ -223,9 +340,24 @@ impl<'a> Part<'a> {
         self.all().any(is)
     }
 
+    /// True if `x` occurs anywhere.
+    pub fn contains_x(self) -> bool {
+        self.0.iter().any(|node| node.what == What::X)
+    }
+
+    /// True if `y` occurs anywhere.
+    pub fn contains_y(self) -> bool {
+        self.0.iter().any(|node| node.what == What::Y)
+    }
+
+    /// Until everything reads the flat form: this in the old one.
+    pub(crate) fn tree(self) -> ast::Expr {
+        self.into()
+    }
+
     /// The longest way from the outermost node to a leaf, in nodes.
     pub fn depth(self) -> usize {
-        let deepest = |below: Drain<'_, usize>| below.max().unwrap_or(0);
+        let deepest = |below: Below<'_, usize>| below.max().unwrap_or(0);
         let Ok(depth) = self.up(|_, below| Ok::<_, Infallible>(deepest(below) + 1));
         depth
     }
@@ -358,6 +490,41 @@ mod tests {
         });
         assert_eq!(end, Some("y"));
         assert_eq!(order, ["sin(x+1)*y-2", "sin(x+1)*y", "sin(x+1)", "y"]);
+    }
+
+    #[test]
+    fn up_by_looks_at_what_is_asked_for() {
+        let e = read("exp(ln(x))^3+max(2,y)");
+        let mut asked = Vec::new();
+        let value = e.part().up_by(
+            |p| {
+                asked.push(text(p));
+                Ok::<_, &str>(match p.view() {
+                    View::Bin(BinOp::Pow, base, _) => Asks::Only(base),
+                    View::Call(Func::Exp, mut args) => match args.next().unwrap().view() {
+                        View::Call(Func::Ln, mut args) => Asks::Only(args.next().unwrap()),
+                        _ => Asks::Children,
+                    },
+                    View::Num(v, _) => Asks::Nothing(v.to_string()),
+                    _ => Asks::Children,
+                })
+            },
+            |p, below| {
+                let below: Vec<String> = below.collect();
+                Ok(format!("{}[{}]", p.size(), below.join(" ")))
+            },
+        );
+        assert_eq!(value.unwrap(), "9[5[3[1[]]] 3[2 1[]]]");
+        let inner = ["x", "max(2,y)", "2", "y"];
+        assert_eq!(asked[3..], inner);
+        let stopped = e.part().up_by(
+            |p| match p.view() {
+                View::Y => Err("y"),
+                _ => Ok(Asks::Children),
+            },
+            |_, _| Ok(()),
+        );
+        assert_eq!(stopped, Err("y"));
     }
 
     /// Far deeper than any stack would take.

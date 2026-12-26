@@ -22,6 +22,7 @@ use super::cover::{Cover, Leaf, Target, claims};
 use super::fun::{Fun, Stop, at_path, usable};
 use crate::ast::{BinOp, Expr, Func};
 use crate::compile::{Written, written};
+use crate::flat::{Asks, Below, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Dec, DecInterval, Interval, elem};
 
@@ -507,41 +508,40 @@ fn half_turn(unit: TrigUnit) -> Interval {
 
 /// `u = α·x + β` with α ≠ 0, both enclosed.
 fn affine(f: &Fun<'_>, u: &Expr) -> Option<(Interval, Interval)> {
-    match u {
-        Expr::X => Some((Interval::point(1.0), Interval::point(0.0))),
-        e if !e.contains_x() && !e.contains_y() => {
-            let v = constant(f, e)?;
-            (!v.is_empty() && v.iv.is_bounded()).then_some((Interval::point(0.0), v.iv))
-        }
-        Expr::Neg(a) => {
-            let (al, be) = affine(f, a)?;
-            Some((-al, -be))
-        }
-        Expr::Degrees(a) => affine(f, a),
-        Expr::Bin(BinOp::Add, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            Some((a1 + a2, b1 + b2))
-        }
-        Expr::Bin(BinOp::Sub, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            Some((a1 - a2, b1 - b2))
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            if a1.lo() == 0.0 && a1.hi() == 0.0 {
-                Some((b1 * a2, b1 * b2))
-            } else if a2.lo() == 0.0 && a2.hi() == 0.0 {
-                Some((a1 * b2, b1 * b2))
-            } else {
-                None
+    let is_zero = |i: Interval| i.lo() == 0.0 && i.hi() == 0.0;
+    u.flat().part().up_some_by(
+        |e| {
+            if !e.contains_x() && !e.contains_y() {
+                let v = constant(f, &e.tree())?;
+                return (!v.is_empty() && v.iv.is_bounded())
+                    .then_some(Asks::Nothing((Interval::point(0.0), v.iv)));
             }
-        }
-        Expr::Bin(BinOp::Div, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            (a2.lo() == 0.0 && a2.hi() == 0.0 && !b2.contains_zero()).then_some((a1 / b2, b1 / b2))
-        }
-        _ => None,
-    }
+            match e.view() {
+                View::Bin(BinOp::Pow, ..) | View::Call(..) => None,
+                _ => Some(Asks::Children),
+            }
+        },
+        |e, below: Below<'_, (Interval, Interval)>| match e.view() {
+            View::X => Some((Interval::point(1.0), Interval::point(0.0))),
+            View::Neg(_) => {
+                let (al, be) = below.one();
+                Some((-al, -be))
+            }
+            View::Degrees(_) => Some(below.one()),
+            View::Bin(op, ..) => {
+                let ((a1, b1), (a2, b2)) = below.two();
+                match op {
+                    BinOp::Add => Some((a1 + a2, b1 + b2)),
+                    BinOp::Sub => Some((a1 - a2, b1 - b2)),
+                    BinOp::Mul if is_zero(a1) => Some((b1 * a2, b1 * b2)),
+                    BinOp::Mul if is_zero(a2) => Some((a1 * b2, b1 * b2)),
+                    BinOp::Div if is_zero(a2) && !b2.contains_zero() => Some((a1 / b2, b1 / b2)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+    )
 }
 
 /// x-zeros of s(u) for an affine u, given the zeros of s as

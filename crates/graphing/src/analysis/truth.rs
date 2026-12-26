@@ -23,22 +23,15 @@ use crate::functions::{self as fns, TrigUnit};
 
 /// `e` with every slider variable replaced by its value in `opts`.
 pub fn bind_variables(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
-    let b = |a: &Expr| Box::new(bind_variables(a, opts));
-    match e {
+    e.map(&|e| match e {
         // (A slider's value is its double, or under a digit limit the
         // decimal it was rounded to: `compile::Sliders`.)
         Expr::Var(n) => {
             let (v, lit) = crate::compile::slider(opts.variables, n);
-            Expr::Num(v, lit)
+            Some(Expr::Num(v, lit))
         }
-        Expr::Neg(a) => Expr::Neg(b(a)),
-        Expr::Degrees(a) => Expr::Degrees(b(a)),
-        Expr::Bin(op, x, y) => Expr::Bin(*op, b(x), b(y)),
-        Expr::Call(f, args) => {
-            Expr::Call(*f, args.iter().map(|a| bind_variables(a, opts)).collect())
-        }
-        other => other.clone(),
-    }
+        _ => None,
+    })
 }
 
 // Floats.
@@ -113,15 +106,17 @@ pub fn frexp(v: f64) -> (f64, i64) {
     if v == 0.0 || !v.is_finite() {
         return (v, 0);
     }
+    // (A subnormal's own bits don't hold its exponent.)
+    let (v, scaled) = if v.is_subnormal() {
+        (v * 18446744073709551616.0, 64)
+    } else {
+        (v, 0)
+    };
     let bits = v.to_bits();
     let ex = ((bits >> 52) & 0x7ff) as i64;
-    if ex == 0 {
-        let (m, e) = frexp(v * 18446744073709551616.0);
-        return (m, e - 64);
-    }
     (
         f64::from_bits((bits & !(0x7ffu64 << 52)) | (1022u64 << 52)),
-        ex - 1022,
+        ex - 1022 - scaled,
     )
 }
 

@@ -327,15 +327,15 @@ fn dec(iv: Interval) -> DecInterval {
 /// c^k for an enclosure c of one sign and an exact k (a negative c only for
 /// a whole k or an odd root, `odd`): the enclosure, or none.
 fn power(c: Interval, k: Q, odd: bool) -> Option<Interval> {
-    if c.gt0() {
-        let v = elem::pow(&dec(c), &dec(k.interval()));
-        return (!v.is_empty() && v.iv.is_bounded()).then_some(v.iv);
+    let below = c.lt0() && odd;
+    let size = if below { -c } else { c };
+    if !size.gt0() {
+        return None;
     }
-    if c.lt0() && odd {
-        let m = power(-c, k, odd)?;
-        return Some(if k.numer() % 2 == 0 { m } else { -m });
-    }
-    None
+    let v = elem::pow(&dec(size), &dec(k.interval()));
+    let v = (!v.is_empty() && v.iv.is_bounded()).then_some(v.iv)?;
+    let odd_power = k.numer() % 2 != 0;
+    Some(if below && odd_power { -v } else { v })
 }
 
 /// a^k for an exact k; `odd`: k is whole, or written p/q with q odd, so a
@@ -606,7 +606,7 @@ impl Cx<'_, '_> {
     fn constant(&self, e: &Expr) -> Asy {
         // (With the simplifier's exact reading of numbers only.)
         if self.f.simplifier
-            && let Some((a, b)) = affine(e)
+            && let Some((a, b)) = affine(e.flat().part())
             && a.is_zero()
             && b.is_zero()
         {
@@ -682,7 +682,7 @@ impl Cx<'_, '_> {
             return self.constant(e);
         }
         if self.f.simplifier
-            && let Some((a, b)) = affine(e)
+            && let Some((a, b)) = affine(e.flat().part())
         {
             return self.affine(a, b);
         }

@@ -195,7 +195,10 @@ fn forms(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let f = Fun::new(e, opts, 1000, None);
     put(&mut out, (&f.expr, fun::recentre(&f.expr)));
-    put(&mut out, (fun::affine(&f.expr), fun::centres(&f)));
+    put(
+        &mut out,
+        (fun::affine(f.expr.flat().part()), fun::centres(&f)),
+    );
     put(&mut out, fun::zero_factors(&f.expr));
     put(&mut out, f.factors(&f.expr));
     put(&mut out, fun::rational_derivs(&f.expr));

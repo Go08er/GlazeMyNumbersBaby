@@ -593,6 +593,21 @@ impl Expr {
         (depth, size)
     }
 
+    /// What is under the minus signs in front, and whether they make it
+    /// negative: `--x` is x, `-(-(-x))` is −x.
+    pub(crate) fn past_signs(&self) -> (&Expr, bool) {
+        let (mut e, mut negative) = (self, false);
+        while let Expr::Neg(a) = e {
+            (e, negative) = (a, !negative);
+        }
+        (e, negative)
+    }
+
+    /// Until everything reads the flat form: this one in it.
+    pub(crate) fn flat(&self) -> crate::flat::Expr {
+        self.into()
+    }
+
     /// True if `x` occurs anywhere.
     pub fn contains_x(&self) -> bool {
         self.any(&|e| matches!(e, Expr::X))

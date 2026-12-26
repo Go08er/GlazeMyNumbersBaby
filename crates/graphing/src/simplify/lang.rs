@@ -32,6 +32,7 @@ use egg::{Id, Language, RecExpr, Symbol, define_language};
 use super::q::Q;
 use crate::ast::{BinOp, Constant, Expr, Func, Lit};
 use crate::compile::{Reading, Written, written};
+use crate::flat::{Asks, Below, Part, View};
 
 /// A number not known exactly (`ast::Lit::Near`): the double an analysis
 /// wrote, standing for some real within an ulp of it; and which occurrence
@@ -212,100 +213,106 @@ pub enum Unsupported {
 /// Converts `e` (a function of x) to an e-graph term.
 pub fn to_rec(e: &Expr) -> Result<RecExpr<Math>, Unsupported> {
     let mut rec = RecExpr::default();
-    add(e, &mut rec)?;
+    let add = |e: Part<'_>, below: Below<'_, Id>| add(e, below, &mut rec);
+    e.flat().part().up_by(|e| Ok(asks(e)), add)?;
     Ok(rec)
 }
 
-fn add(e: &Expr, rec: &mut RecExpr<Math>) -> Result<Id, Unsupported> {
-    let go = |e: &Expr, rec: &mut RecExpr<Math>| add(e, rec);
-    Ok(match e {
-        Expr::Num(v, lit) => match lit.q(*v) {
-            Some(q) => rec.add(Math::Num(q)),
+/// The operands of `e` that go into the term: an exponent read as typed is
+/// added with its power.
+fn asks(e: Part<'_>) -> Asks<'_, Id> {
+    match e.view() {
+        View::Bin(BinOp::Pow, a, b) if written(&b.tree(), Reading::Typed).is_some() => {
+            Asks::Only(a)
+        }
+        _ => Asks::Children,
+    }
+}
+
+/// Adds the outermost node of `e`, whose operands are in `rec` as `below`.
+fn add(e: Part<'_>, mut below: Below<'_, Id>, rec: &mut RecExpr<Math>) -> Result<Id, Unsupported> {
+    let node = match e.view() {
+        View::Num(v, lit) => match lit.q(v) {
+            Some(q) => Math::Num(q),
             // Only a number not known exactly is an opaque constant.
             // (Its place in the term tells occurrences apart.)
             None if *lit == Lit::Near => {
                 let k = u32::try_from(rec.as_ref().len()).unwrap_or(u32::MAX);
-                rec.add(Math::Real(Real(v.to_bits(), k)))
+                Math::Real(Real(v.to_bits(), k))
             }
             None => return Err(Unsupported::LongNumber),
         },
-        Expr::Const(Constant::Pi) => rec.add(Math::Symbol(PI.into())),
-        Expr::Const(Constant::E) => rec.add(Math::Symbol(E.into())),
-        Expr::X => rec.add(Math::Symbol(X.into())),
-        Expr::Y => return Err(Unsupported::UsesY),
-        Expr::Var(n) => rec.add(Math::Symbol(format!("${n}").into())),
-        Expr::Degrees(a) => go(a, rec)?,
-        Expr::Neg(a) => {
-            let a = go(a, rec)?;
-            rec.add(Math::Neg(a))
-        }
-        Expr::Bin(op, a, b) => {
-            let ia = go(a, rec)?;
+        View::Const(Constant::Pi) => Math::Symbol(PI.into()),
+        View::Const(Constant::E) => Math::Symbol(E.into()),
+        View::X => Math::Symbol(X.into()),
+        View::Y => return Err(Unsupported::UsesY),
+        View::Var(n) => Math::Symbol(format!("${n}").into()),
+        View::Degrees(_) => return Ok(below.one()),
+        View::Neg(_) => Math::Neg(below.one()),
+        View::Bin(BinOp::Pow, _, b) => {
+            let ia = below.next().expect("the base");
             // Written as a ratio of integers, any size: a real root
             // (`^`), never `^c`'s positive-base rule (review 15, R15-M-01:
             // x^(1000001/3) was `^c`); past what a `Q` holds, not put in
             // the e-graph (its parities can't be read off a double).
-            if *op == BinOp::Pow {
-                match written(b, Reading::Typed) {
-                    // (A whole number past 10⁶ too: `^c`'s interval of a
-                    // power past i32 was the positive-base rule's.)
-                    Some(Written::Ratio(r)) => {
-                        let (p, q) = r.parts().ok_or(Unsupported::LongNumber)?;
-                        let q = Q::new(p, q).ok_or(Unsupported::LongNumber)?;
-                        let k = rec.add(Math::Num(q));
-                        return Ok(rec.add(Math::PowQ([ia, k])));
-                    }
-                    Some(Written::Long) => return Err(Unsupported::LongNumber),
-                    None => {}
+            match written(&b.tree(), Reading::Typed) {
+                // (A whole number past 10⁶ too: `^c`'s interval of a
+                // power past i32 was the positive-base rule's.)
+                Some(Written::Ratio(r)) => {
+                    let (p, q) = r.parts().ok_or(Unsupported::LongNumber)?;
+                    let q = Q::new(p, q).ok_or(Unsupported::LongNumber)?;
+                    let k = rec.add(Math::Num(q));
+                    Math::PowQ([ia, k])
                 }
+                Some(Written::Long) => return Err(Unsupported::LongNumber),
+                None if b.contains_x() => Math::PowV([ia, below.one()]),
+                None => Math::PowC([ia, below.one()]),
             }
-            let ib = go(b, rec)?;
-            rec.add(match op {
-                BinOp::Add => Math::Add([ia, ib]),
-                BinOp::Sub => Math::Sub([ia, ib]),
-                BinOp::Mul => Math::Mul([ia, ib]),
-                BinOp::Div => Math::Div([ia, ib]),
-                BinOp::Pow if b.contains_x() => Math::PowV([ia, ib]),
-                BinOp::Pow => Math::PowC([ia, ib]),
-            })
         }
-        Expr::Call(f, args) => {
-            let mut ids = Vec::with_capacity(args.len());
-            for a in args {
-                ids.push(go(a, rec)?);
+        View::Bin(op, ..) => {
+            let (a, b) = below.two();
+            match op {
+                BinOp::Add => Math::Add([a, b]),
+                BinOp::Sub => Math::Sub([a, b]),
+                BinOp::Mul => Math::Mul([a, b]),
+                BinOp::Div => Math::Div([a, b]),
+                BinOp::Pow => unreachable!("above"),
             }
-            let one = |ids: &[Id]| ids[0];
+        }
+        View::Call(f, _) => {
             use Func::*;
-            if Tag::FUNCS.contains(f) {
-                return Ok(rec.add(Math::Call(Tag(*f), ids)));
+            if Tag::FUNCS.contains(&f) {
+                return Ok(rec.add(Math::Call(Tag(f), below.collect())));
             }
-            rec.add(match f {
-                Sin => Math::Sin(one(&ids)),
-                Cos => Math::Cos(one(&ids)),
-                Tan => Math::Tan(one(&ids)),
-                Sec => Math::Sec(one(&ids)),
-                Csc => Math::Csc(one(&ids)),
-                Cot => Math::Cot(one(&ids)),
-                Asin => Math::Asin(one(&ids)),
-                Acos => Math::Acos(one(&ids)),
-                Atan => Math::Atan(one(&ids)),
-                Asec => Math::Asec(one(&ids)),
-                Acsc => Math::Acsc(one(&ids)),
-                Acot => Math::Acot(one(&ids)),
-                Sinh => Math::Sinh(one(&ids)),
-                Cosh => Math::Cosh(one(&ids)),
-                Tanh => Math::Tanh(one(&ids)),
-                Asinh => Math::Asinh(one(&ids)),
-                Atanh => Math::Atanh(one(&ids)),
-                Sqrt => Math::Sqrt(one(&ids)),
-                Cbrt => Math::Cbrt(one(&ids)),
-                Ln => Math::Ln(one(&ids)),
-                Exp => Math::Exp(one(&ids)),
-                Abs => Math::Abs(one(&ids)),
-                other => Math::Call(Tag(*other), ids),
-            })
+            let a = below.one();
+            match f {
+                Sin => Math::Sin(a),
+                Cos => Math::Cos(a),
+                Tan => Math::Tan(a),
+                Sec => Math::Sec(a),
+                Csc => Math::Csc(a),
+                Cot => Math::Cot(a),
+                Asin => Math::Asin(a),
+                Acos => Math::Acos(a),
+                Atan => Math::Atan(a),
+                Asec => Math::Asec(a),
+                Acsc => Math::Acsc(a),
+                Acot => Math::Acot(a),
+                Sinh => Math::Sinh(a),
+                Cosh => Math::Cosh(a),
+                Tanh => Math::Tanh(a),
+                Asinh => Math::Asinh(a),
+                Atanh => Math::Atanh(a),
+                Sqrt => Math::Sqrt(a),
+                Cbrt => Math::Cbrt(a),
+                Ln => Math::Ln(a),
+                Exp => Math::Exp(a),
+                Abs => Math::Abs(a),
+                other => Math::Call(Tag(other), vec![a]),
+            }
         }
-    })
+    };
+    Ok(rec.add(node))
 }
 
 /// Converts an e-graph term back to an [`Expr`] (the root is the last
@@ -313,7 +320,12 @@ fn add(e: &Expr, rec: &mut RecExpr<Math>) -> Result<Id, Unsupported> {
 /// meaning: `^` exponents come back as a syntactic rational.
 pub fn from_rec(rec: &RecExpr<Math>) -> Expr {
     let nodes = rec.as_ref();
-    build(nodes, Id::from(nodes.len() - 1))
+    let mut built = Vec::with_capacity(nodes.len());
+    // (What a node holds comes before it.)
+    for node in nodes {
+        built.push(build(node, nodes, &built));
+    }
+    built.pop().expect("a term has a node")
 }
 
 fn num(q: Q) -> Expr {
@@ -335,12 +347,12 @@ fn num(q: Q) -> Expr {
     }
 }
 
-fn build(nodes: &[Math], id: Id) -> Expr {
-    let b = |i: &Id| build(nodes, *i);
-    let bin = |op: BinOp, [a, c]: &[Id; 2]| Expr::bin(op, build(nodes, *a), build(nodes, *c));
-    let call =
-        |f: Func, args: &[Id]| Expr::Call(f, args.iter().map(|i| build(nodes, *i)).collect());
-    match &nodes[usize::from(id)] {
+/// `node` as an expression; `built` holds those of all the nodes before it.
+fn build(node: &Math, nodes: &[Math], built: &[Expr]) -> Expr {
+    let b = |i: &Id| built[usize::from(*i)].clone();
+    let bin = |op: BinOp, [a, c]: &[Id; 2]| Expr::bin(op, b(a), b(c));
+    let call = |f: Func, args: &[Id]| Expr::Call(f, args.iter().map(b).collect());
+    match node {
         // a + (−b) reads as a − b; −1·a as −a.
         Math::Add([a, c]) => match &nodes[usize::from(*c)] {
             Math::Neg(d) => Expr::bin(BinOp::Sub, b(a), b(d)),
@@ -413,15 +425,14 @@ fn build(nodes: &[Math], id: Id) -> Expr {
     }
 }
 
-/// The number of nodes of a term (a cheap size measure).
+/// The number of nodes of a term (a cheap size measure), one that several
+/// others hold counted for each.
 pub fn size(rec: &RecExpr<Math>) -> usize {
-    fn go(nodes: &[Math], id: Id) -> usize {
-        1 + nodes[usize::from(id)]
-            .children()
-            .iter()
-            .map(|c| go(nodes, *c))
-            .sum::<usize>()
+    let mut sizes: Vec<usize> = Vec::with_capacity(rec.as_ref().len());
+    // (What a node holds comes before it.)
+    for node in rec.as_ref() {
+        let below = node.children().iter().map(|c| sizes[usize::from(*c)]);
+        sizes.push(1 + below.sum::<usize>());
     }
-    let nodes = rec.as_ref();
-    go(nodes, Id::from(nodes.len() - 1))
+    sizes.last().copied().expect("a term has a node")
 }
