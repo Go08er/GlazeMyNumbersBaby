@@ -1128,8 +1128,16 @@ pub static ROWS: &[Row] = &[
     }),
     // -- History and memory panel.
     row("panel", Kind::Surface, |s| {
+        // 0.4's was surface2. A theme's own can be what makes the
+        // panel's text readable.
+        let c = &s.t.colors;
+        let fill = if s.theme_gives(&["colors.surface2"]) {
+            c.surface2
+        } else {
+            c.surface
+        };
         Value::Surface(Surface {
-            background: Fill::color(s.t.colors.surface),
+            background: Fill::color(fill),
             border: None,
             shadow: Vec::new(),
             radius: Radius::all(s.t.shape.card_radius),
@@ -1158,13 +1166,14 @@ pub static ROWS: &[Row] = &[
     row("panel.tabs.gap", SIZE, |_| px(0.0)),
     row("panel.tabs.item", Kind::Control, |s| {
         let c = &s.t.colors;
-        // On a panel in the theme's own colours the quiet fill may not
-        // show at all, and nothing else tells which list is open.
+        // On a panel or tabs in the theme's own colours the quiet fill
+        // may not show at all, and nothing else tells which list is open.
         let own = [
             "colors.surface",
             "colors.surface2",
             "panel.background",
             "panel.sheet.background",
+            "panel.tabs.item.background",
         ];
         let checked = if s.theme_gives(&own) {
             State::filled(c.accent, c.on_accent)
