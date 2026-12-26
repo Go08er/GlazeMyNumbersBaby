@@ -354,9 +354,9 @@ impl Group<'_> {
                     continue;
                 }
             }
-            // One interior, thirteen points and their surroundings,
+            // One interior, fifteen points and their surroundings,
             // four opposite corners and at most six sides.
-            if !p.budget.has(37 * p.costs.enclosure + 9 * p.costs.value) {
+            if !p.budget.has(41 * p.costs.enclosure + 15 * p.costs.value) {
                 return false;
             }
             let r = u.cell.rect();
@@ -1042,7 +1042,12 @@ fn middle(r: &Rect) -> Point {
 fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
     let holds = |r: &Rect| {
         let v = p.enclose(r);
-        v.dec >= Dec::Dac && if fill { v.lt0() } else { v.lo() >= 0.0 }
+        v.dec >= Dec::Dac
+            && if fill {
+                v.lt0() || p.condition.want == Want::NotPositive && v.iv == Interval::point(0.0)
+            } else {
+                v.lo() >= 0.0
+            }
     };
     [Axis::X, Axis::Y].into_iter().any(|axis| {
         let [a, b] = r.sides(axis);
@@ -1065,7 +1070,7 @@ fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
 /// values on each axis. Only an enclosure decides whether it is a gap.
 fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
     let had_touch = *touched;
-    let mut at = |q: Point| {
+    let at = |q: Point, touched: &mut bool| {
         let v = p.enclose(&Rect::point(q.x, q.y));
         let opposite = if fill { v.gt0() } else { v.lt0() };
         if v.dec < Dec::Dac || opposite {
@@ -1085,13 +1090,13 @@ fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
         true
     };
     let mid = middle(r);
-    if !at(mid) {
+    if !at(mid, touched) {
         return false;
     }
     let check = |y: f64| (if fill { y > 0.0 } else { y < 0.0 }) || !had_touch && y == 0.0;
     if !had_touch {
         for q in corners(r) {
-            if check(p.value(q.x, q.y)) && !at(q) {
+            if check(p.value(q.x, q.y)) && !at(q, touched) {
                 return false;
             }
         }
@@ -1100,17 +1105,33 @@ fn matches_strip(p: &Probe, r: &Rect, fill: bool, touched: &mut bool) -> bool {
     [Axis::X, Axis::Y].into_iter().all(|axis| {
         let [a, b] = r.sides(axis).map(|s| middle(&s));
         let [u, v] = [a, b].map(|q| p.value(q.x, q.y));
-        if check(u) && !at(a) || check(v) && !at(b) {
+        if check(u) && !at(a, touched) || check(v) && !at(b, touched) {
             return false;
         }
         let (u, v) = (u - m, v - m);
         // A parabola through the three values. For a sharp turn
         // also try the two straight sides of an absolute value: the
         // longer arm gives the magnitude of both slopes.
-        let mut turn = |d: f64| {
-            let t = 0.5 + 0.25 * (u - v) / d;
-            !(0.0..=1.0).contains(&t) || at(between(a, b, t))
-        };
-        turn(u + v) && (had_touch || turn(u.abs().max(v.abs()).copysign(u + v)))
+        let offset = |d| 0.5 + 0.25 * (u - v) / d;
+        let test =
+            |t: f64, touched: &mut bool| !(0.0..=1.0).contains(&t) || at(between(a, b, t), touched);
+        let t = offset(u + v);
+        if !test(t, touched) {
+            return false;
+        }
+        if !*touched && t > 0.0 && t < 1.0 {
+            // Fit again close to the first vertex. Its error falls
+            // with the square of the distance between samples.
+            let h = t.min(1.0 - t).min(1.0 / 256.0);
+            let [left, mid, right] = [t - h, t, t + h].map(|z| {
+                let q = between(a, b, z);
+                p.value(q.x, q.y)
+            });
+            let shift = 0.5 * h * (left - right) / ((left - mid) + (right - mid));
+            if !test(t + shift, touched) {
+                return false;
+            }
+        }
+        had_touch || test(offset(u.abs().max(v.abs()).copysign(u + v)), touched)
     })
 }
