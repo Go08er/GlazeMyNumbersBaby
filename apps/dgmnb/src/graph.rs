@@ -3582,4 +3582,38 @@ mod tests {
         assert_eq!(seen, [(true, true, false), (false, false, false)]);
         assert!(g.held_jobs.as_ref().unwrap().is_empty(), "no third");
     }
+
+    /// Waiting to announce the second picture must not leave the first
+    /// picture labelled with an equation that has already been replaced.
+    #[test]
+    fn the_key_for_a_previous_equation_leaves_with_its_picture() {
+        let old = "sin(1000x*y)=0";
+        let mut g = GraphPage::for_test(session::from_list(old));
+        g.held_jobs = Some(Vec::new());
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        let mut show_first = |g: &mut GraphPage| {
+            frame_nodes(g);
+            let job = g.held_jobs.as_mut().unwrap().pop().expect("a picture");
+            let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
+            g.plot_done(job.seq, plots, &mut cx);
+            frame_nodes(g)
+                .iter()
+                .any(|n| n.role == accesskit::Role::Status && n.label.contains(old))
+        };
+
+        assert!(show_first(&mut g));
+        g.graph
+            .set_equation_text(g.rows[0].id, "sin(x^2+y^2)=cos(x*y)");
+        g.graph_changed();
+        let still_named = show_first(&mut g);
+        assert!(!g.jobs.is_settled(), "the second picture is still due");
+        assert!(!still_named, "the stripes and their equation are gone");
+    }
 }
