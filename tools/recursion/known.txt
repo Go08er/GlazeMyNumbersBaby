@@ -17,11 +17,6 @@ calls crates/appcore/src/dbus.rs Reader::value
 calls crates/appcore/src/dbus.rs Value::unwrap_variant
 calls crates/appcore/src/dbus.rs complete_type
 calls crates/appcore/src/settings.rs without_nul
-calls crates/calcmanager/src/calc_engine/scicomm.rs CalcEngine::process_command
-calls crates/calcmanager/src/calc_engine/scicomm.rs CalcEngine::process_command_worker
-calls crates/calcmanager/src/calc_engine/scifunc.rs CalcEngine::sci_calc_functions
-calls crates/calcmanager/src/calc_engine/scifunc.rs CalcEngine::sci_calc_functions_try
-calls crates/calcmanager/src/calculator_manager.rs CalculatorManager::memorized_number_subtract
 calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::ftoe_button_toggled
 calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::on_button_pressed
 calls crates/calcvm/src/standard_vm.rs StandardCalculatorViewModel::set_is_f_to_e_checked

@@ -39,7 +39,7 @@ impl CalcEngine {
     /// Mirrors the C++ `try { ... } catch (uint32_t nErrCode) { DisplayError(nErrCode); result = rat; }`.
     ///
     /// The only C++ call site is `m_currentVal = SciCalcFunctions(m_currentVal, op)`, and `rat` is a
-    /// `const&` that aliases `m_currentVal`: when `IDC_DEGREES` re-enters `ProcessCommand(IDC_INV)`,
+    /// `const&` that aliases `m_currentVal`: when `IDC_DEGREES` presses Inv (`ProcessCommand(IDC_INV)`),
     /// pending input is committed to `m_currentVal` and `rat` observes the new value. So `rat` is
     /// read from `self.current_val` here rather than passed in.
     pub(super) fn sci_calc_functions(&mut self, op: u32) -> Rational {
@@ -286,7 +286,7 @@ impl CalcEngine {
 
             IDC_DEGREES | IDC_DMS => {
                 if op as i32 == IDC_DEGREES {
-                    self.process_command(IDC_INV)?;
+                    self.press_inverse()?; // ProcessCommand(IDC_INV)
                     // `rat` aliases m_currentVal, which ProcessCommand(IDC_INV) may have updated.
                     rat_value = self.current_val.clone();
                     // This case falls through to IDC_DMS case because in the old Win32 Calc,
