@@ -99,11 +99,15 @@ mod imp {
             ) else {
                 return false;
             };
-            // Both grids place the edges on whole pixels. Round away
-            // the transform's error before dividing the gap in two.
+            // Grids place edges on whole pixels. Wayland gives pointer
+            // positions in 256ths. Undo the transform's rounding error
+            // on both, or the exact midpoint can fall between two keys.
+            let offset = |at: f32, centre: f32, size: f32| {
+                (at * 256.0).round() / 256.0 - (centre - size / 2.0).round()
+            };
             let (w, h) = (face.width(), face.height());
-            let x = at.x() - (centre.x() - w / 2.0).round();
-            let y = at.y() - (centre.y() - h / 2.0).round();
+            let x = offset(at.x(), centre.x(), w);
+            let y = offset(at.y(), centre.y(), h);
             let half = gap(&parent) / 2.0;
             let [l, t, r, b] = joins.map(|joined| if joined { half } else { 0.0 });
             x >= -l && y >= -t && x < w + r && y < h + b

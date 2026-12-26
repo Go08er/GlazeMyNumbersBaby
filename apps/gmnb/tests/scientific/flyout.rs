@@ -131,9 +131,10 @@ fn check_gap(win: &Window) {
     let left = a.x() + a.width();
     let quarter = (b.x() - left) / 4.0;
     assert!(quarter > 0.0);
-    let (x, y) = (b.x() - quarter, b.center().y());
+    let (x, y) = (b.x() - 2.0 * quarter, b.center().y());
     let picked = |x: f32| pad.pick(x.into(), y.into(), gtk::PickFlags::DEFAULT);
     assert_eq!(picked(left + quarter).as_ref(), Some(seven.upcast_ref()));
+    assert_eq!(picked(x - 1.0 / 256.0).as_ref(), Some(seven.upcast_ref()));
     assert_eq!(picked(x).as_ref(), Some(eight.upcast_ref()));
 
     let css = gtk::CssProvider::new();
@@ -147,6 +148,7 @@ fn check_gap(win: &Window) {
     eight.set_state_flags(gtk::StateFlags::ACTIVE, false);
     gtk::test_widget_wait_for_draw(&eight);
     assert!(eight.compute_bounds(&pad).unwrap().width() < b.width());
+    assert_eq!(picked(x - 1.0 / 256.0).as_ref(), Some(seven.upcast_ref()));
     assert_eq!(picked(x).as_ref(), Some(eight.upcast_ref()));
 
     // A theme sees the press at the near edge of the key, inside
