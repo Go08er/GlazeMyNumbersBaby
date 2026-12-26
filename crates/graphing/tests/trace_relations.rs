@@ -75,6 +75,14 @@ fn tracing_a_region_near_the_end_of_a_step() {
 }
 
 #[test]
+fn a_steep_semicircle_needs_no_extra_digits() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let d = Drawn::new("y=sqrt(4-x^2)", vp, Relations::Proven);
+    let point = d.trace_point(0.0, 0.0).unwrap();
+    assert_eq!(point.text(), "(1.994, ≈0.15)");
+}
+
+#[test]
 fn a_farther_line_cannot_hide_the_end_of_a_step() {
     let vp = Viewport::default_for_size(640.0, 400.0);
     let mut graph = graphing::Graph::new();
