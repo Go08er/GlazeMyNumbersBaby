@@ -257,3 +257,67 @@ fn a_label_beside_a_step_is_short() {
     found.dedup();
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// A root against something with a corner or a turn: the region ends at the
+/// edge of the root's domain, and nothing is drawn along it (ruling 2).
+/// Beside the turn a piece of 80 pixels was.
+#[test]
+fn the_edge_of_a_root_beside_a_turn_is_no_line() {
+    let regions = [
+        ("sqrt(1-x)<=abs(y)", 'x', 1.0),
+        ("sqrt(4-x)<=abs(y-1)", 'x', 4.0),
+        ("sqrt(4-x)+abs(y)<=3", 'x', 4.0),
+        ("sqrt(4-x^2)<=y^2", 'x', 2.0),
+        ("sqrt(x^2-1)<=abs(y)", 'x', -1.0),
+        ("sqrt(2-y)<=abs(x)", 'y', 2.0),
+        ("sqrt(y^2-4)<=abs(x)", 'y', -2.0),
+    ];
+    let mut found = Vec::new();
+    for (text, axis, at) in regions {
+        let curves = plot(text).curves;
+        let on = |p: &Point| (if axis == 'x' { p.x } else { p.y }) == at;
+        let steps = curves.iter().flat_map(|l| l.windows(2));
+        let along: Vec<Vec<Point>> = steps
+            .filter(|p| p.iter().all(on))
+            .map(<[Point]>::to_vec)
+            .collect();
+        let px = length_px(&along);
+        if px > 1.0 {
+            found.push(format!("{text}: {px:.0} px along {axis} = {at}"));
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A zero of the third order where the formula isn't written as a cube:
+/// x − arctan x is about x³/3 at 0, and changes its sign there.
+#[test]
+fn a_flat_crossing_is_no_guess() {
+    let found = guessed(&[
+        "arctan(x)<x",
+        "tanh(x)<x",
+        "sinh(x)>x",
+        "arcsin(x)>x",
+        "x^3-3*x^2+3*x-1<0",
+        "e^x>=1+x+x^2/2",
+        "sin(x)>=x-x^3/6",
+        "ln(1+x)>x-x^2/2",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Regions that are the whole plane, or all of a domain: the formula
+/// touches 0 where no line of the grid is, or along lines with a corner.
+#[test]
+fn a_touch_off_the_grid_is_no_guess() {
+    let found = guessed(&[
+        "ln(x)<=x/e",
+        "ln(x)/x<=1/e",
+        "sin(x)*cos(x)<=1/2",
+        "sin(x)+cos(x)<=sqrt(2)",
+        "3*sin(x)+4*cos(x)<=5",
+        "sin(x)/x<=1",
+        "sqrt(x^2+y^2)<=abs(x)+abs(y)",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
