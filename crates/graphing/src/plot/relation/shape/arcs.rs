@@ -188,10 +188,8 @@ impl Line {
 /// A point of a [`Line`], and the side it is on.
 #[derive(Clone, Copy)]
 struct Mark {
-    /// A nearby crossing was proven. Its place is this point within PLACE.
-    snapped: bool,
     t: f64,
-    inside: bool,
+    side: Side,
 }
 
 /// A cell of an arc.
@@ -201,7 +199,7 @@ struct Arc {
     /// The corners on its edge ([`Grid::around`]).
     ring: Box<[u32]>,
     along: Axis,
-    /// F's slopes along and across. (Those across are clear of 0.)
+    /// F's slopes along and across. Those across have one sign.
     by_along: Interval,
     by_across: Interval,
     /// The curve's slopes, across by along. (Unbounded where F's are.)
@@ -211,7 +209,7 @@ struct Arc {
 impl Arc {
     /// F increases across.
     fn rises(&self) -> bool {
-        self.by_across.lo() > 0.0
+        self.by_across.hi() > 0.0
     }
 
     /// The way round the cell, from each corner to the next.
@@ -493,10 +491,15 @@ impl<'a> Tracer<'a> {
             along,
             by_along,
             by_across,
-            // (No end of it is ∞/∞ alone: `by_across` has a finite one.)
-            slope: -(by_along / by_across),
+            // A field constant along has a straight boundary even when
+            // its slope across vanishes at the root.
+            slope: if by_along == Interval::point(0.0) {
+                by_along
+            } else {
+                -(by_along / by_across)
+            },
         };
-        if by_across.contains_zero() {
+        if !one_sign(by_across) || by_across == Interval::point(0.0) {
             Err(arc.unproven(None))
         } else {
             Ok(arc)
@@ -590,11 +593,7 @@ impl<'a> Tracer<'a> {
         let [Some(a), Some(b)] = [e.ends.0, e.ends.1].map(|id| {
             let t = coordinate(self.grid.at(id), line.runs);
             let side = self.corner(id)?;
-            Some(Mark {
-                t,
-                inside: side.inside,
-                snapped: side.snapped,
-            })
+            Some(Mark { t, side })
         }) else {
             return false;
         };
@@ -645,7 +644,21 @@ impl<'a> Tracer<'a> {
         let near = self.tolerance(PLACE, across) * 0.5;
         let along = other(across);
         let strip = rect(across, Interval::new(t - near, t + near), extent(r, along));
-        let [a, b] = strip.sides(along).map(|end| self.probe.enclose(&end));
+        let [a, b] = strip.sides(along).map(|end| {
+            // Across a whole edge the same variable can occur on both
+            // sides of a difference. Bound the difference by its slopes
+            // where the ordinary enclosures overlap.
+            let stretch = !extent(&end, along).is_point();
+            let (v, slopes) = self
+                .probe
+                .enclose_with_slopes(&end, |v| stretch && !v.ne0());
+            let Some(slopes) = slopes else { return v };
+            self.probe.budget.spend(2 * self.probe.costs.enclosure);
+            self.probe
+                .condition
+                .field
+                .tighten(&end, &v, slopes.gradient)
+        });
         ((a.lt0() && b.gt0()) || (a.gt0() && b.lt0()))
             && self.probe.enclose(&strip).dec >= Dec::Dac
             && self.others_hold(&strip)
@@ -690,30 +703,34 @@ impl<'a> Tracer<'a> {
                     // for when to try the proof.
                     let axis = other(line.runs);
                     let near = self.tolerance(PLACE, axis) * across.mig_mag().0 * 0.5;
-                    if !one_sign(slope) && all.iv.mig_mag().1 <= near && self.crosses(&r, axis) {
-                        self.touched |= a.inside == b.inside;
+                    // With cancellation the residual can be large even
+                    // on a zero edge. Try its variation too if both ends
+                    // may be zeros. Only the strip proves the crossing.
+                    let close = all.iv.mig_mag().1 <= near
+                        || a.side.zero
+                            && b.side.zero
+                            && near > 0.0
+                            && slope.mig_mag().1 * (b.t - a.t) * 0.5 <= near;
+                    if !one_sign(slope) && close && self.crosses(&r, axis) {
+                        self.touched |= a.side.inside == b.side.inside;
                     } else if !one_sign(slope) {
                         let t = 0.5 * (a.t + b.t);
                         if t <= a.t || b.t <= t || !self.may_look() {
                             return None;
                         }
-                        let Side {
-                            inside,
-                            zero,
-                            snapped,
-                        } = self.at_grid(line.point(t))?;
-                        self.touched |= zero;
-                        let m = Mark { t, inside, snapped };
+                        let side = self.at_grid(line.point(t))?;
+                        self.touched |= side.zero;
+                        let m = Mark { t, side };
                         later.push((m, b, Interval::ENTIRE));
                         next = Some((a, m, Interval::ENTIRE));
                         continue;
                     }
                 }
             }
-            if a.inside != b.inside {
-                let t = if a.snapped {
+            if a.side.inside != b.side.inside {
+                let t = if a.side.snapped {
                     a.t
-                } else if b.snapped {
+                } else if b.side.snapped {
                     b.t
                 } else {
                     self.zero(line, a, b, slope)?
@@ -768,8 +785,11 @@ impl<'a> Tracer<'a> {
                 || self.probe.condition.strict_as_typed
                 || self.others_hold(&Rect::point(p.x, p.y))
         };
+        // At a domain edge F can have an unbounded slope. Moving
+        // several nearby zeros there would flatten a tip into a line
+        // on the edge (√(4−y) = x²).
         for end in [a.t, b.t] {
-            if (t - end).abs() <= place / 64.0 {
+            if t == end || slope.is_bounded() && (t - end).abs() <= place / 64.0 {
                 if allowed(end) {
                     t = end;
                 } else if t == end {
@@ -783,7 +803,7 @@ impl<'a> Tracer<'a> {
         let on =
             |t: f64, inside: bool| self.side(line.point(t)).is_some_and(|s| s.inside == inside);
         let (mut lo, mut hi) = ((t - place).max(a.t), (t + place).min(b.t));
-        if (lo == a.t || on(lo, a.inside)) && (hi == b.t || on(hi, b.inside)) {
+        if (lo == a.t || on(lo, a.side.inside)) && (hi == b.t || on(hi, b.side.inside)) {
             return Some(t);
         }
         (lo, hi) = (a.t, b.t);
@@ -793,7 +813,7 @@ impl<'a> Tracer<'a> {
                 return (m != a.t && m != b.t || allowed(m)).then_some(m);
             }
             let side = self.side(line.point(m))?;
-            if side.inside == a.inside {
+            if side.inside == a.side.inside {
                 lo = m;
             } else {
                 hi = m;
@@ -984,8 +1004,11 @@ impl<'a> Tracer<'a> {
         let [low, high] =
             [(edges.lo(), arc.rises()), (edges.hi(), !arc.rises())].map(|(t, inside)| Mark {
                 t,
-                inside,
-                snapped: false,
+                side: Side {
+                    inside,
+                    zero: false,
+                    snapped: false,
+                },
             });
         Some(line.point(self.zero(line, low, high, arc.by_across)?))
     }
