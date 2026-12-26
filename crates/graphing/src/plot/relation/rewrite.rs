@@ -120,6 +120,14 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     (r.fills_once(&settled) && !r.work.is_out()).then_some(settled)
 }
 
+/// When a fraction is worth splitting even if it gets no shorter.
+#[derive(Clone, Copy, PartialEq)]
+enum Bounds {
+    Single,
+    Between,
+    Other,
+}
+
 fn region_claims(
     conditions: &[crate::equation::Condition],
     opts: &CompileOptions<'_>,
@@ -129,12 +137,17 @@ fn region_claims(
     let mut helped = false;
     // For two constant bounds on one fraction we can share the sign
     // of the denominator, even if neither bound alone becomes shorter.
-    let between = conditions.len() == 2
-        && conditions.iter().all(
-            |c| matches!(&c.g, Expr::Bin(_, a, b) if !Rewriter::varies(a) || !Rewriter::varies(b)),
-        );
+    let between = |left: &Expr, right: &Expr| {
+        matches!((left, right), (Expr::Bin(_, a, f), Expr::Bin(_, g, b))
+            if !Rewriter::varies(a) && !Rewriter::varies(b) && f == g)
+    };
+    let bounds = match conditions {
+        [_] => Bounds::Single,
+        [a, b] if between(&a.g, &b.g) || between(&b.g, &a.g) => Bounds::Between,
+        _ => Bounds::Other,
+    };
     for c in conditions {
-        let Some(new) = r.condition(c, between) else {
+        let Some(new) = r.condition(c, bounds) else {
             typed.push(Claim::sign(c.g.clone(), c.strict));
             continue;
         };
@@ -477,14 +490,14 @@ impl<'a> Rewriter<'a> {
     fn step(&mut self, c: &Claim) -> Option<Any> {
         match c {
             Claim::Zero(e) => self.zero(e),
-            Claim::Sign(e, s) => self.sign(e, *s, false),
+            Claim::Sign(e, s) => self.sign(e, *s, Bounds::Other),
             Claim::NonZero(e, line) => self.not_zero(e, *line),
             Claim::Defined(_) => None,
         }
     }
 
     /// One condition of a region; `None` to keep it apart, as typed.
-    fn condition(&mut self, c: &crate::equation::Condition, between: bool) -> Option<Rewritten> {
+    fn condition(&mut self, c: &crate::equation::Condition, bounds: Bounds) -> Option<Rewritten> {
         let g = readable(&c.g, self.opts)?;
         let domain = self.conditions(&g)?;
         self.learn(&domain);
@@ -494,7 +507,7 @@ impl<'a> Rewriter<'a> {
         };
         // A sign may have two disjoint cases. Leave any further splitting
         // of zeros to lines_of, which checks that no areas overlap.
-        let first = self.sign(&g, sign, between).or_else(|| {
+        let first = self.sign(&g, sign, bounds).or_else(|| {
             let shorter = Claim::sign(self.shorter(&g)?, c.strict);
             // Factoring can expose the same two cases as a typed power.
             Some(self.step(&shorter).unwrap_or_else(|| vec![vec![shorter]]))

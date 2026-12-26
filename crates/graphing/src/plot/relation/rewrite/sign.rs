@@ -1,14 +1,14 @@
 //! The rules for e < 0 and e ≤ 0.
 
 use super::poly::Poly;
-use super::{Any, Claim, Rewriter, Sign, none_of, number, truth, zero_at};
+use super::{Any, Bounds, Claim, Rewriter, Sign, none_of, number, truth, zero_at};
 use crate::ast::Expr;
 use crate::big::Rat;
 use crate::simplify::neg;
 
 impl Rewriter<'_> {
     /// e < 0 or e ≤ 0 by one rule, or `None` where none applies.
-    pub(super) fn sign(&mut self, e: &Expr, s: Sign, between: bool) -> Option<Any> {
+    pub(super) fn sign(&mut self, e: &Expr, s: Sign, bounds: Bounds) -> Option<Any> {
         let p = self.read(e, false)?;
         if let Some(any) = self.sign_by_range(&p, s) {
             return Some(any);
@@ -19,7 +19,7 @@ impl Rewriter<'_> {
         if s.line
             && let Some(any) = self
                 .sign_of_powers(&p, s)
-                .or_else(|| self.sign_of_quotient(e, &p, s, between))
+                .or_else(|| self.sign_of_quotient(e, &p, s, bounds))
         {
             return Some(any);
         }
@@ -36,11 +36,14 @@ impl Rewriter<'_> {
     /// Put a sum over one denominator when that shortens it. The two
     /// signs of the denominator are disjoint, neither draws a line, and
     /// the domain as typed still rules out holes in either case.
-    fn sign_of_quotient(&mut self, e: &Expr, p: &Poly, s: Sign, between: bool) -> Option<Any> {
+    fn sign_of_quotient(&mut self, e: &Expr, p: &Poly, s: Sign, bounds: Bounds) -> Option<Any> {
         // A single fraction also benefits if a power in the numerator
         // needs its own sign test on each side of the pole.
         let m = p.common();
-        if !between && p.len() < 2 && !m.factors().any(|(_, k)| k > 1) {
+        // In a chain a different fraction can end on the very same
+        // edge. Splitting one of them can lose the other's line.
+        let power = bounds == Bounds::Single && m.factors().any(|(_, k)| k > 1);
+        if bounds != Bounds::Between && p.len() < 2 && !power {
             return None;
         }
         let under = m.negative();
@@ -51,7 +54,7 @@ impl Rewriter<'_> {
         let a = self.written(&over, &under)?;
         let b = self.term(Rat::int(1), &under)?;
         // Count the division too: just moving it isn't a simplification.
-        if !between
+        if bounds != Bounds::Between
             && a.depth_and_size().1 + b.depth_and_size().1 + 1 >= e.depth_and_size().1
             && self.read(&a, false)?.only_term().is_none()
         {
