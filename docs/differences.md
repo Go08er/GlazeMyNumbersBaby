@@ -96,38 +96,48 @@ and why.
   beside a hole or a break can be drawn too low, and isn't marked as a
   guess. `y=(1-cos(x))/x^2+1/(1+10^18*x^2)` rises to almost 1.5 just
   beside its hole at x = 0, and is drawn at 1.0 there.
-- **Other equations and inequalities: proven, or marked as guesses.** An
-  equation or inequality that can't be put as y = f(x) or x = g(y)
-  (`x^2+y^2=4`, `sin(x*y)<0`) is drawn by one plotter. It divides the view
-  into cells until interval arithmetic proves each one inside, outside, or
-  crossed by a single arc of the line, and draws that arc in it. Where
-  lines cross, meet or turn too sharply for the smallest cells, they are
-  drawn across a group of cells a few pixels wide, between the points
-  where they are proven to enter and leave it, not along a proven path.
-  In an inequality, a strip up to about two pixels wide between two
-  filled sides is filled without a proof, and not marked, where the
-  formula touches 0 there and no point outside the region is found in it
-  (`x^3-x^2<=0` at x = 0, `x+1/x>=2` at x = 1, `e^x>=x+1`): a real gap
-  narrower than that can be missed, and shows when zoomed in. With `<`,
-  the same strip between two empty sides is left empty. Curves (`=`) have
-  no such exception. The work is shared out among these equations, and
-  counted rather than timed, so a view is drawn the same on any machine.
-  What it leaves unknown is drawn from samples, as a guess.
-- **What isn't proven is shown as such.** Windows' engine reports it too
-  (`hasSomeMissingDataOut`, `IGraphRenderer.h:25`), and its app receives
-  that and doesn't use it, neither when it draws (`RenderMain.cpp:257`)
-  nor when it copies the image (`Grapher.cpp:803`). Here, of any graph, a
-  guess is a thinner line, in a less vivid shade of the equation's colour,
-  lighter on a dark graph and darker on a light one, and a guessed area is
-  filled more faintly. An area that not even samples can tell is striped
-  in the equation's colour. While any of these is in view, a key in the
-  lower left corner of the graph (where it fits) names them: *Certain*,
-  *Best guess*, *Too fine to draw*, with more on a row when it is pointed
-  at. A screen reader is told the same in words, with the equations'
-  names. If the first picture leaves part of one of these other equations
-  unknown (some of the view, not nearly all of it), a second one with
-  eight times the work is made in the background and replaces it; whatever
-  would start a new picture cancels it.
+- **Other equations and inequalities: proven, or marked as guesses, but
+  for what follows.** An equation or inequality that can't be put as y =
+  f(x) or x = g(y) (`x^2+y^2=4`, `sin(x*y)<0`) is drawn by one plotter. It
+  divides the view into cells until interval arithmetic proves each one
+  inside, outside, or crossed by a single arc of the line, and draws that
+  arc in it. Where lines cross, meet or turn too sharply for the smallest
+  cells, they are drawn across a group of cells a few pixels wide, between
+  the points where they are proven to enter and leave it, not along a
+  proven path. In an inequality, a strip up to about two pixels wide
+  between two filled sides is filled without a proof, and not marked,
+  where the formula touches 0 there and no point outside the region is
+  found in it (`x^3-x^2<=0` at x = 0, `x+1/x>=2` at x = 1, `e^x>=x+1`): a
+  real gap narrower than that can be missed, and shows when zoomed in.
+  With `<`, the same strip between two empty sides is left empty. Curves
+  (`=`) have no such exception. A graph that is a single point is drawn as
+  a dot where the plotter can prove the point. In some spellings it finds
+  nothing, and then nothing is drawn and nothing is marked: where an
+  `arcsin` or a quotient has its domain end just at the point
+  (`arcsin(x)+arcsin(y)=pi` at (1, 1), `1/(1+sqrt(1-x))=1+y^2` at (1, 0)),
+  which 0.5.1 is to repair, and where y is equal to, above or below f(x)
+  at single values of x only (`y=sqrt(-x^2)` at (0, 0), the short upright
+  lines of `ceil(x)-floor(x)<=y` at whole x). Written otherwise the point
+  is often there (`1+y^2=1/(1+sqrt(1-x))` is drawn), so an empty graph
+  doesn't prove that there is no solution. The work is shared out among
+  these equations, and counted rather than timed, so a view is drawn the
+  same on any machine. What it leaves unknown is drawn from samples, as a
+  guess.
+- **What the plotter knows it hasn't proven is shown as such.** Windows'
+  engine reports it too (`hasSomeMissingDataOut`, `IGraphRenderer.h:25`),
+  and its app receives that and doesn't use it, neither when it draws
+  (`RenderMain.cpp:257`) nor when it copies the image (`Grapher.cpp:803`).
+  Here, of any graph, a guess is a thinner line, in a less vivid shade of
+  the equation's colour, lighter on a dark graph and darker on a light
+  one, and a guessed area is filled more faintly. An area that not even
+  samples can tell is striped in the equation's colour. While any of these
+  is in view, a key in the lower left corner of the graph (where it fits)
+  names them: *Certain*, *Best guess*, *Too fine to draw*, with more on a
+  row when it is pointed at. A screen reader is told the same in words,
+  with the equations' names. If the first picture leaves part of one of
+  these other equations unknown (some of the view, not nearly all of it),
+  a second one with eight times the work is made in the background and
+  replaces it; whatever would start a new picture cancels it.
 - **Tracing shows only what is determined.** On y = f(x) the traced x is
   the decimal shown, and y comes from f's interval enclosure there, to the
   digits it fixes: the view's precision, as in Windows; up to three more
