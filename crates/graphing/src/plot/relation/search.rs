@@ -732,10 +732,36 @@ impl<'a> Search<'a> {
             Axis::X => slopes.gradient[1],
             Axis::Y => slopes.gradient[0],
         };
+        // With both slopes strict, a field of one sign can be zero
+        // only at the corner where it attains its extreme value.
+        if one.want == Want::Zero
+            && (values.lo() == 0.0 || values.hi() == 0.0)
+            && slopes.gradient.iter().all(is_clear)
+        {
+            let [dx, dy] = slopes.gradient;
+            let end = |t: Interval, slope: Interval| {
+                if slope.gt0() == (values.lo() == 0.0) {
+                    t.lo()
+                } else {
+                    t.hi()
+                }
+            };
+            let r = c.rect();
+            let corner = Rect::point(end(r.x, dx), end(r.y, dy));
+            if self.excluded(n, &corner) {
+                return Found::Outside;
+            }
+        }
+        let mut misses_edge = false;
         for (i, edge) in c.rect().sides(along).iter().enumerate() {
             self.spend(one.field.costs().enclosure);
             let v = one.field.enclose(edge);
             if v.lo() != 0.0 || v.hi() != 0.0 {
+                // A curve can run almost parallel to an excluded edge.
+                // In a small group, narrow the cell across it until the
+                // two are apart, as at a pole.
+                misses_edge |=
+                    self.deeper && one.want == Want::Zero && v.ne0() && self.excluded(n, edge);
                 continue;
             }
             let inside = one.want != Want::Zero && (i == 0) == across.lt0();
@@ -755,7 +781,23 @@ impl<'a> Search<'a> {
             }
             return self.look_for_arc(c, (n, one), values, slopes);
         }
-        Found::Open(None)
+        if misses_edge {
+            Found::AtEdge(other(along))
+        } else {
+            Found::Open(None)
+        }
+    }
+
+    /// A different condition rules out all of an edge or a corner.
+    fn excluded(&mut self, n: usize, r: &Rect) -> bool {
+        let all = self.all;
+        all.iter().enumerate().any(|(k, cond)| {
+            if k == n {
+                return false;
+            }
+            self.spend(cond.field.costs().enclosure);
+            cond.of(&cond.field.enclose(r)) == Truth::False
+        })
     }
 
     /// Looks at a cell in which only `condition` is open, whose field isn't

@@ -688,8 +688,7 @@ impl<'a> Tracer<'a> {
                     let axis = other(line.runs);
                     let near = self.tolerance(PLACE, axis) * across.mig_mag().0 * 0.5;
                     if !one_sign(slope) && all.iv.mig_mag().1 <= near && self.crosses(&r, axis) {
-                        self.touched |=
-                            a.inside == b.inside && self.may_touch(line, a.t, b.t, TOUCHES);
+                        self.touched |= a.inside == b.inside;
                     } else if !one_sign(slope) {
                         let t = 0.5 * (a.t + b.t);
                         if t <= a.t || b.t <= t || !self.may_look() {

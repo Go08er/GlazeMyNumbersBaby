@@ -168,3 +168,22 @@ fn crossings_at_corners_and_beside_an_edge_stay_certain() {
         );
     }
 }
+
+#[test]
+fn a_curve_stops_on_both_sides_of_a_hole() {
+    for (text, hole) in [("1/x=1/y", 0.0), ("(x^2+y^2-4)/(x-1)=0", 1.0)] {
+        let mut graph = Graph::new();
+        graph.add_equation(text);
+        let view = Viewport::new(-10.0, 10.0, -10.0, 10.0, 240.0, 240.0);
+        let p = graph.plot(&view).pop().unwrap().plot;
+        assert!(p.unknown.is_empty(), "{text}: {} unknown", p.unknown.len());
+        assert!(p.curves.iter().flatten().any(|q| q.x < hole), "{text}");
+        assert!(p.curves.iter().flatten().any(|q| q.x > hole), "{text}");
+        for line in p.curves {
+            assert!(
+                line.iter().all(|q| q.x < hole) || line.iter().all(|q| q.x > hole),
+                "{text} crosses {hole}"
+            );
+        }
+    }
+}
