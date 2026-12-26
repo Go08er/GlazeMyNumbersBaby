@@ -327,6 +327,22 @@ fn a_key_class_with_its_own_background_has_no_plate() {
     }
 }
 
+/// The Trigonometry and Function keys lie on a popover: a theme that
+/// paints that dark, and leaves the keys alone, had them on tiles in 0.4.
+/// Without one their dark labels lie straight on it.
+#[test]
+fn a_function_key_on_a_themes_own_popover_has_a_tile() {
+    let dir = Dir::new("popover");
+    let source = "return { api = 1, name = 'T',
+        style = function() return { popover = { background = '#10131c' } } end }";
+    dir.put("theme.luau", source);
+    let mut theme = Theme::load_ready(dir.source()).unwrap();
+    let resolved = theme.style(&Ctx::default()).unwrap();
+    assert!(resolved.notes.is_empty(), "{:#?}", resolved.notes);
+    let func = resolved.style.control("keys.func").unwrap();
+    assert!(!func.background.0.is_empty(), "no tile");
+}
+
 /// What a theme's Luau has, besides the API's own globals: the list
 /// `lib.rs` gives, and no more.
 #[test]
