@@ -42,6 +42,9 @@ What `docs/directions.md` means for the code:
   code of `gmnb-theme` and `apps/gmnb`. The rest of the repo's tests: the
   calculator, graphing, settings, DGMNB, D-Bus and base-look app tests, and
   unit tests of GMNB's own code.
+- Write no recursion in code written for this project
+  ([docs/directions.md](docs/directions.md#working-rules));
+  `nix develop -c python3 -I tools/recursion/recursion.py` checks it.
 - Never make an architectural ruling, or add a new limit, lock protocol or
   defensive subsystem, without the owner's approval. Pause and ask.
 - The dev VM is `protonvm`. Each release's work has its own branch
