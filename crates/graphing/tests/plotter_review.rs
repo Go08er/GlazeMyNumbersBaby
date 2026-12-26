@@ -233,7 +233,7 @@ fn both_excluded_edges_are_checked_in_a_wide_view() {
     let mut graph = Graph::new();
     graph.add_equation("1/x+1/y=1");
     let p = graph.plot(&v).pop().unwrap().plot;
-    assert!(!p.leaves_out(&v));
+    assert!(p.unknown.is_empty());
     let points = || p.curves.iter().flatten();
     assert!(points().all(|q| q.x != 0.0 && q.y != 0.0));
     assert!(points().any(|q| q.x < -600.0));
