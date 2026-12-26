@@ -191,3 +191,21 @@ fn a_curve_stops_on_both_sides_of_a_hole() {
         }
     }
 }
+
+#[test]
+fn a_line_beside_a_pole_is_drawn_whole() {
+    // y = 100x stays within a pixel of the pole at x = 0 for much of its
+    // way, but meets it only at the origin.
+    let p = plot("y/x=100");
+    let v = Viewport::default_for_size(640.0, 400.0);
+    let length: f64 = p
+        .curves
+        .iter()
+        .flat_map(|line| line.windows(2))
+        .map(|w| {
+            let [a, b] = [w[0], w[1]].map(|q| v.to_screen(q.x, q.y));
+            (a.0 - b.0).hypot(a.1 - b.1)
+        })
+        .sum();
+    assert!(length > 390.0 && !p.leaves_out(&v), "{length} pixels drawn");
+}
