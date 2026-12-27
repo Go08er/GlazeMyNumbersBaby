@@ -73,7 +73,8 @@ pub(crate) fn with_guess(
         }
         CompiledForm::Explicit { .. } => Guess::default(),
     };
-    let silent = silent(&plot.unknown, &guess, &within, vp, cancel);
+    let has_lines = matches!(eq.form, CompiledForm::Inequality { strict: false, .. });
+    let silent = silent(&plot.unknown, &guess, has_lines, &within, vp, cancel);
     guess.unclear.extend(silent);
     let proven = within.along(&plot.curves, size.0, cancel);
     guess.curves = without(&proven, &guess.curves, size, cancel);
@@ -181,9 +182,14 @@ fn without(
 /// The `unknown` areas large enough to be seen in which samples show nothing
 /// at all. That nothing is there isn't proven, and nothing else would say so.
 /// `within`: all that is unknown.
+///
+/// A line may belong to a weak inequality by itself (`has_lines`): x = 0 to
+/// √x·y ≥ √x. Samples don't see it beside the fill that they do, so there an
+/// area is also silent in which they [leave out](leaves_out_a_line) a part.
 fn silent(
     unknown: &[Polyline],
     guess: &Guess,
+    has_lines: bool,
     within: &Area,
     vp: &Viewport,
     cancel: &Cancel<'_>,
@@ -220,20 +226,28 @@ fn silent(
         }
         row.sort_unstable_by(f64::total_cmp);
     }
+    let drawn = has_lines.then(|| {
+        let fills = guess.fill.iter().filter(|p| signed_area(p) != 0.0);
+        let fills: Vec<_> = fills.chain(&guess.unclear).cloned().collect();
+        let lines = within.along(&guess.curves, 0.5 * vp.x_per_px(), cancel);
+        [Area::new(&fills, within.height, cancel), lines]
+    });
     let is_silent = |area: &&Polyline| {
         let (w, h) = across(area);
         let is_small = (w / vp.x_per_px()).max(h / vp.y_per_px()) <= UNNOTICED_PX;
         if is_small || !is_in_view(area, vp) || cancel.is_set() {
             return false;
         }
+        let ends = ends(area);
         let area = Area::new(std::slice::from_ref(*area), within.height, cancel);
         let rows = &shown[(area.first - within.first) as usize..];
-        !area.rows.iter().zip(rows).any(|(runs, shown)| {
+        let is_shown = area.rows.iter().zip(rows).any(|(runs, shown)| {
             runs.iter().any(|&(from, to)| {
                 let next = shown.partition_point(|x| *x < from);
                 shown.get(next).is_some_and(|x| *x <= to)
             })
-        })
+        });
+        !is_shown || (drawn.iter()).any(|drawn| leaves_out_a_line(ends, &area, drawn, vp))
     };
     let (areas, holes): (Vec<_>, Vec<_>) = unknown.iter().partition(|a| signed_area(a) > 0.0);
     let mut silent: Vec<Polyline> = areas.into_iter().filter(is_silent).cloned().collect();
@@ -243,6 +257,34 @@ fn silent(
         silent.extend(holes.cloned());
     }
     silent
+}
+
+/// How wide a strip is at most (pixels).
+const STRIP_PX: f64 = 2.0;
+
+/// Whether nothing is `drawn` in a strip for as long as can be seen, or for
+/// half its height in a wider `area`, which goes from end to end.
+fn leaves_out_a_line(ends: [(f64, f64); 2], area: &Area, drawn: &[Area; 2], vp: &Viewport) -> bool {
+    let size = [vp.x_per_px(), vp.y_per_px()];
+    let [w, h] = [0, 1].map(|k| (ends[k].1 - ends[k].0) / size[k]);
+    // Whether it goes along x or y, and from where to where something is.
+    let along = usize::from(h > STRIP_PX);
+    let (mut last, end) = ends[along];
+    let mut at = vec![(end, end)];
+    for (k, runs) in (area.first..).zip(&area.rows) {
+        let y = (k as f64 * area.height, (k + 1) as f64 * area.height);
+        for &x in runs {
+            let parts = drawn.iter().flat_map(|a| a.parts(Part { x, y }));
+            at.extend(parts.map(|part| [part.x, part.y][along]));
+        }
+    }
+    at.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut longest = 0.0_f64;
+    for (from, to) in at {
+        longest = longest.max((from - last) / size[along]);
+        last = last.max(to);
+    }
+    longest > UNNOTICED_PX && (w.min(h) <= STRIP_PX || 2.0 * longest >= h)
 }
 
 /// Whether an unknown area is long enough to be seen, but thinner than the
@@ -757,7 +799,7 @@ mod tests {
         let unknown = [strip(3.0, (-10.4, 5.0))];
         let is_silent = |unknown: &[Polyline], guess: &Guess| {
             let within = Area::new(unknown, view().y_per_px(), &Cancel(None));
-            !silent(unknown, guess, &within, &view(), &Cancel(None)).is_empty()
+            !silent(unknown, guess, false, &within, &view(), &Cancel(None)).is_empty()
         };
         let line = |points: &[(f64, f64)]| Guess {
             curves: vec![points.iter().map(|&(x, y)| at(x, y)).collect()],

@@ -334,3 +334,29 @@ fn a_line_along_the_edge_of_its_domain_is_guessed_at() {
         }
     }
 }
+
+/// A line that belongs to an inequality by itself is drawn or marked, also
+/// where samples show something else in the same strip.
+#[test]
+fn a_line_beside_a_guessed_area_is_not_left_out() {
+    let mut without = Vec::new();
+    for (text, is_upright) in [
+        ("x^(3/2)*y<=x^(5/2)", true),
+        ("x*sqrt(x)*y>=x", true),
+        ("sqrt(x)*y>=sqrt(x)", true),
+        ("sqrt(y)*x>=sqrt(y)", false),
+    ] {
+        let p = plotted(text);
+        let lines = [&p.curves[..], &p.guess.curves].concat();
+        let areas = [&p.fill[..], &p.guess.fill, &p.guess.unclear].concat();
+        for k in 0..=100 {
+            let at = -6.5 + 0.13 * f64::from(k);
+            let q = if is_upright { (0.0, at) } else { (at, 0.0) };
+            let q = Point::new(q.0, q.1);
+            if distance(&lines, q) > 1.0 && !is_in_or_on(&areas, q) {
+                without.push(format!("{text} at {q:?}"));
+            }
+        }
+    }
+    assert!(without.is_empty(), "{without:#?}");
+}
