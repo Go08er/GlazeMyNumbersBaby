@@ -114,7 +114,7 @@ and why.
     turn too sharply for the smallest cells, they are drawn across a
     group of cells a few pixels wide, between the points where they are
     proven to enter and leave it, not along a proven path.
-  - **Thin strips in inequalities:** in an inequality, a strip up to
+  - **Thin strips between two sides:** in an inequality, a strip up to
     about two pixels wide between two filled sides is filled without a
     proof and not marked, where the formula touches 0 there and no point
     outside the region is found in it (`x^3-x^2<=0` at x = 0,
@@ -122,6 +122,15 @@ and why.
     be missed, and shows when zoomed in. With `<`, the same strip
     between two empty sides is left empty. Curves (`=`) have no such
     exception.
+  - **Thin pieces at an edge:** where the edge of an inequality's region
+    crosses the same pixel more than once, a piece of the region less than
+    a pixel wide, right beside the drawn line, can be missing, or a piece
+    that size filled that shouldn't be; lines of solutions less than a
+    pixel apart can be drawn as one filled strip (`x*abs((x-1)*(x-2))<=0`,
+    zoomed far out). None of this is marked, and such a piece can be long:
+    zoomed out, `(y-0.3)*(y-0.4)*(y-0.5)<=0.0000005*x` misses one beside
+    its line for hundreds of pixels. Both show rightly when zoomed in, and
+    curves (`=`) have neither.
   - **Single-point graphs:** a graph that is a single point is drawn as
     a dot where the plotter can prove the point. In some spellings,
     however, it finds nothing, so nothing is drawn and nothing is
