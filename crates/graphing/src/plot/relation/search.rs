@@ -66,6 +66,10 @@ const POINT_PX: f64 = super::shape::ACROSS_PX;
 /// is unknown is so many cells wide, not so many pixels.
 const DIVIDED_PX: f64 = 32.0;
 
+/// The same on a curve, where every field is continuous: at a cusp its two
+/// sides part so slowly that a group is many cells long.
+const CUSP_PX: f64 = 64.0;
+
 /// How many times as many the open cells of such a group may become as they
 /// are divided, where every field is continuous, and where one isn't: along a
 /// pole or a step they become ever more, and the group stays as long.
@@ -75,6 +79,12 @@ const MORE: [usize; 2] = [16, 4];
 /// in y: to 1/16 to 1/8 of a pixel. (What is left of the group is then about
 /// as small as what a line may be off by.)
 const DEEPER: i32 = 3;
+
+/// How often at most a group is divided further: after the first time only
+/// one that may be a cusp ([`CUSP_PX`]) and is still too large for a point.
+/// (It gets shorter by less than half as its cells are halved. What is open
+/// along an area gets no shorter at all.)
+const ROUNDS: usize = 3;
 
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
@@ -237,14 +247,21 @@ struct Search<'a> {
     smallest: Vec<(Cell, bool)>,
     /// Those that have one, once they are divided further.
     having: HashSet<Cell>,
-    /// The tiles are those small groups now, or were.
-    deeper: bool,
+    /// How often the small groups have been divided further. The tiles are
+    /// those groups, once they have been.
+    rounds: usize,
     /// The places in [`Cells::sides`] of those found so far.
     sides: HashMap<(usize, Cut), usize>,
     /// And of those lines, across x or y and where, that are all there is of
     /// the relation.
     lines: HashMap<(bool, u64), usize>,
     out: Cells,
+}
+
+/// Whether a cell of this number can be halved: the halves' numbers are to
+/// be exact as doubles.
+fn has_room(n: i64) -> bool {
+    n.unsigned_abs() < 1 << 51
 }
 
 /// The work of enclosing every condition of `all` once (at least 1).
@@ -346,7 +363,7 @@ impl<'a> Search<'a> {
             tiles: Vec::new(),
             smallest: Vec::new(),
             having: HashSet::new(),
-            deeper: false,
+            rounds: 0,
             sides: HashMap::new(),
             lines: HashMap::new(),
             out: Cells::default(),
@@ -429,7 +446,7 @@ impl<'a> Search<'a> {
     }
 
     fn is_done(&self) -> bool {
-        self.level.is_empty() && self.tiles.is_empty() && self.deeper
+        self.level.is_empty() && self.tiles.is_empty() && self.rounds == ROUNDS
     }
 
     /// Goes on with `work` more.
@@ -439,7 +456,7 @@ impl<'a> Search<'a> {
         let level = std::mem::take(&mut self.level);
         self.tiles.extend(level.into_iter().map(Tile::new));
         self.go_on_in_all(most);
-        if self.tiles.is_empty() && !self.deeper {
+        while self.tiles.is_empty() && self.rounds < ROUNDS {
             self.divide_groups();
             self.go_on_in_all(most);
         }
@@ -482,16 +499,24 @@ impl<'a> Search<'a> {
     /// Makes a tile of each group of the smallest cells that isn't large, for
     /// cells that are smaller still. The others stay unknown.
     fn divide_groups(&mut self) {
-        self.deeper = true;
+        self.rounds += 1;
         let cells = std::mem::take(&mut self.smallest);
         self.having = cells.iter().filter(|c| c.1).map(|c| c.0).collect();
         let cells: Vec<Cell> = cells.into_iter().map(|c| c.0).collect();
         for group in groups(&cells, &self.cancel) {
-            if self.is_within(&group, DIVIDED_PX) {
-                let r = hull(&group);
+            let r = hull(&group);
+            let is_small = self.rounds == 1 && self.is_within(&group, DIVIDED_PX);
+            let may_be_cusp = self.all[0].want == Want::Zero
+                && self.is_within(&group, CUSP_PX)
+                && (self.rounds == 1 || !self.is_within(&group, POINT_PX));
+            let (mut divides, mut jump) = (is_small || may_be_cusp, false);
+            if divides {
                 self.spend(cost(self.all));
                 let jumps = |c: &Condition| c.field.enclose(&r).dec < Dec::Dac;
-                let jump = self.all.iter().any(jumps);
+                jump = self.all.iter().any(jumps);
+                divides = is_small || !jump;
+            }
+            if divides {
                 let more = MORE[usize::from(jump)];
                 let mut tile = Tile::new(group[0]);
                 tile.most = more * group.len().max(4);
@@ -512,12 +537,7 @@ impl<'a> Search<'a> {
                 self.tiles.push(tile);
             } else {
                 for c in group {
-                    self.settle(
-                        c,
-                        State::Unknown {
-                            exists: self.having.contains(&c),
-                        },
-                    );
+                    self.leave(c, self.having.contains(&c));
                 }
             }
         }
@@ -599,7 +619,7 @@ impl<'a> Search<'a> {
 
     /// Leaves one of the smallest cells unknown, for now or for good.
     fn leave(&mut self, c: Cell, exists: bool) {
-        if self.deeper {
+        if self.rounds == ROUNDS {
             self.settle(c, State::Unknown { exists });
         } else {
             self.smallest.push((c, exists));
@@ -616,7 +636,7 @@ impl<'a> Search<'a> {
             }
             if tile.level.len() > tile.most {
                 for c in std::mem::take(&mut tile.level) {
-                    self.settle(c, State::Unknown { exists: false });
+                    self.leave(c, false);
                 }
             }
         }
@@ -662,7 +682,7 @@ impl<'a> Search<'a> {
         open.append(&mut tile.halves);
         open.extend(tile.waiting.take().map(|a| a.cell));
         // (A group's cells are few, and some may be known to have a point.)
-        if self.deeper {
+        if self.rounds > 0 {
             tile.halves = open;
             return;
         }
@@ -732,11 +752,10 @@ impl<'a> Search<'a> {
                         return self.look_at_edge(c, across);
                     }
                     // Terms may nearly cancel at a cusp or after clearing
-                    // a denominator. Before leaving a cell open at a hole
-                    // or in a small group, bound the sum with its slopes.
+                    // a denominator. Before leaving a cell open, and for
+                    // each in a small group, bound the sum with its slopes.
                     if cond.want == Want::Zero
-                        && (all.len() > 1 || self.deeper)
-                        && within(c, self.floor)
+                        && (self.rounds > 0 || within(c, self.floor))
                         && let Some(slopes) = &slopes
                     {
                         self.spend(2 * costs.enclosure);
@@ -1295,7 +1314,9 @@ impl<'a> Search<'a> {
     /// the smallest size already, where the cell is wider on the screen;
     /// `None` at the smallest size in both.
     fn halves(&self, c: Cell, axis: Option<Axis>) -> Option<[Cell; 2]> {
-        let (over_x, over_y) = (c.kx - self.floor.0, c.ky - self.floor.1);
+        let over = |n, k, floor| if has_room(n) { k - floor } else { 0 };
+        let over_x = over(c.i, c.kx, self.floor.0);
+        let over_y = over(c.j, c.ky, self.floor.1);
         match axis {
             Some(Axis::X) if over_x > 0 => Some(c.split_x()),
             Some(Axis::Y) if over_y > 0 => Some(c.split_y()),
@@ -1308,8 +1329,6 @@ impl<'a> Search<'a> {
     /// The halves of a cell in `axis`, down to `more` times below the size
     /// of the smallest cells.
     fn thin_halves(&self, c: Cell, axis: Axis, more: i32) -> Option<[Cell; 2]> {
-        // (The halves' numbers are to be exact as doubles.)
-        let has_room = |n: i64| n.unsigned_abs() < 1 << 51;
         match axis {
             Axis::X if c.kx > (self.floor.0 - more).max(-1022) && has_room(c.i) => {
                 Some(c.split_x())

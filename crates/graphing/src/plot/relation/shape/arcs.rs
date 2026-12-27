@@ -700,9 +700,17 @@ impl<'a> Tracer<'a> {
             if !one_sign(slope) {
                 let r = line.rect(Interval::new(a.t, b.t));
                 let want = self.want;
-                let (all, own) = self
+                let (mut all, own) = self
                     .probe
                     .enclose_with_slopes(&r, |v| Side::of(v, want).is_none());
+                // Where its terms nearly cancel, as beside a cusp, F's slopes
+                // tell sooner than halves on which side it is.
+                if let Some(s) = &own
+                    && !one_sign(turned(s.gradient, line.runs).0)
+                {
+                    self.probe.budget.spend(2 * self.probe.costs.enclosure);
+                    all = self.probe.condition.field.tighten(&r, &all, s.gradient);
+                }
                 // The curve can touch from either side. Accept the opposite
                 // sign only where it must run into this cell, or we could
                 // miss an isolated point or a whole excluded line. A change
