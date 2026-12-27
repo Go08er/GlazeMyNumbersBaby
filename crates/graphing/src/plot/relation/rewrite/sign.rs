@@ -76,15 +76,21 @@ impl Rewriter<'_> {
 
     /// In a product O·E² only the odd powers decide the sign away from
     /// E = 0. A strict test leaves a dashed line there. A closed one adds
-    /// just the part of that line outside the area already filled.
+    /// just the part of that line outside the area already filled. (O can be
+    /// a sum: x²y² − x³ is y² − x times x².)
     fn sign_of_powers(&mut self, p: &Poly, s: Sign) -> Option<Any> {
-        let (m, c) = p.only_term()?;
+        let m = p.common();
         if !m.factors().any(|(_, k)| k > 1) || !m.negative().is_one() {
             return None;
         }
-        let (odd, even) = m.by_parity();
-        let odd = self.term(Rat::int(1), &odd)?;
-        let odd = if c.is_negative() { neg(odd) } else { odd };
+        let (odd, even) = if let Some((m, c)) = p.only_term() {
+            let (odd, even) = m.by_parity();
+            let odd = self.term(Rat::int(1), &odd)?;
+            (if c.is_negative() { neg(odd) } else { odd }, even)
+        } else {
+            let square = m.square();
+            (self.expr(&p.over(&square)?)?, square.by_parity().1)
+        };
         let area = Claim::Sign(odd.clone(), s);
         if even.is_one() {
             return Some(vec![vec![area]]);

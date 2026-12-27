@@ -1138,15 +1138,17 @@ fn middle(r: &Rect) -> Point {
 /// Bound the strip by sides at most two cells apart. A whole side may
 /// already have a definite sign where neither of its cells does.
 ///
-/// Of a weak inequality one side of a cell may be a line of zeros, which
-/// belongs to it. But two are no bound, nor is one that is two cells from what
-/// is filled: from line to line F may be greater, however wide that is.
+/// One side of a cell may be a line of zeros: it belongs to what a weak
+/// inequality fills, and to what a strict one leaves empty. But two are no
+/// bound, nor is one that is two cells from another side with a sign: from line
+/// to line F may be greater, or less, however wide that is.
 fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
-    // Whether a side bounds what is filled, or, `Some(false)`, is a line.
+    // Whether a side bounds the strip, or, `Some(false)`, is a line.
     let bound = |r: &Rect| {
         let v = p.enclose(r);
-        let line = fill && p.condition.want == Want::NotPositive && v.iv == Interval::point(0.0);
-        let clear = if fill { v.lt0() } else { v.lo() >= 0.0 };
+        let belongs = !fill || p.condition.want == Want::NotPositive;
+        let line = belongs && v.iv == Interval::point(0.0);
+        let clear = if fill { v.lt0() } else { v.gt0() };
         (v.dec >= Dec::Dac && (clear || line)).then_some(clear)
     };
     [Axis::X, Axis::Y].into_iter().any(|axis| {

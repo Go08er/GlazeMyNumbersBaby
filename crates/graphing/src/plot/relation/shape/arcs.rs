@@ -1162,9 +1162,10 @@ impl<'a> Tracer<'a> {
     }
 
     /// The same where F may turn back across the cell. Its lines enter and
-    /// leave at the two ends, and as many as can go through from one to the
-    /// other: joined at one end, they would zigzag along a narrow strip.
-    /// `None` where one leaves elsewhere.
+    /// leave at the two ends. Which of them belong together is told by
+    /// levels that none crosses: between two such levels one line goes
+    /// through, or two meet. `None` where more do and it matters which, or
+    /// where one leaves elsewhere.
     fn side_by_side(&self, arc: &Arc, stops: &[Stop]) -> Option<Vec<u32>> {
         let ends = extent(&arc.rect, arc.along);
         let place = |id: u32| {
@@ -1180,10 +1181,50 @@ impl<'a> Tracer<'a> {
         if from.len() + to.len() != ids().count() {
             return None;
         }
-        let through = from.len().min(to.len());
-        let pairs = from.iter().zip(&to).flat_map(|(&a, &b)| [a, b]);
-        let rest = from[through..].iter().chain(&to[through..]).copied();
-        Some(pairs.chain(rest).collect())
+        let level = |id: &u32| place(*id).1;
+        let mut levels: Vec<f64> = from.iter().chain(&to).map(level).collect();
+        levels.sort_by(f64::total_cmp);
+        let near = self.tolerance(CHORD, other(arc.along));
+        let mut pairs = Vec::with_capacity(levels.len());
+        let (mut from, mut to) = (&from[..], &to[..]);
+        for k in 1..=levels.len() {
+            let below = match levels.get(k) {
+                Some(&next) => {
+                    let at = 0.5 * (levels[k - 1] + next);
+                    let count = |ids: &[u32]| ids.partition_point(|id| level(id) < at);
+                    let below = [count(from), count(to)];
+                    // (F is on the same side at both ends of a free level.)
+                    let sides_match = (below[0] + below[1]).is_multiple_of(2);
+                    if levels.len() <= 2 || !sides_match || !self.is_free(arc, at) {
+                        continue;
+                    }
+                    below
+                }
+                None => [from.len(), to.len()],
+            };
+            let (a, b);
+            (a, from) = from.split_at(below[0]);
+            (b, to) = to.split_at(below[1]);
+            if a.len() + b.len() > 2 {
+                let all = || a.iter().chain(b).map(level);
+                let low = all().fold(f64::INFINITY, f64::min);
+                if all().any(|t| t - low > near) {
+                    return None;
+                }
+            }
+            // Joined at one end, they would zigzag along a narrow strip.
+            let through = a.len().min(b.len());
+            pairs.extend(a.iter().zip(b).flat_map(|(&a, &b)| [a, b]));
+            pairs.extend(a[through..].iter().chain(&b[through..]));
+        }
+        Some(pairs)
+    }
+
+    /// Whether no line crosses the level `at` in the cell.
+    fn is_free(&self, arc: &Arc, at: f64) -> bool {
+        let runs = arc.along;
+        let level = Line { runs, at }.rect(extent(&arc.rect, runs));
+        Side::of(&self.probe.enclose(&level), self.want).is_some()
     }
 
     /// The way round a cell, if every edge has proven crossings.

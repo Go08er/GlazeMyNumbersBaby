@@ -228,3 +228,42 @@ fn an_area_from_an_equation_is_guessed_at() {
         assert!(!p.guess.fill.is_empty(), "{text}");
     }
 }
+
+/// Samples may show nothing in an unknown area, but something there may still
+/// be missing: the area says so then.
+#[test]
+fn an_unknown_area_never_looks_empty() {
+    let units = Viewport::new(-500.0, 500.0, -400.0, 400.0, 1000.0, 800.0);
+    let upright = Viewport::default_for_size(516.0, 690.0);
+    let level = Viewport::default_for_size(640.0, 400.0);
+    let mut hidden = Vec::new();
+    for (text, vp) in [
+        ("(x-1)*(x-1.5)^2*(x-2)^2>0", &units),
+        ("(x^2+y^2)^3=0.99*x^6", &upright),
+        ("(x^2+y^2)^3=0.99*x^6", &level),
+    ] {
+        let mut g = Graph::new();
+        let id = g.add_equation(text);
+        assert!(g.error(id).is_none(), "{text}");
+        let p = g.plot(vp).remove(0).plot;
+        let guess = &p.guess;
+        let shown = || {
+            let all = guess.curves.iter().chain(&guess.fill).chain(&guess.unclear);
+            all.flatten()
+        };
+        for area in &p.unknown {
+            let ends = |of: fn(&Point) -> f64| {
+                area.iter()
+                    .map(of)
+                    .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)))
+            };
+            let (x, y) = (ends(|p| p.x), ends(|p| p.y));
+            let px = ((x.1 - x.0) / vp.x_per_px()).max((y.1 - y.0) / vp.y_per_px());
+            let is_in = |p: &Point| (x.0..=x.1).contains(&p.x) && (y.0..=y.1).contains(&p.y);
+            if px > 4.0 && !shown().any(is_in) {
+                hidden.push(format!("{text} at {} x {}: {px} px", vp.width, vp.height));
+            }
+        }
+    }
+    assert!(hidden.is_empty(), "{hidden:#?}");
+}

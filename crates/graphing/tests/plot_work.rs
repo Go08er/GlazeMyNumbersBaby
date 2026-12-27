@@ -1,0 +1,74 @@
+//! What a plot costs, counted in work and so the same on every computer: for
+//! relations of which a proof or a rule once took many times what the rest of
+//! the picture did, or which are among the dearest that people plot.
+
+use graphing::graph::EquationPlot;
+use graphing::plot::total_length;
+use graphing::{Graph, Viewport};
+
+const SIZES: [(f64, f64); 3] = [(320.0, 200.0), (640.0, 400.0), (1280.0, 800.0)];
+
+/// Each with its work at those sizes, in millions.
+const COSTS: [(&str, [f64; 3]); 4] = [
+    // Long groups of open cells round a cusp, in rectangles thousands of
+    // times as large.
+    ("(y-sin(x))^2=x^7", [72.0, 470.0, 583.0]),
+    // x² is a factor of both sides: what is left is a parabola.
+    ("(x*y)^2<=x^3", [1.5, 2.0, 6.0]),
+    // A deltoid, with three cusps, and a rose, whose seven leaves meet.
+    (
+        "(x^2+y^2)^2+18*(x^2+y^2)-27=8*(x^3-3*x*y^2)",
+        [69.0, 90.0, 197.0],
+    ),
+    (
+        "(x^2+y^2)^4=x^7-21*x^5*y^2+35*x^3*y^4-7*x*y^6",
+        [428.0, 344.0, 277.0],
+    ),
+];
+
+fn plot(text: &str, (w, h): (f64, f64)) -> EquationPlot {
+    let mut graph = Graph::new();
+    let id = graph.add_equation(text);
+    assert!(graph.error(id).is_none(), "{text}");
+    graph.plot(&Viewport::default_for_size(w, h)).remove(0)
+}
+
+#[test]
+fn no_plot_costs_twice_what_it_did() {
+    let mut dearer = Vec::new();
+    for (text, costs) in COSTS {
+        for (size, cost) in SIZES.into_iter().zip(costs) {
+            let work = plot(text, size).work as f64 / 1e6;
+            if work > 2.0 * cost {
+                dearer.push(format!("{text} at {size:?}: {work:.1} M, not {cost}"));
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:#?}");
+}
+
+/// What a cusp takes is not missing where the rest of its curve is drawn.
+#[test]
+fn a_cusp_leaves_its_curve_certain() {
+    for size in SIZES {
+        let p = plot("(y-sin(x))^2=x^7", size).plot;
+        assert!(!p.curves.is_empty(), "{size:?}");
+        assert!(p.guess.is_empty(), "{size:?}");
+    }
+}
+
+/// The line x = 0 is drawn beside the parabola's area, where a weak
+/// inequality holds on it, and neither is a guess.
+#[test]
+fn a_common_square_is_taken_out_of_a_sum() {
+    for text in ["(x*y)^2<=x^3", "x^2*y^2<=x^3", "(x*y)^2<x^3"] {
+        for size in SIZES {
+            let p = plot(text, size).plot;
+            assert!(p.guess.is_empty(), "{text} at {size:?}");
+            // (In two pieces: at the origin it is the parabola's.)
+            let on_axis = p.curves.iter().filter(|l| l.iter().all(|p| p.x == 0.0));
+            let axis = total_length(&on_axis.cloned().collect::<Vec<_>>()) > 19.0;
+            assert_eq!(axis, text.contains("<="), "{text} at {size:?}");
+        }
+    }
+}
