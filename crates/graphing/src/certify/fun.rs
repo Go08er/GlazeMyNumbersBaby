@@ -1323,7 +1323,7 @@ pub fn rational_numerators(e: &Expr) -> Option<[Expr; 3]> {
 /// `e` with each constant exponent that is a typed decimal (`x^0.9`)
 /// written as the exact fraction it is (`x^(9/10)`). The two agree wherever
 /// the decimal power is defined (base ≥ 0, or an integer exponent).
-fn exact_exponents(e: &Expr) -> Expr {
+pub(crate) fn exact_exponents(e: &Expr) -> Expr {
     e.map(&|n| match n {
         Expr::Bin(BinOp::Pow, a, b)
             if !b.contains_x()

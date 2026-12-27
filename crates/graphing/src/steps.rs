@@ -19,6 +19,7 @@ use crate::compile::{self, CompileOptions, Program};
 use crate::interval::{Ctx, DecInterval, Interval, taylor};
 use crate::lexer::ParseOptions;
 use crate::parser::parse_input;
+use crate::plot::IntervalFn;
 use crate::simplify::{self, Dir, Settings};
 use crate::texts::{Random, in_the_files, made};
 use crate::{Equation, TrigUnit, diff};
@@ -45,6 +46,7 @@ const STEPS: &[Step] = &[
     ("poles", poles),
     ("tails", tails),
     ("sides", sides),
+    ("places", places),
 ];
 
 const POINTS: [f64; 9] = [0.0, 1.0, -1.0, 0.5, -2.5, 3.0, 1e-9, 1e8, -1e300];
@@ -286,6 +288,29 @@ fn sides(e: &Expr, opts: CompileOptions<'_>) -> String {
     out
 }
 
+/// Copies with something else in places, with every second kink's sides
+/// unknown, and what the plotter reads off the tree.
+fn places(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let f = Fun::new(e, opts, 1000, None);
+    put(&mut out, (fun::exact_exponents(e), fun::zero_factors(e)));
+    for skip in [0, 1] {
+        let kinks = f.kink_args().into_iter().skip(skip).step_by(2);
+        let kinks: Vec<_> = kinks.map(|a| (a, false, true)).collect();
+        for left in [true, false] {
+            put(&mut out, fun::one_sided(e, &kinks, left));
+        }
+    }
+    let curve = IntervalFn::new(e.clone(), &opts);
+    put(&mut out, (curve.has_loose_sum(), curve.cost()));
+    let q = |n, d| simplify::Q::new(n, d).unwrap();
+    for x in [q(0, 1), q(1, 1), q(-1, 2), q(3, 1), q(-7, 3)] {
+        put(&mut out, curve.exact_at(x));
+        put(&mut out, curve.exact_at_xy(x, q(-2, 1)));
+    }
+    out
+}
+
 /// The certificate and the panel written from it, and certificates whose
 /// budget runs out.
 fn analysis(eq: &Equation, opts: CompileOptions<'_>) -> String {
@@ -336,7 +361,7 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
 
 /// Each of these shows a mistake that the equations in the files may not:
 /// planted in the code before a rewrite, it showed in none of those tried.
-const ALSO: [&str; 30] = [
+const ALSO: [&str; 35] = [
     // A sign lost in a difference in brackets.
     "x^2-(x-1)",
     // A logarithm's base and argument taken for each other; its derivative
@@ -388,6 +413,14 @@ const ALSO: [&str; 30] = [
     "x+(1/0)°",
     "x^|3^20001|",
     "x+1/min(a*0,0)",
+    // A typed decimal exponent in the base of another, and in an exponent.
+    "(x^0.9+x)^0.7",
+    "x^(2^0.9)",
+    // A kink inside the argument that the greatest of three is.
+    "max(|x|,-5,x-9)",
+    // A shared factor beside a negative rest; 0 taken for a positive term.
+    "x*e^x+(-x)*2",
+    "x^2+0",
 ];
 
 /// The equations among the texts, one for each that is read alike.
