@@ -264,7 +264,6 @@ impl FieldUndo {
             text: text.text().into(),
             cursor: count(text.position()),
             anchor: count(text.property::<i32>("selection-bound")),
-            shows: None,
         })
     }
 

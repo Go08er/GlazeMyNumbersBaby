@@ -389,8 +389,8 @@ impl GraphPage {
         for (name, v) in vars {
             let e = self.vars.entry(name);
             let e = e.or_insert_with(|| TextEdit::new("", 24));
-            if value_in(e, separator) != Some(v.value()) {
-                e.show(v.value(), &format_value(v.value(), separator));
+            if variable::committed(&e.text, separator) != Some(v.value()) {
+                e.set_text(&variable::shown(v.value(), separator));
             }
         }
     }
@@ -540,10 +540,11 @@ impl GraphPage {
         &mut self.graph
     }
 
-    /// Takes what a variable's field has as its value ([`value_in`]), as
-    /// Enter does and leaving the field: its slider is widened to it, and a
-    /// text that is no number becomes the value again. The value it shows
-    /// already changes nothing. False if `fid` is no such field.
+    /// Takes what a variable's field has as its value
+    /// ([`variable::committed`]), as Enter does and leaving the field: its
+    /// slider is widened to it, and the field shows it as any value; a text
+    /// that is no number becomes the value again. False if `fid` is no such
+    /// field.
     fn take_value(&mut self, fid: ui::Id) -> bool {
         let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
         let Some((name, e)) = var else { return false };
@@ -551,10 +552,8 @@ impl GraphPage {
         let Some(v) = self.graph.variable(name).map(|v| v.value()) else {
             return true;
         };
-        let Some(x) = value_in(e, separator) else {
-            e.show(v, &format_value(v, separator));
-            return true;
-        };
+        let x = variable::committed(&e.text, separator).unwrap_or(v);
+        e.write_back(&variable::shown(x, separator));
         if x == v {
             return true;
         }
@@ -934,7 +933,7 @@ impl GraphPage {
         let value = session::on_step(&v, to);
         self.graph.set_variable(&name, value);
         if let Some(e) = self.vars.get_mut(&name) {
-            e.show(value, &format_value(value, self.language_separator));
+            e.set_text(&variable::shown(value, self.language_separator));
         }
         self.graph_changed();
         self.analysis_inputs_changed();
@@ -1412,7 +1411,7 @@ impl GraphPage {
                     slider,
                     frac,
                     &format!("Variable {name}"),
-                    &format_value(v.value(), self.language_separator),
+                    &variable::shown(v.value(), self.language_separator),
                     [v.value(), v.min(), v.max(), var_step(&v)],
                 );
                 if let Some(e) = self.vars.get(&name) {
@@ -2327,34 +2326,9 @@ fn release_free_memory() {
     }
 }
 
-/// The value a variable's field has: the one it shows, to its last decimal,
-/// or the number the user typed; none if the field can't read that.
-fn value_in(e: &TextEdit, language_separator: char) -> Option<f64> {
-    let typed = || variable::parse_variable(&e.text, language_separator);
-    e.shows().filter(|x| x.is_finite()).or_else(typed)
-}
-
-/// `v` as its field shows it, and in e-notation past 10¹⁵ (an earlier
-/// version's session can have it), where every double is whole.
-fn format_value(v: f64, language_separator: char) -> String {
-    if !v.is_finite() || v.abs() >= 1e15 {
-        return format!("{v:e}");
-    }
-    variable::shown(v, language_separator)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A variable's value as its field shows it, however big.
-    #[test]
-    fn variable_values_format_at_any_size() {
-        assert_eq!(format_value(1.23456, '.'), "1.235");
-        assert_eq!(format_value(-0.0001, '.'), "0");
-        assert_eq!(format_value(1e306, '.'), "1e306");
-        assert_eq!(format_value(-2.5e20, '.'), "-2.5e20");
-    }
 
     /// Pre-review: a variable's slider works from the keyboard (and says
     /// its number).
@@ -2639,60 +2613,65 @@ mod tests {
         }
     }
 
-    /// A value typed is taken whatever the field showed before: 1 over
-    /// 1.0004, which shows as 1 too (the graph kept 1.0004). One not
-    /// edited, or edited and undone, stays as it is, to its last decimal.
+    /// A value typed is the one the field shows once it is taken, to three
+    /// decimals, as in GMNB; undo takes both back, and redo brings back
+    /// the one shown. What is no number leaves the value and its text.
     #[test]
-    fn a_value_typed_is_told_from_one_only_shown() {
+    fn a_value_typed_is_the_one_shown() {
         let mut g = GraphPage::for_test(session::from_list("x+10000*(a-1)"));
         let a = var_field("a");
-        let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
         let enter = |g: &mut GraphPage| {
             with_cx(g, &mut Some(a), |g, cx| g.field_activate(a, cx));
         };
+        let has = |g: &GraphPage, text: &str, value: f64| {
+            assert_eq!(g.vars["a"].text, text);
+            assert_eq!(g.graph.variable("a").unwrap().value(), value);
+        };
         g.focus_moved(Some(a));
-        type_value(&mut g, "1.0004");
+        type_value(&mut g, "5.0004");
         enter(&mut g);
-        assert_eq!(value(&g), 1.0004);
+        has(&g, "5", 5.0);
         g.field(a).unwrap().select_all();
-        type_value(&mut g, "1");
-        enter(&mut g);
-        assert_eq!(value(&g), 1.0);
+        type_value(&mut g, "2.4142");
+        g.focus_moved(None);
+        has(&g, "2.414", 2.414);
 
-        g.graph.set_variable("a", 1.0004);
-        g.sync_vars();
-        g.focus_moved(None);
         g.focus_moved(Some(a));
-        assert_eq!(g.vars["a"].text, "1");
+        assert!(g.field(a).unwrap().undo());
         enter(&mut g);
-        g.focus_moved(None);
-        assert_eq!(value(&g), 1.0004);
-        g.focus_moved(Some(a));
-        type_value(&mut g, "35");
-        assert!(g.field(a).unwrap().undo());
-        g.focus_moved(None);
-        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0004));
-        g.focus_moved(Some(a));
-        type_value(&mut g, "1");
-        g.focus_moved(None);
-        assert_eq!(value(&g), 1.0);
-
-        // Typed, taken back and made again is typed: the field had it, the
-        // graph didn't.
-        g.graph.set_variable("a", 1.0004);
-        g.sync_vars();
-        g.focus_moved(Some(a));
-        g.field(a).unwrap().select_all();
-        type_value(&mut g, "1");
-        assert!(g.field(a).unwrap().undo());
+        has(&g, "5", 5.0);
         assert!(g.field(a).unwrap().redo());
         enter(&mut g);
-        assert_eq!(value(&g), 1.0);
-        // Cleared as a whole by an assistive technology: no number, so the
-        // field shows the value again.
+        has(&g, "2.414", 2.414);
+
+        // Cleared as a whole by an assistive technology.
         g.field(a).unwrap().replace("");
         enter(&mut g);
-        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0));
+        has(&g, "2.414", 2.414);
+        assert!(g.field(a).unwrap().undo());
+        enter(&mut g);
+        has(&g, "2.414", 2.414);
+    }
+
+    /// The slider never gives a value the field doesn't show whole: it
+    /// goes by tenths, and its ends are values typed.
+    #[test]
+    fn a_sliders_value_is_the_one_shown() {
+        let mut g = GraphPage::for_test(session::from_list("a*x"));
+        let a = var_field("a");
+        for (min, max) in [("-7.0614", "9.2596"), ("-1e9", "999999999.9996")] {
+            for end in [min, max] {
+                g.focus_moved(Some(a));
+                type_value(&mut g, end);
+                g.focus_moved(None);
+            }
+            for i in 0..=1000 {
+                let at = Adjust::Fraction(f64::from(i) / 1000.0);
+                assert!(g.adjust_slider(var_slider("a"), at));
+                let value = g.graph.variable("a").unwrap().value();
+                assert_eq!(variable::committed(&g.vars["a"].text, '.'), Some(value));
+            }
+        }
     }
 
     /// The value field reads the language's decimal separator, and `.` too,
@@ -2704,7 +2683,7 @@ mod tests {
         let a = var_field("a");
         for (typed, value, text) in [
             ("1,5", 1.5, "1,5"),
-            ("2.5", 2.5, "2.5"),
+            ("2.5", 2.5, "2,5"),
             ("2e9", 2.5, "2,5"),
             ("1.234,5", 2.5, "2,5"),
         ] {
@@ -2755,20 +2734,27 @@ mod tests {
         let a = var_field("a");
         let mut g = GraphPage::for_test(session::from_list("a*x"));
         let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
+        let as_shown = |x: f64| variable::shown(x, '.');
         let first = value(&g);
-        let (mut texts, mut at) = (vec![(format_value(first, '.'), first)], 0);
+        let (mut texts, mut at) = (vec![(as_shown(first), first)], 0);
         for (n, &act) in acts.iter().enumerate() {
-            let on_field = matches!(act, Act::Type(_) | Act::Undo | Act::Redo | Act::Enter);
-            if on_field {
+            let editing = matches!(act, Act::Type(_) | Act::Undo | Act::Redo);
+            if editing || matches!(act, Act::Enter) {
                 g.focus_moved(Some(a));
             }
-            let mut shown = None;
+            if !editing {
+                // It takes the text's value first, and the text is that.
+                texts[at].0 = as_shown(texts[at].1);
+            }
+            let mut set = None;
             match act {
                 Act::Type(x) => {
+                    let text = x.to_string();
                     g.field(a).unwrap().select_all();
-                    type_value(&mut g, &x.to_string());
+                    type_value(&mut g, &text);
+                    let value = variable::committed(&text, '.').unwrap();
                     texts.truncate(at + 1);
-                    texts.push((x.to_string(), x));
+                    texts.push((text, value));
                     at += 1;
                 }
                 Act::Undo => at -= usize::from(g.field(a).unwrap().undo()),
@@ -2777,23 +2763,17 @@ mod tests {
                 Act::Leave => _ = g.focus_moved(None),
                 Act::Slide(end) => {
                     assert!(g.adjust_slider(var_slider("a"), end));
-                    shown = Some(value(&g));
+                    set = Some(value(&g));
                 }
                 Act::Set(x) => {
                     g.graph_mut().set_variable("a", x);
                     g.sync_vars();
-                    // The field keeps a text that has the value.
-                    shown = (texts[at].1 != x).then_some(x);
+                    set = Some(x);
                 }
             }
-            // A value the page shows: the text is its own then, and the
-            // history goes if that is another one.
-            if let Some(x) = shown {
-                let text = format_value(x, '.');
-                if texts[at].0 != text {
-                    (texts, at) = (vec![(text.clone(), x)], 0);
-                }
-                texts[at] = (text, x);
+            // Another value the page writes ends the history.
+            if let Some(x) = set.filter(|x| *x != texts[at].1) {
+                (texts, at) = (vec![(as_shown(x), x)], 0);
             }
             let (text, want) = &texts[at];
             let done = &acts[..=n];
@@ -2805,10 +2785,9 @@ mod tests {
     }
 
     /// The value is what its field has, in any order of typing, Enter, undo,
-    /// redo, leaving, the slider, and values set from outside that show
-    /// alike: undone, the one shown then, to its last decimal; redone, the
-    /// one typed. (The graph kept 5.0004 under a 5 typed, entered, undone
-    /// and redone, the slider moved in between.)
+    /// redo, leaving, the slider, and values set from outside. (The graph
+    /// kept 5.0004 under a 5 typed, entered, undone and redone, the slider
+    /// moved in between.)
     #[test]
     fn a_value_is_what_its_field_has_in_any_order() {
         use Act::*;
@@ -2837,21 +2816,18 @@ mod tests {
         };
         for _ in 0..1_000 {
             let acts: Vec<Act> = (0..20)
-                .map(|_| {
-                    let x = [5.0, 5.0004, 4.9996, 4.0][next(4)];
-                    match next(12) {
-                        0 | 1 => Type(x),
-                        2 | 3 => Undo,
-                        4 | 5 => Redo,
-                        6 | 7 => Enter,
-                        8 | 9 => Leave,
-                        10 => Slide(if next(4) == 0 {
-                            Adjust::Min
-                        } else {
-                            Adjust::Max
-                        }),
-                        _ => Set(x),
-                    }
+                .map(|_| match next(12) {
+                    0 | 1 => Type([5.0, 5.0004, 5.0016, 4.0][next(4)]),
+                    2 | 3 => Undo,
+                    4 | 5 => Redo,
+                    6 | 7 => Enter,
+                    8 | 9 => Leave,
+                    10 => Slide(if next(4) == 0 {
+                        Adjust::Min
+                    } else {
+                        Adjust::Max
+                    }),
+                    _ => Set([5.0, 5.002, 4.0][next(3)]),
                 })
                 .collect();
             play_value(&acts);
