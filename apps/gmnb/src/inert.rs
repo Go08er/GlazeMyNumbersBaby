@@ -379,12 +379,12 @@ fn keep_selections(root: &gtk::Widget) {
 /// `root` and every widget below it (popovers too), each before what it
 /// holds.
 pub fn tree(root: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
-    let mut todo = vec![root.clone()];
-    std::iter::from_fn(move || {
-        let w = todo.pop()?;
-        // The first child last: it is the next.
-        todo.extend(std::iter::successors(w.last_child(), |c| c.prev_sibling()));
-        Some(w)
+    let root = root.clone();
+    std::iter::successors(Some(root.clone()), move |w| {
+        let up = std::iter::successors(Some(w.clone()), |w| w.parent());
+        let mut within = up.take_while(|w| *w != root);
+        w.first_child()
+            .or_else(|| within.find_map(|w| w.next_sibling()))
     })
 }
 
