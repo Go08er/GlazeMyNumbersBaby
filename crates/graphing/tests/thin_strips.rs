@@ -156,6 +156,9 @@ fn a_flat_crossing_needs_no_guess() {
         "ln(1+x) > x - x^2/2",
         "x^3 - 2x^2 + x <= 0",
         "x*|x^2-3x+2| <= 0",
+        // Nearly flat only: each line on its own took all the work there is.
+        "x^3 - 9.9x^2 + 32.67x - 35.937 < 0.000001",
+        "y^3 - 14.4y^2 + 69.12y - 110.592 > 0.000001",
     ] {
         let p = plot(text, &vp);
         assert!(p.unknown.is_empty() && p.guess.is_empty(), "{text}");
