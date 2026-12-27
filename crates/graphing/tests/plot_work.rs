@@ -155,3 +155,20 @@ fn a_cusp_is_followed_only_as_far_as_it_can_be_paid_for() {
     }
     assert!(dearer.is_empty(), "{dearer:#?}");
 }
+
+/// The two branches of (x + y)² = eˣ come together to the left. They are
+/// followed at each step as the view is dragged, or at none.
+#[test]
+fn a_cusp_is_followed_at_each_step_of_a_drag() {
+    let mut g = Graph::new();
+    let id = g.add_equation("(x+y)^2=e^x");
+    assert!(g.error(id).is_none());
+    let is_whole = |step: u32| {
+        let by = 0.15 * f64::from(step);
+        let view = Viewport::new(-16.0 + by, 16.0 + by, -10.0 + by, 10.0 + by, 640.0, 400.0);
+        let plot = g.plot(&view).remove(0).plot;
+        !plot.leaves_out(&view) && plot.guess.is_empty()
+    };
+    let open: Vec<u32> = (0..30).filter(|&step| !is_whole(step)).collect();
+    assert!(open.is_empty(), "not whole at {open:?}");
+}

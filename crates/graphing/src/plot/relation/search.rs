@@ -550,7 +550,9 @@ impl<'a> Search<'a> {
             reserved: self.out.reserved,
             held: self.held,
             open: [&self.smallest[..], &self.aside].concat(),
-            most: used.saturating_mul(1 + EXTRA).max(self.cheap),
+            // (A tenth more than `cheap`: drawing seldom takes all that is
+            // reserved.)
+            most: (used.saturating_mul(1 + EXTRA)).max(self.cheap.saturating_add(self.cheap / 10)),
             spent: spent.saturating_add(more),
             is_short: false,
         }
