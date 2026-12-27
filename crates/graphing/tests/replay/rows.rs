@@ -27,10 +27,13 @@
 use super::claims::{self, Subj, Tree, split};
 use super::growth::At;
 use super::iv::{self, Iv};
+use super::walk::{Read, down, down_paths, operands, up};
 use super::{
     B, Claim, ClaimResult, Class, Fx, Region, RowCert, RowResult, Side, Subject, Toward, r,
 };
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 // ------------------------------------------------------------ values
 
@@ -807,6 +810,20 @@ fn kink_nodes(
     e: &graphing::ast::Expr,
     out: &mut Vec<(graphing::ast::Expr, Critical)>,
 ) -> bool {
+    let mut modelled = true;
+    down(e, |e| {
+        modelled = modelled && kinks_of(fx, e, out);
+        modelled
+    });
+    modelled
+}
+
+/// [`kink_nodes`] of the node `e` alone.
+fn kinks_of(
+    fx: &Fx,
+    e: &graphing::ast::Expr,
+    out: &mut Vec<(graphing::ast::Expr, Critical)>,
+) -> bool {
     use super::eval::{contains_x, written_rational};
     use graphing::ast::{BinOp, Expr, Func};
     match e {
@@ -877,13 +894,7 @@ fn kink_nodes(
         }
         _ => {}
     }
-    let kids: Vec<&Expr> = match e {
-        Expr::Neg(a) | Expr::Degrees(a) => vec![&**a],
-        Expr::Bin(_, a, b) => vec![&**a, &**b],
-        Expr::Call(_, args) => args.iter().collect(),
-        _ => Vec::new(),
-    };
-    kids.into_iter().all(|k| kink_nodes(fx, k, out))
+    true
 }
 
 /// `e`'s series to order k over the reals from the double p to q, p left
@@ -1105,6 +1116,35 @@ fn member_ks(x0: &Enc, p: &Enc, d: &Enc) -> Vec<rug::Integer> {
         .collect()
 }
 
+/// Gives `p` one of its options, if need be by moving who has it to another
+/// of theirs, and so on (an augmenting path): false if that can't be.
+fn assign<T: Clone + Eq + Hash>(
+    p: usize,
+    options: &[Vec<T>],
+    owner: &mut HashMap<T, usize>,
+) -> bool {
+    let mut used = HashSet::new();
+    // Each has what the one before wants, and the option to look at next.
+    let mut path = vec![(p, 0)];
+    while let Some((q, next)) = path.last_mut() {
+        let Some(o) = options[*q].get(*next) else {
+            path.pop();
+            continue;
+        };
+        *next += 1;
+        if !used.insert(o) {
+            continue;
+        }
+        let Some(&other) = owner.get(o) else {
+            let moves = path.iter().map(|&(q, next)| (&options[q][next - 1], q));
+            owner.extend(moves.map(|(o, q)| (o.clone(), q)));
+            return true;
+        };
+        path.push((other, 0));
+    }
+    false
+}
+
 /// Each of `found` (enclosures of numbers proven there: zeros, turns,
 /// poles) is a listed item of its own: one item, or one member of a listed
 /// family, stands for one number. Enclosures one inside another may be one
@@ -1157,37 +1197,14 @@ fn one_each(
             o
         })
         .collect();
-    // A matching of places to items, each item once (augmenting paths).
-    type Item = (usize, rug::Integer);
-    fn assign(
-        p: usize,
-        options: &[Vec<Item>],
-        owner: &mut std::collections::HashMap<Item, usize>,
-        used: &mut std::collections::HashSet<Item>,
-    ) -> bool {
-        for o in &options[p] {
-            if !used.insert(o.clone()) {
-                continue;
-            }
-            let free = match owner.get(o).copied() {
-                None => true,
-                Some(q) => assign(q, options, owner, used),
-            };
-            if free {
-                owner.insert(o.clone(), p);
-                return true;
-            }
-        }
-        false
-    }
-    let mut owner: std::collections::HashMap<Item, usize> = std::collections::HashMap::new();
+    // A matching of places to items, each item once.
+    let mut owner = HashMap::new();
     for p in 0..places.len() {
         if options[p].is_empty() {
             // (Not listed at all: said elsewhere.)
             continue;
         }
-        let mut used = std::collections::HashSet::new();
-        if !assign(p, &options, &mut owner, &mut used) {
+        if !assign(p, &options, &mut owner) {
             let other = options[p]
                 .iter()
                 .find_map(|o| owner.get(o))
@@ -1237,35 +1254,13 @@ fn shared_item(
                 .collect()
         })
         .collect();
-    fn assign(
-        p: usize,
-        options: &[Vec<usize>],
-        owner: &mut std::collections::HashMap<usize, usize>,
-        used: &mut std::collections::HashSet<usize>,
-    ) -> bool {
-        for &o in &options[p] {
-            if !used.insert(o) {
-                continue;
-            }
-            let free = match owner.get(&o).copied() {
-                None => true,
-                Some(q) => assign(q, options, owner, used),
-            };
-            if free {
-                owner.insert(o, p);
-                return true;
-            }
-        }
-        false
-    }
-    let mut owner = std::collections::HashMap::new();
+    let mut owner = HashMap::new();
     for p in 0..items.len() {
         // (An item with no proven place at all is said apart.)
         if options[p].is_empty() {
             continue;
         }
-        let mut used = std::collections::HashSet::new();
-        if !assign(p, &options, &mut owner, &mut used) {
+        if !assign(p, &options, &mut owner) {
             return Some(items[p].1);
         }
     }
@@ -1455,37 +1450,15 @@ fn members_apart(
             ));
         }
     }
-    // A place of its own for each member in the hull (augmenting paths).
-    fn assign(
-        m: usize,
-        options: &[Vec<usize>],
-        owner: &mut std::collections::HashMap<usize, usize>,
-        used: &mut std::collections::HashSet<usize>,
-    ) -> bool {
-        for &o in &options[m] {
-            if !used.insert(o) {
-                continue;
-            }
-            let free = match owner.get(&o).copied() {
-                None => true,
-                Some(n) => assign(n, options, owner, used),
-            };
-            if free {
-                owner.insert(o, m);
-                return true;
-            }
-        }
-        false
-    }
-    let mut owner = std::collections::HashMap::new();
+    // A place of its own for each member in the hull.
+    let mut owner = HashMap::new();
     for (m, member) in members.iter().enumerate() {
         // (A member with no proven place is said elsewhere, or past the
         // claims; one straddling the hull's end may lie outside it.)
         if !member.3 || options[m].is_empty() {
             continue;
         }
-        let mut used = std::collections::HashSet::new();
-        if !assign(m, &options, &mut owner, &mut used) {
+        if !assign(m, &options, &mut owner) {
             let (x, d) = (as_enc(member), places[options[m][0]]);
             return Some(format!(
                 "a member of the family through {:e}, at [{:e}, {:e}], has no proven place of \
@@ -1700,7 +1673,7 @@ pub fn check(fx: &Fx, rc: &RowCert, all: &[RowCert], results: &[ClaimResult]) ->
         ));
     }
     // The claims' own outcomes (looked up by key: a row has thousands).
-    let outcomes: std::collections::HashMap<String, &ClaimResult> = results
+    let outcomes: HashMap<String, &ClaimResult> = results
         .iter()
         .map(|r| (super::claim_key(&r.claim), r))
         .collect();
@@ -2591,18 +2564,20 @@ fn monotone_bridge(fx: &Fx, all: &[RowCert], x: B, want: Option<bool>, open_hi: 
 /// locally constant: (x/x)^(2⁵³ + 1), whose power the field doesn't read).
 /// With f continuous on a span (the caller's), f is constant there.
 fn locally_constant(fx: &Fx, e: &graphing::ast::Expr) -> bool {
-    use graphing::ast::Expr;
-    if !super::eval::contains_x(e)
-        || super::algebra::zero_derivative(e, &fx.lits, &fx.vars, fx.unit)
-    {
-        return true;
-    }
-    match e {
-        Expr::Neg(a) | Expr::Degrees(a) => locally_constant(fx, a),
-        Expr::Bin(_, a, b) => locally_constant(fx, a) && locally_constant(fx, b),
-        Expr::Call(_, args) => args.iter().all(|a| locally_constant(fx, a)),
-        _ => false,
-    }
+    let shown = |e| {
+        !super::eval::contains_x(e)
+            || super::algebra::zero_derivative(e, &fx.lits, &fx.vars, fx.unit)
+    };
+    let mut constant = true;
+    down(e, |e| {
+        if !constant || shown(e) {
+            return false;
+        }
+        // (x itself is not.)
+        constant = !operands(e).is_empty();
+        constant
+    });
+    constant
 }
 
 /// Boxes sorted by their low ends, each with the greatest high end of
@@ -3445,19 +3420,13 @@ fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
     };
     // (path, stand-in): shortest paths first, none inside another.
     let mut stood: Vec<(Vec<u8>, &'static str)> = Vec::new();
-    let mut zeros = Vec::new();
-    paths_where(
-        &f,
-        &|g, path| {
-            let excluded = divisor(&f, path) || {
-                let zeroed = replace_with(&f, path, Expr::exact(0.0));
-                fx.series(&zeroed, f64::NEG_INFINITY, f64::INFINITY, 0)[0].empty
-            };
-            excluded && off(g, 0.0).is_some()
-        },
-        &mut Vec::new(),
-        &mut zeros,
-    );
+    let zeros = paths_where(&f, |g, path| {
+        let excluded = divisor(&f, path) || {
+            let zeroed = replace_with(&f, path, Expr::exact(0.0));
+            fx.series(&zeroed, f64::NEG_INFINITY, f64::INFINITY, 0)[0].empty
+        };
+        excluded && off(g, 0.0).is_some()
+    });
     for path in zeros {
         let Some(g) = super::eval::at_path(&f, &path) else {
             continue;
@@ -3471,25 +3440,17 @@ fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
     // tan/sec exclude cos(u)=0; cot/csc exclude sin(u)=0. Once that
     // argument moves strictly off 0 at p and has no further zero on the
     // span, the call is defined throughout its punctured span.
-    let mut trig = Vec::new();
-    paths_where(
-        &f,
-        &|e, _| match e {
-            Expr::Call(Func::Tan | Func::Sec, a) => {
-                off(&Expr::Call(Func::Cos, a.clone()), 0.0).is_some()
-            }
-            Expr::Call(Func::Cot | Func::Csc, a) => {
-                off(&Expr::Call(Func::Sin, a.clone()), 0.0).is_some()
-            }
-            _ => false,
-        },
-        &mut Vec::new(),
-        &mut trig,
-    );
+    let trig = paths_where(&f, |e, _| match e {
+        Expr::Call(Func::Tan | Func::Sec, a) => {
+            off(&Expr::Call(Func::Cos, a.clone()), 0.0).is_some()
+        }
+        Expr::Call(Func::Cot | Func::Csc, a) => {
+            off(&Expr::Call(Func::Sin, a.clone()), 0.0).is_some()
+        }
+        _ => false,
+    });
     stood.extend(trig.into_iter().map(|path| (path, "__any")));
-    let mut es = Vec::new();
-    edges(fx, &f, &mut Vec::new(), &mut es);
-    for ed in es {
+    for ed in edges(fx, &f) {
         let Some(g) = super::eval::at_path(&f, &ed.path) else {
             continue;
         };
@@ -3759,27 +3720,16 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
             ));
             return Ok(());
         }
-        let (mut signed, mut any) = (Vec::new(), Vec::new());
-        paths_where(
-            &fx.f,
-            &|e, at| *e == g && zero_excluded(at),
-            &mut Vec::new(),
-            &mut signed,
-        );
-        paths_where(
-            &fx.f,
-            &|e, _| {
-                use graphing::ast::{Expr, Func};
-                let of = |f: Func, a: &Expr| Expr::Call(f, vec![a.clone()]);
-                match e {
-                    Expr::Call(Func::Tan | Func::Sec, a) => of(Func::Cos, &a[0]) == g,
-                    Expr::Call(Func::Cot | Func::Csc, a) => of(Func::Sin, &a[0]) == g,
-                    _ => false,
-                }
-            },
-            &mut Vec::new(),
-            &mut any,
-        );
+        let signed = paths_where(&fx.f, |e, at| *e == g && zero_excluded(at));
+        let any = paths_where(&fx.f, |e, _| {
+            use graphing::ast::{Expr, Func};
+            let of = |f: Func, a: &Expr| Expr::Call(f, vec![a.clone()]);
+            match e {
+                Expr::Call(Func::Tan | Func::Sec, a) => of(Func::Cos, &a[0]) == g,
+                Expr::Call(Func::Cot | Func::Csc, a) => of(Func::Sin, &a[0]) == g,
+                _ => false,
+            }
+        });
         stand_ins.push((signed, any));
     }
     // The tree(s) to check definedness on.
@@ -4052,11 +4002,19 @@ struct Edge {
 /// < 1); acosh (g ≥ 1); a power with a varying exponent (a positive base,
 /// or 0 to a positive power); 0^b (b > 0). Which side of the edge holds,
 /// at the edge itself, is f's evaluation with g = c.
-fn edges(fx: &Fx, e: &graphing::ast::Expr, path: &mut Vec<u8>, out: &mut Vec<Edge>) {
+fn edges(fx: &Fx, e: &graphing::ast::Expr) -> Vec<Edge> {
+    let mut out = Vec::new();
+    down_paths(e, |e, path| {
+        edges_at(fx, e, path, &mut out);
+        true
+    });
+    out
+}
+
+/// [`edges`] of the node `e` alone, at `path`.
+fn edges_at(fx: &Fx, e: &graphing::ast::Expr, path: &[u8], out: &mut Vec<Edge>) {
     use graphing::ast::{BinOp, Expr, Func};
     let mut push = |i: u8, c: f64, above: bool| {
-        let mut p = path.clone();
-        p.push(i);
         let stand_in = match (c == 0.0, above) {
             (true, true) => "__pos",
             (true, false) => "__neg",
@@ -4064,7 +4022,7 @@ fn edges(fx: &Fx, e: &graphing::ast::Expr, path: &mut Vec<u8>, out: &mut Vec<Edg
             _ => "__unit",
         };
         out.push(Edge {
-            path: p,
+            path: [path, &[i]].concat(),
             c,
             above,
             stand_in,
@@ -4114,22 +4072,6 @@ fn edges(fx: &Fx, e: &graphing::ast::Expr, path: &mut Vec<u8>, out: &mut Vec<Edg
         },
         _ => {}
     }
-    let kids: Vec<&Expr> = match e {
-        Expr::Neg(a) | Expr::Degrees(a) => vec![&**a],
-        Expr::Bin(_, a, b) => vec![&**a, &**b],
-        Expr::Call(_, args) => args.iter().collect(),
-        _ => Vec::new(),
-    };
-    for (i, k) in kids.into_iter().enumerate() {
-        // A path names a child by a byte: the edges under a child past the
-        // 256th (of a min or max) have no path, and are left out, not
-        // found under another child's (the 257th's index wrapped to the
-        // first's: review 18's audit). Fewer edges show less, never more.
-        let Ok(i) = u8::try_from(i) else { break };
-        path.push(i);
-        edges(fx, k, path, out);
-        path.pop();
-    }
 }
 
 /// The end of a piece known only to the enclosure `x` (a low end: the
@@ -4147,9 +4089,7 @@ fn enclosed_end(fx: &Fx, x: B, low: bool) -> Option<bool> {
     }
     iv::set_prec(160);
     let (near, far) = if low { (x.1, x.0) } else { (x.0, x.1) };
-    let mut es = Vec::new();
-    edges(fx, &fx.f, &mut Vec::new(), &mut es);
-    for ed in es {
+    for ed in edges(fx, &fx.f) {
         let Some(g) = super::eval::at_path(&fx.f, &ed.path) else {
             continue;
         };
@@ -4187,20 +4127,21 @@ fn enclosed_end(fx: &Fx, x: B, low: bool) -> Option<bool> {
 /// positive power (a chain of them) that is one of these.
 fn divisor(f: &graphing::ast::Expr, path: &[u8]) -> bool {
     use graphing::ast::{BinOp, Expr};
-    let Some((last, up)) = path.split_last() else {
-        return false;
-    };
-    match super::eval::at_path(f, up) {
-        Some(Expr::Bin(BinOp::Div, ..)) => *last == 1,
-        Some(Expr::Bin(BinOp::Pow, _, k)) if *last == 0 => {
-            match super::eval::written_rational(k, &super::eval::Lits::default()) {
-                Some((p, _)) if p < 0 => true,
-                Some((p, _)) if p > 0 => divisor(f, up),
-                _ => false,
+    let mut path = path;
+    while let Some((last, up)) = path.split_last() {
+        match super::eval::at_path(f, up) {
+            Some(Expr::Bin(BinOp::Div, ..)) => return *last == 1,
+            Some(Expr::Bin(BinOp::Pow, _, k)) if *last == 0 => {
+                match super::eval::written_rational(k, &super::eval::Lits::default()) {
+                    Some((p, _)) if p < 0 => return true,
+                    Some((p, _)) if p > 0 => path = up,
+                    _ => return false,
+                }
             }
+            _ => return false,
         }
-        _ => false,
     }
+    false
 }
 
 /// Paths to nodes of f's tree.
@@ -4208,29 +4149,16 @@ type Paths = Vec<Vec<u8>>;
 
 /// The paths of the nodes of `e` that `is` holds of, none inside another
 /// (a path names a child by a byte: those past the 256th are left out).
-fn paths_where(
-    e: &graphing::ast::Expr,
-    is: &dyn Fn(&graphing::ast::Expr, &[u8]) -> bool,
-    path: &mut Vec<u8>,
-    out: &mut Paths,
-) {
-    use graphing::ast::Expr;
-    if is(e, path) {
-        out.push(path.clone());
-        return;
-    }
-    let kids: Vec<&Expr> = match e {
-        Expr::Neg(a) | Expr::Degrees(a) => vec![&**a],
-        Expr::Bin(_, a, b) => vec![&**a, &**b],
-        Expr::Call(_, args) => args.iter().collect(),
-        _ => Vec::new(),
-    };
-    for (i, k) in kids.into_iter().enumerate() {
-        let Ok(i) = u8::try_from(i) else { break };
-        path.push(i);
-        paths_where(k, is, path, out);
-        path.pop();
-    }
+fn paths_where(e: &graphing::ast::Expr, is: impl Fn(&graphing::ast::Expr, &[u8]) -> bool) -> Paths {
+    let mut out = Vec::new();
+    down_paths(e, |e, path| {
+        let found = is(e, path);
+        if found {
+            out.push(path.to_vec());
+        }
+        !found
+    });
+    out
 }
 
 /// `t` with the node at `path` replaced by a stand-in variable.
@@ -4245,28 +4173,22 @@ fn replace_with(
     new: graphing::ast::Expr,
 ) -> graphing::ast::Expr {
     use graphing::ast::Expr;
-    let Some((&i, rest)) = path.split_first() else {
-        return new;
-    };
-    match t {
-        Expr::Neg(a) => Expr::Neg(Box::new(replace_with(a, rest, new))),
-        Expr::Degrees(a) => Expr::Degrees(Box::new(replace_with(a, rest, new))),
-        Expr::Bin(op, a, b) => {
-            if i == 0 {
-                Expr::Bin(*op, Box::new(replace_with(a, rest, new)), b.clone())
-            } else {
-                Expr::Bin(*op, a.clone(), Box::new(replace_with(b, rest, new)))
-            }
-        }
-        Expr::Call(f, args) => {
-            let mut args = args.clone();
-            if let Some(a) = args.get_mut(i as usize) {
-                *a = replace_with(a, rest, new);
-            }
-            Expr::Call(*f, args)
-        }
-        other => other.clone(),
+    let mut out = t.clone();
+    let mut at = &mut out;
+    for &i in path {
+        let below = match at {
+            Expr::Neg(a) | Expr::Degrees(a) => Some(&mut **a),
+            Expr::Bin(_, a, b) => Some(if i == 0 { &mut **a } else { &mut **b }),
+            Expr::Call(_, args) => args.get_mut(usize::from(i)),
+            _ => None,
+        };
+        let Some(below) = below else {
+            return t.clone();
+        };
+        at = below;
     }
+    *at = new;
+    out
 }
 
 // ------------------------------------------------------------ period
@@ -5666,15 +5588,15 @@ fn exact_piq_tail(q: rug::Rational, k: i32) -> Tail {
 /// vᵏ for v of one sign: a negative v only with `odd` ((−a)ᵏ = ±aᵏ by the
 /// parity of k's numerator, the real root).
 fn power_iv(v: &Iv, k: &rug::Rational, odd: bool) -> Option<Iv> {
-    if v.gt(0.0) {
-        let p = iv::pow_ratio(v, k.numer(), k.denom());
-        return (!p.empty && p.bounded()).then_some(p);
-    }
-    if v.lt(0.0) && odd {
-        let p = power_iv(&iv::neg(v), k, odd)?;
-        return Some(if k.numer().is_even() { p } else { iv::neg(&p) });
-    }
-    None
+    let (size, negative) = if v.gt(0.0) {
+        (v.clone(), false)
+    } else if v.lt(0.0) && odd {
+        (iv::neg(v), k.numer().is_odd())
+    } else {
+        return None;
+    };
+    let p = iv::pow_ratio(&size, k.numer(), k.denom());
+    (!p.empty && p.bounded()).then(|| if negative { iv::neg(&p) } else { p })
 }
 
 impl Coef {
@@ -6118,40 +6040,75 @@ fn ln_tail(u: Tail) -> Option<Tail> {
 /// exact coefficients), so overlapping enclosures still prove no
 /// equality.
 fn exact_tail(fx: &Fx, e: &graphing::ast::Expr, right: bool, depth: usize) -> Option<Tail> {
-    let d = depth.checked_sub(1)?;
-    exact_tail_by_laws(fx, e, right, d).or_else(|| {
-        if claims::unmodelled(e) {
-            return None;
+    // (None: a part whose limit neither way gives, which may still leave
+    // the whole's to the second.)
+    let or_grown = |e, by_laws: Option<Tail>| by_laws.or_else(|| tail_by_growth(fx, e, right));
+    let reads = |e, below: usize| {
+        if below >= depth {
+            return Read::Is(None);
         }
-        iv::set_prec(160);
-        if super::eval::contains_x(e) {
-            use super::growth::{Goes, Reading};
-            let at = if right { At::PosInf } else { At::NegInf };
-            return match super::growth::read_of(fx, e, at)? {
-                Reading::Term(a, q, r) => lead(Coef::read(a)?, q, r),
-                Reading::Limit(Goes::PosInf) => Some(Tail::Inf(true)),
-                Reading::Limit(Goes::NegInf) => Some(Tail::Inf(false)),
-                Reading::Limit(Goes::To(v)) => finite(v),
-            };
+        match super::algebra::Rat::of(e, &fx.lits, &fx.vars, fx.unit) {
+            Some(r) => Read::Is(or_grown(e, rat_tail(&r, right))),
+            None => Read::Of(tail_parts(fx, e)),
         }
-        // An x-free part: finite where its enclosure is (crossfuzz's seed
-        // 2099, case 9: ln 3 in a divisor going to ∞).
-        let v = fx.series(e, 0.0, 0.0, 0)[0].clone();
-        if v.empty || !v.def {
-            return None;
-        }
-        finite(v)
-    })
+    };
+    up(e, reads, |e, of| Some(or_grown(e, tail_by_laws(fx, e, of))))?
 }
 
-fn exact_tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, right: bool, d: usize) -> Option<Tail> {
+/// [`exact_tail`] of a part the laws leave undecided.
+fn tail_by_growth(fx: &Fx, e: &graphing::ast::Expr, right: bool) -> Option<Tail> {
+    if claims::unmodelled(e) {
+        return None;
+    }
+    iv::set_prec(160);
+    if super::eval::contains_x(e) {
+        use super::growth::{Goes, Reading};
+        let at = if right { At::PosInf } else { At::NegInf };
+        return match super::growth::read_of(fx, e, at)? {
+            Reading::Term(a, q, r) => lead(Coef::read(a)?, q, r),
+            Reading::Limit(Goes::PosInf) => Some(Tail::Inf(true)),
+            Reading::Limit(Goes::NegInf) => Some(Tail::Inf(false)),
+            Reading::Limit(Goes::To(v)) => finite(v),
+        };
+    }
+    // An x-free part: finite where its enclosure is (crossfuzz's seed
+    // 2099, case 9: ln 3 in a divisor going to ∞).
+    let v = fx.series(e, 0.0, 0.0, 0)[0].clone();
+    if v.empty || !v.def {
+        return None;
+    }
+    finite(v)
+}
+
+/// The parts of `e` whose limits [`tail_by_laws`] takes, in its order.
+fn tail_parts<'e>(fx: &Fx, e: &'e graphing::ast::Expr) -> Vec<&'e graphing::ast::Expr> {
+    use super::eval::contains_x;
+    use graphing::ast::{BinOp, Constant, Expr, Func::*};
+    match e {
+        Expr::Neg(a) => vec![a],
+        Expr::Degrees(a) if fx.unit == iv::Unit::Degrees => vec![a],
+        Expr::Bin(BinOp::Pow, b, u) if **b == Expr::Const(Constant::E) => vec![u],
+        Expr::Bin(BinOp::Pow, b, k) if contains_x(k) => vec![k, b],
+        Expr::Bin(BinOp::Pow, b, _) => vec![b],
+        Expr::Bin(_, a, b) => vec![a, b],
+        Expr::Call(Root, a) if a.len() == 2 && !contains_x(&a[1]) => vec![&a[0]],
+        Expr::Call(LogBase, a) if a.len() == 2 && !contains_x(&a[0]) => vec![&a[1], &a[0]],
+        Expr::Call(
+            Abs | Ln | Log | Atan | Acot | Floor | Ceil | Round | Sign | Exp | Sqrt | Cbrt | Sinh
+            | Cosh | Tanh | Sin | Tan | Cos,
+            a,
+        ) => vec![&a[0]],
+        _ => vec![],
+    }
+}
+
+/// The limit of `e` by the laws, from those of its [`tail_parts`].
+fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Option<Tail> {
     use graphing::ast::{BinOp, Constant, Expr, Func};
     use rug::Rational;
     let exact = exact_piq_tail;
-    if let Some(r) = super::algebra::Rat::of(e, &fx.lits, &fx.vars, fx.unit) {
-        return rat_tail(&r, right);
-    }
-    let next = |e: &Expr| exact_tail(fx, e, right, d);
+    let mut of = of.into_iter();
+    let mut next = || of.next().flatten();
     // A quarter turn in the angle unit, as q·πᵏ.
     let (quarter, qk) = match fx.unit {
         iv::Unit::Radians => (Rational::from((1, 2)), 1),
@@ -6160,22 +6117,22 @@ fn exact_tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, right: bool, d: usize) -
     };
     Some(match e {
         Expr::Const(Constant::Pi) => exact(Rational::from(1), 1),
-        Expr::Neg(a) => tail_neg(next(a)?),
-        Expr::Degrees(a) if fx.unit == iv::Unit::Degrees => next(a)?,
-        Expr::Bin(BinOp::Pow, b, u) if **b == Expr::Const(Constant::E) => exp_tail(next(u)?)?,
-        Expr::Bin(BinOp::Pow, b, k) => {
+        Expr::Neg(_) => tail_neg(next()?),
+        Expr::Degrees(_) if fx.unit == iv::Unit::Degrees => next()?,
+        Expr::Bin(BinOp::Pow, b, u) if **b == Expr::Const(Constant::E) => exp_tail(next()?)?,
+        Expr::Bin(BinOp::Pow, _, k) => {
             if super::eval::contains_x(k) {
                 // aᵇ = e^(b·ln a) where a > 0.
-                exp_tail(tail_mul(next(k)?, ln_tail(next(b)?)?)?)?
+                exp_tail(tail_mul(next()?, ln_tail(next()?)?)?)?
             } else {
                 // uᵏ for a constant k (ln(x)¹ → ∞: crossfuzz's seed 1451,
                 // case 3079).
                 let (k, odd) = exponent(fx, k)?;
-                pow_tail(next(b)?, &k, odd)?
+                pow_tail(next()?, &k, odd)?
             }
         }
-        Expr::Bin(op, a, b) => {
-            let (a, b) = (next(a)?, next(b)?);
+        Expr::Bin(op, ..) => {
+            let (a, b) = (next()?, next()?);
             match op {
                 BinOp::Add => tail_add(a, b)?,
                 BinOp::Sub => tail_add(a, tail_neg(b))?,
@@ -6190,33 +6147,29 @@ fn exact_tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, right: bool, d: usize) -
                 return None;
             }
             let odd = n.is_odd();
-            pow_tail(
-                next(&a[0])?,
-                &Rational::from((rug::Integer::from(1), n)),
-                odd,
-            )?
+            pow_tail(next()?, &Rational::from((rug::Integer::from(1), n)), odd)?
         }
         // log_b u = ln u / ln b, b a constant.
         Expr::Call(Func::LogBase, a) if a.len() == 2 && !super::eval::contains_x(&a[0]) => {
-            tail_mul(ln_tail(next(&a[1])?)?, tail_recip(ln_tail(next(&a[0])?)?)?)?
+            tail_mul(ln_tail(next()?)?, tail_recip(ln_tail(next()?)?)?)?
         }
         // |u| of a part of known sign is ±u: 3x − |x| grows as 2x at +∞
         // and as −4x at −∞ (crossfuzz's seed 1451, case 2535).
-        Expr::Call(Func::Abs, a) => match next(&a[0])? {
+        Expr::Call(Func::Abs, _) => match next()? {
             Tail::Exact(q, k) => exact(q.abs(), k),
             Tail::Inf(_) => Tail::Inf(true),
             Tail::Finite(v) => finite(iv::abs(&v))?,
             Tail::Lead(c, q, r) => Tail::Lead(c.abs(), q, r),
         },
-        Expr::Call(Func::Ln, a) => ln_tail(next(&a[0])?)?,
+        Expr::Call(Func::Ln, _) => ln_tail(next()?)?,
         Expr::Call(Func::Log, a) if a.len() == 1 => {
             let ten = finite(iv::recip(&iv::ln(&Iv::of(10.0))))?;
-            tail_mul(ln_tail(next(&a[0])?)?, ten)?
+            tail_mul(ln_tail(next()?)?, ten)?
         }
         // arctan → ± a quarter turn at ±∞, 0 at 0; arccot = a quarter turn
         // − arctan, so → 0 at +∞, a half turn at −∞.
-        Expr::Call(f @ (Func::Atan | Func::Acot), a) => {
-            let t = next(&a[0])?;
+        Expr::Call(f @ (Func::Atan | Func::Acot), _) => {
+            let t = next()?;
             let atan = match t.infinite() {
                 Some(true) => quarter.clone(),
                 Some(false) => -quarter.clone(),
@@ -6233,23 +6186,23 @@ fn exact_tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, right: bool, d: usize) -
         // u < floor u + 1): atan(ceil x)'s ±π/2, which crossfuzz's seed
         // 2081 found refused (round 20); a growing term is the step's
         // leading term too. sign u is ±1 once u is past 0.
-        Expr::Call(Func::Floor | Func::Ceil | Func::Round, a) => {
-            let t = next(&a[0])?;
+        Expr::Call(Func::Floor | Func::Ceil | Func::Round, _) => {
+            let t = next()?;
             t.infinite()?;
             t
         }
-        Expr::Call(Func::Sign, a) => {
-            let t = next(&a[0])?;
+        Expr::Call(Func::Sign, _) => {
+            let t = next()?;
             exact(Rational::from(if t.sign()? { 1 } else { -1 }), 0)
         }
         // eᵘ → 0 as u → −∞, → ∞ as u → ∞, → 1 as u → 0; √ and ∛ are the
         // powers ½ and ⅓; sinh and cosh grow with their argument, tanh →
         // ±1; at 0 they are 0, 1 and 0.
-        Expr::Call(Func::Exp, a) => exp_tail(next(&a[0])?)?,
-        Expr::Call(Func::Sqrt, a) => pow_tail(next(&a[0])?, &Rational::from((1, 2)), false)?,
-        Expr::Call(Func::Cbrt, a) => pow_tail(next(&a[0])?, &Rational::from((1, 3)), true)?,
-        Expr::Call(f @ (Func::Sinh | Func::Cosh | Func::Tanh), a) => {
-            let t = next(&a[0])?;
+        Expr::Call(Func::Exp, _) => exp_tail(next()?)?,
+        Expr::Call(Func::Sqrt, _) => pow_tail(next()?, &Rational::from((1, 2)), false)?,
+        Expr::Call(Func::Cbrt, _) => pow_tail(next()?, &Rational::from((1, 3)), true)?,
+        Expr::Call(f @ (Func::Sinh | Func::Cosh | Func::Tanh), _) => {
+            let t = next()?;
             match (t.infinite(), *f) {
                 (Some(up), Func::Sinh) => Tail::Inf(up),
                 (Some(_), Func::Cosh) => Tail::Inf(true),
@@ -6260,8 +6213,8 @@ fn exact_tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, right: bool, d: usize) -
         }
         // Continuous at 0, in any angle unit: sin and tan → 0, cos → 1 as
         // their argument → 0 (cos(1/x) → 1).
-        Expr::Call(f @ (Func::Sin | Func::Tan | Func::Cos), a) => {
-            if !next(&a[0])?.vanishes() {
+        Expr::Call(f @ (Func::Sin | Func::Tan | Func::Cos), _) => {
+            if !next()?.vanishes() {
                 return None;
             }
             exact(Rational::from(i32::from(*f == Func::Cos)), 0)

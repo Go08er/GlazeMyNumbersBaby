@@ -2,11 +2,13 @@
 //! comments) proved with the replay's own enclosures, by bisection of the
 //! box and, failing that, at a higher precision.
 
-use super::eval::{Lits, at_path, contains_x, written_rational};
+use super::eval::{Lits, at_path, contains_x, with_operands, written_rational};
 use super::iv::{self, Iv, Unit};
 use super::series::{self as se};
+use super::walk::{Read, any, down, operands, up};
 use super::{B, Claim, Class, Fx, KinkSign, Outcome, Side, Subject, Via, exact, growth};
-use graphing::ast::{BinOp, Constant, Expr, Func};
+use graphing::ast::{BinOp, Constant, Expr, Func, Lit};
+use std::cmp::Ordering;
 
 /// The precisions tried in turn (bits).
 const PRECS: [u32; 2] = [160, 640];
@@ -43,18 +45,13 @@ fn unknown(s: impl Into<String>) -> V {
 
 /// Whether the tree uses something the replay doesn't model.
 pub fn unmodelled(e: &Expr) -> bool {
-    match e {
+    use Func::{DoubleFactorial, Factorial, NCr, NPr};
+    let gamma = |f: &Func| matches!(f, Factorial | DoubleFactorial | NCr | NPr);
+    any(e, |e| match e {
         Expr::Y => true,
-        Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Var(_) => false,
-        Expr::Neg(a) | Expr::Degrees(a) => unmodelled(a),
-        Expr::Bin(_, a, b) => unmodelled(a) || unmodelled(b),
-        Expr::Call(f, args) => {
-            matches!(
-                f,
-                Func::Factorial | Func::DoubleFactorial | Func::NCr | Func::NPr
-            ) || args.iter().any(unmodelled)
-        }
-    }
+        Expr::Call(f, _) => gamma(f),
+        _ => false,
+    })
 }
 
 // ------------------------------------------------------------ boxes
@@ -100,32 +97,34 @@ pub fn split(lo: f64, hi: f64) -> Option<f64> {
 
 /// `check` on `[lo, hi]`, splitting where it can't decide.
 pub fn prove(lo: f64, hi: f64, budget: &mut u32, check: &mut dyn FnMut(f64, f64) -> V) -> V {
-    match check(lo, hi) {
-        V::Unknown(why) => {
-            if *budget == 0 {
-                return V::Unknown(format!("{why} (out of budget)"));
-            }
-            let Some(m) = split(lo, hi) else {
-                // No double inside: the ends, as points, may still show the
-                // claim false.
-                if lo < hi {
-                    // (±∞ is no point of the box: x is real.)
-                    for p in [lo, hi].into_iter().filter(|p| p.is_finite()) {
-                        if let V::No(w) = check(p, p) {
-                            return V::No(w);
-                        }
+    // The parts still to be shown, the leftmost last.
+    let mut ahead = vec![(lo, hi)];
+    while let Some((lo, hi)) = ahead.pop() {
+        let why = match check(lo, hi) {
+            V::Yes => continue,
+            V::Unknown(why) => why,
+            no => return no,
+        };
+        if *budget == 0 {
+            return V::Unknown(format!("{why} (out of budget)"));
+        }
+        let Some(m) = split(lo, hi) else {
+            // No double inside: the ends, as points, may still show the
+            // claim false.
+            if lo < hi {
+                // (±∞ is no point of the box: x is real.)
+                for p in [lo, hi].into_iter().filter(|p| p.is_finite()) {
+                    if let V::No(w) = check(p, p) {
+                        return V::No(w);
                     }
                 }
-                return V::Unknown(format!("{why} on [{lo:e}, {hi:e}]"));
-            };
-            *budget -= 1;
-            match prove(lo, m, budget, check) {
-                V::Yes => prove(m, hi, budget, check),
-                other => other,
             }
-        }
-        v => v,
+            return V::Unknown(format!("{why} on [{lo:e}, {hi:e}]"));
+        };
+        *budget -= 1;
+        ahead.extend([(m, hi), (lo, m)]);
     }
+    V::Yes
 }
 
 /// `f` at each precision in turn, until it decides.
@@ -414,17 +413,17 @@ fn on(x: B, check: &mut dyn FnMut(f64, f64) -> V) -> V {
     prove(x.0, x.1, &mut budget, check)
 }
 
-/// The subject valid on the box and strictly on side `above` of c.
-/// The factors of a product (or quotient's numerator and denominator),
-/// flattened.
-fn mul_factors(e: &Expr, out: &mut Vec<Expr>) {
-    match e {
-        Expr::Bin(BinOp::Mul, a, b) => {
-            mul_factors(a, out);
-            mul_factors(b, out);
+/// The factors of a product, flattened.
+fn mul_factors(e: &Expr) -> Vec<Expr> {
+    let mut out = Vec::new();
+    down(e, |e| {
+        let product = matches!(e, Expr::Bin(BinOp::Mul, ..));
+        if !product {
+            out.push(e.clone());
         }
-        _ => out.push(e.clone()),
-    }
+        product
+    });
+    out
 }
 
 fn product_of(fs: &[Expr]) -> Expr {
@@ -447,39 +446,44 @@ fn factor_sign(fx: &Fx, e: &Expr, lo: f64, hi: f64, depth: usize) -> Option<bool
 /// [`factor_sign`] over an x interval of the replay's own (strictly
 /// signed, say: the reals beside an open end, the end left out).
 pub fn factor_sign_over(fx: &Fx, e: &Expr, x: &Iv, depth: usize) -> Option<bool> {
-    let v = fx.series_iv(e, x.clone(), 0)[0].clone();
-    if v.empty || !v.def {
-        return None;
-    }
-    if v.gt(0.0) {
-        return Some(true);
-    }
-    if v.lt(0.0) {
-        return Some(false);
-    }
-    if depth == 0 {
-        return None;
-    }
-    let d = depth - 1;
-    match e {
-        Expr::Neg(a) => factor_sign_over(fx, a, x, d).map(|s| !s),
-        Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
-            Some(factor_sign_over(fx, a, x, d)? == factor_sign_over(fx, b, x, d)?)
+    let mut positive = true;
+    // The factors whose signs are still to be found, and how often each may
+    // be taken apart.
+    let mut factors = vec![(e.clone(), depth)];
+    while let Some((e, depth)) = factors.pop() {
+        let v = fx.series_iv(&e, x.clone(), 0)[0].clone();
+        if v.empty || !v.def {
+            return None;
         }
-        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-            let (mut fa, mut fb) = (Vec::new(), Vec::new());
-            mul_factors(a, &mut fa);
-            mul_factors(b, &mut fb);
-            let c = fa.iter().find(|f| contains_x(f) && fb.contains(f))?.clone();
-            let ia = fa.iter().position(|f| *f == c)?;
-            let ib = fb.iter().position(|f| *f == c)?;
-            fa.remove(ia);
-            fb.remove(ib);
-            let rest = Expr::Bin(*op, Box::new(product_of(&fa)), Box::new(product_of(&fb)));
-            Some(factor_sign_over(fx, &c, x, d)? == factor_sign_over(fx, &rest, x, d)?)
+        if v.gt(0.0) {
+            continue;
         }
-        _ => None,
+        if v.lt(0.0) {
+            positive = !positive;
+            continue;
+        }
+        let depth = depth.checked_sub(1)?;
+        match e {
+            Expr::Neg(a) => {
+                positive = !positive;
+                factors.push((*a, depth));
+            }
+            Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
+                factors.extend([(*b, depth), (*a, depth)]);
+            }
+            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+                let (mut fa, mut fb) = (mul_factors(&a), mul_factors(&b));
+                let ia = fa.iter().position(|f| contains_x(f) && fb.contains(f))?;
+                let c = fa.remove(ia);
+                let ib = fb.iter().position(|f| *f == c)?;
+                fb.remove(ib);
+                let rest = Expr::bin(op, product_of(&fa), product_of(&fb));
+                factors.extend([(rest, depth), (c, depth)]);
+            }
+            _ => return None,
+        }
     }
+    Some(positive)
 }
 
 fn beyond(s: &Subj, x: B, c: f64, above: bool, cont: bool) -> V {
@@ -797,93 +801,82 @@ fn difference(a: &Expr, b: &Expr) -> Expr {
 /// with x, and a − b for each two arguments a, b (a first) of each min and
 /// each max with an argument that varies with x, however many it has.
 fn kink_args(e: &Expr, out: &mut Vec<Expr>) {
-    match e {
-        Expr::Call(Func::Abs, a) if contains_x(&a[0]) => {
-            if !out.contains(&a[0]) {
-                out.push(a[0].clone());
-            }
-            kink_args(&a[0], out);
+    let mut add = |u: Expr| {
+        if !out.contains(&u) {
+            out.push(u);
         }
-        Expr::Call(Func::Min | Func::Max, a) if a.len() >= 2 && a.iter().any(contains_x) => {
-            for i in 0..a.len() {
-                for j in i + 1..a.len() {
-                    let d = difference(&a[i], &a[j]);
-                    if !out.contains(&d) {
-                        out.push(d);
+    };
+    down(e, |e| {
+        match e {
+            Expr::Call(Func::Abs, a) if contains_x(&a[0]) => add(a[0].clone()),
+            Expr::Call(Func::Min | Func::Max, a) if a.iter().any(contains_x) => {
+                for i in 0..a.len() {
+                    for j in i + 1..a.len() {
+                        add(difference(&a[i], &a[j]));
                     }
                 }
             }
-            a.iter().for_each(|v| kink_args(v, out));
+            _ => {}
         }
-        Expr::Neg(a) | Expr::Degrees(a) => kink_args(a, out),
-        Expr::Bin(_, a, b) => {
-            kink_args(a, out);
-            kink_args(b, out);
-        }
-        Expr::Call(_, args) => args.iter().for_each(|v| kink_args(v, out)),
-        _ => {}
-    }
+        true
+    });
 }
 
 /// `e` on one side of a kink: each |u| as u or −u, each min, max as the
 /// argument it picks, by the sign each kink argument has on that side.
-fn one_sided(e: &Expr, sides: &[(Expr, bool, bool)], left: bool) -> Option<Expr> {
+fn one_sided<'e>(e: &'e Expr, sides: &[(Expr, bool, bool)], left: bool) -> Option<Expr> {
     let sign = |u: &Expr| {
         sides
             .iter()
             .find(|(v, ..)| v == u)
             .map(|(_, l, r)| if left { *l } else { *r })
     };
-    Some(match e {
+    // The argument greater (a max) or less (a min) than each other one on
+    // this side, by the sign of each a_i − a_j (i < j).
+    let picked = |max: bool, a: &[Expr]| {
+        let beats = |i: usize, j: usize| -> Option<bool> {
+            let (d, flip) = if i < j {
+                (difference(&a[i], &a[j]), false)
+            } else {
+                (difference(&a[j], &a[i]), true)
+            };
+            let i_greater = sign(&d)? != flip;
+            Some(i_greater == max)
+        };
+        for i in 0..a.len() {
+            let mut all = true;
+            for j in (0..a.len()).filter(|j| *j != i) {
+                all &= beats(i, j)?;
+            }
+            if all {
+                return Some(i);
+            }
+        }
+        None
+    };
+    let extreme = |e: &'e Expr| match e {
+        Expr::Call(f @ (Func::Min | Func::Max), a) if a.len() >= 2 && a.iter().any(contains_x) => {
+            Some((*f == Func::Max, &a[..]))
+        }
+        _ => None,
+    };
+    let reads = |e: &'e Expr, _: usize| match extreme(e) {
+        Some((max, a)) => Read::Of(picked(max, a).map(|i| &a[i]).into_iter().collect()),
+        None => Read::Of(operands(e)),
+    };
+    let node = |e: &'e Expr, mut of: Vec<Expr>| match e {
+        _ if extreme(e).is_some() => of.pop(),
         Expr::Call(Func::Abs, a) if contains_x(&a[0]) => {
-            let inner = one_sided(&a[0], sides, left)?;
-            if sign(&a[0])? {
+            let inner = of.pop()?;
+            Some(if sign(&a[0])? {
                 inner
             } else {
                 Expr::Neg(Box::new(inner))
-            }
+            })
         }
-        Expr::Call(f @ (Func::Min | Func::Max), a) if a.len() >= 2 && a.iter().any(contains_x) => {
-            // The argument greater (a max) or less (a min) than each other
-            // one on this side, by the sign of each a_i − a_j (i < j).
-            let max = *f == Func::Max;
-            let beats = |i: usize, j: usize| -> Option<bool> {
-                let (d, flip) = if i < j {
-                    (difference(&a[i], &a[j]), false)
-                } else {
-                    (difference(&a[j], &a[i]), true)
-                };
-                let i_greater = sign(&d)? != flip;
-                Some(i_greater == max)
-            };
-            let mut pick = None;
-            for i in 0..a.len() {
-                let mut all = true;
-                for j in (0..a.len()).filter(|j| *j != i) {
-                    all &= beats(i, j)?;
-                }
-                if all {
-                    pick = Some(i);
-                    break;
-                }
-            }
-            one_sided(&a[pick?], sides, left)?
-        }
-        Expr::Neg(a) => Expr::Neg(Box::new(one_sided(a, sides, left)?)),
-        Expr::Degrees(a) => Expr::Degrees(Box::new(one_sided(a, sides, left)?)),
-        Expr::Bin(op, a, b) => Expr::Bin(
-            *op,
-            Box::new(one_sided(a, sides, left)?),
-            Box::new(one_sided(b, sides, left)?),
-        ),
-        Expr::Call(f, args) => Expr::Call(
-            *f,
-            args.iter()
-                .map(|v| one_sided(v, sides, left))
-                .collect::<Option<Vec<_>>>()?,
-        ),
-        _ => e.clone(),
-    })
+        _ => Some(with_operands(e, of)),
+    };
+    up(e, reads, node)
 }
 
 /// A branch whose slope is zero only at the end `at`: its second
@@ -981,13 +974,10 @@ fn kink_at(fx: &Fx, x: B, at: f64, left: bool, right: bool) -> Outcome {
 /// Whether `e` uses a step (floor, ceil, round, sign, mod): where it may
 /// jump, nothing smooth is read off its form.
 pub fn has_steps(e: &Expr) -> bool {
-    match e {
-        Expr::Call(Func::Floor | Func::Ceil | Func::Round | Func::Sign | Func::Mod, _) => true,
-        Expr::Neg(a) | Expr::Degrees(a) => has_steps(a),
-        Expr::Bin(_, a, b) => has_steps(a) || has_steps(b),
-        Expr::Call(_, args) => args.iter().any(has_steps),
-        _ => false,
-    }
+    use Func::{Ceil, Floor, Mod, Round, Sign};
+    any(e, |e| {
+        matches!(e, Expr::Call(Floor | Ceil | Round | Sign | Mod, _))
+    })
 }
 
 /// e⁽ᵏ⁾'s sign on [lo, hi], less the point `p` when it is given (an end of
@@ -1260,12 +1250,67 @@ fn factor_sides(
     signs: (bool, bool),
     depth: usize,
 ) -> Option<(bool, bool)> {
+    let (mut left, mut right) = (true, true);
+    // The factors still to be read: how often each may be taken apart, and
+    // whether its sign counts, or only that it has one (of an even power).
+    let mut factors = vec![(e, depth, true)];
+    while let Some((e, depth, counts)) = factors.pop() {
+        if let Some(sides) = own_sides(fx, e, lo, hi, u0, signs) {
+            let (l, r) = sides?;
+            if counts {
+                (left, right) = (left == l, right == r);
+            }
+            continue;
+        }
+        let depth = depth.checked_sub(1)?;
+        // A power is odd where its numerator and denominator are.
+        match e {
+            Expr::Neg(a) => {
+                if counts {
+                    (left, right) = (!left, !right);
+                }
+                factors.push((a, depth, counts));
+            }
+            Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
+                factors.extend([(&**b, depth, counts), (&**a, depth, counts)]);
+            }
+            Expr::Bin(BinOp::Pow, a, k) => {
+                let (p, q) = written_rational(k, &fx.lits)?;
+                factors.push((a, depth, counts && p.is_odd() && q.is_odd()));
+            }
+            Expr::Call(Func::Sqrt, a) => factors.push((&a[0], depth, false)),
+            Expr::Call(Func::Cbrt, a) => factors.push((&a[0], depth, counts)),
+            Expr::Call(Func::Root, a) if a.len() == 2 && !contains_x(&a[1]) => {
+                let n = fx.series(&a[1], 0.0, 0.0, 0)[0].clone();
+                if !(n.is_point() && n.lo.is_integer()) {
+                    return None;
+                }
+                let odd = n.lo.to_integer()?.is_odd();
+                factors.push((&a[0], depth, counts && odd));
+            }
+            _ => return None,
+        }
+    }
+    Some((left, right))
+}
+
+/// [`factor_sides`] of e taken as it is: `Some(None)` where nothing else
+/// may give them, `None` where its factors may.
+#[allow(clippy::option_option)]
+fn own_sides(
+    fx: &Fx,
+    e: &Expr,
+    lo: f64,
+    hi: f64,
+    u0: &Expr,
+    signs: (bool, bool),
+) -> Option<Option<(bool, bool)>> {
     let v = fx.series(e, lo, hi, 0)[0].clone();
     if !v.empty && v.def && v.gt(0.0) {
-        return Some((true, true));
+        return Some(Some((true, true)));
     }
     if !v.empty && v.def && v.lt(0.0) {
-        return Some((false, false));
+        return Some(Some((false, false)));
     }
     // A constant multiple of a power of u₀ (the field multiplies (x − a)³
     // out: its sum of terms has no sign of its own beside a).
@@ -1288,44 +1333,15 @@ fn factor_sides(
         for t in [1.0, -1.0, 0.5, 2.0, -2.5, 3.75] {
             let c = fx.series(&c, t, t, 0)[0].clone();
             if !c.empty && c.def && c.gt(0.0) {
-                return Some(of_power);
+                return Some(Some(of_power));
             }
             if !c.empty && c.def && c.lt(0.0) {
-                return Some((!of_power.0, !of_power.1));
+                return Some(Some((!of_power.0, !of_power.1)));
             }
         }
-        return None;
+        return Some(None);
     }
-    let d = depth.checked_sub(1)?;
-    let sides = |e: &Expr| factor_sides(fx, e, lo, hi, u0, signs, d);
-    // A power with the parity of its numerator and denominator.
-    let power = |base: &Expr, odd: bool| -> Option<(bool, bool)> {
-        let b = sides(base)?;
-        Some(if odd { b } else { (true, true) })
-    };
-    match e {
-        Expr::Neg(a) => sides(a).map(|(l, r)| (!l, !r)),
-        Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
-            let (al, ar) = sides(a)?;
-            let (bl, br) = sides(b)?;
-            Some((al == bl, ar == br))
-        }
-        Expr::Bin(BinOp::Pow, a, k) => {
-            let (p, q) = written_rational(k, &fx.lits)?;
-            power(a, p.is_odd() && q.is_odd())
-        }
-        Expr::Call(Func::Sqrt, a) => power(&a[0], false),
-        Expr::Call(Func::Cbrt, a) => power(&a[0], true),
-        Expr::Call(Func::Root, a) if a.len() == 2 && !contains_x(&a[1]) => {
-            let n = fx.series(&a[1], 0.0, 0.0, 0)[0].clone();
-            if !(n.is_point() && n.lo.is_integer()) {
-                return None;
-            }
-            let odd = n.lo.to_integer()?.is_odd();
-            power(&a[0], odd)
-        }
-        _ => None,
-    }
+    None
 }
 
 /// [`kink_sides`] on the form `f`, at the working precision.
@@ -1449,29 +1465,17 @@ fn singular_args_below(fx: &Fx, e: &Expr, bound: i64, out: &mut Vec<Expr>) {
         let v = fx.series(b, 0.0, 0.0, 0)[0].clone();
         v.is_point() && !v.lo.is_integer() && v.lo < bound
     };
-    match e {
-        Expr::Bin(BinOp::Pow, u, b) if contains_x(u) && below(b) => {
-            if !out.contains(u) {
-                out.push((**u).clone());
-            }
-            singular_args_below(fx, u, bound, out);
+    down(e, |e| {
+        let u = match e {
+            Expr::Bin(BinOp::Pow, u, b) if contains_x(u) && below(b) => &**u,
+            Expr::Call(Func::Sqrt | Func::Cbrt, a) if contains_x(&a[0]) => &a[0],
+            _ => return true,
+        };
+        if !out.contains(u) {
+            out.push(u.clone());
         }
-        Expr::Call(Func::Sqrt | Func::Cbrt, a) if contains_x(&a[0]) => {
-            if !out.contains(&a[0]) {
-                out.push(a[0].clone());
-            }
-            singular_args_below(fx, &a[0], bound, out);
-        }
-        Expr::Neg(a) | Expr::Degrees(a) => singular_args_below(fx, a, bound, out),
-        Expr::Bin(_, a, b) => {
-            singular_args_below(fx, a, bound, out);
-            singular_args_below(fx, b, bound, out);
-        }
-        Expr::Call(_, args) => args
-            .iter()
-            .for_each(|v| singular_args_below(fx, v, bound, out)),
-        _ => {}
-    }
+        true
+    });
 }
 
 /// A `KinkAt` with no corner: f′ singular at `at` (a base of a power
@@ -1545,45 +1549,60 @@ fn singular_at(
 /// base u exactly 0 at `at` and strictly monotone over the box has, off
 /// `at`, the sign of u at `far` to the p (q odd), or is positive (q even).
 fn open_sign(fx: &Fx, e: &Expr, lo: f64, hi: f64, at: f64, far: f64, depth: usize) -> Option<bool> {
-    let v = fx.series(e, lo, hi, 0)[0].clone();
-    if !v.empty && v.gt(0.0) {
+    let mut positive = true;
+    // The factors whose signs are still to be found, and how often each may
+    // be taken apart.
+    let mut factors = vec![(e, depth)];
+    while let Some((e, depth)) = factors.pop() {
+        let v = fx.series(e, lo, hi, 0)[0].clone();
+        if !v.empty && v.gt(0.0) {
+            continue;
+        }
+        if !v.empty && v.lt(0.0) {
+            positive = !positive;
+            continue;
+        }
+        let depth = depth.checked_sub(1)?;
+        match e {
+            Expr::Neg(a) => {
+                positive = !positive;
+                factors.push((a, depth));
+            }
+            Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
+                factors.extend([(&**b, depth), (&**a, depth)]);
+            }
+            Expr::Bin(BinOp::Pow, u, b) => {
+                positive = positive == open_power_sign(fx, u, b, lo, hi, at, far)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(positive)
+}
+
+/// [`open_sign`] of u^b.
+fn open_power_sign(
+    fx: &Fx,
+    u: &Expr,
+    b: &Expr,
+    lo: f64,
+    hi: f64,
+    at: f64,
+    far: f64,
+) -> Option<bool> {
+    let (p, q) = written_rational(b, &fx.lits)?;
+    let s = fx.series(u, lo, hi, 1);
+    let at_u = fx.series(u, at, at, 0);
+    let monotone = s[0].cont && s[1].def && s[1].bounded() && (s[1].gt(0.0) || s[1].lt(0.0));
+    if !(at_u[0].def && at_u[0].is_exactly(0.0) && monotone) {
+        return None;
+    }
+    let uf = fx.series(u, far, far, 0)[0].clone();
+    if uf.gt(0.0) {
         return Some(true);
     }
-    if !v.empty && v.lt(0.0) {
-        return Some(false);
-    }
-    let d = depth.checked_sub(1)?;
-    match e {
-        Expr::Neg(a) => open_sign(fx, a, lo, hi, at, far, d).map(|s| !s),
-        Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
-            Some(open_sign(fx, a, lo, hi, at, far, d)? == open_sign(fx, b, lo, hi, at, far, d)?)
-        }
-        Expr::Bin(BinOp::Pow, u, b) => {
-            let (p, q) = super::eval::written_rational(b, &fx.lits)?;
-            let (p_even, q_even) = (p.is_even(), q.is_even());
-            let s = fx.series(u, lo, hi, 1);
-            let at_u = fx.series(u, at, at, 0);
-            let monotone =
-                s[0].cont && s[1].def && s[1].bounded() && (s[1].gt(0.0) || s[1].lt(0.0));
-            if !(at_u[0].def && at_u[0].is_exactly(0.0) && monotone) {
-                return None;
-            }
-            let uf = fx.series(u, far, far, 0)[0].clone();
-            let pos = if uf.gt(0.0) {
-                true
-            } else if uf.lt(0.0) {
-                false
-            } else {
-                return None;
-            };
-            if q_even {
-                pos.then_some(true)
-            } else {
-                Some(pos || p_even)
-            }
-        }
-        _ => None,
-    }
+    // (Below 0: no root of an even degree.)
+    (uf.lt(0.0) && q.is_odd()).then(|| p.is_even())
 }
 
 /// f defined on the box (`Some(false)`), defined and continuous there
@@ -1726,163 +1745,135 @@ fn value_valid(s: &Subj, x: B, lo: f64, hi: f64) -> V {
 /// products, a quotient's numerator, a power's base, the argument of a
 /// function that vanishes only where it does; none for a function that
 /// never vanishes; e itself otherwise.
-pub fn zero_factors(e: &Expr) -> Vec<Expr> {
-    let mut out = Vec::new();
-    fn go(e: &Expr, out: &mut Vec<Expr>) {
-        match e {
-            Expr::Num(v, _) if *v != 0.0 => {}
-            Expr::Const(_) => {}
-            Expr::Neg(a) | Expr::Degrees(a) => go(a, out),
-            Expr::Bin(BinOp::Mul, a, b) => {
-                go(a, out);
-                go(b, out);
-            }
-            Expr::Bin(BinOp::Div | BinOp::Pow, a, _) => go(a, out),
-            Expr::Call(f, args) => {
-                let a = &args[0];
-                let minus_one =
-                    || Expr::Bin(BinOp::Sub, Box::new(a.clone()), Box::new(Expr::exact(1.0)));
-                match f {
-                    Func::Sqrt
-                    | Func::Cbrt
-                    | Func::Root
-                    | Func::Abs
-                    | Func::Sign
-                    | Func::Atan
-                    | Func::Asin
-                    | Func::Sinh
-                    | Func::Tanh
-                    | Func::Asinh
-                    | Func::Atanh => go(a, out),
-                    Func::Exp
-                    | Func::Cosh
-                    | Func::Sech
-                    | Func::Sec
-                    | Func::Csc
-                    | Func::Csch
-                    | Func::Acot
-                    | Func::Acsc
-                    | Func::Acsch
-                    | Func::Acoth => {}
-                    Func::Tan => out.push(Expr::Call(Func::Sin, vec![a.clone()])),
-                    Func::Cot => out.push(Expr::Call(Func::Cos, vec![a.clone()])),
-                    Func::Ln | Func::Log | Func::Acos | Func::Acosh | Func::Asec | Func::Asech => {
-                        out.push(minus_one())
-                    }
-                    Func::LogBase => out.push(Expr::Bin(
-                        BinOp::Sub,
-                        Box::new(args[1].clone()),
-                        Box::new(Expr::exact(1.0)),
-                    )),
-                    _ => out.push(e.clone()),
-                }
-            }
+pub fn zero_factors<'e>(e: &'e Expr) -> Vec<Expr> {
+    let reads = |e: &'e Expr, _: usize| match e {
+        Expr::Num(v, _) if *v != 0.0 => Read::Is(Vec::new()),
+        Expr::Const(_) => Read::Is(Vec::new()),
+        Expr::Neg(_) | Expr::Degrees(_) | Expr::Bin(BinOp::Mul, ..) => Read::Of(operands(e)),
+        Expr::Bin(BinOp::Div | BinOp::Pow, a, _) => Read::Of(vec![&**a]),
+        Expr::Call(f, args) => match zeros_of_call(*f, args) {
+            Some(zeros) => Read::Is(zeros),
+            None => Read::Of(vec![&args[0]]),
+        },
+        Expr::Bin(BinOp::Add, a, b) if nonneg(a) && nonneg(b) => Read::Of(operands(e)),
+        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => match common_factors(*op, a, b) {
+            (common, _) if common.is_empty() => Read::Is(vec![e.clone()]),
+            (common, _) => Read::Of(common),
+        },
+        _ => Read::Is(vec![e.clone()]),
+    };
+    let node = |e: &Expr, mut of: Vec<Vec<Expr>>| {
+        Some(match e {
             // a + b with a, b ≥ 0: 0 only where both are, so where
             // either's factors are (the fewer).
             Expr::Bin(BinOp::Add, a, b) if nonneg(a) && nonneg(b) => {
-                let (mut fa, mut fb) = (Vec::new(), Vec::new());
-                go(a, &mut fa);
-                go(b, &mut fb);
-                out.extend(if fb.len() < fa.len() { fb } else { fa });
+                let (fb, fa) = (of.pop()?, of.pop()?);
+                if fb.len() < fa.len() { fb } else { fa }
             }
-            // a·c ± b·c = c·(a ± b): the shared factors (as multisets),
-            // then what is left.
+            // a·c ± b·c = c·(a ± b): the shared factors, then what is left.
             Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-                let (fa, fb) = (product(a), product(b));
-                let mut pool = fb.clone();
-                let mut common = Vec::new();
-                let mut rest_a = Vec::new();
-                for f in fa {
-                    match pool.iter().position(|g| *g == f) {
-                        Some(i) if contains_x(&f) => common.push(pool.remove(i)),
-                        _ => rest_a.push(f),
-                    }
-                }
-                if common.is_empty() {
-                    out.push(e.clone());
-                    return;
-                }
-                for c in &common {
-                    go(c, out);
-                }
-                let join = |fs: Vec<Expr>| {
-                    fs.into_iter()
-                        .reduce(|x, y| Expr::Bin(BinOp::Mul, Box::new(x), Box::new(y)))
-                        .unwrap_or(Expr::exact(1.0))
-                };
-                out.push(Expr::Bin(*op, Box::new(join(rest_a)), Box::new(join(pool))));
+                of.push(vec![common_factors(*op, a, b).1]);
+                of.concat()
             }
-            _ => out.push(e.clone()),
+            _ => of.concat(),
+        })
+    };
+    up(e, reads, node).expect("factors of every tree")
+}
+
+/// [`zero_factors`] of a function, where they aren't its argument's.
+fn zeros_of_call(f: Func, args: &[Expr]) -> Option<Vec<Expr>> {
+    use Func::*;
+    let a = || args[0].clone();
+    let less_one = |e: &Expr| Expr::bin(BinOp::Sub, e.clone(), Expr::exact(1.0));
+    Some(match f {
+        Sqrt | Cbrt | Root | Abs | Sign | Atan | Asin | Sinh | Tanh | Asinh | Atanh => return None,
+        Exp | Cosh | Sech | Sec | Csc | Csch | Acot | Acsc | Acsch | Acoth => vec![],
+        Tan => vec![Expr::call1(Sin, a())],
+        Cot => vec![Expr::call1(Cos, a())],
+        Ln | Log | Acos | Acosh | Asec | Asech => vec![less_one(&args[0])],
+        LogBase => vec![less_one(&args[1])],
+        _ => vec![Expr::Call(f, args.to_vec())],
+    })
+}
+
+/// The factors a and b share (as multisets) that vary with x, and what is
+/// left of a `op` b without them.
+fn common_factors<'e>(op: BinOp, a: &'e Expr, b: &'e Expr) -> (Vec<&'e Expr>, Expr) {
+    let mut pool = factors_of(b);
+    let mut common = Vec::new();
+    let mut rest_a = Vec::new();
+    for f in factors_of(a) {
+        match pool.iter().position(|g| *g == f) {
+            Some(i) if contains_x(f) => common.push(pool.remove(i)),
+            _ => rest_a.push(f),
         }
     }
-    /// e ≥ 0 wherever it is defined: an even power, |u|, √u, eᵘ, cosh u,
-    /// a positive number, or a sum of these.
-    fn nonneg(e: &Expr) -> bool {
+    let join = |fs: Vec<&Expr>| product_of(&fs.into_iter().cloned().collect::<Vec<_>>());
+    (common, Expr::bin(op, join(rest_a), join(pool)))
+}
+
+/// The factors of a product (a negation's operand counts as itself: −u's
+/// zeros are u's).
+fn factors_of(e: &Expr) -> Vec<&Expr> {
+    static MINUS_ONE: Expr = Expr::Num(-1.0, Lit::Exact);
+    let mut out = Vec::new();
+    let mut ahead = vec![e];
+    while let Some(e) = ahead.pop() {
         match e {
+            Expr::Bin(BinOp::Mul, a, b) => ahead.extend([&**b, &**a]),
+            Expr::Neg(a) => ahead.extend([&MINUS_ONE, &**a]),
+            _ => out.push(e),
+        }
+    }
+    out
+}
+
+/// e ≥ 0 wherever it is defined: an even power, |u|, √u, eᵘ, cosh u,
+/// a positive number, or a sum of these.
+fn nonneg(e: &Expr) -> bool {
+    let mut terms = vec![e];
+    while let Some(e) = terms.pop() {
+        let holds = match e {
+            Expr::Bin(BinOp::Add, a, b) => {
+                terms.extend([&**b, &**a]);
+                true
+            }
             Expr::Num(v, _) => *v >= 0.0,
             Expr::Const(_) => true,
             Expr::Bin(BinOp::Pow, _, p) => {
                 written_rational(p, &Lits::default()).is_some_and(|(n, d)| d == 1 && n.is_even())
             }
-            Expr::Bin(BinOp::Add, a, b) => nonneg(a) && nonneg(b),
             Expr::Call(Func::Abs | Func::Sqrt | Func::Exp | Func::Cosh, _) => true,
             _ => false,
+        };
+        if !holds {
+            return false;
         }
     }
-    /// The factors of a product (a negation's operand counts as itself:
-    /// −u's zeros are u's).
-    fn product(e: &Expr) -> Vec<Expr> {
-        match e {
-            Expr::Bin(BinOp::Mul, a, b) => {
-                let mut v = product(a);
-                v.extend(product(b));
-                v
-            }
-            Expr::Neg(a) => {
-                let mut v = product(a);
-                v.push(Expr::exact(-1.0));
-                v
-            }
-            _ => vec![e.clone()],
-        }
-    }
-    go(e, &mut out);
-    out
+    true
 }
 
 /// Expressions that are nonzero wherever `e` is defined: divisors, bases
 /// of negative powers, logarithm arguments, the cosine (sine) under tan
 /// and sec (cot and csc), the argument of coth and csch.
 pub fn nonzero_where_defined(e: &Expr, out: &mut Vec<Expr>) {
-    match e {
-        Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => {}
-        Expr::Neg(a) | Expr::Degrees(a) => nonzero_where_defined(a, out),
-        Expr::Bin(op, a, b) => {
-            if *op == BinOp::Div {
-                out.push((**b).clone());
-            }
-            if *op == BinOp::Pow
-                && written_rational(b, &Lits::default()).is_some_and(|(p, _)| p < 0)
-            {
-                out.push((**a).clone());
-            }
-            nonzero_where_defined(a, out);
-            nonzero_where_defined(b, out);
-        }
-        Expr::Call(f, args) => {
-            let a = &args[0];
-            match f {
-                Func::Ln | Func::Log | Func::Coth | Func::Csch => out.push(a.clone()),
+    let negative = |k: &Expr| written_rational(k, &Lits::default()).is_some_and(|(p, _)| p < 0);
+    down(e, |e| {
+        match e {
+            Expr::Bin(BinOp::Div, _, b) => out.push((**b).clone()),
+            Expr::Bin(BinOp::Pow, a, k) if negative(k) => out.push((**a).clone()),
+            Expr::Call(f, args) => match f {
+                Func::Ln | Func::Log | Func::Coth | Func::Csch => out.push(args[0].clone()),
                 Func::LogBase => out.push(args[1].clone()),
-                Func::Tan | Func::Sec => out.push(Expr::Call(Func::Cos, vec![a.clone()])),
-                Func::Cot | Func::Csc => out.push(Expr::Call(Func::Sin, vec![a.clone()])),
+                Func::Tan | Func::Sec => out.push(Expr::call1(Func::Cos, args[0].clone())),
+                Func::Cot | Func::Csc => out.push(Expr::call1(Func::Sin, args[0].clone())),
                 _ => {}
-            }
-            for a in args {
-                nonzero_where_defined(a, out);
-            }
+            },
+            _ => {}
         }
-    }
+        true
+    });
 }
 
 /// The subject continuous on the box, nonzero there factor by factor, of
@@ -2121,39 +2112,49 @@ fn affine(e: &Expr, fx: &Fx) -> Option<(Iv, Iv)> {
         let v = super::eval::eval(e, &se::constant(Iv::of(0.0), 0), 0, &ctx)[0].clone();
         (!v.empty && v.def && v.bounded()).then_some(v)
     };
-    match e {
-        Expr::X => Some((Iv::of(1.0), Iv::of(0.0))),
-        Expr::Degrees(a) => affine(a, fx),
-        Expr::Neg(a) => {
-            let (p, q) = affine(a, fx)?;
-            Some((iv::neg(&p), iv::neg(&q)))
-        }
-        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-            let la = affine(a, fx).or_else(|| Some((Iv::of(0.0), constant(a)?)))?;
-            let lb = affine(b, fx).or_else(|| Some((Iv::of(0.0), constant(b)?)))?;
-            Some(if *op == BinOp::Add {
-                (iv::add(&la.0, &lb.0), iv::add(&la.1, &lb.1))
-            } else {
-                (iv::sub(&la.0, &lb.0), iv::sub(&la.1, &lb.1))
-            })
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            if let Some(k) = constant(a) {
-                let (p, q) = affine(b, fx)?;
-                Some((iv::mul(&k, &p), iv::mul(&k, &q)))
-            } else {
-                let k = constant(b)?;
-                let (p, q) = affine(a, fx)?;
-                Some((iv::mul(&p, &k), iv::mul(&q, &k)))
+    // (None: a part that is no such u, which may be a constant.)
+    let node = |e: &Expr, of: Vec<Option<(Iv, Iv)>>| {
+        let line = |e: &Expr, u: &Option<(Iv, Iv)>| {
+            u.clone().or_else(|| Some((Iv::of(0.0), constant(e)?)))
+        };
+        match (e, &of[..]) {
+            (Expr::X, _) => Some((Iv::of(1.0), Iv::of(0.0))),
+            (Expr::Degrees(_), [u]) => u.clone(),
+            (Expr::Neg(_), [Some((p, q))]) => Some((iv::neg(p), iv::neg(q))),
+            (Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b), [u, v]) => {
+                let (la, lb) = (line(a, u)?, line(b, v)?);
+                Some(if *op == BinOp::Add {
+                    (iv::add(&la.0, &lb.0), iv::add(&la.1, &lb.1))
+                } else {
+                    (iv::sub(&la.0, &lb.0), iv::sub(&la.1, &lb.1))
+                })
             }
+            (Expr::Bin(BinOp::Mul, a, b), [u, v]) => {
+                if let Some(k) = constant(a) {
+                    let (p, q) = v.as_ref()?;
+                    Some((iv::mul(&k, p), iv::mul(&k, q)))
+                } else {
+                    let (k, (p, q)) = (constant(b)?, u.as_ref()?);
+                    Some((iv::mul(p, &k), iv::mul(q, &k)))
+                }
+            }
+            (Expr::Bin(BinOp::Div, _, b), [Some((p, q)), _]) => {
+                let k = constant(b)?;
+                Some((iv::div(p, &k), iv::div(q, &k)))
+            }
+            _ => None,
         }
-        Expr::Bin(BinOp::Div, a, b) => {
-            let k = constant(b)?;
-            let (p, q) = affine(a, fx)?;
-            Some((iv::div(&p, &k), iv::div(&q, &k)))
-        }
-        _ => None,
-    }
+    };
+    up(e, |e, _| line_parts(e), |e, of| Some(node(e, of)))?
+}
+
+/// The parts of a·x + b that are to be read as such themselves.
+fn line_parts<T>(e: &Expr) -> Read<'_, T> {
+    Read::Of(match e {
+        Expr::Neg(_) | Expr::Degrees(_) => operands(e),
+        Expr::Bin(op, ..) if *op != BinOp::Pow => operands(e),
+        _ => vec![],
+    })
 }
 
 /// The same, exactly (degrees and grads; no π).
@@ -2165,42 +2166,38 @@ fn affine_exact(e: &Expr, fx: &Fx) -> Option<(rug::Rational, rug::Rational)> {
         }
         exact::eval(e, None, &fx.lits, &fx.vars, fx.unit)
     };
-    match e {
-        Expr::X => Some((Rational::from(1), Rational::from(0))),
-        Expr::Degrees(a) => affine_exact(a, fx),
-        Expr::Neg(a) => {
-            let (p, q) = affine_exact(a, fx)?;
-            Some((-p, -q))
-        }
-        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-            let la = affine_exact(a, fx).or_else(|| Some((Rational::from(0), constant(a)?)))?;
-            let lb = affine_exact(b, fx).or_else(|| Some((Rational::from(0), constant(b)?)))?;
-            Some(if *op == BinOp::Add {
-                (la.0 + lb.0, la.1 + lb.1)
-            } else {
-                (la.0 - lb.0, la.1 - lb.1)
-            })
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            if let Some(k) = constant(a) {
-                let (p, q) = affine_exact(b, fx)?;
+    let node = |e: &Expr, of: Vec<Option<(Rational, Rational)>>| {
+        let line = |e: &Expr, u: Option<(Rational, Rational)>| {
+            u.or_else(|| Some((Rational::from(0), constant(e)?)))
+        };
+        let mut of = of.into_iter();
+        match (e, of.next(), of.next()) {
+            (Expr::X, ..) => Some((Rational::from(1), Rational::from(0))),
+            (Expr::Degrees(_), Some(u), _) => u,
+            (Expr::Neg(_), Some(u), _) => u.map(|(p, q)| (-p, -q)),
+            (Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b), Some(u), Some(v)) => {
+                let (la, lb) = (line(a, u)?, line(b, v)?);
+                Some(if *op == BinOp::Add {
+                    (la.0 + lb.0, la.1 + lb.1)
+                } else {
+                    (la.0 - lb.0, la.1 - lb.1)
+                })
+            }
+            (Expr::Bin(BinOp::Mul, a, b), Some(u), Some(v)) => {
+                let (k, (p, q)) = match constant(a) {
+                    Some(k) => (k, v?),
+                    None => (constant(b)?, u?),
+                };
                 Some((k.clone() * p, k * q))
-            } else {
-                let k = constant(b)?;
-                let (p, q) = affine_exact(a, fx)?;
-                Some((p * k.clone(), q * k))
             }
-        }
-        Expr::Bin(BinOp::Div, a, b) => {
-            let k = constant(b)?;
-            if k == 0 {
-                return None;
+            (Expr::Bin(BinOp::Div, _, b), Some(u), _) => {
+                let (k, (p, q)) = (constant(b).filter(|k| *k != 0)?, u?);
+                Some((p / k.clone(), q / k))
             }
-            let (p, q) = affine_exact(a, fx)?;
-            Some((p / k.clone(), q / k))
+            _ => None,
         }
-        _ => None,
-    }
+    };
+    up(e, |e, _| line_parts(e), |e, of| Some(node(e, of)))?
 }
 
 /// The zeros of g = s(u) for the table's s, in quarter turns: (first
@@ -2349,6 +2346,14 @@ fn family(fx: &Fx, of: &Subject, x0: B, period: B) -> Outcome {
 
 // ------------------------------------------------------------ poles
 
+/// What is to be shown of an expression beside a point.
+enum Goal {
+    /// It goes to 0.
+    Vanishes(Expr),
+    /// Its size grows without bound.
+    Blows(Expr),
+}
+
 struct Near<'a> {
     fx: &'a Fx,
     near: B,
@@ -2372,6 +2377,31 @@ impl Near<'_> {
 
     /// e → 0 at a point p of `at` (the only one there), from within near.
     fn vanishes(&self, e: &Expr) -> bool {
+        self.goes(Goal::Vanishes(e.clone()))
+    }
+
+    /// |e| → ∞ at a point of `at`, from within near.
+    fn blows(&self, e: &Expr) -> bool {
+        self.goes(Goal::Blows(e.clone()))
+    }
+
+    /// Whether the goal is shown, or one of those that show it, each by
+    /// itself ([`Near::enough_for`]).
+    fn goes(&self, goal: Goal) -> bool {
+        let mut goals = vec![goal];
+        while let Some(goal) = goals.pop() {
+            if let Goal::Vanishes(e) = &goal
+                && self.passes_0(e)
+            {
+                return true;
+            }
+            goals.extend(self.enough_for(&goal).into_iter().rev());
+        }
+        false
+    }
+
+    /// e → 0 by its own values.
+    fn passes_0(&self, e: &Expr) -> bool {
         let s = Subj {
             fx: self.fx,
             of: Subject::G(Vec::new(), Via::Itself),
@@ -2405,82 +2435,88 @@ impl Near<'_> {
                 return true;
             }
         }
-        match e {
-            Expr::Neg(a) | Expr::Degrees(a) => self.vanishes(a),
-            Expr::Bin(BinOp::Pow, a, k) => {
-                written_rational(k, &self.fx.lits).is_some_and(|(p, _)| p > 0) && self.vanishes(a)
-            }
-            Expr::Bin(BinOp::Mul, a, b) => {
-                (self.vanishes(a) && self.bounded(b)) || (self.vanishes(b) && self.bounded(a))
-            }
-            Expr::Bin(BinOp::Div, a, b) => self.vanishes(a) && self.away0(b),
-            Expr::Call(Func::Abs | Func::Sqrt | Func::Cbrt | Func::Sinh | Func::Tanh, args) => {
-                self.vanishes(&args[0])
-            }
-            _ => false,
+        false
+    }
+
+    /// The goals each of which would show this one.
+    fn enough_for(&self, goal: &Goal) -> Vec<Goal> {
+        let vanishes = |e: &Expr| vec![Goal::Vanishes(e.clone())];
+        let blows = |e: &Expr| vec![Goal::Blows(e.clone())];
+        let sign = |k: &Expr| written_rational(k, &self.fx.lits).map(|(p, _)| p.cmp0());
+        // One operand goes there, the other lets it.
+        let either = |a: &Expr, b: &Expr, goal: fn(Expr) -> Goal, lets: &dyn Fn(&Expr) -> bool| {
+            let mut goals = Vec::new();
+            goals.extend(lets(b).then(|| goal(a.clone())));
+            goals.extend(lets(a).then(|| goal(b.clone())));
+            goals
+        };
+        let bounded = |e: &Expr| self.bounded(e);
+        let away0 = |e: &Expr| self.away0(e);
+        match goal {
+            Goal::Vanishes(e) => match e {
+                Expr::Neg(a) | Expr::Degrees(a) => vanishes(a),
+                Expr::Bin(BinOp::Pow, a, k) if sign(k) == Some(Ordering::Greater) => vanishes(a),
+                Expr::Bin(BinOp::Mul, a, b) => either(a, b, Goal::Vanishes, &bounded),
+                Expr::Bin(BinOp::Div, a, b) if away0(b) => vanishes(a),
+                Expr::Call(Func::Abs | Func::Sqrt | Func::Cbrt | Func::Sinh | Func::Tanh, args) => {
+                    vanishes(&args[0])
+                }
+                _ => vec![],
+            },
+            Goal::Blows(e) => match e {
+                Expr::Neg(a) | Expr::Degrees(a) => blows(a),
+                Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => either(a, b, Goal::Blows, &bounded),
+                Expr::Bin(BinOp::Mul, a, b) => either(a, b, Goal::Blows, &away0),
+                Expr::Bin(BinOp::Div, a, b) => {
+                    let mut goals = Vec::new();
+                    goals.extend(away0(a).then(|| Goal::Vanishes((**b).clone())));
+                    goals.extend(bounded(b).then(|| Goal::Blows((**a).clone())));
+                    goals
+                }
+                Expr::Bin(BinOp::Pow, a, k) => match sign(k) {
+                    Some(Ordering::Less) => vanishes(a),
+                    Some(Ordering::Greater) => blows(a),
+                    _ => vec![],
+                },
+                Expr::Call(f, args) => self.enough_for_call(*f, args),
+                _ => vec![],
+            },
         }
     }
 
-    /// |e| → ∞ at a point of `at`, from within near.
-    fn blows(&self, e: &Expr) -> bool {
-        let call = |f: Func, a: &Expr| Expr::Call(f, vec![a.clone()]);
-        let one = Expr::exact(1.0);
-        match e {
-            Expr::Neg(a) | Expr::Degrees(a) => self.blows(a),
-            Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => {
-                (self.blows(a) && self.bounded(b)) || (self.blows(b) && self.bounded(a))
+    /// The goals each of which would show that a function's value grows
+    /// without bound.
+    fn enough_for_call(&self, f: Func, args: &[Expr]) -> Vec<Goal> {
+        let a = &args[0];
+        let of = |f: Func| Expr::call1(f, a.clone());
+        let with_1 = |op| Goal::Vanishes(Expr::bin(op, Expr::exact(1.0), a.clone()));
+        match f {
+            Func::Tan | Func::Sec => vec![Goal::Vanishes(of(Func::Cos))],
+            Func::Cot | Func::Csc => vec![Goal::Vanishes(of(Func::Sin))],
+            Func::Coth | Func::Csch | Func::Ln | Func::Log => vec![Goal::Vanishes(a.clone())],
+            Func::LogBase if !contains_x(a) && self.away0(&of(Func::Ln)) => {
+                vec![Goal::Vanishes(args[1].clone())]
             }
-            Expr::Bin(BinOp::Mul, a, b) => {
-                (self.blows(a) && self.away0(b)) || (self.blows(b) && self.away0(a))
+            Func::Sqrt | Func::Cbrt | Func::Abs | Func::Sinh | Func::Cosh => {
+                vec![Goal::Blows(a.clone())]
             }
-            Expr::Bin(BinOp::Div, a, b) => {
-                (self.vanishes(b) && self.away0(a)) || (self.blows(a) && self.bounded(b))
-            }
-            Expr::Bin(BinOp::Pow, a, k) => match written_rational(k, &self.fx.lits) {
-                Some((p, _)) if p < 0 => self.vanishes(a),
-                Some((p, _)) if p > 0 => self.blows(a),
-                _ => false,
-            },
-            Expr::Call(f, args) => {
-                let a = &args[0];
-                match f {
-                    Func::Tan | Func::Sec => self.vanishes(&call(Func::Cos, a)),
-                    Func::Cot | Func::Csc => self.vanishes(&call(Func::Sin, a)),
-                    Func::Coth | Func::Csch => self.vanishes(a),
-                    Func::Ln | Func::Log => self.vanishes(a),
-                    Func::LogBase => {
-                        !contains_x(a) && self.away0(&call(Func::Ln, a)) && self.vanishes(&args[1])
-                    }
-                    Func::Sqrt | Func::Cbrt | Func::Abs | Func::Sinh | Func::Cosh => self.blows(a),
-                    // root(a, d) is a^(1/d): it grows with |a| for a
-                    // degree d > 0, and as a → 0 for d < 0 (the degree's
-                    // sign was not asked: root(1/x, −2), √x beside 0, was
-                    // shown unbounded there).
-                    Func::Root => {
-                        let d = self.over(&args[1]);
-                        if contains_x(&args[1]) || d.empty || !d.def {
-                            false
-                        } else if d.gt(0.0) {
-                            self.blows(a)
-                        } else {
-                            d.lt(0.0) && self.vanishes(a)
-                        }
-                    }
-                    Func::Atanh | Func::Acoth => {
-                        self.vanishes(&Expr::Bin(
-                            BinOp::Sub,
-                            Box::new(one.clone()),
-                            Box::new(a.clone()),
-                        )) || self.vanishes(&Expr::Bin(
-                            BinOp::Add,
-                            Box::new(one.clone()),
-                            Box::new(a.clone()),
-                        ))
-                    }
-                    _ => false,
+            // root(a, d) is a^(1/d): it grows with |a| for a degree d > 0,
+            // and as a → 0 for d < 0 (√x beside 0 is root(1/x, −2), and
+            // isn't unbounded there).
+            Func::Root => {
+                let d = self.over(&args[1]);
+                if contains_x(&args[1]) || d.empty || !d.def {
+                    vec![]
+                } else if d.gt(0.0) {
+                    vec![Goal::Blows(a.clone())]
+                } else if d.lt(0.0) {
+                    vec![Goal::Vanishes(a.clone())]
+                } else {
+                    vec![]
                 }
             }
-            _ => false,
+            Func::Atanh | Func::Acoth => vec![with_1(BinOp::Sub), with_1(BinOp::Add)],
+            _ => vec![],
         }
     }
 }
@@ -2993,92 +3029,7 @@ fn simplifier(fx: &Fx, fact: &str, cert: &[Claim]) -> Outcome {
         return Outcome::new(Class::Weak, "agrees at sample points");
     }
     if let Some(rest) = fact.strip_prefix("f(x + ") {
-        let Some((p, _)) = rest.split_once(") = f(x)") else {
-            return Outcome::new(Class::Unconfirmed, format!("unread fact: {fact}"));
-        };
-        // f(x + P) ≡ f(x) exactly, for P written q·πᵏ, or (P only
-        // enclosed) a q·πᵏ with a small denominator inside the enclosure:
-        // a period there. (The domain's invariance: its row.)
-        // (A period is not 0: f(x + 0) ≡ f(x) whatever f is.)
-        let mut candidates: Vec<(i64, i64, i32)> =
-            piq_parts(p).into_iter().filter(|(n, ..)| *n != 0).collect();
-        if p == "P"
-            && let Some(b) = fact.split_once("P ∈ ").and_then(|(_, b)| bracket(b))
-        {
-            for k in [1, 0] {
-                let v = if k == 1 {
-                    iv::div(&b, &iv::pi())
-                } else {
-                    b.clone()
-                };
-                let m = v.mid().to_f64();
-                for d in 1..=720i64 {
-                    let n = (m * d as f64).round() as i64;
-                    let q = iv::div(&Iv::of(n as f64), &Iv::of(d as f64));
-                    let val = if k == 1 { iv::mul(&q, &iv::pi()) } else { q };
-                    if n != 0 && val.ge(b.lo.to_f64()) && val.le(b.hi.to_f64()) {
-                        candidates.push((n, d, k));
-                        break;
-                    }
-                }
-            }
-        }
-        for (n, d, k) in candidates {
-            let Some(pe) = super::algebra::piq_expr(n, d, k) else {
-                continue;
-            };
-            let shifted = fx.f.map(&|e| {
-                matches!(e, Expr::X)
-                    .then(|| Expr::Bin(BinOp::Add, Box::new(Expr::X), Box::new(pe.clone())))
-            });
-            if super::algebra::same_trees(&fx.f, &shifted, false, &fx.lits, &fx.vars, fx.unit) {
-                return Outcome::new(
-                    Class::Strong,
-                    format!("f(x + P) ≡ f(x) exactly, P = {n}/{d}·π^{k}"),
-                );
-            }
-        }
-        let per = if p == "P" {
-            fact.split_once("P ∈ ").and_then(|(_, b)| bracket(b))
-        } else {
-            pi_q(p)
-        };
-        let Some(per) = per else {
-            return Outcome::new(Class::Unconfirmed, format!("unread period: {fact}"));
-        };
-        // The points test one positive number: f at x against f over x +
-        // a box that holds 0, or is wide, agrees whatever f is (x² − 1
-        // "repeated" by a P in [−1, 1], and a window of that width clear
-        // of its zeros stood for the line).
-        let (lo, hi) = outward(&per);
-        let one = lo > 0.0 && hi.is_finite() && hi - lo <= 1e-9 * lo;
-        if !one {
-            return Outcome::new(
-                Class::Unconfirmed,
-                format!("{} encloses no one positive period", show(&per)),
-            );
-        }
-        let mut compared = 0;
-        for &x in SAMPLES.iter().chain(&[-0.7, -2.2, -9.1]) {
-            let a = f_at(fx, &Iv::of(x));
-            let shifted = iv::add(&Iv::of(x), &per);
-            let b = f_at(fx, &shifted);
-            if a.empty || !a.def || b.empty {
-                continue;
-            }
-            if b.def && (b.hi < a.lo || a.hi < b.lo) {
-                return Outcome::new(Class::Refuted, format!("f({x}) ≠ f({x} + P)"));
-            }
-            compared += usize::from(b.def && tight(&a) && tight(&b));
-        }
-        // (Agreement at no point is no agreement.)
-        if compared == 0 {
-            return Outcome::new(
-                Class::Unconfirmed,
-                "f is decided at no sample point and its shift by P",
-            );
-        }
-        return Outcome::new(Class::Weak, "agrees at sample points");
+        return repeats(fx, fact, rest);
     }
     // Weak only when f's values at every point tested, far out (or near
     // the point), bear the limit out. Values that settle elsewhere leave it
@@ -3239,6 +3190,96 @@ fn simplifier(fx: &Fx, fact: &str, cert: &[Claim]) -> Outcome {
     Outcome::new(Class::Unconfirmed, format!("unread fact: {fact}"))
 }
 
+/// The fact "f(x + P) = f(x)", `rest` what it says from P on (f modelled).
+fn repeats(fx: &Fx, fact: &str, rest: &str) -> Outcome {
+    let Some((p, _)) = rest.split_once(") = f(x)") else {
+        return Outcome::new(Class::Unconfirmed, format!("unread fact: {fact}"));
+    };
+    // f(x + P) ≡ f(x) exactly, for P written q·πᵏ, or (P only
+    // enclosed) a q·πᵏ with a small denominator inside the enclosure:
+    // a period there. (The domain's invariance: its row.)
+    // (A period is not 0: f(x + 0) ≡ f(x) whatever f is.)
+    let mut candidates: Vec<(i64, i64, i32)> =
+        piq_parts(p).into_iter().filter(|(n, ..)| *n != 0).collect();
+    if p == "P"
+        && let Some(b) = fact.split_once("P ∈ ").and_then(|(_, b)| bracket(b))
+    {
+        for k in [1, 0] {
+            let v = if k == 1 {
+                iv::div(&b, &iv::pi())
+            } else {
+                b.clone()
+            };
+            let m = v.mid().to_f64();
+            for d in 1..=720i64 {
+                let n = (m * d as f64).round() as i64;
+                let q = iv::div(&Iv::of(n as f64), &Iv::of(d as f64));
+                let val = if k == 1 { iv::mul(&q, &iv::pi()) } else { q };
+                if n != 0 && val.ge(b.lo.to_f64()) && val.le(b.hi.to_f64()) {
+                    candidates.push((n, d, k));
+                    break;
+                }
+            }
+        }
+    }
+    for (n, d, k) in candidates {
+        let Some(pe) = super::algebra::piq_expr(n, d, k) else {
+            continue;
+        };
+        let shifted = fx.f.map(&|e| {
+            matches!(e, Expr::X)
+                .then(|| Expr::Bin(BinOp::Add, Box::new(Expr::X), Box::new(pe.clone())))
+        });
+        if super::algebra::same_trees(&fx.f, &shifted, false, &fx.lits, &fx.vars, fx.unit) {
+            return Outcome::new(
+                Class::Strong,
+                format!("f(x + P) ≡ f(x) exactly, P = {n}/{d}·π^{k}"),
+            );
+        }
+    }
+    let per = if p == "P" {
+        fact.split_once("P ∈ ").and_then(|(_, b)| bracket(b))
+    } else {
+        pi_q(p)
+    };
+    let Some(per) = per else {
+        return Outcome::new(Class::Unconfirmed, format!("unread period: {fact}"));
+    };
+    // The points test one positive number: f at x against f over x +
+    // a box that holds 0, or is wide, agrees whatever f is (x² − 1
+    // "repeated" by a P in [−1, 1], and a window of that width clear
+    // of its zeros stood for the line).
+    let (lo, hi) = outward(&per);
+    let one = lo > 0.0 && hi.is_finite() && hi - lo <= 1e-9 * lo;
+    if !one {
+        return Outcome::new(
+            Class::Unconfirmed,
+            format!("{} encloses no one positive period", show(&per)),
+        );
+    }
+    let mut compared = 0;
+    for &x in SAMPLES.iter().chain(&[-0.7, -2.2, -9.1]) {
+        let a = f_at(fx, &Iv::of(x));
+        let shifted = iv::add(&Iv::of(x), &per);
+        let b = f_at(fx, &shifted);
+        if a.empty || !a.def || b.empty {
+            continue;
+        }
+        if b.def && (b.hi < a.lo || a.hi < b.lo) {
+            return Outcome::new(Class::Refuted, format!("f({x}) ≠ f({x} + P)"));
+        }
+        compared += usize::from(b.def && tight(&a) && tight(&b));
+    }
+    // (Agreement at no point is no agreement.)
+    if compared == 0 {
+        return Outcome::new(
+            Class::Unconfirmed,
+            "f is decided at no sample point and its shift by P",
+        );
+    }
+    Outcome::new(Class::Weak, "agrees at sample points")
+}
+
 /// "f is periodic, so f − (m·x + b) tends to 0 for no m ≠ 0": as far as
 /// f's period is shown. Were f(x) − (m·x + b) → 0 along f's domain, so
 /// would f(x + P) − (m·(x + P) + b), and where f(x + P) = f(x) the two
@@ -3275,7 +3316,7 @@ fn periodic_no_line(fx: &Fx, cert: &[Claim]) -> Outcome {
         if !per.is_some_and(|v| v.bounded() && v.ne0()) {
             continue;
         }
-        match simplifier(fx, pf, &[]).class {
+        match repeats(fx, pf, rest).class {
             Class::Strong => {
                 return Outcome::new(
                     Class::Strong,
@@ -3843,7 +3884,6 @@ pub fn gap_clear(fx: &Fx, k: usize, g: B) -> Option<(bool, Clear)> {
 /// 0 at −1 and increasing.)
 fn rational_clear(fx: &Fx, k: usize, g: B) -> bool {
     use rug::Rational;
-    use std::cmp::Ordering;
     if !(g.0.is_finite() && g.1.is_finite() && g.0 <= g.1) {
         return false;
     }

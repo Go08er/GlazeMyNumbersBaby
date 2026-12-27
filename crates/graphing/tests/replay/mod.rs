@@ -70,6 +70,7 @@ pub mod growth;
 pub mod iv;
 pub mod rows;
 pub mod series;
+pub mod walk;
 
 use eval::Lits;
 use graphing::ast::Expr;
@@ -871,18 +872,22 @@ pub fn function(a: &Value) -> Result<Fx, String> {
 
 /// The same tree: the same shape, and the same double for each number.
 fn same_tree(a: &Expr, b: &Expr) -> bool {
-    match (a, b) {
-        (Expr::Num(x, _), Expr::Num(y, _)) => x.to_bits() == y.to_bits(),
-        (Expr::Neg(x), Expr::Neg(y)) | (Expr::Degrees(x), Expr::Degrees(y)) => same_tree(x, y),
-        (Expr::Bin(o, x1, x2), Expr::Bin(p, y1, y2)) => {
-            o == p && same_tree(x1, y1) && same_tree(x2, y2)
+    let mut pairs = vec![(a, b)];
+    while let Some((a, b)) = pairs.pop() {
+        let same = match (a, b) {
+            (Expr::Num(x, _), Expr::Num(y, _)) => x.to_bits() == y.to_bits(),
+            (Expr::Neg(_), Expr::Neg(_)) | (Expr::Degrees(_), Expr::Degrees(_)) => true,
+            (Expr::Bin(o, ..), Expr::Bin(p, ..)) => o == p,
+            (Expr::Call(f, xs), Expr::Call(g, ys)) => f == g && xs.len() == ys.len(),
+            (Expr::Num(..), _) | (_, Expr::Num(..)) => false,
+            _ => a == b,
+        };
+        if !same {
+            return false;
         }
-        (Expr::Call(f, xs), Expr::Call(g, ys)) => {
-            f == g && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_tree(x, y))
-        }
-        (Expr::Num(..), _) | (_, Expr::Num(..)) => false,
-        _ => a == b,
+        pairs.extend(walk::operands(a).into_iter().zip(walk::operands(b)));
     }
+    true
 }
 
 // ------------------------------------------------------------ outcomes

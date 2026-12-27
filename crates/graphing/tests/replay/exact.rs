@@ -3,8 +3,9 @@
 //! square root of a perfect square. Used where an interval can't show an
 //! equality (0.1·x − 1 at 10) or a point exactly (90/0.1).
 
-use super::eval::{Lits, written_rational};
+use super::eval::{Lits, contains_x, written_rational};
 use super::iv::Unit;
+use super::walk::{Read, operands, up};
 use graphing::ast::{BinOp, Expr, Func};
 use rug::{Integer, Rational};
 
@@ -45,61 +46,58 @@ fn sqrt_exact(q: &Rational) -> Option<Rational> {
 /// has a value in degrees, where it changes nothing; the language refuses
 /// it in any other unit (review 17, R17-M-02: (x + 1)^(1°) in radians
 /// was read as (x + 1)¹).
-pub fn eval(
-    e: &Expr,
+pub fn eval<'e>(
+    e: &'e Expr,
     x: Option<&Rational>,
     lits: &Lits,
     vars: &[(String, f64)],
     unit: Unit,
 ) -> Option<Rational> {
-    let ev = |e: &Expr| eval(e, x, lits, vars, unit);
-    Some(match e {
-        Expr::Num(v, lit) => lits.exact(*v, lit)?,
-        Expr::X => x?.clone(),
-        Expr::Var(n) => lits.slider_exact(n, vars.iter().find(|(m, _)| m == n)?.1)?,
-        Expr::Y | Expr::Const(_) => return None,
-        Expr::Neg(a) => -ev(a)?,
-        Expr::Degrees(a) if unit == Unit::Degrees => ev(a)?,
-        Expr::Degrees(_) => return None,
-        Expr::Bin(BinOp::Pow, a, b) => {
-            // Written as a ratio of integers, or exactly an integer.
-            let (p, q) = match written_rational(b, lits) {
-                Some((p, q)) => (p.to_i64()?, q.to_i64()?),
-                None => {
-                    let k = eval(b, None, lits, vars, unit)?;
-                    if !k.is_integer() {
-                        return None;
-                    }
-                    (k.numer().to_i64()?, 1)
+    // Written as a ratio of integers, or exactly an integer.
+    let whole = |k: &Rational| k.is_integer().then(|| k.numer().to_i64()).flatten();
+    let written = |b: &Expr| written_rational(b, lits);
+    let reads = |e: &'e Expr, _: usize| match e {
+        Expr::Bin(BinOp::Pow, a, b) if written(b).is_some() => Read::Of(vec![&**a]),
+        _ => Read::Of(operands(e)),
+    };
+    let node = |e: &Expr, mut of: Vec<Rational>| {
+        let last = of.pop();
+        Some(match (e, of.pop(), last) {
+            (Expr::Num(v, lit), ..) => lits.exact(*v, lit)?,
+            (Expr::X, ..) => x?.clone(),
+            (Expr::Var(n), ..) => lits.slider_exact(n, vars.iter().find(|(m, _)| m == n)?.1)?,
+            (Expr::Neg(_), _, Some(a)) => -a,
+            (Expr::Degrees(_), _, Some(a)) if unit == Unit::Degrees => a,
+            (Expr::Bin(BinOp::Pow, _, b), None, Some(base)) => {
+                let (p, q) = written(b)?;
+                match (p.to_i64()?, q.to_i64()?) {
+                    (p, 1) => pow_int(&base, p)?,
+                    (1, 2) => sqrt_exact(&base)?,
+                    _ => return None,
                 }
-            };
-            let base = ev(a)?;
-            if q == 1 {
-                pow_int(&base, p)?
-            } else if q == 2 && p == 1 {
-                sqrt_exact(&base)?
-            } else {
-                return None;
             }
-        }
-        Expr::Bin(op, a, b) => {
-            let (a, b) = (ev(a)?, ev(b)?);
-            match op {
-                BinOp::Add => a + b,
-                BinOp::Sub => a - b,
-                BinOp::Mul => a * b,
-                BinOp::Div => {
-                    if b == 0 {
-                        return None;
-                    }
-                    a / b
-                }
-                BinOp::Pow => unreachable!(),
+            (Expr::Bin(BinOp::Pow, _, b), Some(base), Some(k)) if !contains_x(b) => {
+                pow_int(&base, whole(&k)?)?
             }
-        }
-        Expr::Call(f, args) => {
-            let a = ev(&args[0])?;
-            match f {
+            (Expr::Bin(BinOp::Add, ..), Some(a), Some(b)) => a + b,
+            (Expr::Bin(BinOp::Sub, ..), Some(a), Some(b)) => a - b,
+            (Expr::Bin(BinOp::Mul, ..), Some(a), Some(b)) => a * b,
+            (Expr::Bin(BinOp::Div, ..), Some(a), Some(b)) if b != 0 => a / b,
+            (Expr::Call(f @ (Func::Min | Func::Max), _), before, Some(b)) => {
+                of.extend(before);
+                of.push(b);
+                let all = of.into_iter();
+                (if *f == Func::Min {
+                    all.min()
+                } else {
+                    all.max()
+                })?
+            }
+            (Expr::Call(Func::Mod, _), Some(a), Some(b)) if b != 0 => {
+                let k = Rational::from(&a / &b).floor();
+                a - b * k
+            }
+            (Expr::Call(f, _), None, Some(a)) => match f {
                 Func::Abs => a.abs(),
                 Func::Sqrt => sqrt_exact(&a)?,
                 Func::Floor => a.floor(),
@@ -110,29 +108,12 @@ pub fn eval(
                     if a < 0 { -t } else { t }
                 }
                 Func::Sign => Rational::from(a.cmp0() as i32),
-                Func::Min | Func::Max => {
-                    let mut acc = a;
-                    for b in &args[1..] {
-                        let b = ev(b)?;
-                        let take = if *f == Func::Min { b < acc } else { b > acc };
-                        if take {
-                            acc = b;
-                        }
-                    }
-                    acc
-                }
-                Func::Mod => {
-                    let b = ev(&args[1])?;
-                    if b == 0 {
-                        return None;
-                    }
-                    let k = (a.clone() / b.clone()).floor();
-                    a - b * k
-                }
                 _ => return None,
-            }
-        }
-    })
+            },
+            _ => return None,
+        })
+    };
+    up(e, reads, node)
 }
 
 pub fn pow_int(base: &Rational, p: i64) -> Option<Rational> {
