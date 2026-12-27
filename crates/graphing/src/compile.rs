@@ -1557,9 +1557,11 @@ fn beyond(l: (f64, f64), var: bool, parity: Parity, neg: bool) -> Fold {
 /// whole n < 0), undefined however its whole numbers are rounded.
 fn fold(e: Part<'_>, opts: &CompileOptions<'_>) -> Fold {
     // (What is no such computation makes everything it is in none: there
-    // the walk ends.)
-    let asks = |e| folds(e, opts).then_some(Asks::Children);
-    let known = e.up_some_by(asks, |e, below| match fold_operation(e, below, opts) {
+    // the walk ends, and where that shows in the node alone it isn't begun.)
+    if !e.all().rev().all(|e| folds(e, opts)) {
+        return Fold::No;
+    }
+    let known = e.up_some(|e, below| match fold_operation(e, below, opts) {
         Fold::No => None,
         known => Some(known),
     });

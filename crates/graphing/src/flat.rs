@@ -437,7 +437,7 @@ impl<'a> Part<'a> {
 
     /// Every subexpression in the list's order, children before their node.
     /// Needs no memory of where it is: for what asks in no other order.
-    pub fn all(self) -> impl Iterator<Item = Part<'a>> {
+    pub fn all(self) -> impl DoubleEndedIterator<Item = Part<'a>> {
         let nodes = self.0.iter().enumerate();
         nodes.map(move |(i, node)| Part(&self.0[i + 1 - node.size as usize..=i]))
     }

@@ -44,12 +44,16 @@ pub fn canonical(e: &Expr) -> Expr {
 /// `e` as a·x + b with a, b exact rationals, if it is one (sliders and π
 /// aside).
 pub(crate) fn affine(e: Part<'_>) -> Option<(Q, Q)> {
-    let asks = |e: Part<'_>| match e.view() {
-        View::X | View::Num(..) | View::Neg(_) => Some(Asks::Children),
-        View::Bin(op, ..) if op != BinOp::Pow => Some(Asks::Children),
-        _ => None,
+    let may_be = |e: Part<'_>| match e.view() {
+        View::X | View::Num(..) | View::Neg(_) => true,
+        View::Bin(op, ..) => op != BinOp::Pow,
+        _ => false,
     };
-    e.up_some_by(asks, |e, below: Below<'_, (Q, Q)>| {
+    // (From the outermost node on: sin(…) is none without a look inside.)
+    if !e.all().rev().all(may_be) {
+        return None;
+    }
+    e.up_some(|e, below: Below<'_, (Q, Q)>| {
         Some(match e.view() {
             View::X => (Q::ONE, Q::ZERO),
             View::Num(v, lit) => (Q::ZERO, lit.q(v)?),
