@@ -1203,12 +1203,12 @@ mod oracle {
             let mut made: Vec<Expr> = Vec::new();
             let mut parts: Vec<Expr> = (0..1 << depth).map(|_| self.leaf()).collect();
             while parts.len() > 1 {
-                let pairs = parts.chunks_exact(2);
-                let next = pairs.map(|pair| {
+                let (pairs, _) = parts.as_chunks();
+                let next = pairs.iter().map(|[a, b]| {
                     if !made.is_empty() && self.below(4) == 0 {
                         return made[self.below(made.len())].clone();
                     }
-                    let e = self.operation(&pair[0], &pair[1]);
+                    let e = self.operation(a, b);
                     made.push(e.clone());
                     e
                 });
