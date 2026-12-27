@@ -1410,7 +1410,8 @@ impl<'a> ExplicitSampler<'a> {
             let (lo, hi) = (self.band_lo, self.band_hi);
             let clamped = |(t, d): (f64, f64)| axis_point(self.axis, t, d.clamp(lo, hi));
             let mut poly = vec![clamped(*first)];
-            for &[(pt, pd), (t, d)] in p.array_windows() {
+            for ends in p.windows(2) {
+                let ((pt, pd), (t, d)) = (ends[0], ends[1]);
                 // Where the line leaves the band, as it is drawn. Clamped
                 // alone, the ends of a steep piece would lean its edge over.
                 let edges = if d > pd { [lo, hi] } else { [hi, lo] };

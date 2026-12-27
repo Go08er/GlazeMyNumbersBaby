@@ -199,7 +199,8 @@ fn between_lines_of_double_zeros_nothing_is_filled() {
 fn a_line_beside_an_oval_is_not_drawn_across() {
     let oval = |t: f64, u: f64| (t - 0.1).powi(2) + 0.001 * (u * u - 0.25);
     let row = |t: f64, u: f64| (t - 0.1).powi(2) + 0.001 * (std::f64::consts::PI * u).cos();
-    let shapes: [(&str, &dyn Fn(f64, f64) -> f64); 2] = [
+    type Shape<'a> = (&'a str, &'a dyn Fn(f64, f64) -> f64);
+    let shapes: [Shape; 2] = [
         ("((T-0.1)^2+0.001*(U^2-0.25))*(T-0.98)", &oval),
         ("((T-0.1)^2+0.001*cos(pi*U))*(T-0.98)", &row),
     ];
