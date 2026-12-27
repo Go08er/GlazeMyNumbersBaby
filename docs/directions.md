@@ -52,10 +52,10 @@ owner's rulings after it, which are kept outside this repository.
   nothing off. Only an internal error of the engine unloads a theme.
 - **Themes are always moving:** a theme moves for as long as its window can
   be seen, whether it is the window in use or not and however long nobody
-  touches it. It stands still where the desktop tells that nobody can see
-  the window (locked, asleep, covered, minimised or on another workspace),
+  touches it. It stands still where the desktop says nobody can see the
+  window (locked, asleep, covered, minimised or on another workspace),
   under reduced motion, and with its motion switch off. Where the desktop
-  tells nothing, its frames decide: sway and weston send none to a hidden
+  says nothing, its frames decide: sway and weston send none to a hidden
   window, niri about one a second.
 - **Two routes, never both in one folder:** `theme.luau`, which may call
   WebAssembly helper modules, and `theme.wasm`. A helper for one or two
@@ -143,9 +143,11 @@ owner's rulings after it, which are kept outside this repository.
   comparing and dropping it is recursion written by the compiler. Use a loop
   with a list of its own instead, with the same results and the same limits
   on depth and size — limits people meet today stay or get higher, never
-  lower. Handlers and timers don't count if the call that set them up has
-  returned by the time they run; a handler that sets off its own signal
-  while it is still running does count. What was already here is listed in
+  lower.
+
+  Handlers and timers don't count if the call that set them up has returned
+  by the time they run; a handler that sets off its own signal while it is
+  still running does count. What was already here is listed in
   [`tools/recursion/known.txt`](../tools/recursion/known.txt), and that list
   only gets shorter: new code follows the rule, 0.5.0 still carries what is
   listed, and 0.5.1 empties the list.
@@ -173,5 +175,7 @@ owner's rulings after it, which are kept outside this repository.
 - **Libraries:** wasmtime stays on its 36 LTS line. ureq uses AWS-LC. winit
   isn't forked; `THIRD-PARTY-LICENSES.txt` and the README carry the source
   offer for its LGPL file.
-- **Graphing:** `certify/` is the only analysis engine. Certified plots of
-  implicit equations and inequalities are for 0.5 or later.
+- **Graphing:** `certify/` is the only analysis engine. One plotter draws
+  implicit equations and inequalities, proven by interval arithmetic, with
+  its work counted, not timed; what it doesn't prove is drawn as a guess
+  and marked as one.

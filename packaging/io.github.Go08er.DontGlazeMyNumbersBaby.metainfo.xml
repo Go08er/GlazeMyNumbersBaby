@@ -39,19 +39,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>Standard mode with history</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-standard.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-standard.png</image>
     </screenshot>
     <screenshot>
       <caption>Graphing</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-graphing.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-graphing.png</image>
     </screenshot>
     <screenshot>
       <caption>Programmer mode</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-programmer.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-programmer.png</image>
     </screenshot>
     <screenshot>
       <caption>Live currency conversion</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/dgmnb-currency.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/dgmnb-currency.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -68,6 +68,19 @@
     <color type="primary" scheme_preference="dark">#2a2a30</color>
   </branding>
   <releases>
+    <release version="0.5.0" date="2026-12-29">
+      <description>
+        <p>Released with GMNB 0.5.0. Proven graphs of equations in x and y, and a new plain look.</p>
+        <ul>
+          <li>Graphing: equations and inequalities that can't be written as "y = …" or "x = …" now use a new plotter that proves where the line runs. 0.4.2 sampled a grid, which could miss fine rings and leave crossing curves open.</li>
+          <li>What can't be proven with the work it is given is drawn as a best guess: a thinner, less vivid line or a fainter fill, and stripes where not even samples can tell. A small key in the graph's corner says which is which, and a more thorough second picture follows in the background.</li>
+          <li>While you drag a graph that takes time to draw, its last picture moves with the pointer until a new one is ready.</li>
+          <li>A new plain look: digits on one plate, operators on another, function keys straight on the window, larger digits and rounder corners.</li>
+          <li>A click between two keys of one plate goes to the nearer key.</li>
+        </ul>
+        <p>Everything else that changed is on GMNB's release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-23">
       <description>
         <p>Released with GMNB 0.4.2. The keyboard now works as in Windows Calculator nearly everywhere.</p>

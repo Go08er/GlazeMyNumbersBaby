@@ -296,10 +296,10 @@ nix develop -c python3 -I tools/recursion/recursion.py
 ```
 
 It compiles every Rust workspace once more without optimising, into
-`target/recursion` (3.5 GB), reading calls from the compiler's own output,
-and reads Python, Luau and shell scripts by name from their source. Once the
-dependencies are built it takes about a minute (around six minutes the first
-time on a busy laptop, longer when throttled; not yet measured on GitHub).
+`target/recursion` (about 3.5 GB), reading calls from the compiler's own
+output, and reads Python, Luau and shell scripts by name from their source.
+It takes 2½ to 3 minutes once the dependencies are built, and 7 to 22
+minutes the first time, the longer on a busy machine.
 It can't see functions reached through a value from elsewhere (such as a
 trait object's method), generic functions or default trait methods that
 nothing compiles, or C and C++. It also doesn't check optional features of

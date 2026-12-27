@@ -64,45 +64,101 @@ and why.
   Windows-parity of the analysis is not claimed; the
   conventions it follows where Windows' choice isn't known are in
   [docs/ti-conventions.md](ti-conventions.md).
-- **Explicit curves: joins are proven until a work budget runs out.**
-  Within the budget, two plotted points of y = f(x) are joined only when
-  interval arithmetic proves f defined and continuous between them and the
-  line between them within about a pixel of the curve; elsewhere the
-  sampler subdivides, and leaves a gap where it can't prove that down to a
-  hundred-thousandth of a pixel: at poles (`tan x`, `1/x`), jumps (`floor
-  x`) and domain edges (`√x`). Spikes and oscillations narrower than a
-  pixel (`sin(1/x)` near 0) are drawn through their true extremes. A
-  removable hole (`(x²−1)/(x−1)` at 1, `x/x` at 0) is drawn as an open
-  circle, where Windows and the TI-84 show nothing. A hole at a point that
-  isn't a double (`tan x·cos x` at π/2) can't be proven undefined at any
-  double, so it isn't marked: its gap is far narrower than a pixel. A
-  circle needs f proven undefined at a number in a gap far narrower than a
-  pixel, proven defined on both sides, and its enclosures on the two sides
-  closing in on one value as they near the gap. That is a check, not a
-  proof that the two limits are equal: a jump smaller than the enclosures
-  can resolve may still get a circle (a pole of `x!` never does). No
-  sampled point is drawn or traced more than a quarter pixel outside f's
-  enclosure at its x: where the evaluated value falls outside a wider
-  enclosure, the curve breaks there. Not checked this way: dense-pole
-  columns and what's drawn past the budget (both flagged as missing data),
-  the points where a stroke is cut at the edge of the drawing area (on the
-  chord between two checked points), and a hole's circle, which marks a
-  point where f is undefined. A pixel column with more poles than a pixel
-  shows (`tan 100x` at ±1000) is drawn as a stroke down the column, joined
-  to neither side. Each curve has a fixed work budget, counted rather than
-  timed (the same view draws the same on any machine), spent on the breaks
-  first and the shapes second. Where it runs out (very long or wildly
-  oscillating functions), the rest is drawn coarser: continuous parts are
-  still joined only where proven, undecided ones only where sampling finds
-  no jump, but chords there may stray from the curve by more than a pixel.
-  The plot is then flagged as having missing data (the apps don't show
-  that yet); so it is where the shape of a piece under a pixel wide can't
-  be bounded, as in the pixel beside a removable hole (`x/x` next to its
-  circle: the enclosure of x/x there doesn't know the two x are one),
-  which is joined as proven continuous through point samples. The boundary
-  of an explicit inequality (`y < tan x`) is drawn the same way, but
-  implicit plots and inequality regions are still sampled in floating
-  point (a certified plotter for them is deferred to v0.5 or later).
+- **Curves y = f(x) and x = g(y): what is joined is proven.** Two plotted
+  points are joined only when interval arithmetic proves f defined and
+  continuous between them, and the line between them within about a pixel
+  of the curve. Elsewhere the plotter subdivides, leaving a gap where it
+  can't prove that down to a hundred-thousandth of a pixel: at poles
+  (`tan x`, `1/x`), jumps (`floor x`) and domain ends (`√x`). Spikes and
+  oscillations narrower than a pixel (`sin(1/x)` near 0) are drawn
+  through their true extremes. The boundary of an explicit inequality
+  (`y < tan x`) is drawn the same way.
+
+  - **Removable holes:** a hole (`(x²−1)/(x−1)` at 1, `x/x` at 0) is
+    drawn as an open circle, where Windows and the TI-84 show nothing. A
+    circle needs f proven undefined at a number in a gap far narrower
+    than a pixel, proven defined on both sides, and its enclosures on
+    both sides closing in on one value as they near the gap. That is a
+    check, not a proof that the two limits are equal: a jump smaller
+    than the enclosures can resolve may still get a circle (a pole of
+    `x!` never does). A hole at a point that isn't a double
+    (`tan x·cos x` at π/2) can't be proven undefined at any double, so
+    it isn't marked; its gap is far narrower than a pixel.
+  - **Point accuracy:** no point is drawn or traced more than a quarter
+    pixel outside f's enclosure at its x, except where a stroke is cut
+    at the edge of the graph (on the chord between two checked points).
+    Where the value falls outside a wider enclosure, the curve breaks
+    there.
+  - **Work and guesses:** each curve has a fixed amount of work, spent
+    on breaks first and shapes second. What it doesn't reach is drawn as
+    a guess (below): a part whose shape wasn't refined is joined through
+    point samples, so its chords may stray from the curve by more than a
+    pixel; a part whose breaks weren't examined is joined only where
+    samples find no jump; and a pixel column with more poles than a
+    pixel can show (`tan 100x` at ±1000) is a stroke down the column,
+    joined to neither side.
+  - **Known gap:** a peak narrower than a pixel right beside a hole or a
+    break can be drawn too low, and isn't marked as a guess.
+    `y=(1-cos(x))/x^2+1/(1+10^18*x^2)` rises to almost 1.5 just beside
+    its hole at x = 0, and is drawn at 1.0 there.
+- **Other equations and inequalities: proven, or marked as guesses, but
+  for what follows.** An equation or inequality that can't be put as y =
+  f(x) or x = g(y) (`x^2+y^2=4`, `sin(x*y)<0`) is drawn by one plotter.
+  It divides the view into cells until interval arithmetic proves each
+  cell inside, outside, or crossed by a single arc of the line, and
+  draws that arc in it. The work is shared out among these equations,
+  and counted rather than timed, so a view is drawn the same on any
+  machine. What it leaves unknown is drawn from samples, as a guess.
+
+  - **Crossings, junctions and sharp turns:** where lines cross, meet or
+    turn too sharply for the smallest cells, they are drawn across a
+    group of cells a few pixels wide, between the points where they are
+    proven to enter and leave it, not along a proven path.
+  - **Thin strips between two sides:** in an inequality, a strip up to
+    about two pixels wide between two filled sides is filled without a
+    proof and not marked, where the formula touches 0 there and no point
+    outside the region is found in it (`x^3-x^2<=0` at x = 0,
+    `x+1/x>=2` at x = 1, `e^x>=x+1`). A real gap narrower than that can
+    be missed, and shows when zoomed in. With `<`, the same strip
+    between two empty sides is left empty. Curves (`=`) have no such
+    exception.
+  - **Thin pieces at an edge:** where the edge of an inequality's region
+    crosses the same pixel more than once, a piece of the region less than
+    a pixel wide, right beside the drawn line, can be missing, or a piece
+    that size filled that shouldn't be; lines of solutions less than a
+    pixel apart can be drawn as one filled strip (`x*abs((x-1)*(x-2))<=0`,
+    zoomed far out). None of this is marked, and such a piece can be long:
+    zoomed out, `(y-0.3)*(y-0.4)*(y-0.5)<=0.0000005*x` misses one beside
+    its line for hundreds of pixels. Zoomed in, both are drawn correctly,
+    and curves (`=`) have neither.
+  - **Single-point graphs:** a graph that is a single point is drawn as
+    a dot where the plotter can prove the point. In some spellings,
+    however, it finds nothing, so nothing is drawn and nothing is
+    marked. That happens where an `arcsin` or a quotient has its domain
+    end just at the point (`arcsin(x)+arcsin(y)=pi` at (1, 1),
+    `1/(1+sqrt(1-x))=1+y^2` at (1, 0)), which 0.5.1 is to repair. It
+    also happens where y is equal to, above or below f(x) at single
+    values of x only (`y=sqrt(-x^2)` at (0, 0), and the short upright
+    lines of `ceil(x)-floor(x)<=y` at whole x). Written otherwise, the
+    point is often there (`1+y^2=1/(1+sqrt(1-x))` is drawn), so an empty
+    graph doesn't prove that there is no solution.
+- **What the plotter knows it hasn't proven is shown as such.** Windows'
+  engine reports missing data too (`hasSomeMissingDataOut`,
+  `IGraphRenderer.h:25`), but its app ignores it both when drawing
+  (`RenderMain.cpp:257`) and when copying the image (`Grapher.cpp:803`).
+  Here, on any graph, a guessed line is thinner and in a less vivid
+  shade of the equation's colour (lighter on a dark graph, darker on a
+  light one), a guessed area has a fainter fill, and an area not even
+  samples can tell is striped in the equation's colour.
+
+  While any of these is in view, a key in the lower left corner of the
+  graph (where it fits) names them — *Certain*, *Best guess*, *Too fine
+  to draw* — with more detail when you point at a row. A screen reader
+  is told the same in words, with the equations' names. If the first
+  picture leaves part of one of these other equations unknown (some of
+  the view, not nearly all of it), a second picture with eight times the
+  work is made in the background and replaces it; whatever would start a
+  new picture cancels it.
 - **Tracing shows only what is determined.** On y = f(x) the traced x is
   the decimal shown, and y comes from f's interval enclosure there, to the
   digits it fixes: the view's precision, as in Windows; up to three more
@@ -114,8 +170,15 @@ and why.
   "undefined" where f is proven undefined (at a hole's circle; a pole or
   domain edge is passed over) or "unknown" where the enclosure can't tell.
   On steep curves x is rounded finer, from f′, so tracing still moves
-  pixel by pixel. Points traced on implicit curves and inequality
-  boundaries are floating-point approximations, marked "≈".
+  pixel by pixel.
+
+  On another equation or an inequality's boundary, one coordinate is the
+  decimal shown (x where the line runs flat on the screen, y where it
+  runs steep), and the other is proven where the equation changes sign
+  along it, to the digits that fixes. Where the line only touches 0,
+  crosses itself or has a sharp point, the point is found in floating
+  point, and both coordinates are marked "≈". A guessed line is traced
+  the same way as a proven one.
 - **Keep on top** switches to the design's compact overlay, but Wayland
   has no client-side "always on top": pin it with your compositor (e.g. a
   niri window rule for the app ID).
