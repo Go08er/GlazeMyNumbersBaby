@@ -16,10 +16,11 @@ use crate::ast::Expr;
 use crate::certify::cert::{R, Toward};
 use crate::certify::{self, Fun, expand, fun, growth, pole, side};
 use crate::compile::{self, CompileOptions, Program};
+use crate::equation::Axis;
 use crate::interval::{Ctx, DecInterval, Interval, taylor};
 use crate::lexer::ParseOptions;
 use crate::parser::parse_input;
-use crate::plot::IntervalFn;
+use crate::plot::{Condition, Field, IntervalFn, Rect, Want};
 use crate::simplify::{self, Dir, Settings};
 use crate::texts::{Random, in_the_files, made};
 use crate::{Equation, TrigUnit, diff};
@@ -47,6 +48,7 @@ const STEPS: &[Step] = &[
     ("tails", tails),
     ("sides", sides),
     ("places", places),
+    ("cells", cells),
 ];
 
 const POINTS: [f64; 9] = [0.0, 1.0, -1.0, 0.5, -2.5, 3.0, 1e-9, 1e8, -1e300];
@@ -69,6 +71,55 @@ fn boxes() -> [Interval; 8] {
 /// Writes one more result.
 fn put(out: &mut String, result: impl std::fmt::Debug) {
     writeln!(out, "{result:?}").unwrap();
+}
+
+/// What a relation's plot is told of it on cells of several sizes and
+/// places: the values and slopes, the parts on both sides of its cuts, the
+/// cut that decides alone, and the work of it all.
+fn cells(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let field = match Field::new(e, &opts) {
+        Ok(field) => field,
+        Err(error) => return format!("{error:?}"),
+    };
+    // (The cuts hold expressions, which a rewrite may keep in another form.)
+    let all = format!("{field:?}");
+    put(&mut out, all.split(", cuts: ").next());
+    put(&mut out, field.costs());
+    let sides = [
+        (-8.0, 8.0),
+        (-1.0, 0.0),
+        (0.0, 1.0),
+        (-0.5, 0.25),
+        (1.5, 1.75),
+        (-3.0, -2.0),
+        (2.0, 2.0),
+    ]
+    .map(|(a, b)| Interval::new(a, b));
+    let conditions = [(Want::Zero, true), (Want::Negative, false)].map(|(want, line)| Condition {
+        field: field.clone(),
+        want,
+        line,
+        strict_as_typed: false,
+    });
+    let mut parts = Vec::new();
+    for r in sides.iter().flat_map(|&x| sides.map(|y| Rect { x, y })) {
+        let (whole, slopes) = field.enclose_with_slopes(&r, |_| true);
+        put(&mut out, (whole, slopes));
+        put(
+            &mut out,
+            [Axis::X, Axis::Y].map(|a| field.seems_to_jump_beside(&r, a)),
+        );
+        for c in &conditions {
+            put(&mut out, (c.decide(&r, &whole, &mut parts), &parts));
+            let (cut, work) = c.deciding(&r, &whole);
+            put(&mut out, (cut, work));
+            let side = cut.and_then(|cut| c.side_of(cut));
+            let beside = side.map(|s| (s.field.enclose(&r), s.field.value(0.3, -1.7).to_bits()));
+            put(&mut out, beside);
+        }
+    }
+    out
 }
 
 fn tree(e: &Expr, _: CompileOptions<'_>) -> String {
