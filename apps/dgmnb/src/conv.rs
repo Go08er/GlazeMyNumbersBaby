@@ -668,9 +668,10 @@ impl ConvPage {
             .iter()
             .map(|s| format!("{} {}", s.value, s.unit.abbreviation))
             .collect();
+        // In whole pixels, as GTK sets GMNB's: both apps show the same ones.
         let widths: Vec<f32> = labels
             .iter()
-            .map(|l| f.text.width(l, SMALL) + mc::CHIP_PAD_X * 2.0)
+            .map(|l| f.text.width(l, SMALL).ceil() + mc::CHIP_PAD_X * 2.0)
             .collect();
         let rows = converter::rows(r.h, mc::CHIP_H, mc::CHIP_ROW_STEP - mc::CHIP_H);
         let whimsical = results.last().is_some_and(|s| s.is_whimsical());
@@ -1094,6 +1095,17 @@ mod tests {
                 assert_eq!(seen(&mut page, w, h).0, 0.0, "{w}x{h}, {status:?}");
             }
         }
+    }
+
+    /// The values are as wide as GMNB's, whose text takes whole pixels: the
+    /// two apps show the same ones, "0.01 L" from a window 402 wide.
+    #[test]
+    fn as_many_values_are_shown_as_in_gmnb() {
+        let mut page = ConvPage::new(None);
+        page.vm.set_current_mode(ConverterMode::Volume);
+        converter::paste(&mut page.vm, "12.5");
+        let shown = [401, 402].map(|w| seen(&mut page, w, 600).2.len());
+        assert_eq!(shown, [3, 4]);
     }
 
     /// Those windows show one row of values under "About equal to", whole

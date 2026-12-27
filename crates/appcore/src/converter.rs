@@ -50,6 +50,8 @@ pub fn rows(height: f32, row: f32, gap: f32) -> usize {
 /// last row is filled by Windows' rule (`HorizontalNoOverflowStackPanel`):
 /// after a value that doesn't fit, a shorter one still may, and of more than
 /// two the last has its room first if it is a playful one (`whimsical`).
+/// Windows keeps that room, and so shows nothing, even for one wider than
+/// the line; the others are shown here, on purpose.
 pub fn place(
     widths: &[f32],
     whimsical: bool,
