@@ -164,13 +164,19 @@ fn currencys_values_fit_a_narrow_window() {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let spaced = "return { api = 1, name = 'Spaced', style = function()
-        return { keys = { number = { font = { size = 34 } } },
-            layout = { converter = { gap = 14, margin = { 8, 12 } } } } end }";
+    let [spaced, halves] = ["8", "8.5"].map(|margin| {
+        format!(
+            "return {{ api = 1, name = 'Spaced', style = function()
+                return {{ keys = {{ number = {{ font = {{ size = 34 }} }} }},
+                    layout = {{ converter = {{ gap = 14, margin = {{ {margin}, 12 }} }} }} }}
+                end }}"
+        )
+    });
     for (size, w, theme) in [
         ("360x600", 360, None),
         ("380x640", 380, None),
-        ("360x600", 360, Some(spaced)),
+        ("360x600", 360, Some(&spaced)),
+        ("360x600", 360, Some(&halves)),
     ] {
         let p = match theme {
             Some(source) => themed(&display, "currency", source, "currency", "", size),

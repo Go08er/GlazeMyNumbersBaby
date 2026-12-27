@@ -771,7 +771,8 @@ impl ConverterPage {
             self.layout.set_orientation(gtk::Orientation::Vertical);
             let gap = style.number("layout.converter.gap").round() as i32;
             self.layout.set_spacing(gap);
-            let area = h as f32 - m.top - m.bottom;
+            // Less the margins in whole pixels, as the page has them.
+            let area = h as f32 - m.top.round() - m.bottom.round();
             let (values, ..) = self.column.measure(gtk::Orientation::Vertical, -1);
             let pad_h = (area - (values - top + gap) as f32)
                 .min(area * mc::PAD_SHARE)
