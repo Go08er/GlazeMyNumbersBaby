@@ -160,6 +160,13 @@ owner's rulings after it, which are kept outside this repository.
   folder, not in `/tmp`.
 - Clear away what development no longer uses, once nothing cites it. A
   branch with work found nowhere else stays.
+- **No contact with other projects:** no reports, issues, pull requests or
+  mails to them, and none proposed. Only where the other project is itself
+  mostly written by AI may it be suggested, and the owner decides. A fault
+  in a library is worked around here and noted as one. A commit message,
+  pull request or release text of ours has no link to another project's
+  issue or pull request, no `owner/repo#number` and no `@name`, since GitHub
+  tells the other side; credit and references in files stay.
 
 ## Settled, and not to be reopened without a reason
 
