@@ -14,7 +14,7 @@ use appcore::metrics::{controls as ctl, converter as mc, text as txt};
 use gmnb_theme::Style;
 use gmnb_theme::types::{Font, Spacing, Value};
 use gtk::{gio, glib};
-use unitconv::{ConverterMode, NetworkAccessBehavior, UnitConverterViewModel};
+use unitconv::{ConverterMode, NetworkAccessBehavior, SupplementaryResult, UnitConverterViewModel};
 
 use super::{Ctx, Page};
 use crate::menu;
@@ -22,10 +22,14 @@ use crate::widgets::display::{Change, Display};
 use crate::widgets::fit::{self, Align, FitLabel, Prefix, SizeBin, Texts, pango_font};
 use crate::widgets::icon::{PathIcon, paths};
 use crate::widgets::keypad::{self, Keypad};
+use crate::widgets::value_rows::ValueRows;
 use appcore::KeyPress;
 use appcore::input::{self, ClosedList};
 use appcore::keys::{self, conv};
 use appcore::modes::ViewMode;
+
+/// Over the values in other units.
+const ABOUT: &str = "About equal to";
 
 struct Field {
     /// The value's 58 px strip (`converter.field`; `checked` while it is
@@ -46,7 +50,7 @@ pub struct ConverterPage {
     column: gtk::Box,
     f1: Field,
     f2: Field,
-    supp: gtk::FlowBox,
+    supp: ValueRows,
     supp_header: FitLabel,
     /// The page's lines of text, set in the style's fonts.
     texts: Texts,
@@ -113,6 +117,8 @@ fn field(label: &str) -> Field {
     frame.add_css_class("wc-conv-field");
     frame.set_size_request(-1, mc::FIELD_H as i32);
     marker.set_vexpand(true);
+    // No higher than that: the page's spare height is the last rows'.
+    frame.set_vexpand(false);
     frame.append(&marker);
     Field {
         frame,
@@ -291,6 +297,25 @@ fn combo_keys(dropdown: &gtk::DropDown, opened: impl Fn(bool) + 'static) {
     list.add_controller(keys);
 }
 
+/// A value under "About equal to", read as `name` alone.
+fn value_box(text: &str, name: &str) -> gtk::Box {
+    let label = gtk::Label::builder()
+        .label(text)
+        .tooltip_text(name)
+        .hexpand(true)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    let chip = gtk::Box::builder()
+        .accessible_role(gtk::AccessibleRole::Label)
+        .spacing(6)
+        .height_request(mc::CHIP_H as i32)
+        .css_classes(["wc-chip"])
+        .build();
+    chip.append(&label);
+    chip.update_property(&[gtk::accessible::Property::Label(name)]);
+    chip
+}
+
 /// Map GIO's view of connectivity onto the loader's behaviour enum.
 fn network_behavior(m: &gio::NetworkMonitor) -> NetworkAccessBehavior {
     appcore::converter::network_behavior(m.is_network_available(), m.is_network_metered())
@@ -322,19 +347,12 @@ impl ConverterPage {
 
         let texts = Texts::default();
         let supp_header = FitLabel::new();
-        supp_header.set_text("About equal to");
         supp_header.add_css_class("wc-conv-caption");
         supp_header.set_size_request(-1, mc::CAPTION_H as i32);
         texts.add(&supp_header, "converter.caption", 1.0);
         supp_header.set_margin_bottom((mc::CAPTION_STEP - mc::CAPTION_H) as i32);
-        let supp = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(64)
-            .row_spacing((mc::CHIP_ROW_STEP - mc::CHIP_H) as u32)
-            .column_spacing(mc::CHIP_GAP as u32)
-            .halign(gtk::Align::Start)
-            .css_classes(["wc-supp"])
-            .build();
+        let supp = ValueRows::new(&value_box("", ""));
+        supp.set_vexpand(true);
 
         let line = |class: &str, height: f32, path: &'static str, min: f32| {
             let l = FitLabel::new();
@@ -408,7 +426,6 @@ impl ConverterPage {
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.add_css_class("wc-plain");
-        column.set_valign(gtk::Align::Start);
         column.append(&f1.frame);
         column.append(&f1.dropdown);
         column.append(&swap);
@@ -716,13 +733,8 @@ impl ConverterPage {
             let gap = style.number("layout.converter.gap").round() as i32;
             self.layout.set_spacing(gap);
             let area = h as f32 - m.top - m.bottom;
-            let needed = if self.vm.borrow().is_currency_current_category() {
-                let (values, ..) = self.column.measure(gtk::Orientation::Vertical, -1);
-                (values - top + gap) as f32
-            } else {
-                mc::NEEDED
-            };
-            let pad_h = (area - needed)
+            let (values, ..) = self.column.measure(gtk::Orientation::Vertical, -1);
+            let pad_h = (area - (values - top + gap) as f32)
                 .min(area * mc::PAD_SHARE)
                 .clamp(mc::PAD_MIN_H, mc::PAD_MAX_H);
             self.keypad.set_size_request(-1, pad_h.round() as i32);
@@ -783,6 +795,19 @@ impl ConverterPage {
             f.dropdown.set_model(Some(&gtk::StringList::new(&refs)));
         }
         self.syncing.set(false);
+    }
+
+    /// One of the values under "About equal to".
+    fn about_value(&self, r: &SupplementaryResult) -> gtk::Box {
+        let name = r.localized_automation_name();
+        let chip = value_box(&format!("{} {}", r.value, r.unit.abbreviation), &name);
+        if r.is_whimsical() {
+            chip.add_css_class("wc-chip-whimsy");
+            if self.whimsy_icon.get() {
+                chip.prepend(&PathIcon::new(paths::SPARKLE, 14));
+            }
+        }
+        chip
     }
 
     /// Push VM state into widgets. `active` and `other`: how the value
@@ -889,6 +914,16 @@ impl ConverterPage {
 
         let currency = vm.is_currency_current_category();
         self.currency_box.set_visible(currency);
+        // Its lines are as high as they are; the other values' rows fill
+        // the page.
+        self.column.set_valign(if currency {
+            gtk::Align::Start
+        } else {
+            gtk::Align::Fill
+        });
+        // Their room is kept while there is no value.
+        self.supp_header.set_visible(!currency);
+        self.supp.set_visible(!currency);
         if currency {
             self.ratio.set_text(vm.currency_ratio_equality());
             self.timestamp.set_text(vm.currency_timestamp());
@@ -903,32 +938,12 @@ impl ConverterPage {
                 .set_visible(status.refresh_visible() || !vm.is_currency_fetch_in_flight());
         }
 
-        while let Some(c) = self.supp.first_child() {
-            self.supp.remove(&c);
-        }
         let results = vm.supplementary_results();
-        let show = vm.supplementary_visible() && !results.is_empty();
-        self.supp_header.set_visible(show);
-        self.supp.set_visible(show);
-        for r in results {
-            let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            chip.add_css_class("wc-chip");
-            chip.set_size_request(-1, mc::CHIP_H as i32);
-            if r.is_whimsical() {
-                chip.add_css_class("wc-chip-whimsy");
-                if self.whimsy_icon.get() {
-                    chip.append(&PathIcon::new(paths::SPARKLE, 14));
-                }
-            }
-            let l = gtk::Label::new(Some(&format!("{} {}", r.value, r.unit.abbreviation)));
-            l.set_hexpand(true);
-            l.set_tooltip_text(Some(&r.localized_automation_name()));
-            chip.append(&l);
-            chip.update_property(&[gtk::accessible::Property::Label(
-                &r.localized_automation_name(),
-            )]);
-            self.supp.append(&chip);
-        }
+        let caption = if results.is_empty() { "" } else { ABOUT };
+        self.supp_header.set_text(caption);
+        let values = results.iter().map(|r| self.about_value(r));
+        let whimsical = results.last().is_some_and(|r| r.is_whimsical());
+        self.supp.set_values(values, whimsical);
 
         let negate = vm.current_category().is_some_and(|c| c.negate_visible());
         self.keypad.set_key_sensitive(conv::NEGATE, negate);

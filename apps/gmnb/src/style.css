@@ -6191,12 +6191,6 @@ box.wc-chip.wc-chip-whimsy:disabled pathicon {
 }
 /* end control */
 
-.wc-supp > flowboxchild {
-  padding: 0;
-  margin: 0;
-  background: none;
-}
-
 /* -------------------------------------------------------- graphing */
 
 /* Laid out in Rust as DGMNB's page (pages/graphing.rs); the canvas is

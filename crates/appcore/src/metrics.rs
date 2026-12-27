@@ -618,10 +618,8 @@ pub mod converter {
     pub const KEYPAD_W: f32 = 300.0;
     /// The wide window's space between the values and the keypad.
     pub const WIDE_GAP: f32 = 20.0;
-    /// The narrow keypad: the least height the page keeps for the
-    /// values without the currency lines ([`needed_currency`] with them),
-    /// the keypad's share at most, and its least and greatest heights.
-    pub const NEEDED: f32 = 250.0;
+    /// The narrow keypad: its share of the page at most, what [`needed`]
+    /// leaves it, and its least and greatest heights.
     pub const PAD_SHARE: f32 = 0.5;
     pub const PAD_MIN_H: f32 = 168.0;
     pub const PAD_MAX_H: f32 = 330.0;
@@ -658,14 +656,16 @@ pub mod converter {
     pub const TIMESTAMP_STEP: f32 = 28.0;
     pub const STATUS_H: f32 = 20.0;
     pub const STATUS_STEP: f32 = 22.0;
-    /// The least height the page keeps for Currency's values above the
-    /// narrow keypad: all that is laid out there, with the `status` line
-    /// or without it, so that none of it scrolls.
-    pub const fn needed_currency(status: bool) -> f32 {
+    /// The least height the page keeps above the narrow keypad, so that
+    /// none of it scrolls: the two values, and `below` them the currency
+    /// lines, or [`ABOUT_H`].
+    pub const fn needed(below: f32) -> f32 {
         let units = 2.0 * (FIELD_STEP + UNIT_STEP) + SWAP_STEP;
-        let lines = SECTION_GAP + RATIO_H + TIMESTAMP_STEP;
-        let status = if status { STATUS_STEP } else { 0.0 };
-        units + lines + status + BOTTOM_PAD + NARROW_GAP
+        units + SECTION_GAP + below + BOTTOM_PAD + NARROW_GAP
+    }
+    /// The currency lines' height, with the `status` line or without it.
+    pub const fn currency_h(status: bool) -> f32 {
+        RATIO_H + TIMESTAMP_STEP + if status { STATUS_STEP } else { 0.0 }
     }
     /// The "Updating…" line's gap from the timestamp and its width; the
     /// refresh button's gap and width.
@@ -681,8 +681,10 @@ pub mod converter {
     pub const CHIP_PAD_X: f32 = 10.0;
     pub const CHIP_GAP: f32 = 6.0;
     pub const CHIP_ROW_STEP: f32 = 32.0;
+    /// "About equal to" and one row of values: there is always room for it.
+    pub const ABOUT_H: f32 = CAPTION_STEP + CHIP_H;
     /// The room left under the last thing.
-    pub const BOTTOM_PAD: f32 = 32.0;
+    pub const BOTTOM_PAD: f32 = 6.0;
     /// The unit list popup: width at most, least height below it, height
     /// at most, its gap from the button and edge, and its padding.
     pub const LIST_MAX_W: f32 = 340.0;

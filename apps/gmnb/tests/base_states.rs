@@ -183,6 +183,45 @@ fn currencys_values_fit_a_narrow_window() {
     }
 }
 
+/// The values under "About equal to" are whole in a new window, one row of
+/// them above the keypad, without a scroll bar; the keypad is where it was
+/// before the first digit. A window with more room has all of them.
+#[test]
+fn the_values_about_equal_are_in_view() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    // How far down from 321 the page differs from its background at x: the
+    // rows of values, then the keypad.
+    let bands = |p: &Pixbuf, x: i32| {
+        let bg = pixel(p, 4, 321);
+        let inked: Vec<i32> = (321..p.height())
+            .filter(|&y| pixel(p, x, y) != bg)
+            .collect();
+        let mut bands: Vec<(i32, i32)> = Vec::new();
+        for y in inked {
+            match bands.last_mut() {
+                Some((_, end)) if *end + 1 == y => *end = y,
+                _ => bands.push((y, y)),
+            }
+        }
+        bands
+    };
+    let picture = |keys, size| pictured(&display, "about", "volume", keys, size, &[]);
+    let [before, after] = ["", "12.5"].map(|keys| picture(keys, "360x600"));
+    // Through the first value's left end.
+    let [empty, shown] = [&before, &after].map(|p| bands(p, 22));
+    let is_value = |(top, end): &&(i32, i32)| end - top == 27;
+    assert!(is_value(&&shown[0]), "{shown:?}");
+    assert_eq!(empty[..], shown[1..], "the keypad moved");
+    let bg = pixel(&after, 320, 70);
+    let bar = (60..80).any(|y| (340..360).any(|x| pixel(&after, x, y) != bg));
+    assert!(!bar, "a scroll bar");
+    let wide = bands(&picture("12.5", "760x600"), 22);
+    assert_eq!(wide.iter().filter(is_value).count(), 5, "{wide:?}");
+}
+
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,
 /// is far wider than the History row. DGMNB sets it at 8 px high (ink);
 /// at its full 22 px (17 high) it could only be shown cut at its start.

@@ -8,6 +8,7 @@ pub mod graph_view;
 pub mod icon;
 pub mod keypad;
 pub mod plate;
+pub mod value_rows;
 pub mod width_bin;
 
 /// Whether decorative animations should run (off when the system asks for
