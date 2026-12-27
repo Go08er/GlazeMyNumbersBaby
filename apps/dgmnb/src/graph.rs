@@ -2715,6 +2715,26 @@ mod tests {
         assert_eq!(g.vars["a"].text, "3");
     }
 
+    /// A number too large leaves the field's value and the steps before it:
+    /// undo takes back the refused one, and then the one Enter took.
+    #[test]
+    fn a_refused_number_keeps_the_steps_before_it() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        let a = var_field("a");
+        g.focus_moved(Some(a));
+        for typed in ["3", "2e9"] {
+            g.field(a).unwrap().select_all();
+            type_value(&mut g, typed);
+            with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+            assert_eq!(g.vars["a"].text, "3");
+        }
+        for before in ["3", "1"] {
+            assert!(g.field(a).unwrap().undo());
+            with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+            assert_eq!(g.vars["a"].text, before);
+        }
+    }
+
     /// What can be done to `a`'s value in [`play_value`].
     #[derive(Clone, Copy, Debug)]
     enum Act {
