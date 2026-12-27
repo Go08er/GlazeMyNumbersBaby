@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast::{BinOp, Expr, Func, Lit};
-use crate::compile::{CompileOptions, Reading, written_as};
+use crate::compile::{CompileOptions, Reading, syntactic_rational, written_as};
 use crate::flat::{self, Asks, Below, Down, Part, Put, View};
 use crate::interval::{Ctx, DecInterval, Interval, Series, taylor};
 use crate::simplify::q::Q;
@@ -1523,6 +1523,151 @@ fn exact_unit_factor(d: Expr, e: &Expr, unit: crate::functions::TrigUnit) -> Exp
     })
 }
 
+/// Whether f(u) is 0 where u is, and nowhere else.
+fn is_zero_with_argument(f: Func) -> bool {
+    use Func::*;
+    matches!(
+        f,
+        Sqrt | Cbrt | Root | Abs | Sign | Atan | Asin | Sinh | Tanh | Asinh | Atanh
+    )
+}
+
+/// Whether f(u) is never 0.
+fn is_never_zero(f: Func) -> bool {
+    use Func::*;
+    matches!(f, Exp | Cosh | Sech | Sec | Csc | Csch)
+}
+
+/// What the tree alone says of a part, where it is defined.
+struct Signs {
+    never_zero: bool,
+    /// `Some(true)`: it is > 0. `Some(false)`: it is ≥ 0.
+    sign: Option<bool>,
+}
+
+impl Signs {
+    fn new(never_zero: bool, sign: Option<bool>) -> Signs {
+        Signs { never_zero, sign }
+    }
+
+    fn of(e: Part<'_>) -> Signs {
+        let Ok(signs) = e.up_by(
+            |e| Ok::<_, Infallible>(Signs::asks(e)),
+            |e, below| Ok(Signs::from_below(e, below)),
+        );
+        signs
+    }
+
+    fn asks(e: Part<'_>) -> Asks<'_, Signs> {
+        match e.view() {
+            View::Bin(BinOp::Pow, base, _) => Asks::Only(base),
+            View::Bin(BinOp::Sub, ..) | View::Degrees(_) => Asks::Nothing(Signs::new(false, None)),
+            // (The first argument: the u of the n-th root of u.)
+            View::Call(f, args) if is_zero_with_argument(f) => {
+                Asks::Only(args.last().expect("an argument"))
+            }
+            View::Call(f, _) => {
+                let positive = matches!(f, Func::Exp | Func::Cosh | Func::Sech);
+                Asks::Nothing(Signs::new(is_never_zero(f), positive.then_some(true)))
+            }
+            _ => Asks::Children,
+        }
+    }
+
+    fn from_below(e: Part<'_>, below: Below<'_, Signs>) -> Signs {
+        match e.view() {
+            View::Num(v, _) => Signs::new(v != 0.0, (v >= 0.0).then_some(v > 0.0)),
+            View::Const(_) => Signs::new(true, Some(true)),
+            View::Neg(_) => Signs::new(below.one().never_zero, None),
+            View::Bin(BinOp::Pow, _, exponent) => below.one().to_power(exponent),
+            View::Bin(op, ..) => {
+                let (a, b) = below.two();
+                a.with(op, &b)
+            }
+            View::Call(f, _) => {
+                let never_zero = below.one().never_zero;
+                let never_negative = matches!(f, Func::Abs | Func::Sqrt);
+                Signs::new(never_zero, never_negative.then_some(never_zero))
+            }
+            _ => Signs::new(false, None),
+        }
+    }
+
+    /// (At face value: an even power is ≥ 0, and so is a power of a base ≥ 0
+    /// if the exponent is in fact no integer.)
+    fn to_power(&self, exponent: Part<'_>) -> Signs {
+        let sign = match syntactic_rational(exponent, Reading::FaceValue) {
+            Some((n, 1)) if n % 2 == 0 => Some(self.never_zero),
+            _ => self.sign,
+        };
+        Signs::new(self.never_zero, sign)
+    }
+
+    /// Of a sum, a product or a quotient.
+    fn with(&self, op: BinOp, b: &Signs) -> Signs {
+        let both = self.sign.zip(b.sign);
+        if op == BinOp::Add {
+            // A positive term and one ≥ 0 are never 0 together.
+            let sign = both.map(|(a, b)| a || b);
+            return Signs::new(sign == Some(true), sign);
+        }
+        // (A divisor is never 0 where the quotient is defined.)
+        let never_zero = self.never_zero && (op == BinOp::Div || b.never_zero);
+        Signs::new(never_zero, both.map(|(a, b)| a && b))
+    }
+}
+
+/// e = ±Π factors (negations pulled out): (negative, factors).
+fn product(e: Part<'_>) -> (bool, Vec<Part<'_>>) {
+    let (mut negative, mut factors) = (false, Vec::new());
+    e.down(|e| {
+        match e.view() {
+            View::Neg(_) => negative = !negative,
+            View::Bin(BinOp::Mul, ..) => {}
+            _ => {
+                factors.push(e);
+                return Down::<Infallible>::Past;
+            }
+        }
+        Down::Into
+    });
+    (negative, factors)
+}
+
+/// a·c ± b·c as c·(a ± b): the factors with x that both have, and the rest.
+fn shared_factors<'a>(op: BinOp, a: Part<'a>, b: Part<'a>) -> Option<(Vec<Part<'a>>, Expr)> {
+    let (a, b) = (product(a), product(b));
+    // As multisets: x·x·eˣ and x·eˣ share x·eˣ once.
+    let mut pool = b.1.clone();
+    let mut shared = Vec::new();
+    for f in a.1.iter().filter(|f| f.contains_x()) {
+        if let Some(i) = pool.iter().position(|g| g == f) {
+            shared.push(pool.remove(i));
+        }
+    }
+    if shared.is_empty() {
+        return None;
+    }
+    let rest = |(negative, mut factors): (bool, Vec<Part<'_>>)| {
+        for s in &shared {
+            if let Some(i) = factors.iter().position(|f| f == s) {
+                factors.remove(i);
+            }
+        }
+        let product = factors.into_iter().map(Part::tree);
+        let product = product
+            .reduce(|x, y| Expr::bin(BinOp::Mul, x, y))
+            .unwrap_or(Expr::num(1.0));
+        if negative {
+            Expr::Neg(Box::new(product))
+        } else {
+            product
+        }
+    };
+    let rest = Expr::bin(op, rest(a), rest(b));
+    Some((shared, rest))
+}
+
 /// Factors whose zeros, on the domain of `e`, are the zeros of `e`: the
 /// argument of an outer function that vanishes only where its argument
 /// does (powers, roots, |·|, atan, sinh, …), each factor of a product, the
@@ -1530,148 +1675,52 @@ fn exact_unit_factor(d: Expr, e: &Expr, unit: crate::functions::TrigUnit) -> Exp
 /// u − 1 for ln u; nothing for a function that never vanishes (exp, cosh,
 /// sec, …). `e` itself when nothing applies.
 pub fn zero_factors(e: &Expr) -> Vec<Expr> {
-    use crate::ast::Func;
+    enum Todo<'a> {
+        Split(Part<'a>),
+        Factor(Expr),
+    }
+    use Todo::{Factor, Split};
+    let e = e.flat();
     let mut out = Vec::new();
-    fn go(e: &Expr, out: &mut Vec<Expr>) {
-        match e {
-            Expr::Num(v, _) if *v != 0.0 => {}
-            Expr::Const(_) => {}
-            Expr::Neg(a) => go(a, out),
-            Expr::Bin(BinOp::Mul, a, b) => {
-                go(a, out);
-                go(b, out);
+    let mut todo = vec![Split(e.part())];
+    while let Some(next) = todo.pop() {
+        let e = match next {
+            Split(e) => e,
+            Factor(e) => {
+                out.push(canonical(&e));
+                continue;
             }
-            Expr::Bin(BinOp::Div, a, _) => go(a, out),
-            Expr::Bin(BinOp::Pow, a, _) => go(a, out),
-            Expr::Call(f, args) if args.len() == 1 => match f {
-                Func::Sqrt
-                | Func::Cbrt
-                | Func::Abs
-                | Func::Sign
-                | Func::Atan
-                | Func::Asin
-                | Func::Sinh
-                | Func::Tanh
-                | Func::Asinh
-                | Func::Atanh => go(&args[0], out),
-                Func::Exp | Func::Cosh | Func::Sech | Func::Sec | Func::Csc | Func::Csch => {}
-                // tan u = 0 where sin u = 0, cot u = 0 where cos u = 0
-                // (both finite there): factors smooth across the poles.
-                Func::Tan => out.push(Expr::call1(Func::Sin, args[0].clone())),
-                Func::Cot => out.push(Expr::call1(Func::Cos, args[0].clone())),
-                Func::Ln | Func::Log => {
-                    out.push(Expr::bin(BinOp::Sub, args[0].clone(), Expr::num(1.0)))
-                }
-                // log_b u = 0 where u = 1 (b a valid base wherever defined).
-                Func::LogBase if args.len() == 2 => {
-                    out.push(Expr::bin(BinOp::Sub, args[1].clone(), Expr::num(1.0)))
-                }
-                _ => out.push(e.clone()),
-            },
-            Expr::Call(Func::Root, args) => go(&args[0], out),
-            // A sum of a positive term and a nonnegative one is never 0.
-            Expr::Bin(BinOp::Add, a, b)
-                if matches!(
-                    (sign_of(a), sign_of(b)),
-                    (Some(true), Some(_)) | (Some(_), Some(true))
-                ) => {}
-            // a·c ± b·c = c·(a ± b): the shared factors, then the rest.
-            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-                let (sa, fa) = product(a);
-                let (sb, fb) = product(b);
-                // As multisets: x·x·eˣ and x·eˣ share x·eˣ once.
-                let mut pool = fb.clone();
-                let mut common: Vec<Expr> = Vec::new();
-                for f in &fa {
-                    if f.contains_x()
-                        && let Some(i) = pool.iter().position(|g| g == f)
-                    {
-                        common.push(pool.remove(i));
-                    }
-                }
-                if common.is_empty() {
-                    out.push(e.clone());
-                    return;
-                }
-                let rest = |fs: &[Expr], neg: bool| -> Expr {
-                    let mut left: Vec<Expr> = fs.to_vec();
-                    for c in &common {
-                        if let Some(i) = left.iter().position(|f| f == c) {
-                            left.remove(i);
-                        }
-                    }
-                    let p = left
-                        .into_iter()
-                        .reduce(|x, y| Expr::bin(BinOp::Mul, x, y))
-                        .unwrap_or(Expr::num(1.0));
-                    if neg { Expr::Neg(Box::new(p)) } else { p }
-                };
-                for c in &common {
-                    go(c, out);
-                }
-                out.push(Expr::bin(*op, rest(&fa, sa), rest(&fb, sb)));
-            }
-            _ => out.push(e.clone()),
-        }
-    }
-    /// From the tree alone, where e is defined: `Some(true)` e > 0,
-    /// `Some(false)` e ≥ 0.
-    fn sign_of(e: &Expr) -> Option<bool> {
-        let never_zero = |e: &Expr| {
-            let mut fs = Vec::new();
-            go(e, &mut fs);
-            fs.is_empty()
         };
-        match e {
-            Expr::Num(v, _) => (*v >= 0.0).then_some(*v > 0.0),
-            Expr::Const(_) => Some(true),
-            // (At face value: an even power is ≥ 0, and so is a power of a
-            // base ≥ 0 if the exponent is in fact no integer.)
-            Expr::Bin(BinOp::Pow, a, p) => {
-                let p = p.flat();
-                match crate::compile::syntactic_rational(
-                    p.part(),
-                    crate::compile::Reading::FaceValue,
-                ) {
-                    Some((n, 1)) if n % 2 == 0 => Some(never_zero(a)),
-                    _ => sign_of(a).map(|pos| pos && never_zero(e)),
+        match e.view() {
+            View::Num(v, _) if v != 0.0 => {}
+            View::Const(_) => {}
+            View::Neg(a) | View::Bin(BinOp::Div | BinOp::Pow, a, _) => todo.push(Split(a)),
+            View::Bin(BinOp::Mul, a, b) => todo.extend([Split(b), Split(a)]),
+            View::Bin(BinOp::Add, ..) if Signs::of(e).never_zero => {}
+            View::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => match shared_factors(op, a, b) {
+                Some((shared, rest)) => {
+                    todo.push(Factor(rest));
+                    todo.extend(shared.into_iter().rev().map(Split));
                 }
-            }
-            Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
-                let (sa, sb) = (sign_of(a)?, sign_of(b)?);
-                Some(sa && sb)
-            }
-            Expr::Bin(BinOp::Add, a, b) => {
-                let (sa, sb) = (sign_of(a)?, sign_of(b)?);
-                Some(sa || sb)
-            }
-            Expr::Call(f, args) if args.len() == 1 => match f {
-                Func::Exp | Func::Cosh | Func::Sech => Some(true),
-                Func::Abs | Func::Sqrt => Some(never_zero(&args[0])),
-                _ => None,
+                None => todo.push(Factor(e.tree())),
             },
-            _ => None,
+            View::Call(f, args) if is_zero_with_argument(f) => todo.extend(args.last().map(Split)),
+            View::Call(f, _) if is_never_zero(f) => {}
+            // tan u = 0 where sin u = 0, cot u = 0 where cos u = 0 (both
+            // finite there): factors smooth across the poles.
+            View::Call(f @ (Func::Tan | Func::Cot), mut args) => {
+                let u = args.next().expect("an argument").tree();
+                let zero_there = if f == Func::Tan { Func::Sin } else { Func::Cos };
+                todo.push(Factor(Expr::call1(zero_there, u)));
+            }
+            View::Call(Func::Ln | Func::Log, mut args) => {
+                let u = args.next().expect("an argument").tree();
+                todo.push(Factor(Expr::bin(BinOp::Sub, u, Expr::num(1.0))));
+            }
+            _ => todo.push(Factor(e.tree())),
         }
     }
-
-    /// e = ±Π factors (negations pulled out): (negative, factors).
-    fn product(e: &Expr) -> (bool, Vec<Expr>) {
-        match e {
-            Expr::Neg(a) => {
-                let (s, f) = product(a);
-                (!s, f)
-            }
-            Expr::Bin(BinOp::Mul, a, b) => {
-                let (sa, mut fa) = product(a);
-                let (sb, fb) = product(b);
-                fa.extend(fb);
-                (sa != sb, fa)
-            }
-            _ => (false, vec![e.clone()]),
-        }
-    }
-    go(e, &mut out);
-    out.into_iter().map(|g| canonical(&g)).collect()
+    out
 }
 
 /// The values of the expression's x-free sub-trees: where its features
@@ -1774,6 +1823,25 @@ mod tests {
     fn read(text: &str) -> Expr {
         let eq = crate::Equation::parse(text).unwrap();
         eq.explicit().unwrap().1.clone()
+    }
+
+    #[test]
+    fn zero_factors_in_their_order() {
+        let factors = |text: &str| -> Vec<String> {
+            let factors = zero_factors(&read(text));
+            factors.iter().map(Expr::to_string).collect()
+        };
+        assert_eq!(factors("x*(x-1)*sin(x)"), ["x", "x-1", "sin(x)"]);
+        assert_eq!(factors("tan(x)*ln(x)/cos(x)"), ["sin(x)", "x-1"]);
+        assert_eq!(
+            factors("x*(x-1)*e^x-sin(x)*(x-1)*x"),
+            ["x", "x-1", "e^x-sin(x)"]
+        );
+        // Never 0: a square and a positive number, a positive power.
+        let none: [&str; 0] = [];
+        assert_eq!(factors("(x^2+1)*exp(x)"), none);
+        assert_eq!(factors("sqrt(x)+(|x|+2)^3"), none);
+        assert_eq!(factors("x^3+1"), ["x^3+1"]);
     }
 
     #[test]
