@@ -105,9 +105,9 @@ impl Coef {
 
     fn recip(self) -> Option<Coef> {
         if let Coef::Exact(a) = self
-            && let Some(q) = a.q.recip()
+            && let (Some(q), Some(k)) = (a.q.recip(), a.k.checked_neg())
         {
-            return Some(Coef::Exact(PiQ { q, k: -a.k }));
+            return Some(Coef::Exact(PiQ { q, k }));
         }
         Coef::approx(elem::recip(&DecInterval::new(self.interval())).iv)
     }
@@ -1232,6 +1232,13 @@ mod tests {
         let s = "max(x,1/((((((x/π)^2)^64)^64)^64)^64)^64)";
         assert_eq!(lim(s, Dir::PosInf), Limit::Unknown);
         assert_eq!(lim(s, Dir::NegInf), Limit::Unknown);
+    }
+
+    /// 1 over a multiple of π to the −2³¹, whose exponent has no negative.
+    #[test]
+    fn a_power_of_pi_past_the_last() {
+        let s = "1/((((((x/π)^2)^64)^64)^64)^64)^64";
+        assert_eq!(lim(s, Dir::PosInf), exact(0, 1, 0));
     }
 
     #[test]

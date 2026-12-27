@@ -928,8 +928,8 @@ fn value(
                         // found by `tests/crossfuzz.rs`.)
                         _ => {
                             let (n, d) = (r.numer(), r.denom());
-                            let whole = (2 * n.abs() + d).div_euclid(2 * d);
-                            if n < 0 { -whole } else { whole }
+                            let rest = (n % d).abs();
+                            n / d + if rest >= d - rest { n.signum() } else { 0 }
                         }
                     }))
                 }
@@ -1451,6 +1451,26 @@ mod tests {
             "sin(1)+round(10^(-38))",
         ] {
             assert_eq!(at0(s, &()), None, "{s}");
+        }
+    }
+
+    /// Half away from zero, where twice the number is past an i128 too.
+    #[test]
+    fn rounds_at_any_size() {
+        let big = 10i128.pow(38);
+        for (n, d, whole) in [
+            (big, 1, big),
+            (-big, 1, -big),
+            (1, big, 0),
+            (i128::MAX, 2, i128::MAX / 2 + 1),
+            (5, 2, 3),
+            (-5, 2, -3),
+            (7, 5, 1),
+            (-8, 5, -2),
+        ] {
+            let e = Expr::call1(Func::Round, Expr::X);
+            let v = eval(&e, Ex::q(q(n, d)), TrigUnit::Radians, &());
+            assert_eq!(v, Some(Ex::int(whole)), "{n}/{d}");
         }
     }
 
