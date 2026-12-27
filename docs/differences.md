@@ -117,10 +117,11 @@ and why.
   - **Thin strips between two sides:** in an inequality, a strip up to
     about two pixels wide between two filled sides is filled without a
     proof and not marked, where the formula touches 0 there and no point
-    outside the region is found in it (`x^3-x^2<=0` at x = 0,
-    `x+1/x>=2` at x = 1, `e^x>=x+1`). A real gap narrower than that can
-    be missed, and shows when zoomed in. Curves (`=`) have no such
-    exception.
+    outside the region is found in it (`x^3-x^2<=0` at x = 0, `x+1/x>=2`
+    at x = 1, `e^x>=x+1`). A real gap narrower than that can be missed,
+    and shows when zoomed in. With `<`, the same strip between two empty
+    sides is left empty (a wider band can be lost with squared factors,
+    below). Curves (`=`) have no such exception.
   - **Thin pieces at an edge:** where the edge of an inequality's region
     crosses the same pixel more than once, a piece of the region less than
     a pixel wide, right beside the drawn line, can be missing, or a piece
@@ -147,14 +148,16 @@ and why.
     about a pixel apart, can leave the band they lie in empty, though
     nearly all of it belongs to the solution. Usually nothing marks it,
     and there is no key. The band is up to about 5 pixels wide in graphs
-    one might type (`(4-x^2)*(x^2-1)^2*x^2>0` loses 3 pixels from about 28
-    times zoomed out), and wider in formulas built for it. Zoomed in until
-    those places lie more than about a pixel apart, it is drawn correctly.
-    With `<=` and `>=` none has been found. 0.5.1 is to repair it.
+    one might type (`(4-x^2)*(x^2-1)^2*x^2>0` loses up to 3 pixels, from
+    about 28 times zoomed out), and wider in formulas built for it. Zoomed
+    in until those places lie more than about a pixel apart, it is drawn
+    correctly. With `<=` and `>=` none has been found. 0.5.1 is to repair
+    it.
   - **Unsettled areas without a mark:** an area that neither the proof nor
     the samples settle can stay unmarked where the samples find nothing
-    there; what was missing in such cases was less than a pixel wide
-    (`sin(x)/x<1` at x = 0). 0.5.1 is to repair this too.
+    there; what was missing in such cases was less than a pixel wide in
+    ordinary graphs (`sin(x)/x<1` at x = 0), and up to 3 pixels with
+    squared factors as above. 0.5.1 is to repair this too.
 
   To be sure of an inequality zoomed far out, zoom in.
 - **What the plotter knows it hasn't proven is shown as such.** Windows'
