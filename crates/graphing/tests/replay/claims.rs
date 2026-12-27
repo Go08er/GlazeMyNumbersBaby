@@ -2876,75 +2876,57 @@ pub fn outward(x: &Iv) -> (f64, f64) {
 /// sums keep a shared parity, products multiply, an integer (odd-root)
 /// power of an odd base goes with its exponent, odd/even functions.
 pub fn tree_parity(e: &Expr, lits: &Lits) -> Option<bool> {
-    if !contains_x(e) {
-        return Some(true);
-    }
-    Some(match e {
-        Expr::X => false,
-        Expr::Neg(a) | Expr::Degrees(a) => tree_parity(a, lits)?,
-        Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => {
-            let (pa, pb) = (tree_parity(a, lits)?, tree_parity(b, lits)?);
-            (pa == pb).then_some(pa)?
+    let reads = |e, _| {
+        if contains_x(e) {
+            Read::Of(operands(e))
+        } else {
+            Read::Is(true)
         }
-        Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => tree_parity(a, lits)? == tree_parity(b, lits)?,
-        Expr::Bin(BinOp::Pow, a, b) => {
-            let pa = tree_parity(a, lits)?;
-            if contains_x(b) {
-                (pa && tree_parity(b, lits)?).then_some(true)?
-            } else if pa {
-                true
-            } else {
-                match written_rational(b, lits)? {
-                    (p, q) if q.is_odd() => p.is_even(),
-                    _ => return None,
-                }
-            }
+    };
+    up(e, reads, |e, even| parity_of(e, &even, lits))
+}
+
+/// [`tree_parity`] of a node, from which of its operands are even.
+fn parity_of(e: &Expr, even: &[bool], lits: &Lits) -> Option<bool> {
+    match (e, even) {
+        (Expr::X, _) => Some(false),
+        (Expr::Neg(_) | Expr::Degrees(_), &[a]) => Some(a),
+        (Expr::Bin(BinOp::Add | BinOp::Sub, ..), &[a, b]) => (a == b).then_some(a),
+        (Expr::Bin(BinOp::Mul | BinOp::Div, ..), &[a, b]) => Some(a == b),
+        (Expr::Bin(..) | Expr::Call(..), _) if even.iter().all(|even| *even) => Some(true),
+        (Expr::Bin(BinOp::Pow, _, k), _) if !contains_x(k) => {
+            let (p, q) = written_rational(k, lits)?;
+            q.is_odd().then(|| p.is_even())
         }
         // A root of a constant degree: of an even radicand, even whatever
         // the degree (root(x² − 3, 0.5)); of an odd one, odd for an odd
         // whole degree as written.
-        Expr::Call(Func::Root, args) if args.len() == 2 && !contains_x(&args[1]) => {
-            if tree_parity(&args[0], lits)? {
-                true
-            } else {
-                match written_rational(&args[1], lits)? {
-                    (n, q) if q == 1 && n.is_odd() => false,
-                    _ => return None,
-                }
-            }
+        (Expr::Call(Func::Root, args), _) if args.len() == 2 && !contains_x(&args[1]) => {
+            let (n, q) = written_rational(&args[1], lits)?;
+            (q == 1 && n.is_odd()).then_some(false)
         }
-        Expr::Call(f, args) if args.len() == 1 => {
-            if tree_parity(&args[0], lits)? {
-                true
-            } else {
-                match f {
-                    Func::Sin
-                    | Func::Tan
-                    | Func::Cot
-                    | Func::Csc
-                    | Func::Sinh
-                    | Func::Tanh
-                    | Func::Coth
-                    | Func::Csch
-                    | Func::Asin
-                    | Func::Atan
-                    | Func::Acsc
-                    | Func::Asinh
-                    | Func::Atanh
-                    | Func::Acsch
-                    | Func::Acoth
-                    | Func::Cbrt => false,
-                    Func::Cos | Func::Sec | Func::Cosh | Func::Sech | Func::Abs => true,
-                    _ => return None,
-                }
-            }
-        }
-        Expr::Call(_, args) => args
-            .iter()
-            .all(|a| tree_parity(a, lits) == Some(true))
-            .then_some(true)?,
-        _ => return None,
-    })
+        (Expr::Call(f, _), &[_]) => match f {
+            Func::Sin
+            | Func::Tan
+            | Func::Cot
+            | Func::Csc
+            | Func::Sinh
+            | Func::Tanh
+            | Func::Coth
+            | Func::Csch
+            | Func::Asin
+            | Func::Atan
+            | Func::Acsc
+            | Func::Asinh
+            | Func::Atanh
+            | Func::Acsch
+            | Func::Acoth
+            | Func::Cbrt => Some(false),
+            Func::Cos | Func::Sec | Func::Cosh | Func::Sech | Func::Abs => Some(true),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// An enclosure that places its value: bounded, and narrow beside the
