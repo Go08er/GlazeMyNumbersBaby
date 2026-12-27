@@ -427,7 +427,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("history's result", [(700, 884), (60, 290)], (122, 146)),
     ];
     let memorized: &[Place] = &[("the memory", [(700, 884), (60, 290)], (104, 126))];
-    let value = [(60, 590), (312, 840)];
+    let value = [(60, 590), (360, 890)];
     let programmer: &[Place] = &[
         ("the display", [(60, 596), (360, 896)], (80, 136)),
         ("HEX", value, (139, 155)),
@@ -480,6 +480,20 @@ fn numbers_read_from_left_to_right_in_every_language() {
             );
         }
     }
+}
+
+/// Programmer's four values stand beside their names in every language, as in
+/// Windows Calculator: right to left they were at the other end of the row.
+#[test]
+fn the_four_values_stand_beside_their_names_in_every_language() {
+    keys_stay(
+        "programmer",
+        "305419896",
+        "wait:0",
+        (8, 308),
+        584,
+        (134, 238),
+    );
 }
 
 /// Date calculation begins at the side reading begins at, its captions and

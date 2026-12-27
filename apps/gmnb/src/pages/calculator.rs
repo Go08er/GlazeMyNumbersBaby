@@ -717,6 +717,7 @@ impl CalculatorPage {
             let name = gtk::Label::new(Some(radix.label()));
             name.add_css_class("wc-radix-name");
             name.set_width_request(mpg::RADIX_NAME_W as i32);
+            name.set_direction(gtk::TextDirection::Ltr);
             name.set_xalign(0.0);
             // DGMNB's `label_fit`: a long value shrinks to its room (a 64
             // digit binary one to 9 px), it isn't cut at its start.
@@ -730,7 +731,11 @@ impl CalculatorPage {
                 appcore::metrics::text::RADIX_VALUE_MIN_SIZE,
                 None,
             );
+            // From left to right in every language, as Windows' rows are
+            // (CalculatorProgrammerOperators.xaml:180): the value beside its
+            // name.
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            content.set_direction(gtk::TextDirection::Ltr);
             content.append(&name);
             content.append(&value);
             // One of four, as upstream's radix RadioButtons: assistive
