@@ -291,6 +291,14 @@ fn programmers_keys_show_what_they_do_in_every_language() {
     keys_stay("programmer", "", "wait:0", (8, 308), 584, (282, 632));
 }
 
+/// Graphing's keys do what they show right to left too: a click on the 8
+/// typed "<=", as the keys stood from the right and their labels from the
+/// left, and backspace lay on the 7.
+#[test]
+fn graphings_keys_stay_in_their_places_in_every_language() {
+    keys_stay("graphing", "", "wait:0", (8, 552), 340, (424, 632));
+}
+
 /// What is copied there is the number, and pasted back it is the same one.
 #[test]
 fn a_negative_number_is_copied_and_pasted_in_every_language() {
