@@ -51,14 +51,6 @@ calls crates/graphing/src/certify/fun.rs zero_factors::sign_of
 calls crates/graphing/src/compile.rs fold
 calls crates/graphing/src/compile.rs fold_literals::go
 calls crates/graphing/src/compile.rs lower_in
-calls crates/graphing/src/interval/taylor.rs beside
-calls crates/graphing/src/interval/taylor.rs call
-calls crates/graphing/src/interval/taylor.rs close_sum
-calls crates/graphing/src/interval/taylor.rs ev
-calls crates/graphing/src/interval/taylor.rs keep_winner
-calls crates/graphing/src/interval/taylor.rs pow
-calls crates/graphing/src/interval/taylor.rs steady_beside
-calls crates/graphing/src/interval/taylor.rs taylor
 calls crates/graphing/src/old/lexer.rs tokenize_with
 calls crates/graphing/src/old/parser.rs Parser::nested
 calls crates/graphing/src/old/parser.rs Parser::parse_denominator

@@ -24,7 +24,6 @@
 use crate::ast::{self, BinOp, Constant, Func, Lit};
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::vec::Drain;
 
 /// An expression.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,28 +96,38 @@ impl<'a> Iterator for FromLast<'a> {
     }
 }
 
-/// What the parts a node asked for came to, the first one's first.
-pub struct Below<'v, T>(Drain<'v, T>);
+/// What the parts a node asked for came to, the first one's first: the values
+/// from `from` on. What isn't taken is gone with it.
+pub struct Below<'v, T> {
+    values: &'v mut Vec<T>,
+    from: usize,
+}
 
 impl<T> Iterator for Below<'_, T> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
-        self.0.next()
+        (self.values.len() > self.from).then(|| self.values.remove(self.from))
+    }
+}
+
+impl<T> Drop for Below<'_, T> {
+    fn drop(&mut self) {
+        self.values.truncate(self.from);
     }
 }
 
 impl<T> Below<'_, T> {
     /// The value of the only operand.
-    pub fn one(mut self) -> T {
-        debug_assert_eq!(self.0.len(), 1);
-        self.0.next().expect("a value for each operand")
+    pub fn one(self) -> T {
+        debug_assert_eq!(self.values.len(), self.from + 1);
+        self.values.pop().expect("a value for each operand")
     }
 
     /// The values of the two operands.
-    pub fn two(mut self) -> (T, T) {
-        let first = self.0.next().expect("a value for each operand");
-        (first, self.one())
+    pub fn two(self) -> (T, T) {
+        let last = self.values.pop();
+        (self.one(), last.expect("a value for each operand"))
     }
 }
 
@@ -237,19 +246,17 @@ impl<'a> Part<'a> {
         self,
         mut f: impl FnMut(Part<'a>, Below<'_, T>) -> Result<T, E>,
     ) -> Result<T, E> {
-        // What the subexpressions came to that no node covers yet, and
-        // where each begins.
-        let mut values = Vec::new();
-        let mut starts: Vec<usize> = Vec::new();
-        for (i, node) in self.0.iter().enumerate() {
-            let start = i + 1 - node.size as usize;
-            while starts.last().is_some_and(|&s| s >= start) {
-                starts.pop();
-            }
-            let below = Below(values.drain(starts.len()..));
-            let value = f(Part(&self.0[start..=i]), below)?;
+        // What the subexpressions came to that no node covers yet: seldom
+        // more than these few at once.
+        let mut values = Vec::with_capacity(self.size().min(8));
+        for part in self.all() {
+            let from = values.len() - part.children().count();
+            let below = Below {
+                values: &mut values,
+                from,
+            };
+            let value = f(part, below)?;
             values.push(value);
-            starts.push(start);
         }
         Ok(values.pop().expect("a part has a node"))
     }
@@ -278,7 +285,11 @@ impl<'a> Part<'a> {
             let part = match next {
                 Todo::Ask(part) => part,
                 Todo::Combine(part, from) => {
-                    let value = f(part, Below(values.drain(from..)))?;
+                    let below = Below {
+                        values: &mut values,
+                        from,
+                    };
+                    let value = f(part, below)?;
                     values.push(value);
                     continue;
                 }

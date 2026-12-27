@@ -1,4 +1,4 @@
-//! Interval Taylor-mode evaluation over the expression tree.
+//! Interval Taylor-mode evaluation of an expression.
 //!
 //! [`taylor`] returns `c[0..=n]` with `c[k]` an enclosure of `f⁽ᵏ⁾(x)/k!`
 //! for every x in the input box (n ≤ 3 is what the certifier uses). `c[0]`
@@ -7,8 +7,8 @@
 //! [`derivs_valid`] says when to trust them. Every kink (abs or floor at a
 //! jump, a root or rational power at 0) makes them unknown.
 //!
-//! The tree is the one the parser produced, not a simplified or compiled
-//! form: numbers are read back to their exact decimals (each by its own
+//! The expression is the one the parser produced, not a simplified or
+//! compiled form: numbers are read back to their exact decimals (each by its own
 //! [`crate::ast::Lit`]), and the app's semantics are those of `functions.rs`, with
 //! the TI rule for a power whose exponent varies (base > 0).
 
@@ -16,10 +16,12 @@ use super::arith::Interval;
 use super::dec::{Dec, DecInterval};
 use super::elem;
 use crate::ast::{BinOp, Constant, Expr, Func};
-use crate::compile::{CompileOptions, Ratio, Written, written};
+use crate::compile::{CompileOptions, Ratio, Reading, Written, written};
+use crate::flat::{Asks, Below, FromLast, Part, View};
 use crate::functions::TrigUnit;
+use std::convert::Infallible;
 
-/// What an evaluation needs besides the tree and the box.
+/// What an evaluation needs besides the expression and the box.
 #[derive(Clone, Copy)]
 pub struct Ctx<'a> {
     /// Angle unit and slider values.
@@ -63,11 +65,7 @@ pub type Series = Vec<DecInterval>;
 
 /// Taylor coefficients `c[0..=n]` of `e` in x over the box `x`.
 pub fn taylor(e: &Expr, x: Interval, n: usize, ctx: &Ctx<'_>) -> Series {
-    let mut s = konst(DecInterval::new(x), n);
-    if n >= 1 {
-        s[1] = DecInterval::point(1.0);
-    }
-    ev(e, &s, n, ctx)
+    series(e.flat().part(), x, n, ctx)
 }
 
 /// An enclosure of `e` over the box `x` (order 0).
@@ -75,10 +73,15 @@ pub fn enclose(e: &Expr, x: Interval, ctx: &Ctx<'_>) -> DecInterval {
     taylor(e, x, 0, ctx)[0]
 }
 
+/// [`taylor`] of a part.
+pub(crate) fn series(e: Part<'_>, x: Interval, n: usize, ctx: &Ctx<'_>) -> Series {
+    over(e, &variable(x, n), ctx)
+}
+
 /// `e` as one operation on operands already enclosed: x stands for the
 /// operand `x`, y for [`Ctx::y`], each with its decoration and signs.
-pub(crate) fn apply(e: &Expr, x: &DecInterval, ctx: &Ctx<'_>) -> DecInterval {
-    ev(e, &vec![*x], 0, ctx)[0]
+pub(crate) fn apply(e: Part<'_>, x: &DecInterval, ctx: &Ctx<'_>) -> DecInterval {
+    over(e, &vec![*x], ctx)[0]
 }
 
 /// True when the coefficients up to `k` are usable on the box: f defined
@@ -96,15 +99,31 @@ pub fn derivs_valid(s: &Series, k: usize) -> bool {
 
 // ------------------------------------------------------------- series
 
+/// The first coefficient of `len`.
+fn start(c0: DecInterval, len: usize) -> Series {
+    let mut s = Vec::with_capacity(len);
+    s.push(c0);
+    s
+}
+
 fn konst(c: DecInterval, n: usize) -> Series {
-    let mut v = vec![c];
+    let mut v = start(c, n + 1);
     v.extend((0..n).map(|_| DecInterval::point(0.0)));
     v
 }
 
+/// The series of x itself over a box.
+fn variable(x: Interval, n: usize) -> Series {
+    let mut s = konst(DecInterval::new(x), n);
+    if n >= 1 {
+        s[1] = DecInterval::point(1.0);
+    }
+    s
+}
+
 /// Value known, derivatives not.
 fn flat(h0: DecInterval, n: usize) -> Series {
-    let mut v = vec![h0];
+    let mut v = start(h0, n + 1);
     v.extend((0..n).map(|_| DecInterval::unknown()));
     v
 }
@@ -113,39 +132,42 @@ fn pt(v: usize) -> DecInterval {
     DecInterval::point(v as f64)
 }
 
-fn add(a: &Series, b: &Series) -> Series {
-    a.iter().zip(b).map(|(x, y)| elem::add(x, y)).collect()
+// (Each writes over its first operand: every coefficient is made of those
+// not written over yet.)
+
+fn add(mut a: Series, b: &Series) -> Series {
+    a.iter_mut().zip(b).for_each(|(x, y)| *x = elem::add(x, y));
+    a
 }
 
-fn sub(a: &Series, b: &Series) -> Series {
-    a.iter().zip(b).map(|(x, y)| elem::sub(x, y)).collect()
+fn sub(mut a: Series, b: &Series) -> Series {
+    a.iter_mut().zip(b).for_each(|(x, y)| *x = elem::sub(x, y));
+    a
 }
 
-fn neg(a: &Series) -> Series {
-    a.iter().map(elem::neg).collect()
+fn neg(mut a: Series) -> Series {
+    a.iter_mut().for_each(|x| *x = elem::neg(x));
+    a
 }
 
-fn scale(a: &Series, k: &DecInterval) -> Series {
-    a.iter().map(|x| elem::mul(x, k)).collect()
+fn scale(mut a: Series, k: &DecInterval) -> Series {
+    a.iter_mut().for_each(|x| *x = elem::mul(x, k));
+    a
 }
 
-fn mul(a: &Series, b: &Series) -> Series {
-    let n = a.len();
-    (0..n)
-        .map(|k| {
-            let mut s = elem::mul(&a[0], &b[k]);
-            for j in 1..=k {
-                s = elem::add(&s, &elem::mul(&a[j], &b[k - j]));
-            }
-            s
-        })
-        .collect()
+fn mul(mut a: Series, b: &Series) -> Series {
+    for k in (0..a.len()).rev() {
+        let mut s = elem::mul(&a[0], &b[k]);
+        for j in 1..=k {
+            s = elem::add(&s, &elem::mul(&a[j], &b[k - j]));
+        }
+        a[k] = s;
+    }
+    a
 }
 
-fn sqr(a: &Series) -> Series {
-    let n = a.len();
-    let mut h = vec![elem::sqr(&a[0])];
-    for k in 1..n {
+fn sqr(mut a: Series) -> Series {
+    for k in (1..a.len()).rev() {
         let mut s = DecInterval::point(0.0);
         for j in 0..k {
             if j < k - j {
@@ -156,23 +178,22 @@ fn sqr(a: &Series) -> Series {
         if k % 2 == 0 {
             s = elem::add(&s, &elem::sqr(&a[k / 2]));
         }
-        h.push(s);
+        a[k] = s;
     }
-    h
+    a[0] = elem::sqr(&a[0]);
+    a
 }
 
-fn div(a: &Series, b: &Series) -> Series {
-    let n = a.len();
-    let mut h: Series = Vec::with_capacity(n);
-    h.push(elem::div(&a[0], &b[0]));
-    for k in 1..n {
+fn div(mut a: Series, b: &Series) -> Series {
+    a[0] = elem::div(&a[0], &b[0]);
+    for k in 1..a.len() {
         let mut s = a[k];
         for j in 1..=k {
-            s = elem::sub(&s, &elem::mul(&b[j], &h[k - j]));
+            s = elem::sub(&s, &elem::mul(&b[j], &a[k - j]));
         }
-        h.push(elem::div(&s, &b[0]));
+        a[k] = elem::div(&s, &b[0]);
     }
-    h
+    a
 }
 
 fn one(n: usize) -> Series {
@@ -180,13 +201,13 @@ fn one(n: usize) -> Series {
 }
 
 fn recip(u: &Series) -> Series {
-    div(&one(u.len() - 1), u)
+    div(one(u.len() - 1), u)
 }
 
 /// h with h′ = g·u′: h_k = (1/k) Σ_{j=1..k} j u_j g_{k−j}.
 fn integ(h0: DecInterval, u: &Series, g: &Series) -> Series {
     let n = u.len();
-    let mut h = vec![h0];
+    let mut h = start(h0, n);
     for k in 1..n {
         let mut s = DecInterval::point(0.0);
         for j in 1..=k {
@@ -199,7 +220,7 @@ fn integ(h0: DecInterval, u: &Series, g: &Series) -> Series {
 
 fn exp(u: &Series) -> Series {
     let n = u.len();
-    let mut h = vec![elem::exp(&u[0])];
+    let mut h = start(elem::exp(&u[0]), n);
     for k in 1..n {
         let mut s = DecInterval::point(0.0);
         for j in 1..=k {
@@ -212,7 +233,7 @@ fn exp(u: &Series) -> Series {
 
 fn ln(u: &Series) -> Series {
     let n = u.len();
-    let mut h = vec![elem::ln(&u[0])];
+    let mut h = start(elem::ln(&u[0]), n);
     for k in 1..n {
         let mut s = DecInterval::point(0.0);
         for j in 1..k {
@@ -225,7 +246,7 @@ fn ln(u: &Series) -> Series {
 
 fn sqrt(u: &Series) -> Series {
     let n = u.len();
-    let mut h = vec![elem::sqrt(&u[0])];
+    let mut h = start(elem::sqrt(&u[0]), n);
     let two_h0 = elem::mul(&h[0], &DecInterval::point(2.0));
     for k in 1..n {
         let mut s = u[k];
@@ -249,10 +270,10 @@ pub(crate) fn unit_scale(unit: TrigUnit) -> DecInterval {
 fn sincos(u: &Series, unit: TrigUnit, hyper: bool) -> (Series, Series) {
     let n = u.len();
     let (mut s, mut c) = if hyper {
-        (vec![elem::sinh(&u[0])], vec![elem::cosh(&u[0])])
+        (start(elem::sinh(&u[0]), n), start(elem::cosh(&u[0]), n))
     } else {
         let (s0, c0) = elem::sin_cos(&u[0], unit);
-        (vec![s0], vec![c0])
+        (start(s0, n), start(c0, n))
     };
     let k_rad = if hyper {
         DecInterval::point(1.0)
@@ -282,7 +303,7 @@ fn tan(u: &Series, unit: TrigUnit, hyper: bool) -> Series {
     } else {
         elem::tan(&u[0], unit)
     };
-    let mut h = vec![h0];
+    let mut h = start(h0, n);
     let k_rad = if hyper {
         DecInterval::point(1.0)
     } else {
@@ -319,7 +340,7 @@ fn powi_ser(u: &Series, m: i32) -> Series {
     let n = u.len() - 1;
     if m == 0 {
         // 1 where u ≠ 0 on the box; whether its derivatives are 0 depends
-        // on u beside the box, which `pow` decides.
+        // on u beside the box, see `powi`.
         let mut r = one(n);
         r[0] = elem::powi(&u[0], 0);
         return r;
@@ -332,19 +353,19 @@ fn powi_ser(u: &Series, m: i32) -> Series {
         if e & 1 == 1 {
             result = Some(match result {
                 None => base.clone(),
-                Some(r) => mul(&r, &base),
+                Some(r) => mul(r, &base),
             });
         }
         e >>= 1;
         if e > 0 {
-            base = sqr(&base);
+            base = sqr(base);
         }
     }
     let mut r = result.expect("m ≠ 0");
     let c0 = elem::powi(&u[0], mag as i32);
     r[0] = c0.refine(&r[0]);
     if m < 0 {
-        let mut q = div(&one(n), &r);
+        let mut q = div(one(n), &r);
         q[0] = elem::powi(&u[0], m).refine(&q[0]);
         q
     } else {
@@ -357,15 +378,15 @@ fn powrat_ser(u: &Series, p: i32, q: i32) -> Series {
     let n = u.len() - 1;
     let r = elem::div(&DecInterval::point(p as f64), &DecInterval::point(q as f64));
     let c0 = elem::pow_rational(&u[0], p, q);
-    let pos_branch = |w: &Series| exp(&scale(&ln(w), &r));
+    let pos_branch = |w: &Series| exp(&scale(ln(w), &r));
     if u[0].gt0() {
         let mut h = pos_branch(u);
         h[0] = c0.refine(&h[0]);
         return h;
     }
     if u[0].lt0() && q % 2 == 1 {
-        let h = pos_branch(&neg(u));
-        let mut h = if p % 2 != 0 { neg(&h) } else { h };
+        let h = pos_branch(&neg(u.clone()));
+        let mut h = if p % 2 != 0 { neg(h) } else { h };
         h[0] = c0.refine(&h[0]);
         return h;
     }
@@ -381,92 +402,101 @@ fn powratio_ser(u: &Series, r: &Ratio) -> Series {
     let e = Interval::new(lo, hi);
     let c0 = elem::pow_ratio(&u[0], e, r.is_negative(), r.odd_p(), r.odd_q());
     let k = DecInterval::new(e);
-    let pos_branch = |w: &Series| exp(&scale(&ln(w), &k));
+    let pos_branch = |w: &Series| exp(&scale(ln(w), &k));
     if u[0].gt0() {
         let mut h = pos_branch(u);
         h[0] = c0.refine(&h[0]);
         return h;
     }
     if u[0].lt0() && r.odd_q() {
-        let h = pos_branch(&neg(u));
-        let mut h = if r.odd_p() { neg(&h) } else { h };
+        let h = pos_branch(&neg(u.clone()));
+        let mut h = if r.odd_p() { neg(h) } else { h };
         h[0] = c0.refine(&h[0]);
         return h;
     }
     flat(c0, n)
 }
 
-fn pow(a: &Expr, b: &Expr, x: &Series, n: usize, ctx: &Ctx<'_>) -> Series {
-    let u = ev(a, x, n, ctx);
-    // u^m for an integer m. u⁰ is 1 wherever u ≠ 0: its derivatives 0 only
-    // where u stays ≠ 0 beside the box (⌊x⌋⁰ at 1 is 0⁰ just left of 1).
-    let powi = |m: i32| {
-        let h = powi_ser(&u, m);
-        if m != 0 {
-            return h;
-        }
-        steady_beside(h, &u, || {
-            defined_throughout(&elem::powi(&beside(a, x, ctx), 0))
-        })
-    };
-    match written(b, crate::compile::Reading::Typed) {
-        Some(Written::Ratio(r)) => {
-            if let Some((p, q)) = r.small() {
-                return if q == 1 {
-                    powi(p)
-                } else {
-                    powrat_ser(&u, p, q)
-                };
-            }
-            // A whole number past 10⁶: the integer power, by repeated
-            // squaring while it is a machine integer (x^1000001,
-            // x^(−1000002): it was any value for a base ≤ 0, possibly
-            // undefined).
-            if r.is_integer()
-                && let Some(p) = r
-                    .parts()
-                    .and_then(|(p, _)| i32::try_from(p).ok())
-                    .filter(|p| *p != i32::MIN)
-            {
-                return powi(p);
-            }
-            // Written as a ratio of any size, or a whole number past those:
-            // its real root (or power), by the parities of p and q (review
-            // 15, R15-M-01: x^(1000001/3) was the positive-base rule's,
-            // empty for x < 0).
-            return powratio_ser(&u, &r);
-        }
+/// u^m for an integer m. u⁰ is 1 wherever u ≠ 0: its derivatives 0 only
+/// where u stays ≠ 0 beside the box (⌊x⌋⁰ at 1 is 0⁰ just left of 1).
+fn powi<'a>(u: &Series, m: i32) -> Found<'a> {
+    let h = powi_ser(u, m);
+    match m {
+        0 => steady_beside(h, u),
+        _ => (h, Holds::Always),
+    }
+}
+
+/// u to an exponent `b` of the series `v`.
+fn pow<'a>(b: Part<'_>, u: &Series, v: &Series) -> Found<'a> {
+    // Nearly every exponent typed: known without reading its digits.
+    if let Some(m) = b.exact_value()
+        && m == m.trunc()
+        && m.abs() < 1e6
+    {
+        return powi(u, m as i32);
+    }
+    match written(&b.tree(), Reading::Typed) {
+        Some(Written::Ratio(r)) => pow_written(u, &r),
         // Written so, too long to carry: whether p and q are odd isn't
         // known, so for a base that may be ≤ 0 nothing is.
         Some(Written::Long) if !u[0].gt0() => {
-            let h0 = if u[0].is_empty() {
-                DecInterval::result(Interval::EMPTY, Dec::Trv, &[&u[0]])
+            let iv = if u[0].is_empty() {
+                Interval::EMPTY
             } else {
-                DecInterval::result(Interval::ENTIRE, Dec::Trv, &[&u[0]])
+                Interval::ENTIRE
             };
-            return flat(h0, n);
+            let h0 = DecInterval::result(iv, Dec::Trv, &[&u[0]]);
+            (flat(h0, u.len() - 1), Holds::Always)
         }
-        _ => {}
+        _ if b.contains_x() || b.contains_y() => (pow_varying(u, v), Holds::Always),
+        _ => pow_constant(u, v),
     }
-    let v = ev(b, x, n, ctx);
-    // A constant integer exponent written otherwise (x^(1+1)) is still an
-    // integer power; an exponent that varies needs a positive base (TI),
-    // and so does a constant that is no integer.
-    let constant = !b.contains_x() && !b.contains_y();
-    if constant && v[0].iv.is_point() && v[0].lo() == v[0].lo().trunc() && v[0].lo().abs() < 1e6 {
+}
+
+/// u to an exponent written as a ratio.
+fn pow_written<'a>(u: &Series, r: &Ratio) -> Found<'a> {
+    match r.small() {
+        Some((p, 1)) => return powi(u, p),
+        Some((p, q)) => return (powrat_ser(u, p, q), Holds::Always),
+        None => {}
+    }
+    // A whole number past 10⁶: the integer power, by repeated squaring while
+    // it is a machine integer (x^1000001, x^(−1000002): it was any value for
+    // a base ≤ 0, possibly undefined).
+    if r.is_integer()
+        && let Some(p) = r
+            .parts()
+            .and_then(|(p, _)| i32::try_from(p).ok())
+            .filter(|p| *p != i32::MIN)
+    {
+        return powi(u, p);
+    }
+    // Written as a ratio of any size, or a whole number past those: its real
+    // root (or power), by the parities of p and q (review 15, R15-M-01:
+    // x^(1000001/3) was the positive-base rule's, empty for x < 0).
+    (powratio_ser(u, r), Holds::Always)
+}
+
+/// u to a constant exponent in `v[0]`, not written as a ratio.
+fn pow_constant<'a>(u: &Series, v: &Series) -> Found<'a> {
+    let e = &v[0];
+    // An integer written otherwise (x^(1+1)) is still an integer power; a
+    // constant that is no integer needs a positive base (TI).
+    if e.iv.is_point() && e.lo() == e.lo().trunc() && e.lo().abs() < 1e6 {
         // Defined only where the exponent is: x^⌊√(−10⁻³⁰)⌋ is nowhere
         // defined, though its exponent's enclosure is the point 0 (review
         // 13, R13-M-02: it was x⁰'s, 1 and continuous).
-        return with_operand(powi(v[0].lo() as i32), &v[0]);
+        let (h, holds) = powi(u, e.lo() as i32);
+        return (with_operand(h, e), holds);
     }
-    let c0 = elem::pow(&u[0], &v[0]);
     // A constant whose enclosure holds an integer may be that integer
     // (x^(0.1 + 0.9) is x¹; a typed 1.0000000000000001 is enclosed by 1 and
     // the double after it): a negative base may then be defined, with an
     // integer power's value. Possibly undefined, never claimed so.
-    let (k0, k1) = (v[0].lo().ceil(), v[0].hi().floor());
-    if constant && !v[0].is_empty() && k0 <= k1 && u[0].lo() < 0.0 && !u[0].gt0() {
-        let mut iv = c0.iv;
+    let (k0, k1) = (e.lo().ceil(), e.hi().floor());
+    if !e.is_empty() && k0 <= k1 && u[0].lo() < 0.0 && !u[0].gt0() {
+        let mut iv = elem::pow(&u[0], e).iv;
         if k1 - k0 <= 4.0 && k0.abs() < 1e6 && k1.abs() < 1e6 {
             let mut k = k0;
             while k <= k1 {
@@ -476,23 +506,29 @@ fn pow(a: &Expr, b: &Expr, x: &Series, n: usize, ctx: &Ctx<'_>) -> Series {
         } else {
             iv = Interval::ENTIRE;
         }
-        return flat(DecInterval::result(iv, Dec::Trv, &[&u[0], &v[0]]), n);
+        let h0 = DecInterval::result(iv, Dec::Trv, &[&u[0], e]);
+        return (flat(h0, u.len() - 1), Holds::Always);
     }
-    if u[0].gt0() {
-        let mut h = exp(&mul(&v, &ln(&u)));
-        h[0] = c0.refine(&h[0]);
-        h
-    } else {
-        flat(c0, n)
+    (pow_varying(u, v), Holds::Always)
+}
+
+/// u to an exponent that varies: it needs a positive base (TI).
+fn pow_varying(u: &Series, v: &Series) -> Series {
+    let c0 = elem::pow(&u[0], &v[0]);
+    if !u[0].gt0() {
+        return flat(c0, u.len() - 1);
     }
+    let mut h = exp(&mul(v.clone(), &ln(u)));
+    h[0] = c0.refine(&h[0]);
+    h
 }
 
 /// Inverse trig/hyperbolic functions: the value from [`elem`], the
 /// derivatives by integrating g = φ′(w)·w′ for the base function φ of `w`
 /// (`w` = u, or 1/u for arcsec and friends).
-fn inverse(f: Func, u: &Series, n: usize, unit: TrigUnit) -> Series {
+fn inverse(f: Func, u: &Series, unit: TrigUnit) -> Series {
     use Func::*;
-    let one = one(n);
+    let one = || one(u.len() - 1);
     let (w, base) = match f {
         Asec => (recip(u), Acos),
         Acsc => (recip(u), Asin),
@@ -501,21 +537,21 @@ fn inverse(f: Func, u: &Series, n: usize, unit: TrigUnit) -> Series {
         Acoth => (recip(u), Atanh),
         other => (u.clone(), other),
     };
-    let w2 = sqr(&w);
+    let w2 = sqr(w.clone());
     let g = match base {
-        Atan => div(&one, &add(&one, &w2)),
-        Acot => neg(&div(&one, &add(&one, &w2))),
-        Asin => div(&one, &sqrt(&sub(&one, &w2))),
-        Acos => neg(&div(&one, &sqrt(&sub(&one, &w2)))),
-        Asinh => div(&one, &sqrt(&add(&one, &w2))),
-        Acosh => div(&one, &sqrt(&sub(&w2, &one))),
-        Atanh => div(&one, &sub(&one, &w2)),
+        Atan => recip(&add(one(), &w2)),
+        Acot => neg(recip(&add(one(), &w2))),
+        Asin => recip(&sqrt(&sub(one(), &w2))),
+        Acos => neg(recip(&sqrt(&sub(one(), &w2)))),
+        Asinh => recip(&sqrt(&add(one(), &w2))),
+        Acosh => recip(&sqrt(&sub(w2, &one()))),
+        Atanh => recip(&sub(one(), &w2)),
         _ => unreachable!("an inverse function"),
     };
     // Trig results are in the unit: scale the derivative.
     let g = if f.returns_angle() && unit != TrigUnit::Radians {
         let s = elem::div(&DecInterval::point(1.0), &unit_scale(unit));
-        scale(&g, &s)
+        scale(g, &s)
     } else {
         g
     };
@@ -576,23 +612,19 @@ fn with_operand(mut h: Series, o: &DecInterval) -> Series {
 /// nothing, [`derivs_valid`]).
 ///
 /// The winner's derivatives are f's only where f stays the winner beside
-/// the box too: a loser continuous on a neighbourhood of the box
-/// (`steady`: on the box an ulp wider each side) can't cross it there, but
-/// one jumping at the box, or defined at the box alone, can (review 15:
-/// min(x, 2⌊x⌋ − 0.5) at 1 jumps to −0.5 just left of 1, and
-/// min(x, root(−1, 3 + x⁴) + 5) is defined at 0 alone; both had f′ = 1
-/// there).
-fn keep_winner(winner: Series, loser: &Series, steady: impl FnOnce() -> bool) -> Series {
-    let n = winner.len() - 1;
+/// the box too: a loser continuous on a neighbourhood of the box can't
+/// cross it there, but one jumping at the box, or defined at the box alone,
+/// can (review 15: min(x, 2⌊x⌋ − 0.5) at 1 jumps to −0.5 just left of 1,
+/// and min(x, root(−1, 3 + x⁴) + 5) is defined at 0 alone; both had f′ = 1
+/// there). Returned with it: whether the loser's own series leaves that to
+/// be shown.
+fn keep_winner(winner: Series, loser: &Series) -> (Series, bool) {
     if loser[0].dec >= Dec::Def {
-        if n == 0 || derivs_valid(loser, 1) || steady() {
-            return winner;
-        }
-        return flat(winner[0], n);
+        return (winner, !derivs_valid(loser, 1));
     }
     let mut h0 = winner[0];
     h0.dec = h0.dec.min(loser[0].dec);
-    flat(h0, n)
+    (flat(h0, winner.len() - 1), false)
 }
 
 /// Whether a root degree written as a number (or its negative) is exactly
@@ -623,16 +655,8 @@ fn constant_near(v: &DecInterval, step: impl Fn(&DecInterval) -> DecInterval) ->
     if v.is_empty() || v.dec < Dec::Dac {
         return false;
     }
-    let w = Interval::new(v.lo().next_down(), v.hi().next_up());
-    let r = step(&DecInterval::new(w));
+    let r = step(&ulp_wider(v)[0]);
     !r.is_empty() && r.iv.is_point() && r.dec >= Dec::Dac
-}
-
-/// `e` over the box an ulp wider each side, at order 0: what it does
-/// beside the box (`x` is the evaluation's variable, its value the box).
-fn beside(e: &Expr, x: &Series, ctx: &Ctx<'_>) -> DecInterval {
-    let w = Interval::new(x[0].lo().next_down(), x[0].hi().next_up());
-    ev(e, &vec![DecInterval::new(w)], 0, ctx)[0]
 }
 
 /// `h`, the series of an operation whose value is constant wherever it is
@@ -649,18 +673,17 @@ fn beside(e: &Expr, x: &Series, ctx: &Ctx<'_>) -> DecInterval {
 /// ulp wider each side, [`constant_near`]). That holds beside the box
 /// where the operand `u` stays near its values on the box, so where it is
 /// continuous beside the box: shown by its own derivative valid on the box
-/// (differentiable, so continuous, at each point). Else f must be defined
-/// and of one value over the box an ulp wider each side (`steady`, which
-/// evaluates it there: ⌊|x| + 0.5⌋ at 0). Otherwise the value alone.
-fn steady_beside(h: Series, u: &Series, steady: impl FnOnce() -> bool) -> Series {
-    let n = h.len() - 1;
-    if n == 0 || derivs_valid(u, 1) || steady() {
-        return h;
+/// (differentiable, so continuous, at each point). Else f must be
+/// [`Holds::IfOneNumber`] (⌊|x| + 0.5⌋ at 0).
+fn steady_beside<'a>(h: Series, u: &Series) -> Found<'a> {
+    if derivs_valid(u, 1) {
+        (h, Holds::Always)
+    } else {
+        (h, Holds::IfOneNumber)
     }
-    flat(h[0], n)
 }
 
-/// [`Ctx::steady_constants`]: the series of a step whose arguments are
+/// [`Ctx::steady_constants`]: the series of `e`, a step whose arguments are
 /// all free of x and y, from its value `h0` over their enclosure, where
 /// that proves it defined but not one number (the enclosure straddles a
 /// jump). Each argument is then one real number, whatever x is, and the
@@ -668,12 +691,9 @@ fn steady_beside(h: Series, u: &Series, steady: impl FnOnce() -> bool) -> Series
 /// derivatives 0, its value somewhere in `h0`. `None` for any other step
 /// (an argument with x in it, a step possibly undefined, or already one
 /// number).
-fn steady_constant(h0: &DecInterval, args: &[Expr], n: usize, ctx: &Ctx<'_>) -> Option<Series> {
-    if !(ctx.steady_constants
-        && h0.dec == Dec::Def
-        && !h0.is_empty()
-        && args.iter().all(|a| !a.contains_x() && !a.contains_y()))
-    {
+fn steady_constant(h0: &DecInterval, e: Part<'_>, n: usize, ctx: &Ctx<'_>) -> Option<Series> {
+    let steady = ctx.steady_constants && h0.dec == Dec::Def && !h0.is_empty();
+    if !steady || e.contains_x() || e.contains_y() {
         return None;
     }
     let mut value = *h0;
@@ -681,28 +701,104 @@ fn steady_constant(h0: &DecInterval, args: &[Expr], n: usize, ctx: &Ctx<'_>) -> 
     Some(konst(value, n))
 }
 
-/// Defined throughout (so, for u⁰ and the counts nCr(u, 0), nPr(u, 0),
-/// 1 throughout).
-fn defined_throughout(v: &DecInterval) -> bool {
-    !v.is_empty() && v.dec >= Dec::Def
+// --------------------------------------------------------- expressions
+
+/// The series of a part, and when its derivatives are f's.
+type Found<'a> = (Series, Holds<'a>);
+
+/// An operation's derivatives may be known from what it is on the box alone:
+/// 0 where it is constant there, the winner's in a min or max. f has them
+/// only if that is so beside the box too, on the box an ulp wider each side.
+enum Holds<'a> {
+    Always,
+    /// If f is defined there, and one number.
+    IfOneNumber,
+    /// If these of its arguments are continuous there.
+    IfContinuous(Vec<Part<'a>>),
 }
 
-/// The series of `e`, a sum, over the box `x`, its value enclosed by its
-/// terms and by Taylor's theorem as well: e(m) + e′(m)·h + e″(box)/2·h²,
-/// m the box's middle and h = box − m. Term by term, x² − 5x + 6 holds 0
-/// on a box up to 9 of its widths from 2; so, only next to 2. `None` where
-/// e isn't shown twice differentiable on the box.
-fn close_sum(e: &Expr, x: &DecInterval, n: usize, ctx: &Ctx<'_>) -> Option<Series> {
-    let ctx = Ctx {
-        close_sums: false,
-        ..*ctx
+/// The series of `e` where x has the series `x`.
+fn over(e: Part<'_>, x: &Series, ctx: &Ctx<'_>) -> Series {
+    if ctx.close_sums {
+        closely(e, x, ctx)
+    } else {
+        by_terms(e, x, ctx)
+    }
+}
+
+/// [`over`], each operation from its operands.
+fn by_terms(e: Part<'_>, x: &Series, ctx: &Ctx<'_>) -> Series {
+    let beside = |e: Part<'_>| {
+        let x = ulp_wider(&x[0]);
+        let Ok(s) = e.up(|e, below| Ok::<_, Infallible>(combine(e, below, &x, ctx).0));
+        s[0]
     };
-    let mut s = taylor(e, x.iv, n.max(2), &ctx);
+    let Ok(s) = e.up(|e, below| {
+        let found = combine(e, below, x, ctx);
+        Ok::<_, Infallible>(settled(e, found, beside))
+    });
+    s
+}
+
+/// [`over`], each outermost sum by [`close_sum`] if that can tell.
+fn closely<'a>(e: Part<'a>, x: &Series, ctx: &Ctx<'_>) -> Series {
+    let asks = |e, x: &Series| close_sum(e, x, ctx).map_or(Asks::Children, Asks::Nothing);
+    let beside = |e: Part<'a>| {
+        let x = ulp_wider(&x[0]);
+        let value = |e, below: Below<'_, Series>| Ok(combine(e, below, &x, ctx).0);
+        let Ok::<_, Infallible>(s) = e.up_by(|e| Ok(asks(e, &x)), value);
+        s[0]
+    };
+    let value = |e, below: Below<'_, Series>| {
+        let found = combine(e, below, x, ctx);
+        Ok(settled(e, found, beside))
+    };
+    let Ok::<_, Infallible>(s) = e.up_by(|e| Ok(asks(e, x)), value);
+    s
+}
+
+/// The series found for `e`, its derivatives only if they hold: `beside` is
+/// the value of a part on the box an ulp wider each side.
+fn settled<'a>(
+    e: Part<'a>,
+    (h, holds): Found<'a>,
+    beside: impl Fn(Part<'a>) -> DecInterval,
+) -> Series {
+    let n = h.len() - 1;
+    let so = match holds {
+        Holds::Always => true,
+        _ if n == 0 => true,
+        Holds::IfOneNumber => {
+            let v = beside(e);
+            !v.is_empty() && v.dec >= Dec::Def && v.iv.is_point()
+        }
+        Holds::IfContinuous(args) => args.into_iter().all(|a| beside(a).dec >= Dec::Dac),
+    };
+    if so { h } else { flat(h[0], n) }
+}
+
+/// The box and an ulp more each side: what is so there is so beside it.
+fn ulp_wider(x: &DecInterval) -> Series {
+    let w = Interval::new(x.lo().next_down(), x.hi().next_up());
+    vec![DecInterval::new(w)]
+}
+
+/// If `e` is a sum, its series where x has the series `x`, its value
+/// enclosed by its terms and by Taylor's theorem as well: e(m) + e′(m)·h +
+/// e″(box)/2·h², m the box's middle and h = box − m. Term by term,
+/// x² − 5x + 6 holds 0 on a box up to 9 of its widths from 2; so, only next
+/// to 2. `None` where e isn't shown twice differentiable on the box.
+fn close_sum(e: Part<'_>, x: &Series, ctx: &Ctx<'_>) -> Option<Series> {
+    let View::Bin(BinOp::Add | BinOp::Sub, ..) = e.view() else {
+        return None;
+    };
+    let (n, x) = (x.len() - 1, &x[0]);
+    let mut s = by_terms(e, &variable(x.iv, n.max(2)), ctx);
     if !derivs_valid(&s, 2) {
         return None;
     }
     let m = x.iv.mid();
-    let at = taylor(e, Interval::point(m), 1, &ctx);
+    let at = by_terms(e, &variable(Interval::point(m), 1), ctx);
     let h = elem::sub(x, &DecInterval::point(m));
     let slope = elem::add(&at[1], &elem::mul(&h, &s[2]));
     s[0] = s[0].refine(&elem::add(&at[0], &elem::mul(&h, &slope)));
@@ -710,313 +806,285 @@ fn close_sum(e: &Expr, x: &DecInterval, n: usize, ctx: &Ctx<'_>) -> Option<Serie
     Some(s)
 }
 
-fn ev(e: &Expr, x: &Series, n: usize, ctx: &Ctx<'_>) -> Series {
-    let unit = ctx.opts.trig_unit;
-    match e {
-        Expr::Bin(BinOp::Add | BinOp::Sub, ..)
-            if ctx.close_sums
-                && let Some(s) = close_sum(e, &x[0], n, ctx) =>
-        {
-            s
-        }
-        Expr::Num(v, lit) => konst(DecInterval::new(lit.enclose(*v)), n),
-        Expr::Const(Constant::Pi) => konst(DecInterval::new(elem::pi()), n),
-        Expr::Const(Constant::E) => konst(DecInterval::new(elem::e()), n),
-        Expr::X => x.clone(),
-        Expr::Y => konst(ctx.y, n),
+/// The series of `e` from those of its operands, where x has the series `x`.
+fn combine<'a>(e: Part<'a>, below: Below<'_, Series>, x: &Series, ctx: &Ctx<'_>) -> Found<'a> {
+    use Func::*;
+    let n = x.len() - 1;
+    let h = match e.view() {
+        View::Num(v, lit) => konst(DecInterval::new(lit.enclose(v)), n),
+        View::Const(Constant::Pi) => konst(DecInterval::new(elem::pi()), n),
+        View::Const(Constant::E) => konst(DecInterval::new(elem::e()), n),
+        View::X => x.clone(),
+        View::Y => konst(ctx.y, n),
         // A slider: its double, or the decimal a digit limit made it.
-        Expr::Var(name) => {
+        View::Var(name) => {
             let (v, lit) = crate::compile::slider(ctx.opts.variables, name);
             konst(DecInterval::new(lit.enclose(v)), n)
         }
-        Expr::Neg(a) => neg(&ev(a, x, n, ctx)),
-        Expr::Degrees(a) => {
-            if unit != TrigUnit::Degrees {
-                return flat(DecInterval::ill(), n);
-            }
-            ev(a, x, n, ctx)
-        }
-        Expr::Bin(BinOp::Pow, a, b) => pow(a, b, x, n, ctx),
-        Expr::Bin(op, a, b) => {
-            let (a, b) = (ev(a, x, n, ctx), ev(b, x, n, ctx));
+        View::Neg(_) => neg(below.one()),
+        View::Degrees(_) if ctx.opts.trig_unit == TrigUnit::Degrees => below.one(),
+        View::Degrees(_) => flat(DecInterval::ill(), n),
+        View::Bin(op, _, exponent) => {
+            let (a, b) = below.two();
             match op {
-                BinOp::Add => add(&a, &b),
-                BinOp::Sub => sub(&a, &b),
-                BinOp::Mul => mul(&a, &b),
-                BinOp::Div => div(&a, &b),
-                BinOp::Pow => unreachable!(),
+                BinOp::Add => add(a, &b),
+                BinOp::Sub => sub(a, &b),
+                BinOp::Mul => mul(a, &b),
+                BinOp::Div => div(a, &b),
+                BinOp::Pow => return pow(exponent, &a, &b),
             }
         }
-        Expr::Call(f, args) => call(*f, args, x, n, ctx),
-    }
+        View::Call(f @ (Floor | Ceil | Round | Sign), _) => {
+            return step(f, e, &below.one(), ctx);
+        }
+        View::Call(f @ (Min | Max), args) => return least_or_greatest(f, args, below),
+        View::Call(f @ (NCr | NPr), args) => return count(f, args, below.two()),
+        View::Call(Mod, _) => modulo(e, below.two(), ctx),
+        View::Call(Root, args) => root(args, below.two()),
+        View::Call(LogBase, _) => {
+            let (base, u) = below.two();
+            div(ln(&u), &ln(&base))
+        }
+        View::Call(f, _) => function(f, below.one(), ctx),
+    };
+    (h, Holds::Always)
 }
 
-fn call(f: Func, args: &[Expr], x: &Series, n: usize, ctx: &Ctx<'_>) -> Series {
+/// A function of one argument u, but for the steps.
+fn function(f: Func, u: Series, ctx: &Ctx<'_>) -> Series {
     use Func::*;
     let unit = ctx.opts.trig_unit;
-    let arg = |i: usize| ev(&args[i], x, n, ctx);
+    let n = u.len() - 1;
     match f {
-        Sin => sincos(&arg(0), unit, false).0,
-        Cos => sincos(&arg(0), unit, false).1,
-        Tan => tan(&arg(0), unit, false),
-        Sec | Csc | Cot => {
-            let u = arg(0);
-            let (s, c) = sincos(&u, unit, false);
-            let mut h = match f {
-                Sec => recip(&c),
-                Csc => recip(&s),
-                _ => div(&c, &s),
-            };
-            let c0 = match f {
-                Sec => elem::sec(&u[0], unit),
-                Csc => elem::csc(&u[0], unit),
-                _ => elem::cot(&u[0], unit),
-            };
-            h[0] = c0.refine(&h[0]);
-            if c0.dec < Dec::Dac {
-                h[0] = c0;
-            }
-            h
-        }
-        Sinh => sincos(&arg(0), unit, true).0,
-        Cosh => sincos(&arg(0), unit, true).1,
-        Tanh => tan(&arg(0), unit, true),
-        Sech | Csch | Coth => {
-            let u = arg(0);
-            let (s, c) = sincos(&u, unit, true);
-            let mut h = match f {
-                Sech => recip(&c),
-                Csch => recip(&s),
-                _ => div(&c, &s),
-            };
-            let c0 = match f {
-                Sech => elem::sech(&u[0]),
-                Csch => elem::csch(&u[0]),
-                _ => elem::coth(&u[0]),
-            };
-            h[0] = if c0.dec < Dec::Dac {
-                c0
-            } else {
-                c0.refine(&h[0])
-            };
-            h
-        }
+        Sin => sincos(&u, unit, false).0,
+        Cos => sincos(&u, unit, false).1,
+        Tan => tan(&u, unit, false),
+        Sinh => sincos(&u, unit, true).0,
+        Cosh => sincos(&u, unit, true).1,
+        Tanh => tan(&u, unit, true),
+        Sec | Csc | Cot | Sech | Csch | Coth => reciprocal(f, &u, unit),
         Asin | Acos | Atan | Asec | Acsc | Acot | Asinh | Acosh | Atanh | Asech | Acsch | Acoth => {
-            inverse(f, &arg(0), n, unit)
+            inverse(f, &u, unit)
         }
-        Sqrt => sqrt(&arg(0)),
+        Sqrt => sqrt(&u),
         Cbrt => {
-            let u = arg(0);
             let mut h = powrat_ser(&u, 1, 3);
             h[0] = elem::cbrt(&u[0]).refine(&h[0]);
             h
         }
-        Root => {
-            let (u, k) = (arg(0), arg(1));
-            let kv = k[0].iv;
-            // A constant integer degree: one free of x, its value a whole
-            // number (root(x, x) at 2 is 2 there, but its degree varies:
-            // f′ is not the square root's). Not merely one whose first n
-            // coefficients are 0: root(−1, 3 + x⁴) at 0 has the degree 3
-            // and those 0 to order 3, yet beside 0 the degree is no
-            // integer and the root undefined (review 15, R15-L-02: −1 with
-            // derivatives 0 there).
-            let constant = !args[1].contains_x();
-            if constant
-                && kv.is_point()
-                && kv.lo() == kv.lo().trunc()
-                && kv.lo().abs() < 1e6
-                && kv.lo() != 0.0
-            {
-                let d = kv.lo() as i32;
-                let mut h = match d {
-                    1 => u.clone(),
-                    -1 => recip(&u),
-                    d if d > 0 => powrat_ser(&u, 1, d),
-                    d => powrat_ser(&u, -1, -d),
-                };
-                h[0] = elem::root(&u[0], &k[0]).refine(&h[0]);
-                // The series is u's alone: defined only where the degree
-                // is too (root(x, 1 + ⌊√(−10⁻³⁰)⌋) is nowhere defined;
-                // refined by u's series, its value was x, Com: R13-M-02).
-                with_operand(h, &k[0])
-            } else {
-                // A degree written as a number is known exactly to be odd
-                // or not where its enclosure can't say (a typed
-                // 9007199254740993 is enclosed by 2⁵³ and the double after
-                // it, both even): asked only where that matters, a base
-                // that may be negative. Its own value decides, never the
-                // enclosure (review 14, R14-M-04: the typed −(10³⁰¹ + 1)
-                // was asked only if its enclosure was thought to hold an
-                // odd integer, which a clipped test denied).
-                let odd = (u[0].lo() < 0.0).then(|| typed_odd(&args[1])).flatten();
-                let c0 = match odd {
-                    Some(odd) => elem::root_of_parity(&u[0], &k[0], odd),
-                    None => elem::root(&u[0], &k[0]),
-                };
-                let negative = odd == Some(true) && u[0].lt0();
-                if (u[0].gt0() || negative) && k[0].ne0() && c0.dec >= Dec::Dac {
-                    // u > 0: the root is e^(ln u / k), whatever k does; u < 0
-                    // and an odd (constant) k: −e^(ln(−u) / k).
-                    let mut h = if negative {
-                        neg(&exp(&div(&ln(&neg(&u)), &k)))
-                    } else {
-                        exp(&div(&ln(&u), &k))
-                    };
-                    h[0] = c0.refine(&h[0]);
-                    h
-                } else {
-                    flat(c0, n)
-                }
-            }
-        }
-        Ln => ln(&arg(0)),
+        Ln => ln(&u),
         Log => {
-            let u = arg(0);
             let inv_ln10 = elem::div(
                 &DecInterval::point(1.0),
                 &elem::ln(&DecInterval::point(10.0)),
             );
-            let mut h = scale(&ln(&u), &inv_ln10);
+            let mut h = scale(ln(&u), &inv_ln10);
             h[0] = elem::log10(&u[0]).refine(&h[0]);
             h
         }
-        LogBase => div(&ln(&arg(1)), &ln(&arg(0))),
-        Exp => exp(&arg(0)),
-        Abs => {
-            let u = arg(0);
-            if u[0].gt0() {
-                u
-            } else if u[0].lt0() {
-                neg(&u)
-            } else {
-                flat(elem::abs(&u[0]), n)
-            }
-        }
-        Floor | Ceil | Round | Sign => {
-            let u = arg(0);
-            let step = |v: &DecInterval| match f {
-                Floor => elem::floor(v),
-                Ceil => elem::ceil(v),
-                Round => elem::round(v),
-                _ => elem::sign(v),
-            };
-            let h0 = step(&u[0]);
-            // Derivative 0 only where the step is constant on a neighbourhood
-            // of the box: a point box at a jump is continuous (restricted to
-            // it) but not differentiable. Its argument's values on the box
-            // being clear of the jumps is not enough where the argument
-            // itself jumps there, or ends: ⌊⌊x⌋ + 0.5⌋ at 1, ⌊√x + 0.5⌋ at 0
-            // (review 16).
-            if !h0.is_empty() && constant_near(&u[0], step) {
-                steady_beside(konst(h0, n), &u, || {
-                    let w = step(&beside(&args[0], x, ctx));
-                    defined_throughout(&w) && w.iv.is_point()
-                })
-            } else if let Some(h) = steady_constant(&h0, args, n, ctx) {
-                h
-            } else {
-                flat(h0, n)
-            }
-        }
-        Mod => {
-            let (a, b) = (arg(0), arg(1));
-            let h0 = elem::modulo(&a[0], &b[0]);
-            let quotient_steady = constant_near(&elem::div(&a[0], &b[0]), elem::floor);
-            if h0.dec >= Dec::Dac && quotient_steady {
-                // One integer quotient on the box: a − b·k.
-                let k = elem::floor(&elem::div(&a[0], &b[0]));
-                let mut h = sub(&a, &scale(&b, &k));
-                h[0] = h0.refine(&h[0]);
-                h
-            } else if let Some(h) = steady_constant(&h0, args, n, ctx) {
-                h
-            } else {
-                flat(h0, n)
-            }
-        }
-        Min | Max => {
-            // Whether args[..=i] (the winner so far, `upto`) or args[i]
-            // alone is continuous on the box an ulp wider each side.
-            let steady = |range: std::ops::RangeInclusive<usize>| {
-                args[range]
-                    .iter()
-                    .all(|a| beside(a, x, ctx).dec >= Dec::Dac)
-            };
-            let mut acc = arg(0);
-            for i in 1..args.len() {
-                let b = arg(i);
-                // min and max are eager: undefined wherever either argument
-                // is, whichever one wins elsewhere.
-                if acc[0].is_empty() || b[0].is_empty() {
-                    acc = flat(
-                        DecInterval::result(Interval::EMPTY, Dec::Trv, &[&acc[0], &b[0]]),
-                        n,
-                    );
-                    continue;
-                }
-                let a_below = acc[0].hi() < b[0].lo();
-                let b_below = b[0].hi() < acc[0].lo();
-                acc = match (f, a_below, b_below) {
-                    (Min, true, _) | (Max, _, true) => keep_winner(acc, &b, || steady(i..=i)),
-                    (Min, _, true) | (Max, true, _) => keep_winner(b, &acc, || steady(0..=i - 1)),
-                    _ => flat(
-                        if f == Min {
-                            elem::min(&acc[0], &b[0])
-                        } else {
-                            elem::max(&acc[0], &b[0])
-                        },
-                        n,
-                    ),
-                };
-            }
-            acc
-        }
+        Exp => exp(&u),
+        Abs if u[0].gt0() => u,
+        Abs if u[0].lt0() => neg(u),
+        Abs => flat(elem::abs(&u[0]), n),
         Factorial => {
-            let a = arg(0);
-            let v = a[0].iv.lo() + 1.0;
-            if ctx.pole_probe && a[0].iv.is_point() && v <= 0.0 && v == v.trunc() {
+            let v = u[0].iv.lo() + 1.0;
+            if ctx.pole_probe && u[0].iv.is_point() && v <= 0.0 && v == v.trunc() {
                 let big = Interval::new(f64::MAX, f64::INFINITY);
-                return flat(DecInterval::result(big, Dec::Trv, &[&a[0]]), n);
+                return flat(DecInterval::result(big, Dec::Trv, &[&u[0]]), n);
             }
-            flat(elem::factorial(&a[0]), n)
+            flat(elem::factorial(&u[0]), n)
         }
-        DoubleFactorial => flat(elem::double_factorial(&arg(0)[0]), n),
-        NCr | NPr => {
-            let (a, b) = (arg(0), arg(1));
-            let h0 = elem::ncr_npr(&a[0], &b[0], f == NPr);
-            // r free of x (as root's degree: zero coefficients to order n
-            // don't make it constant beside the box).
-            let constant = !args[1].contains_x();
-            match elem::small_count(&b[0]) {
-                // A polynomial in n where it is defined: n(n−1)…(n−k+1),
-                // over k! for nCr.
-                Some(k) if constant && h0.dec >= Dec::Dac => {
-                    let mut h = konst(DecInterval::point(1.0), n);
-                    let mut fact = DecInterval::point(1.0);
-                    for i in 0..k {
-                        h = mul(&h, &sub(&a, &konst(DecInterval::point(i as f64), n)));
-                        fact = elem::mul(&fact, &DecInterval::point((i + 1) as f64));
-                    }
-                    if f == NCr {
-                        h = scale(&h, &elem::recip(&fact));
-                    }
-                    h[0] = h0.refine(&h[0]);
-                    if k > 0 {
-                        // n's own coefficients, through the product.
-                        return h;
-                    }
-                    // nCr(n, 0) = nPr(n, 0) = 1 wherever defined: derivatives
-                    // 0 only where n stays clear of Γ's poles (the negative
-                    // integers) beside the box too. nCr(⌊x⌋, 0) at 0 is 1,
-                    // but just left of 0 n is −1 (review 16, R16-L-01).
-                    steady_beside(h, &a, || {
-                        let w = beside(&args[0], x, ctx);
-                        defined_throughout(&elem::ncr_npr(&w, &b[0], f == NPr))
-                    })
-                }
-                _ => flat(h0, n),
-            }
+        DoubleFactorial => flat(elem::double_factorial(&u[0]), n),
+        Floor | Ceil | Round | Sign | Min | Max | Mod | Root | LogBase | NCr | NPr => {
+            unreachable!("a step, or of more arguments")
         }
     }
+}
+
+/// sec, csc, cot and their hyperbolic forms.
+fn reciprocal(f: Func, u: &Series, unit: TrigUnit) -> Series {
+    use Func::*;
+    let (s, c) = sincos(u, unit, matches!(f, Sech | Csch | Coth));
+    let mut h = match f {
+        Sec | Sech => recip(&c),
+        Csc | Csch => recip(&s),
+        _ => div(c, &s),
+    };
+    let c0 = match f {
+        Sec => elem::sec(&u[0], unit),
+        Csc => elem::csc(&u[0], unit),
+        Cot => elem::cot(&u[0], unit),
+        Sech => elem::sech(&u[0]),
+        Csch => elem::csch(&u[0]),
+        _ => elem::coth(&u[0]),
+    };
+    h[0] = if c0.dec < Dec::Dac {
+        c0
+    } else {
+        c0.refine(&h[0])
+    };
+    h
+}
+
+/// The k-th root of u.
+fn root(mut args: FromLast<'_>, (u, k): (Series, Series)) -> Series {
+    let degree = args.next().expect("root's degree");
+    let kv = k[0].iv;
+    // A constant integer degree: one free of x, its value a whole number
+    // (root(x, x) at 2 is 2 there, but its degree varies: f′ is not the
+    // square root's). Not merely one whose first n coefficients are 0:
+    // root(−1, 3 + x⁴) at 0 has the degree 3 and those 0 to order 3, yet
+    // beside 0 the degree is no integer and the root undefined (review 15,
+    // R15-L-02: −1 with derivatives 0 there).
+    let integer = kv.is_point() && kv.lo() == kv.lo().trunc() && kv.lo().abs() < 1e6;
+    if integer && kv.lo() != 0.0 && !degree.contains_x() {
+        let mut h = match kv.lo() as i32 {
+            1 => u.clone(),
+            -1 => recip(&u),
+            d if d > 0 => powrat_ser(&u, 1, d),
+            d => powrat_ser(&u, -1, -d),
+        };
+        h[0] = elem::root(&u[0], &k[0]).refine(&h[0]);
+        // The series is u's alone: defined only where the degree is too
+        // (root(x, 1 + ⌊√(−10⁻³⁰)⌋) is nowhere defined; refined by u's
+        // series, its value was x, Com: R13-M-02).
+        return with_operand(h, &k[0]);
+    }
+    // A degree written as a number is known exactly to be odd or not where
+    // its enclosure can't say (a typed 9007199254740993 is enclosed by 2⁵³
+    // and the double after it, both even): asked only where that matters, a
+    // base that may be negative. Its own value decides, never the enclosure
+    // (review 14, R14-M-04: the typed −(10³⁰¹ + 1) was asked only if its
+    // enclosure was thought to hold an odd integer, which a clipped test
+    // denied).
+    let odd = (u[0].lo() < 0.0)
+        .then(|| typed_odd(&degree.tree()))
+        .flatten();
+    let c0 = match odd {
+        Some(odd) => elem::root_of_parity(&u[0], &k[0], odd),
+        None => elem::root(&u[0], &k[0]),
+    };
+    let negative = odd == Some(true) && u[0].lt0();
+    if !((u[0].gt0() || negative) && k[0].ne0() && c0.dec >= Dec::Dac) {
+        return flat(c0, u.len() - 1);
+    }
+    // u > 0: the root is e^(ln u / k), whatever k does; u < 0 and an odd
+    // (constant) k: −e^(ln(−u) / k).
+    let mut h = if negative {
+        neg(exp(&div(ln(&neg(u)), &k)))
+    } else {
+        exp(&div(ln(&u), &k))
+    };
+    h[0] = c0.refine(&h[0]);
+    h
+}
+
+/// `e`, the floor, ceiling, rounding or sign of u.
+fn step<'a>(f: Func, e: Part<'_>, u: &Series, ctx: &Ctx<'_>) -> Found<'a> {
+    let step = |v: &DecInterval| match f {
+        Func::Floor => elem::floor(v),
+        Func::Ceil => elem::ceil(v),
+        Func::Round => elem::round(v),
+        _ => elem::sign(v),
+    };
+    let n = u.len() - 1;
+    let h0 = step(&u[0]);
+    // Derivative 0 only where the step is constant on a neighbourhood of the
+    // box: a point box at a jump is continuous (restricted to it) but not
+    // differentiable. Its argument's values on the box being clear of the
+    // jumps is not enough where the argument itself jumps there, or ends:
+    // ⌊⌊x⌋ + 0.5⌋ at 1, ⌊√x + 0.5⌋ at 0 (review 16).
+    if !h0.is_empty() && constant_near(&u[0], step) {
+        return steady_beside(konst(h0, n), u);
+    }
+    let h = steady_constant(&h0, e, n, ctx);
+    (h.unwrap_or_else(|| flat(h0, n)), Holds::Always)
+}
+
+/// `e`, a modulo b.
+fn modulo(e: Part<'_>, (a, b): (Series, Series), ctx: &Ctx<'_>) -> Series {
+    let n = a.len() - 1;
+    let h0 = elem::modulo(&a[0], &b[0]);
+    let quotient = elem::div(&a[0], &b[0]);
+    if h0.dec >= Dec::Dac && constant_near(&quotient, elem::floor) {
+        // One integer quotient on the box: a − b·k.
+        let k = elem::floor(&quotient);
+        let mut h = sub(a, &scale(b, &k));
+        h[0] = h0.refine(&h[0]);
+        return h;
+    }
+    steady_constant(&h0, e, n, ctx).unwrap_or_else(|| flat(h0, n))
+}
+
+/// min or max of the arguments, from the first to the last.
+fn least_or_greatest<'a>(f: Func, args: FromLast<'a>, mut below: Below<'_, Series>) -> Found<'a> {
+    let mut args: Vec<Part<'a>> = args.collect();
+    args.reverse();
+    // Those that must be continuous beside the box for the winner so far to
+    // be the winner there.
+    let mut steady = Vec::new();
+    let mut acc = below.next().expect("an argument");
+    let n = acc.len() - 1;
+    for (i, b) in (1..).zip(below) {
+        // min and max are eager: undefined wherever either argument is,
+        // whichever one wins elsewhere.
+        if acc[0].is_empty() || b[0].is_empty() {
+            let h0 = DecInterval::result(Interval::EMPTY, Dec::Trv, &[&acc[0], &b[0]]);
+            acc = flat(h0, n);
+            continue;
+        }
+        let a_below = acc[0].hi() < b[0].lo();
+        let b_below = b[0].hi() < acc[0].lo();
+        let least = f == Func::Min;
+        if (least && a_below) || (!least && b_below) {
+            let (h, unsure) = keep_winner(acc, &b);
+            acc = h;
+            if unsure {
+                steady.push(args[i]);
+            }
+        } else if a_below || b_below {
+            let (h, unsure) = keep_winner(b, &acc);
+            acc = h;
+            if unsure {
+                steady = args[..i].to_vec();
+            }
+        } else {
+            let either = if least { elem::min } else { elem::max };
+            acc = flat(either(&acc[0], &b[0]), n);
+        }
+    }
+    (acc, Holds::IfContinuous(steady))
+}
+
+/// nCr or nPr of a and b.
+fn count<'a>(f: Func, mut args: FromLast<'_>, (a, b): (Series, Series)) -> Found<'a> {
+    let n = a.len() - 1;
+    let h0 = elem::ncr_npr(&a[0], &b[0], f == Func::NPr);
+    // (Free of x, as root's degree: zero coefficients to order n don't make
+    // it constant beside the box.)
+    let constant = !args.next().expect("the number taken").contains_x();
+    let k = match elem::small_count(&b[0]) {
+        Some(k) if constant && h0.dec >= Dec::Dac => k,
+        _ => return (flat(h0, n), Holds::Always),
+    };
+    // A polynomial in n where it is defined: n(n−1)…(n−k+1), over k! for nCr.
+    let mut h = one(n);
+    let mut fact = DecInterval::point(1.0);
+    for i in 0..k {
+        h = mul(h, &sub(a.clone(), &konst(DecInterval::point(i as f64), n)));
+        fact = elem::mul(&fact, &DecInterval::point((i + 1) as f64));
+    }
+    if f == Func::NCr {
+        h = scale(h, &elem::recip(&fact));
+    }
+    h[0] = h0.refine(&h[0]);
+    if k > 0 {
+        // n's own coefficients, through the product.
+        return (h, Holds::Always);
+    }
+    // nCr(n, 0) = nPr(n, 0) = 1 wherever defined: derivatives 0 only where n
+    // stays clear of Γ's poles (the negative integers) beside the box too.
+    // nCr(⌊x⌋, 0) at 0 is 1, but just left of 0 n is −1 (review 16,
+    // R16-L-01).
+    steady_beside(h, &a)
 }

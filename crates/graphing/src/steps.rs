@@ -6,7 +6,8 @@
 //! that came out. The same from the code as it was before, and the two files
 //! must be equal. `STEPS_TEXT='sin(x)/x'` prints that text's results in full
 //! instead, to see where they part. `STEPS_MADE=1000` adds as many made texts,
-//! `STEPS_PART=0/4` takes every fourth from the first on.
+//! `STEPS_PART=0/4` takes every fourth from the first on, and
+//! `STEPS_ONLY='taylor field'` these steps alone.
 //!
 //! It goes when the last function that calls itself does.
 
@@ -15,7 +16,7 @@ use crate::ast::Expr;
 use crate::certify::cert::{R, Toward};
 use crate::certify::{self, Fun, expand, fun, growth, pole, side};
 use crate::compile::{self, CompileOptions, Program};
-use crate::interval::{Ctx, Interval, taylor};
+use crate::interval::{Ctx, DecInterval, Interval, taylor};
 use crate::lexer::ParseOptions;
 use crate::parser::parse_input;
 use crate::simplify::{self, Dir, Settings};
@@ -37,6 +38,7 @@ const STEPS: &[Step] = &[
     ("exact", exactly),
     ("truth", true_values),
     ("taylor", series),
+    ("field", field),
     ("simplify", simplified),
     ("proofs", proofs),
     ("forms", forms),
@@ -173,6 +175,22 @@ fn series(e: &Expr, opts: CompileOptions<'_>) -> String {
     out
 }
 
+/// As a relation asks, with y in a box too.
+fn field(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    for y in &boxes()[..6] {
+        let ctx = Ctx {
+            y: DecInterval::new(*y),
+            steady_constants: true,
+            ..Ctx::new(opts)
+        };
+        for x in &boxes()[..3] {
+            put(&mut out, taylor(e, *x, 1, &ctx));
+        }
+    }
+    out
+}
+
 fn simplified(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     put(&mut out, simplify::simplify(e, &Settings::new(&opts)));
@@ -302,19 +320,23 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
             asked.push(e);
         }
     }
+    let only = std::env::var("STEPS_ONLY").unwrap_or_default();
+    let wanted = |name: &str| only.is_empty() || only.split(' ').any(|step| step == name);
     let mut out = Vec::new();
     for (i, e) in asked.into_iter().enumerate() {
-        for (name, step) in STEPS {
+        for (name, step) in STEPS.iter().filter(|(name, _)| wanted(name)) {
             out.push((format!("{name}{i}"), come_to(|| step(e, opts))));
         }
     }
-    out.push(("analysis".into(), come_to(|| analysis(&eq, opts))));
+    if wanted("analysis") {
+        out.push(("analysis".into(), come_to(|| analysis(&eq, opts))));
+    }
     out
 }
 
 /// Each of these shows a mistake that the equations in the files may not:
 /// planted in the code before a rewrite, it showed in none of those tried.
-const ALSO: [&str; 21] = [
+const ALSO: [&str; 23] = [
     // A sign lost in a difference in brackets.
     "x^2-(x-1)",
     // A logarithm's base and argument taken for each other; its derivative
@@ -350,6 +372,10 @@ const ALSO: [&str; 21] = [
     "2^x*x",
     "sinh(x)/e^x",
     "cosh(x)/e^x",
+    // Series: a winner that the first argument's jump makes unsure; a sum in
+    // a step enclosed closely beside the box too.
+    "max(floor(x)-3,x-20,x+2)",
+    "min(x-9,|x-0.6|*floor(x^2-x+1.3))",
 ];
 
 /// The equations among the texts, one for each that is read alike.

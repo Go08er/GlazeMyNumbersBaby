@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
+use crate::flat;
 use crate::functions::TrigUnit;
-use crate::interval::{Ctx, DecInterval, Interval, Series, apply, enclose, taylor};
+use crate::interval::{Ctx, DecInterval, Interval, Series, apply, series};
 use crate::simplify::Q;
 
 /// Slider values captured when the curve was compiled.
@@ -33,7 +34,9 @@ impl VariableValues for Vars {
 /// `f` of an explicit curve, for interval evaluation.
 #[derive(Clone, Debug)]
 pub struct IntervalFn {
+    /// Until everything reads the flat form: the same in the old one.
     expr: Expr,
+    f: flat::Expr,
     unit: TrigUnit,
     vars: Vars,
 }
@@ -51,6 +54,7 @@ impl IntervalFn {
             })
             .collect();
         IntervalFn {
+            f: expr.flat(),
             expr,
             unit: opts.trig_unit,
             vars: Vars(vars),
@@ -74,7 +78,7 @@ impl IntervalFn {
 
     /// An enclosure of f over [lo, hi], decorated.
     pub fn enclose(&self, lo: f64, hi: f64) -> DecInterval {
-        self.with_ctx(|ctx| enclose(&self.expr, Interval::new(lo, hi), ctx))
+        self.series(lo, hi, 0)[0]
     }
 
     /// [`IntervalFn::series`], closer where a sum holds x more than once
@@ -83,7 +87,7 @@ impl IntervalFn {
         self.with_ctx(|ctx| {
             let mut ctx = *ctx;
             ctx.close_sums = true;
-            taylor(&self.expr, Interval::new(lo, hi), n, &ctx)
+            series(self.f.part(), Interval::new(lo, hi), n, &ctx)
         })
     }
 
@@ -106,7 +110,7 @@ impl IntervalFn {
         self.with_ctx(|ctx| {
             let mut ctx = *ctx;
             ctx.y = *y;
-            apply(&self.expr, x, &ctx)
+            apply(self.f.part(), x, &ctx)
         })
     }
 
@@ -123,7 +127,7 @@ impl IntervalFn {
         self.with_ctx(|ctx| {
             let mut ctx = *ctx;
             ctx.y = DecInterval::new(y);
-            taylor(&self.expr, x, n, &ctx)
+            series(self.f.part(), x, n, &ctx)
         })
     }
 
@@ -138,13 +142,13 @@ impl IntervalFn {
         let mut ctx = Ctx::new(opts);
         ctx.pole_probe = true;
         ctx.steady_constants = true;
-        let e = enclose(&self.expr, Interval::point(x), &ctx);
+        let e = series(self.f.part(), Interval::point(x), 0, &ctx)[0];
         !e.is_empty() && !e.iv.is_bounded()
     }
 
     /// Taylor coefficients `c[0..=n]` of f over [lo, hi].
     pub fn series(&self, lo: f64, hi: f64, n: usize) -> Series {
-        self.with_ctx(|ctx| taylor(&self.expr, Interval::new(lo, hi), n, ctx))
+        self.with_ctx(|ctx| series(self.f.part(), Interval::new(lo, hi), n, ctx))
     }
 
     /// Relative cost of one interval evaluation, in the units of
