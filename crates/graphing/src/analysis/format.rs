@@ -24,8 +24,11 @@ pub enum Nice {
 
 const REL_TOL: f64 = 1e-9;
 
-fn gcd(a: i64, b: i64) -> i64 {
-    if b == 0 { a.abs() } else { gcd(b, a % b) }
+fn gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.abs()
 }
 
 fn rational(v: f64, max_den: i64, max_num: f64, tol: f64) -> Option<(i64, i64)> {

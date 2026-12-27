@@ -8,7 +8,10 @@
 //! rational multiple of an exact period) and then checked exactly (the
 //! function, or its derivative, evaluates to exactly 0 there).
 
+use std::convert::Infallible;
+
 use crate::ast::{BinOp, Constant, Expr, Func, Lit};
+use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{DecInterval, Interval, elem};
 use crate::simplify::PiQ;
@@ -758,9 +761,31 @@ pub fn eval(
     unit: TrigUnit,
     vars: &dyn crate::compile::VariableValues,
 ) -> Option<Ex> {
-    let ev = |a: &Expr| eval(a, x, unit, vars);
-    match e {
-        Expr::Num(v, lit) => match lit.q(*v) {
+    let Ok(v) = e.flat().part().up_by(
+        |e| {
+            Ok::<_, Infallible>(match e.view() {
+                // (Its value is b's: `exp_of`.)
+                View::Bin(BinOp::Pow, a, b) if a.view() == View::Const(Constant::E) => {
+                    Asks::Only(b)
+                }
+                _ => Asks::Children,
+            })
+        },
+        |e, below| Ok(value(e, below, x, unit, vars)),
+    );
+    v
+}
+
+/// The value of a node, from its operands' (`below`).
+fn value(
+    e: Part<'_>,
+    mut below: Below<'_, Option<Ex>>,
+    x: Ex,
+    unit: TrigUnit,
+    vars: &dyn crate::compile::VariableValues,
+) -> Option<Ex> {
+    match e.view() {
+        View::Num(v, lit) => match lit.q(v) {
             Some(q) => Some(Ex::q(q)),
             // The angle-unit factor a derivative carries (π/180, π/200),
             // written as a number not known exactly: a typed number with
@@ -773,35 +798,35 @@ pub fn eval(
             }
             None => None,
         },
-        Expr::Const(Constant::Pi) => Some(Ex::Pi(Q::ONE)),
-        Expr::Const(Constant::E) => Some(Ex::Exp {
+        View::Const(Constant::Pi) => Some(Ex::Pi(Q::ONE)),
+        View::Const(Constant::E) => Some(Ex::Exp {
             q: Q::ONE,
             k: Q::ONE,
         }),
-        Expr::X => Some(x),
-        Expr::Y => None,
+        View::X => Some(x),
+        View::Y => None,
         // A slider: its double, or the decimal a digit limit made it.
-        Expr::Var(name) => {
+        View::Var(name) => {
             let (v, lit) = crate::compile::slider(vars, name);
             Some(Ex::q(lit.q(v)?))
         }
-        Expr::Neg(a) => ev(a)?.neg(),
-        Expr::Degrees(a) => (unit == TrigUnit::Degrees).then(|| ev(a)).flatten(),
+        View::Neg(_) => below.one()?.neg(),
+        View::Degrees(_) => below.one().filter(|_| unit == TrigUnit::Degrees),
         // eᵇ for b rational, or a + n·ln c.
-        Expr::Bin(BinOp::Pow, a, b) if matches!(**a, Expr::Const(Constant::E)) => exp_of(ev(b)?),
-        Expr::Bin(op, a, b) => {
-            let u = ev(a)?;
+        View::Bin(BinOp::Pow, a, _) if a.view() == View::Const(Constant::E) => exp_of(below.one()?),
+        View::Bin(op, _, b) => {
+            let (u, v) = below.two();
+            let (u, v) = (u?, v?);
             match op {
-                BinOp::Add => u.add(ev(b)?),
-                BinOp::Sub => u.sub(ev(b)?),
-                BinOp::Mul => u.mul(ev(b)?),
-                BinOp::Div => u.div(ev(b)?),
-                BinOp::Pow => pow(u, b, x, unit, vars),
+                BinOp::Add => u.add(v),
+                BinOp::Sub => u.sub(v),
+                BinOp::Mul => u.mul(v),
+                BinOp::Div => u.div(v),
+                BinOp::Pow => pow(u, v, b),
             }
         }
-        Expr::Call(f, args) => {
-            let arg = |i: usize| args.get(i).and_then(ev);
-            let a0 = arg(0)?;
+        View::Call(f, _) => {
+            let a0 = below.next()??;
             let trig = |s: i32| -> Option<Ex> {
                 // s: 0 sin, 1 cos, 2 tan.
                 let t = a0.half_turns(unit)?;
@@ -820,11 +845,11 @@ pub fn eval(
                 Func::Csc => Ex::int(1).div(trig(0)?),
                 Func::Sec => Ex::int(1).div(trig(1)?),
                 Func::Cot => trig(1)?.div(trig(0)?),
-                Func::Asin | Func::Acos | Func::Atan => a0.arc(*f, unit),
+                Func::Asin | Func::Acos | Func::Atan => a0.arc(f, unit),
                 Func::Sqrt => a0.sqrt(),
                 Func::Cbrt => a0.nth_root(3),
                 Func::Root => {
-                    let n = arg(1)?.rational()?;
+                    let n = below.one()?.rational()?;
                     let n = u32::try_from(n.as_int()?).ok()?;
                     (n >= 2).then(|| a0.nth_root(n)).flatten()
                 }
@@ -845,7 +870,7 @@ pub fn eval(
                 }
                 // log_b(1) = 0, log_b(b) = 1.
                 Func::LogBase => {
-                    let x = arg(1)?;
+                    let x = below.one()?;
                     let b = a0.rational()?;
                     if b.signum() <= 0 || b == Q::ONE {
                         return None;
@@ -899,10 +924,10 @@ pub fn eval(
                 }
                 Func::Min | Func::Max => {
                     let mut best = a0;
-                    for i in 1..args.len() {
-                        let v = arg(i)?;
+                    for v in below {
+                        let v = v?;
                         let d = v.sub(best)?.sign()?;
-                        if (*f == Func::Min && d < 0) || (*f == Func::Max && d > 0) {
+                        if (f == Func::Min && d < 0) || (f == Func::Max && d > 0) {
                             best = v;
                         }
                     }
@@ -914,18 +939,11 @@ pub fn eval(
     }
 }
 
-/// `u^b` (b the exponent's tree) as the graphing evaluator defines it: an
+/// `u^v` (v written as `b`) as the graphing evaluator defines it: an
 /// exponent varying with x needs a positive base (or 0 to a positive
 /// power); a constant one is a real power (odd roots of negatives for a
 /// typed fraction).
-fn pow(
-    u: Ex,
-    b: &Expr,
-    x: Ex,
-    unit: TrigUnit,
-    vars: &dyn crate::compile::VariableValues,
-) -> Option<Ex> {
-    let v = eval(b, x, unit, vars)?;
+fn pow(u: Ex, v: Ex, b: Part<'_>) -> Option<Ex> {
     let r = v.rational()?;
     if b.contains_x() {
         let s = u.sign()?;
@@ -939,7 +957,7 @@ fn pow(
     // A typed fraction p/q: real roots of negatives for odd q.
     let (p, q) = (r.numer(), r.denom());
     // (Written so at any size: review 15, R15-M-01.)
-    let typed = crate::compile::written_ratio(b, crate::compile::Reading::Typed).is_some();
+    let typed = crate::compile::written_ratio(&b.tree(), crate::compile::Reading::Typed).is_some();
     if u.sign()? < 0 && (!typed || q % 2 == 0) {
         return None;
     }

@@ -1243,16 +1243,18 @@ pub(crate) fn written(e: &Expr, reading: Reading) -> Option<Written> {
         Long,
     }
     fn int(e: &Expr, reading: Reading) -> Option<Int> {
-        match e {
+        let (number, negative) = e.past_signs();
+        match number {
             Expr::Num(v, lit) if reading == Reading::FaceValue || lit.is_exact() => {
                 if !(v.is_finite() && *v == v.trunc()) {
                     return None;
                 }
-                if v.abs() < 18_446_744_073_709_551_616.0 {
-                    return Some(Int::Exact(*v < 0.0, Nat::from_u64(v.abs() as u64)));
-                }
-                let (neg, n) = Rat::from_f64(*v)?.integer()?;
-                Some(Int::Exact(neg, n))
+                let (neg, n) = if v.abs() < 18_446_744_073_709_551_616.0 {
+                    (*v < 0.0, Nat::from_u64(v.abs() as u64))
+                } else {
+                    Rat::from_f64(*v)?.integer()?
+                };
+                Some(Int::Exact(neg != negative, n))
             }
             // A decimal typed that its double only rounds: a whole number
             // by its digits, however many.
@@ -1263,25 +1265,16 @@ pub(crate) fn written(e: &Expr, reading: Reading) -> Option<Written> {
                 Some(match lit.rat(*v) {
                     Some(r) => {
                         let (neg, n) = r.integer()?;
-                        Int::Exact(neg, n)
+                        Int::Exact(neg != negative, n)
                     }
                     None => Int::Long,
                 })
             }
-            Expr::Neg(a) => Some(match int(a, reading)? {
-                Int::Exact(neg, n) => Int::Exact(!neg, n),
-                Int::Long => Int::Long,
-            }),
             _ => None,
         }
     }
+    let (e, negative) = e.past_signs();
     let (p, q) = match e {
-        Expr::Neg(a) => {
-            return Some(match written(a, reading)? {
-                Written::Ratio(r) => Written::Ratio(r.negated()),
-                Written::Long => Written::Long,
-            });
-        }
         Expr::Bin(BinOp::Div, a, b) => (int(a, reading)?, int(b, reading)?),
         _ => (int(e, reading)?, Int::Exact(false, Nat::from_u64(1))),
     };
@@ -1292,7 +1285,12 @@ pub(crate) fn written(e: &Expr, reading: Reading) -> Option<Written> {
     if q.is_zero() {
         return None;
     }
-    Some(Written::Ratio(Ratio::new(pn != qn, p, q)))
+    let ratio = Ratio::new(pn != qn, p, q);
+    Some(Written::Ratio(if negative {
+        ratio.negated()
+    } else {
+        ratio
+    }))
 }
 
 /// [`written`]'s ratio, if it is one.
@@ -1372,14 +1370,17 @@ fn fn2_for(f: Func) -> Option<Fn2> {
 /// Never exactly 0 where defined, so a 0 it evaluates to is underflow
 /// (e^(1/x) just left of 0, (2e^x)² far left), not a zero.
 fn never_zero(e: &Expr) -> bool {
-    match e {
-        Expr::Num(v, _) => *v != 0.0,
-        Expr::Const(_) => true,
-        Expr::Neg(a) | Expr::Bin(BinOp::Div | BinOp::Pow, a, _) => never_zero(a),
-        Expr::Bin(BinOp::Mul, a, b) => never_zero(a) && never_zero(b),
-        Expr::Call(Func::Exp, _) => true,
-        _ => false,
+    let mut todo = vec![e];
+    while let Some(e) = todo.pop() {
+        match e {
+            Expr::Num(v, _) if *v != 0.0 => {}
+            Expr::Const(_) | Expr::Call(Func::Exp, _) => {}
+            Expr::Neg(a) | Expr::Bin(BinOp::Div | BinOp::Pow, a, _) => todo.push(a),
+            Expr::Bin(BinOp::Mul, a, b) => todo.extend([&**a, &**b]),
+            _ => return false,
+        }
     }
+    true
 }
 
 fn lower(e: &Expr, opts: &CompileOptions<'_>) -> Result<Piece, EquationError> {

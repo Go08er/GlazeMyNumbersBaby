@@ -22,6 +22,7 @@ use super::cover::{Cover, Leaf, Target, claims};
 use super::fun::{Fun, Stop, at_path, usable};
 use crate::ast::{BinOp, Expr, Func};
 use crate::compile::{Written, written};
+use crate::flat::{Asks, Below, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Dec, DecInterval, Interval, elem};
 
@@ -104,8 +105,7 @@ impl SideCond {
 }
 
 pub fn sides(f: &Fun<'_>) -> Result<Vec<SideCond>, String> {
-    let mut out = Vec::new();
-    walk(f, &f.expr, &mut Vec::new(), &mut out)?;
+    let out = conditions(f, &f.expr)?;
     // |v| > 0 is v ≠ 0, |v| ≥ 0 always holds: on v itself, which is
     // smooth where |v| has its corner.
     let mut done = Vec::new();
@@ -224,116 +224,123 @@ fn exponent(f: &Fun<'_>, b: &Expr) -> Exponent {
 fn nonzero_factors(
     f: &Fun<'_>,
     e: &Expr,
-    path: &mut Vec<u8>,
+    path: Vec<u8>,
     out: &mut Vec<SideCond>,
 ) -> Result<(), String> {
-    let mut child = |i: u8, c: &Expr, out: &mut Vec<SideCond>| -> Result<(), String> {
-        path.push(i);
-        let r = nonzero_factors(f, c, path, out);
-        path.pop();
-        r
-    };
-    match e {
-        Expr::Neg(a) => child(0, a, out),
-        Expr::Bin(BinOp::Mul, a, b) => {
-            child(0, a, out)?;
-            child(1, b, out)
-        }
-        Expr::Bin(BinOp::Div, a, _) => child(0, a, out),
-        Expr::Bin(BinOp::Pow, a, b)
-            if !b.contains_x()
-                && !b.contains_y()
-                && match exponent(f, b) {
-                    Exponent::Rational(p, _) => p > 0,
-                    Exponent::Ratio { negative, .. } => !negative,
-                    // a^c, c > 0 not an integer, is 0 only where a is.
-                    Exponent::NonInteger => constant(f, b).is_some_and(|v| v.gt0()),
-                    Exponent::Unknown => false,
-                } =>
-        {
-            child(0, a, out)
-        }
-        e if e.contains_x() => {
-            out.push(cond(path, e, NONZERO));
-            Ok(())
-        }
-        e if e.contains_y() => Err("involves y".into()),
-        e => match constant(f, e) {
-            Some(v) if v.ne0() => Ok(()),
-            Some(v) if v.lo() == 0.0 && v.hi() == 0.0 => {
-                // A divisor that is exactly 0 everywhere.
-                out.push(cond(path, e, NONZERO));
-                Ok(())
+    let mut todo = vec![(e, path)];
+    while let Some((e, path)) = todo.pop() {
+        match e {
+            Expr::Neg(a) | Expr::Bin(BinOp::Div, a, _) => todo.push((a, child(&path, 0))),
+            Expr::Bin(BinOp::Mul, a, b) => {
+                todo.extend([(&**b, child(&path, 1)), (&**a, child(&path, 0))]);
             }
-            _ => Err("a constant divisor that may be 0".into()),
-        },
+            Expr::Bin(BinOp::Pow, a, b)
+                if !b.contains_x()
+                    && !b.contains_y()
+                    && match exponent(f, b) {
+                        Exponent::Rational(p, _) => p > 0,
+                        Exponent::Ratio { negative, .. } => !negative,
+                        // a^c, c > 0 not an integer, is 0 only where a is.
+                        Exponent::NonInteger => constant(f, b).is_some_and(|v| v.gt0()),
+                        Exponent::Unknown => false,
+                    } =>
+            {
+                todo.push((a, child(&path, 0)));
+            }
+            e if e.contains_x() => out.push(cond(&path, e, NONZERO)),
+            e if e.contains_y() => return Err("involves y".into()),
+            e => match constant(f, e) {
+                Some(v) if v.ne0() => {}
+                // A divisor that is exactly 0 everywhere.
+                Some(v) if v.lo() == 0.0 && v.hi() == 0.0 => out.push(cond(&path, e, NONZERO)),
+                _ => return Err("a constant divisor that may be 0".into()),
+            },
+        }
     }
+    Ok(())
 }
 
-fn walk(f: &Fun<'_>, e: &Expr, path: &mut Vec<u8>, out: &mut Vec<SideCond>) -> Result<(), String> {
-    // Children first.
-    match e {
-        Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Var(_) => {}
-        Expr::Y => return Err("involves y".into()),
-        Expr::Neg(a) => {
-            path.push(0);
-            walk(f, a, path, out)?;
-            path.pop();
-        }
-        Expr::Degrees(a) => {
-            if f.opts.trig_unit != TrigUnit::Degrees {
+/// The path of the i-th operand of what is at `path`.
+fn child(path: &[u8], i: u8) -> Vec<u8> {
+    [path, &[i]].concat()
+}
+
+/// The conditions of all of `e`, an operand's before those of what it is in.
+fn conditions(f: &Fun<'_>, e: &Expr) -> Result<Vec<SideCond>, String> {
+    enum Todo<'e> {
+        /// What is in this part, then its own condition.
+        All(&'e Expr, Vec<u8>),
+        Own(&'e Expr, Vec<u8>),
+        /// Around an argument no path can name: nothing in it may have a
+        /// condition.
+        NoneFromHere,
+        NoneToHere,
+    }
+    let mut out = Vec::new();
+    // How many there were at each `NoneFromHere` still open.
+    let mut before = Vec::new();
+    let mut todo = vec![Todo::All(e, Vec::new())];
+    while let Some(next) = todo.pop() {
+        let (e, path) = match next {
+            Todo::All(e, path) => (e, path),
+            Todo::Own(e, path) => {
+                own_condition(f, e, &path, &mut out)?;
+                continue;
+            }
+            Todo::NoneFromHere => {
+                before.push(out.len());
+                continue;
+            }
+            Todo::NoneToHere => {
+                if before.pop() != Some(out.len()) {
+                    return Err("more arguments than a path can name".into());
+                }
+                continue;
+            }
+        };
+        let operands: Vec<&Expr> = match e {
+            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Var(_) => vec![],
+            Expr::Y => return Err("involves y".into()),
+            Expr::Degrees(_) if f.opts.trig_unit != TrigUnit::Degrees => {
                 return Err("° outside degrees mode".into());
             }
-            path.push(0);
-            walk(f, a, path, out)?;
-            path.pop();
-        }
-        Expr::Bin(_, a, b) => {
-            path.push(0);
-            walk(f, a, path, out)?;
-            path.pop();
-            path.push(1);
-            walk(f, b, path, out)?;
-            path.pop();
-        }
-        Expr::Call(_, args) => {
-            for (i, a) in args.iter().enumerate() {
-                // A path names a child by a byte. A min or max of more
-                // than 256 arguments has children it can't name: cast, the
-                // 257th's index was the first's, and a condition under it
-                // was looked up (and written to the certificate) under the
-                // first argument (review 18's audit: max(x + 1, 0, …, 0,
-                // x^(x − 5)) had the domain [0, ∞), 0 let in by the "1" of
-                // x + 1 read as the power's exponent).
-                let Ok(i) = u8::try_from(i) else {
-                    // No byte names this child: nothing is lost while
-                    // nothing under it has a condition to be named by.
-                    let mut under = Vec::new();
-                    path.push(u8::MAX);
-                    let r = walk(f, a, path, &mut under);
-                    path.pop();
-                    r?;
-                    if !under.is_empty() {
-                        return Err("more arguments than a path can name".into());
-                    }
-                    continue;
-                };
-                path.push(i);
-                walk(f, a, path, out)?;
-                path.pop();
+            Expr::Neg(a) | Expr::Degrees(a) => vec![a],
+            Expr::Bin(_, a, b) => vec![a, b],
+            Expr::Call(_, args) => args.iter().collect(),
+        };
+        todo.push(Todo::Own(e, path.clone()));
+        for (i, a) in operands.into_iter().enumerate().rev() {
+            // A path names a child by a byte. A min or max of more
+            // than 256 arguments has children it can't name: cast, the
+            // 257th's index was the first's, and a condition under it
+            // was looked up (and written to the certificate) under the
+            // first argument (review 18's audit: max(x + 1, 0, …, 0,
+            // x^(x − 5)) had the domain [0, ∞), 0 let in by the "1" of
+            // x + 1 read as the power's exponent).
+            match u8::try_from(i) {
+                Ok(i) => todo.push(Todo::All(a, child(&path, i))),
+                Err(_) => todo.extend([
+                    Todo::NoneToHere,
+                    Todo::All(a, child(&path, u8::MAX)),
+                    Todo::NoneFromHere,
+                ]),
             }
         }
     }
-    // Then the node's own condition.
-    let child_path = |i: u8| {
-        let mut p = path.clone();
-        p.push(i);
-        p
-    };
+    Ok(out)
+}
+
+/// The condition of `e`'s outermost operation, `e` being at `path`.
+fn own_condition(
+    f: &Fun<'_>,
+    e: &Expr,
+    path: &[u8],
+    out: &mut Vec<SideCond>,
+) -> Result<(), String> {
+    let child_path = |i: u8| child(path, i);
     match e {
         Expr::Bin(BinOp::Div, _, b) => {
-            let mut p = child_path(1);
-            nonzero_factors(f, b, &mut p, out)?;
+            nonzero_factors(f, b, child_path(1), out)?;
         }
         Expr::Bin(BinOp::Pow, a, b) => {
             let base = child_path(0);
@@ -369,17 +376,13 @@ fn walk(f: &Fun<'_>, e: &Expr, path: &mut Vec<u8>, out: &mut Vec<SideCond>) -> R
             };
             match rational {
                 Some((p, 1)) if p > 0 => {}
-                Some((_, 1)) => {
-                    let mut bp = base;
-                    nonzero_factors(f, a, &mut bp, out)?;
-                }
+                Some((_, 1)) => nonzero_factors(f, a, base, out)?,
                 Some((p, q)) if q % 2 == 0 => {
                     out.push(cond(&base, a, if p > 0 { NONNEG } else { POSITIVE }))
                 }
                 Some((p, _)) => {
                     if p < 0 {
-                        let mut bp = base;
-                        nonzero_factors(f, a, &mut bp, out)?;
+                        nonzero_factors(f, a, base, out)?;
                     }
                 }
                 None if !a.contains_x()
@@ -407,7 +410,7 @@ fn walk(f: &Fun<'_>, e: &Expr, path: &mut Vec<u8>, out: &mut Vec<SideCond>) -> R
                         (Sin, Via::SinOfArg)
                     };
                     out.push(SideCond {
-                        path: path.clone(),
+                        path: path.to_vec(),
                         via,
                         g: Expr::call1(s, args[0].clone()),
                         allowed: NONZERO.to_vec(),
@@ -415,8 +418,8 @@ fn walk(f: &Fun<'_>, e: &Expr, path: &mut Vec<u8>, out: &mut Vec<SideCond>) -> R
                     });
                 }
                 Csch | Coth | Acsch => {
-                    let (mut p, a) = arg(0);
-                    nonzero_factors(f, a, &mut p, out)?;
+                    let (p, a) = arg(0);
+                    nonzero_factors(f, a, p, out)?;
                 }
                 Ln | Log => {
                     let (p, a) = arg(0);
@@ -450,10 +453,7 @@ fn walk(f: &Fun<'_>, e: &Expr, path: &mut Vec<u8>, out: &mut Vec<SideCond>) -> R
                         (true, true) => out.push(cond(&p, a, NONNEG)),
                         (true, false) => out.push(cond(&p, a, POSITIVE)),
                         (false, true) => {}
-                        (false, false) => {
-                            let mut pp = p;
-                            nonzero_factors(f, a, &mut pp, out)?;
-                        }
+                        (false, false) => nonzero_factors(f, a, p, out)?,
                     }
                 }
                 Asin | Acos => {
@@ -481,8 +481,8 @@ fn walk(f: &Fun<'_>, e: &Expr, path: &mut Vec<u8>, out: &mut Vec<SideCond>) -> R
                     out.push(cond(&p, a, OPEN_OUTSIDE_UNIT));
                 }
                 Mod => {
-                    let (mut p, b) = arg(1);
-                    nonzero_factors(f, b, &mut p, out)?;
+                    let (p, b) = arg(1);
+                    nonzero_factors(f, b, p, out)?;
                 }
                 Factorial | DoubleFactorial | NCr | NPr => {
                     return Err(format!("{} has no side condition table", func.name()));
@@ -507,41 +507,40 @@ fn half_turn(unit: TrigUnit) -> Interval {
 
 /// `u = α·x + β` with α ≠ 0, both enclosed.
 fn affine(f: &Fun<'_>, u: &Expr) -> Option<(Interval, Interval)> {
-    match u {
-        Expr::X => Some((Interval::point(1.0), Interval::point(0.0))),
-        e if !e.contains_x() && !e.contains_y() => {
-            let v = constant(f, e)?;
-            (!v.is_empty() && v.iv.is_bounded()).then_some((Interval::point(0.0), v.iv))
-        }
-        Expr::Neg(a) => {
-            let (al, be) = affine(f, a)?;
-            Some((-al, -be))
-        }
-        Expr::Degrees(a) => affine(f, a),
-        Expr::Bin(BinOp::Add, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            Some((a1 + a2, b1 + b2))
-        }
-        Expr::Bin(BinOp::Sub, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            Some((a1 - a2, b1 - b2))
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            if a1.lo() == 0.0 && a1.hi() == 0.0 {
-                Some((b1 * a2, b1 * b2))
-            } else if a2.lo() == 0.0 && a2.hi() == 0.0 {
-                Some((a1 * b2, b1 * b2))
-            } else {
-                None
+    let is_zero = |i: Interval| i.lo() == 0.0 && i.hi() == 0.0;
+    u.flat().part().up_some_by(
+        |e| {
+            if !e.contains_x() && !e.contains_y() {
+                let v = constant(f, &e.tree())?;
+                return (!v.is_empty() && v.iv.is_bounded())
+                    .then_some(Asks::Nothing((Interval::point(0.0), v.iv)));
             }
-        }
-        Expr::Bin(BinOp::Div, a, b) => {
-            let ((a1, b1), (a2, b2)) = (affine(f, a)?, affine(f, b)?);
-            (a2.lo() == 0.0 && a2.hi() == 0.0 && !b2.contains_zero()).then_some((a1 / b2, b1 / b2))
-        }
-        _ => None,
-    }
+            match e.view() {
+                View::Bin(BinOp::Pow, ..) | View::Call(..) => None,
+                _ => Some(Asks::Children),
+            }
+        },
+        |e, below: Below<'_, (Interval, Interval)>| match e.view() {
+            View::X => Some((Interval::point(1.0), Interval::point(0.0))),
+            View::Neg(_) => {
+                let (al, be) = below.one();
+                Some((-al, -be))
+            }
+            View::Degrees(_) => Some(below.one()),
+            View::Bin(op, ..) => {
+                let ((a1, b1), (a2, b2)) = below.two();
+                match op {
+                    BinOp::Add => Some((a1 + a2, b1 + b2)),
+                    BinOp::Sub => Some((a1 - a2, b1 - b2)),
+                    BinOp::Mul if is_zero(a1) => Some((b1 * a2, b1 * b2)),
+                    BinOp::Mul if is_zero(a2) => Some((a1 * b2, b1 * b2)),
+                    BinOp::Div if is_zero(a2) && !b2.contains_zero() => Some((a1 / b2, b1 / b2)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+    )
 }
 
 /// x-zeros of s(u) for an affine u, given the zeros of s as

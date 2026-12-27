@@ -24,6 +24,7 @@
 
 use super::fun::Fun;
 use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, taylor};
 
@@ -110,6 +111,23 @@ impl Tm {
             return (!c.contains_zero()).then_some((self.lo + i as i32, *c));
         }
         None
+    }
+}
+
+fn is_e(e: Part<'_>) -> bool {
+    e.view() == View::Const(Constant::E)
+}
+
+/// The u of `e^(ln u)` or `exp(ln u)`, which is u itself.
+fn exp_of_ln(e: Part<'_>) -> Option<Part<'_>> {
+    let exponent = match e.view() {
+        View::Bin(BinOp::Pow, a, b) if is_e(a) => b,
+        View::Call(Func::Exp, mut args) => args.next()?,
+        _ => return None,
+    };
+    match exponent.view() {
+        View::Call(Func::Ln, mut args) => args.next(),
+        _ => None,
     }
 }
 
@@ -412,22 +430,50 @@ impl<'a> Ex<'a> {
     /// [`MAX_ORDER`]: each node's are sums of a few of its operands', so
     /// none overflows.
     pub fn of(&self, e: &Expr) -> Option<Tm> {
-        self.unbounded(e)
-            .filter(|a| a.lo.unsigned_abs() <= MAX_ORDER && a.p.unsigned_abs() <= MAX_ORDER)
+        e.flat().part().up_some_by(
+            |e| self.asks(e),
+            |e, below: Below<'_, Tm>| {
+                self.combine(e, below)
+                    .filter(|a| a.lo.unsigned_abs() <= MAX_ORDER && a.p.unsigned_abs() <= MAX_ORDER)
+            },
+        )
     }
 
-    fn unbounded(&self, e: &Expr) -> Option<Tm> {
+    /// The parts whose expansions that of `e` is made from.
+    fn asks<'e>(&self, e: Part<'e>) -> Option<Asks<'e, Tm>> {
         if !e.contains_x() {
-            // (Literals and sliders alone by their exact value.)
-            let v = crate::compile::typed_enclosure(e, &self.ctx.opts)
-                .unwrap_or_else(|| taylor(e, Interval::point(0.0), 0, &self.ctx)[0]);
-            if v.is_empty() || v.dec < Dec::Def || !v.iv.is_bounded() {
-                return None;
-            }
-            return Some(Tm::constant(v.iv));
+            return self.fixed(e).map(Asks::Nothing);
         }
-        Some(match e {
-            Expr::X => {
+        if let Some(u) = exp_of_ln(e) {
+            return Some(Asks::Only(u));
+        }
+        Some(match e.view() {
+            View::Bin(BinOp::Pow, a, b) if !b.contains_x() => Asks::Only(a),
+            View::Bin(BinOp::Pow, a, b) if is_e(a) => Asks::Only(b),
+            View::Call(_, args) if args.count() != 1 => return None,
+            _ => Asks::Children,
+        })
+    }
+
+    /// The constant `e`, defined and bounded.
+    fn fixed(&self, e: Part<'_>) -> Option<Tm> {
+        let e = &e.tree();
+        // (Literals and sliders alone by their exact value.)
+        let v = crate::compile::typed_enclosure(e, &self.ctx.opts)
+            .unwrap_or_else(|| taylor(e, Interval::point(0.0), 0, &self.ctx)[0]);
+        if v.is_empty() || v.dec < Dec::Def || !v.iv.is_bounded() {
+            return None;
+        }
+        Some(Tm::constant(v.iv))
+    }
+
+    /// The expansion of `e` from those it asks for.
+    fn combine(&self, e: Part<'_>, below: Below<'_, Tm>) -> Option<Tm> {
+        if exp_of_ln(e).is_some() {
+            return Some(below.one());
+        }
+        Some(match e.view() {
+            View::X => {
                 let mut c = vec![zero(); (P + 1) as usize];
                 c[0] = Interval::point(1.0);
                 Tm {
@@ -437,50 +483,45 @@ impl<'a> Ex<'a> {
                     r: zero(),
                 }
             }
-            Expr::Neg(a) => Ex::neg(&self.of(a)?),
-            Expr::Bin(op, a, b) => match op {
-                BinOp::Add => self.add(&self.of(a)?, &self.of(b)?),
-                BinOp::Sub => self.add(&self.of(a)?, &Ex::neg(&self.of(b)?)),
-                BinOp::Mul => self.mul(&self.of(a)?, &self.of(b)?),
-                BinOp::Div => self.mul(&self.of(a)?, &self.recip(&self.of(b)?)?),
-                BinOp::Pow => return self.pow(a, b),
-            },
-            Expr::Call(func, args) if args.len() == 1 => return self.call(*func, &args[0]),
+            View::Neg(_) => Ex::neg(&below.one()),
+            View::Bin(BinOp::Pow, a, b) => return self.pow(a, b, below),
+            View::Bin(op, ..) => {
+                let (a, b) = below.two();
+                match op {
+                    BinOp::Add => self.add(&a, &b),
+                    BinOp::Sub => self.add(&a, &Ex::neg(&b)),
+                    BinOp::Mul => self.mul(&a, &b),
+                    BinOp::Div => self.mul(&a, &self.recip(&b)?),
+                    BinOp::Pow => unreachable!("above"),
+                }
+            }
+            View::Call(func, _) => return self.call(func, below.one()),
             _ => return None,
         })
     }
 
-    fn pow(&self, a: &Expr, b: &Expr) -> Option<Tm> {
+    fn pow(&self, a: Part<'_>, b: Part<'_>, below: Below<'_, Tm>) -> Option<Tm> {
         if b.contains_x() {
-            // e^(b·ln a): e^(ln a) is a itself.
-            if matches!(a, Expr::Const(Constant::E))
-                && let Expr::Call(Func::Ln, args) = b
-            {
-                return self.of(&args[0]);
-            }
-            let la = if matches!(a, Expr::Const(Constant::E)) {
-                Tm::constant(Interval::point(1.0))
+            // e^(b·ln a).
+            let (v, ln_a) = if is_e(a) {
+                (below.one(), Tm::constant(Interval::point(1.0)))
             } else {
-                self.compose(&Ex::tree(Func::Ln), &self.of(a)?)?
+                let (u, v) = below.two();
+                (v, self.compose(&Ex::tree(Func::Ln), &u)?)
             };
-            return self.exp(&self.mul(&self.of(b)?, &la));
+            return self.exp(&self.mul(&v, &ln_a));
         }
-        let u = self.of(a)?;
-        if let Some((n, d)) = crate::compile::syntactic_rational(b, crate::compile::Reading::Typed)
+        let u = below.one();
+        let b = b.tree();
+        if let Some((n, d)) = crate::compile::syntactic_rational(&b, crate::compile::Reading::Typed)
         {
-            return self.power(&u, i64::from(n), i64::from(d), b);
+            return self.power(&u, i64::from(n), i64::from(d), &b);
         }
         // Another constant exponent: a base tending to a positive value.
-        self.compose(&Expr::bin(BinOp::Pow, Expr::X, b.clone()), &u)
+        self.compose(&Expr::bin(BinOp::Pow, Expr::X, b), &u)
     }
 
-    fn call(&self, func: Func, a: &Expr) -> Option<Tm> {
-        if func == Func::Exp
-            && let Expr::Call(Func::Ln, args) = a
-        {
-            return self.of(&args[0]);
-        }
-        let u = self.of(a)?;
+    fn call(&self, func: Func, u: Tm) -> Option<Tm> {
         let bounded = self.range(&u).is_some();
         match func {
             Func::Exp => self.exp(&u),
