@@ -59,11 +59,6 @@ calls crates/graphing/src/old/parser.rs Parser::parse_product
 calls crates/graphing/src/old/parser.rs Parser::parse_sum
 calls crates/graphing/src/old/parser.rs Parser::parse_unary
 calls crates/graphing/src/old/parser.rs Parser::parse_unary_inner
-calls crates/graphing/src/plot/explicit.rs ExplicitSampler::finite
-calls crates/graphing/src/plot/explicit.rs ExplicitSampler::is_dense
-calls crates/graphing/src/plot/explicit.rs ExplicitSampler::segment
-calls crates/graphing/src/plot/explicit.rs ExplicitSampler::shape
-calls crates/graphing/src/plot/explicit.rs ExplicitSampler::structure
 calls crates/graphing/src/plot/relation/rewrite.rs Rewriter::deeper
 calls crates/graphing/src/plot/relation/rewrite/cancel.rs is_divided
 calls crates/graphing/src/plot/relation/rewrite/domain.rs Rewriter::domain
