@@ -1449,9 +1449,13 @@ fn difference(a: &Expr, b: &Expr) -> Expr {
 /// Each two of a min's or max's arguments of which one varies with x.
 fn min_max_pairs(a: &[Expr]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
+    let varies: Vec<bool> = a.iter().map(Expr::contains_x).collect();
+    if !varies.contains(&true) {
+        return out;
+    }
     for i in 0..a.len() {
         for j in i + 1..a.len() {
-            if a[i].contains_x() || a[j].contains_x() {
+            if varies[i] || varies[j] {
                 out.push((i, j));
             }
         }
@@ -1864,6 +1868,14 @@ mod tests {
         ];
         assert_eq!(one_sided(&e, &kinks, true), read("-(x-1)+|2|"));
         assert_eq!(one_sided(&e, &kinks, false), read("x-1+|x|"));
+    }
+
+    #[test]
+    fn kinks_of_a_wide_min_in_their_order() {
+        let e = read("min(1,x,2,-x)+max(3,4,5)");
+        let f = Fun::new(&e, CompileOptions::default(), 1000, None);
+        let pairs = ["1-x", "1-(-x)", "x-2", "x-(-x)", "2-(-x)"];
+        assert_eq!(f.kink_args(), pairs.map(read));
     }
 
     #[test]
