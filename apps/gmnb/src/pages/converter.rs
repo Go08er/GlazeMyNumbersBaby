@@ -87,8 +87,11 @@ fn field(label: &str) -> Field {
     let value = Display::line_button();
     value.add_css_class("wc-conv-value");
     value.set_hexpand(true);
-    // The marker: a bar at the bottom left, drawn as a sized background
-    // of the strip's inner box while the field is the one typed into.
+    // Above its unit, which is on the right in a language read that way.
+    value.set_align_end(value.direction() == gtk::TextDirection::Rtl);
+    // The marker: a bar at the bottom, on the value's side, drawn as a
+    // sized background of the strip's inner box while the field is the one
+    // typed into.
     let marker = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     marker.add_css_class("wc-conv-marker");
     let inner = gtk::Box::new(gtk::Orientation::Horizontal, 0);

@@ -5558,6 +5558,9 @@ window.gmnb.own-button .wc-inert dialog button:not(.flat):not(.circular):not(.im
   background-size: var(--gmnb-converter-marker-width) var(--gmnb-converter-marker-height);
   background-repeat: no-repeat;
 }
+.wc-conv-field.wc-active > .wc-conv-marker:dir(rtl) {
+  background-position: right bottom;
+}
 
 /* The values (widgets/display.rs draws them at the style's font, or the
    theme's display layer does). */

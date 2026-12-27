@@ -223,6 +223,50 @@ fn the_values_about_equal_are_in_view() {
     assert_eq!(wide.iter().filter(is_value).count(), 5, "{wide:?}");
 }
 
+/// In a language read from right to left the converter's values and the
+/// marker under the active one are at the right, above their units, as in
+/// Windows Calculator, as far from the edge there as from the left one
+/// otherwise; a currency's symbol stays left of its number.
+#[test]
+fn the_values_are_at_the_right_in_a_language_read_that_way() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let arabic = [("LC_ALL", "ar_EG.UTF-8")];
+    // The first value's line and the marker under it (narrow; the values'
+    // half of a wide window ends at 568).
+    for (mode, size, end) in [
+        ("volume", "360x600", 360),
+        ("currency", "360x600", 360),
+        ("volume", "900x640", 580),
+    ] {
+        let [left, right] =
+            [&[][..], &arabic].map(|more| pictured(&display, "rtl", mode, "12.5", size, more));
+        let inks = |p: &Pixbuf, from: i32| {
+            let bg = pixel(p, from + end / 2, 60);
+            [(60, 100), (106, 110)].map(|(top, bottom)| {
+                let (l, _, r, _) = ink(p, bg, (from, top, from + end, bottom));
+                (l - from, r - from)
+            })
+        };
+        let ([value, marker], from) = (inks(&left, 0), right.width() - end);
+        let [now, now_marker] = inks(&right, from);
+        let case = format!("{mode} {size}: {value:?} {marker:?}, then {now:?} {now_marker:?}");
+        assert!((now.1 - now.0 - (value.1 - value.0)).abs() <= 1, "{case}");
+        assert!((end - 1 - now.1 - value.0).abs() <= 3, "{case}");
+        assert_eq!(
+            (end - 1 - marker.1, end - 1 - marker.0),
+            now_marker,
+            "{case}"
+        );
+    }
+}
+
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,
 /// is far wider than the History row. DGMNB sets it at 8 px high (ink);
 /// at its full 22 px (17 high) it could only be shown cut at its start.

@@ -204,9 +204,9 @@ struct Laid {
     full: pango::Layout,
     /// Where its baseline goes.
     baseline: f32,
-    /// A line's prefix: its layout, its baseline and its colour. It
-    /// starts at the line's start.
-    prefix: Option<(pango::Layout, f32, gdk::RGBA)>,
+    /// A line's prefix: its layout, its left edge, its baseline and its
+    /// colour.
+    prefix: Option<(pango::Layout, f32, f32, gdk::RGBA)>,
     /// Each character as a layout of its own, at its place: what a
     /// theme's `draw:glyph` draws.
     glyphs: Vec<replay::Glyph>,
@@ -461,10 +461,19 @@ impl Display {
         imp.value.replace(String::new());
         imp.show_expression.set(false);
         imp.align_end.set(false);
+        // Too long for the readout, it shows its start.
+        imp.scrolled.set(0.0);
         self.set_hexpand(false);
         // No panel behind it (style.css).
         self.add_css_class("wc-line");
         self.update_property(&[gtk::accessible::Property::Label("")]);
+    }
+
+    /// Sets a line, with its prefix, against its right end instead of its
+    /// left (the line's own ends are the screen's).
+    pub fn set_align_end(&self, end: bool) {
+        self.imp().align_end.set(end);
+        self.relayout();
     }
 
     /// A line's font at its largest; it shrinks to fit down to
@@ -811,7 +820,7 @@ impl Display {
                     let layout = fit::line_layout(&context, &p.text, &p.font, p.font.size, false);
                     lead = px(layout.extents().1.width()) + p.gap;
                     let cap = fit::cap_height(&context, &p.font, p.font.size);
-                    prefix = Some((layout, h / 2.0 + cap / 2.0, rgba(p.color)));
+                    prefix = Some((layout, lead, h / 2.0 + cap / 2.0, rgba(p.color)));
                 }
                 let size =
                     fit::fitted_size(&context, &text, &line.font, w - lead, line.min_size, false);
@@ -841,14 +850,16 @@ impl Display {
         // its end is set against the readout's.
         let (_, logical) = full.extents();
         let (fw, fh) = (px(logical.width()), px(logical.height()));
-        let hidden = fw - (w - pad * 2.0);
+        let hidden = fw - (w - start - pad);
         let x = if imp.align_end.get() && hidden > 0.0 {
-            pad - imp.scrolled.get().min(hidden)
+            start - imp.scrolled.get().min(hidden)
         } else if imp.align_end.get() {
             w - pad - fw
         } else {
             start
         };
+        let prefix =
+            prefix.map(|(layout, lead, baseline, color)| (layout, x - lead, baseline, color));
         // The capitals centred on `middle`, the baseline on a whole
         // pixel: DGMNB's placing of a line of text.
         let baseline = (middle + fit::cap_height(&context, &font, size) / 2.0).round();
@@ -1006,8 +1017,8 @@ impl Display {
         }
         self.draw_expression(s);
         // A line's prefix is the app's, whoever paints the value.
-        if let Some((layout, baseline, color)) = &laid.prefix {
-            fit::draw_line(s, layout, 0.0, *baseline, color);
+        if let Some((layout, x, baseline, color)) = &laid.prefix {
+            fit::draw_line(s, layout, *x, *baseline, color);
         }
         if !self.draw_layer(s, &laid) {
             // What is scrolled out of the readout isn't drawn beside it.
