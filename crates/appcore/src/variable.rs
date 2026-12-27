@@ -42,9 +42,10 @@ pub fn parse_variable(text: &str, language_separator: char) -> Option<f64> {
 }
 
 /// The bound `text` gives the graph, `None` where it is none: a number as
-/// [`parse_variable`] reads it, without its limit, and `−` as the minus too.
+/// [`parse_variable`] reads it, without its limit, with any white space around
+/// it (a no-break space too), and `−` as the minus too.
 pub fn parse_bound(text: &str, language_separator: char) -> Option<f64> {
-    let value = number_in_language(&text.replace('−', "-"), language_separator)?;
+    let value = number_in_language(&text.trim().replace('−', "-"), language_separator)?;
     value.is_finite().then_some(value)
 }
 
@@ -180,6 +181,7 @@ mod tests {
             ("2,5", Some(25.0), Some(2.5)),
             ("\u{2212}2.5", Some(-2.5), Some(-2.5)),
             (" -1e12 ", Some(-1e12), Some(-1e12)),
+            ("\u{a0}-2.5\u{202f}", Some(-2.5), Some(-2.5)),
             ("1e999", None, None),
             ("inf", None, None),
             ("", None, None),
