@@ -685,7 +685,9 @@ pub(crate) fn parsed(text: &str) -> RelationFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plot::{Meter, Point, total_area, total_length};
+    use crate::plot::{Meter, Point, Stop, total_area, total_length};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     fn vp() -> Viewport {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
@@ -699,6 +701,34 @@ mod tests {
             &PlotOptions::default(),
             &Cancel(None),
         )
+    }
+
+    /// Never stops anything, and keeps the longest time between two questions
+    /// after the last one.
+    struct Asked(Mutex<(Instant, Duration)>);
+
+    impl Stop for Asked {
+        fn is_set(&self) -> bool {
+            let mut last = self.0.lock().expect("no other thread");
+            *last = (Instant::now(), last.1.max(last.0.elapsed()));
+            false
+        }
+    }
+
+    #[test]
+    fn a_cusp_where_many_lines_end_can_be_stopped() {
+        // (Nearly 4,000 ends in one group of cells beside its tip. How long
+        // it takes depends on the computer, but not so much which part of it.)
+        let vp = Viewport::new(-16.0, 16.0, -10.0, 10.0, 640.0, 400.0);
+        let (relation, opts) = (parsed("(y-sin(x))^2 = x^7"), PlotOptions::default());
+        let start = Instant::now();
+        let asked = Asked(Mutex::new((start, Duration::ZERO)));
+        plot(&relation, false, &vp, &opts, &Cancel(Some(&asked)));
+        let (all, (_, longest)) = (start.elapsed(), asked.0.into_inner().expect("it is over"));
+        assert!(
+            longest * 5 < all,
+            "{longest:?} of {all:?} without a question"
+        );
     }
 
     #[test]

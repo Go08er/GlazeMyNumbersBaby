@@ -25,7 +25,7 @@ use super::grid::{Grid, corners};
 use super::groups::Groups;
 use super::lines::Piece;
 use super::outline::{Outline, Ring};
-use super::{Part, Picture, Probe, Rect, Scale, Unknown, length, stop_at};
+use super::{Part, Picture, Probe, Rect, Scale, Unknown, length, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, Interval};
 use crate::plot::relation::{Cancel, Want};
@@ -932,22 +932,27 @@ impl Group<'_> {
     /// those are taken together first that are surely one line's, and then
     /// those between which a line is the straightest.
     fn pair_up(&self, ways: &[Way]) -> Lines {
+        let cancel = &self.all[0].budget.cancel;
         let mut links: Vec<Link> = Vec::new();
         let mut free = vec![true; ways.len()];
         let mut first = 0;
         for ends in self.ends.chunk_by(|a, b| a.condition == b.condition) {
             let here = first..first + ends.len();
             first = here.end;
-            let mut may_be: Vec<Link> = here
-                .clone()
-                .flat_map(|j| (here.start..j).map(move |i| [i, j]))
-                .map(|ends| self.link(ends, ways))
-                .collect();
-            may_be.sort_by(|a, b| {
+            // (At a cusp thousands can end in one group.)
+            let mut may_be: Vec<Link> = Vec::new();
+            for j in here.clone() {
+                if cancel.is_set() {
+                    break;
+                }
+                may_be.extend((here.start..j).map(|i| self.link([i, j], ways)));
+            }
+            let order = |a: &Link, b: &Link| {
                 (b.is_sure.cmp(&a.is_sure))
                     .then(a.bend.total_cmp(&b.bend))
                     .then(a.ends.cmp(&b.ends))
-            });
+            };
+            sort_by(&mut may_be, &order, cancel);
             for link in may_be {
                 if link.ends.iter().all(|&k| free[k]) {
                     link.ends.iter().for_each(|&k| free[k] = false);
