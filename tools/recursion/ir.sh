@@ -15,5 +15,6 @@ for i in "${!args[@]}"; do
     --emit=*link*) if [ $whole = 1 ]; then args[i]=--emit=dep-info,llvm-ir; else args[i]+=,llvm-ir; fi ;;
   esac
 done
-# (Cargo's profiles say nothing of lines for a build script.)
-exec "${args[@]}" -C opt-level=0 -C codegen-units=1 -C symbol-mangling-version=v0 -C debuginfo=line-tables-only
+# (Cargo's profiles say nothing of lines for a build script. Without
+# link-dead-code rustc leaves out a derived function that nothing calls.)
+exec "${args[@]}" -C opt-level=0 -C codegen-units=1 -C link-dead-code -C symbol-mangling-version=v0 -C debuginfo=line-tables-only
