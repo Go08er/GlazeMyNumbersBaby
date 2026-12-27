@@ -1150,7 +1150,10 @@ impl<'a, 'p> Frame<'a, 'p> {
             s
         };
         let min_size = rest.min_size.filter(|_| !focused);
-        let line = self.layout_fit(&shown, BODY, min_size.unwrap_or(BODY.size), inner.w);
+        let line = match min_size {
+            Some(min) => self.layout_fit(&shown, BODY, min, inner.w),
+            None => self.text.layout(&shown, BODY),
+        };
         // Keep the caret in view.
         let caret = line.caret_x(e.cursor + preedit.len());
         let scroll = match min_size {
