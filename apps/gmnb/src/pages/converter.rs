@@ -429,10 +429,13 @@ impl ConverterPage {
                     return (0.0, 0.0);
                 };
                 let away = mc::REFRESH_GAP + mc::REFRESH_W / 2.0;
+                // No wider than its room: a time too long is drawn smaller.
+                let room = after.width() as f32;
+                let time = after.text_width().min(room);
                 let middle = if l.direction() == gtk::TextDirection::Rtl {
-                    after.width() as f32 - after.text_width() - away
+                    room - time - away
                 } else {
-                    after.text_width() + away
+                    time + away
                 };
                 let middle = gtk::graphene::Point::new(middle, 0.0);
                 let Some(middle) = after.compute_point(l, &middle) else {

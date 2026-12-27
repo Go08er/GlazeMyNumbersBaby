@@ -346,6 +346,38 @@ fn the_lines_under_the_values_are_at_the_right_in_a_language_read_that_way() {
     }
 }
 
+/// "Update rates" stands on its button beside a time too long for a narrow
+/// window too, which is drawn smaller to end before the button.
+#[test]
+fn update_rates_is_on_its_button_beside_a_long_time() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let folder = Profile::new("long-time");
+    let theme = "return { api = 1, name = 'Large time', style = function()
+        return { converter = { timestamp = { font = { size = 17 } } } }
+    end }";
+    std::fs::write(folder.0.join("theme.luau"), theme).unwrap();
+    let dir = folder.0.to_string_lossy().to_string();
+    // The button is 116 wide, 12 from the window's edge.
+    for (language, beside, middle) in [("C.UTF-8", (170, 300), 230), ("ar_EG.UTF-8", (0, 130), 70)]
+    {
+        let more = [
+            ("LC_ALL", language),
+            ("GMNB_THEME", "dev"),
+            ("GMNB_THEME_DIR", dir.as_str()),
+        ];
+        let p = pictured(&display, "long-time", "currency", "", "300x600", &more);
+        let (l, _, r, _) = ink(&p, pixel(&p, 4, 321), (beside.0, 324, beside.1, 340));
+        assert!(((l + r) / 2 - middle).abs() <= 2, "{language}: {l} to {r}");
+    }
+}
+
 /// Whether two shapes are the same, but for the fraction of a pixel each
 /// begins at.
 fn alike(a: &[Vec<bool>], b: &[Vec<bool>]) -> bool {
