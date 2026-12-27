@@ -344,6 +344,9 @@ struct Dev {
     keys: Option<String>,
     /// `DGMNB_CLICKS="x,y;x,y"`: pointer clicks (logical px), one per frame.
     clicks: std::collections::VecDeque<(f32, f32)>,
+    /// `DGMNB_RESIZE=WxH`: the size the window is made once the keys are
+    /// typed and drawn.
+    resize: Option<(f64, f64)>,
     frames: u64,
     clicked_at: u64,
     deadline: Option<Instant>,
@@ -429,6 +432,10 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default(),
+                resize: env("RESIZE").and_then(|s| {
+                    let (w, h) = s.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                }),
                 ..Dev::default()
             },
         };
@@ -937,6 +944,7 @@ impl App {
         // (CalcPage::set_docked): the focus then goes back as when any
         // popup closes, unless what it goes to isn't drawn.
         let (popup_was, focus_was) = (self.page_popup_open(), self.input.focus);
+        let seen_was = self.focus_in_view();
         let drawn = (|| {
             let w = NonZeroU32::new(size.width)?;
             let h = NonZeroU32::new(size.height)?;
@@ -1035,6 +1043,14 @@ impl App {
                     again = true;
                 }
             }
+            // The layout moved it out of view: a smaller window, variables
+            // an assistive technology's text brought.
+            if seen_was.is_some()
+                && seen_was == self.input.focus
+                && self.focus_in_view() != seen_was
+            {
+                self.shown_focus = None;
+            }
             again |= self.show_focus();
             self.dev.frames += 1;
             if let Some(nodes) = nodes {
@@ -1128,6 +1144,17 @@ impl App {
         }
         self.shown_focus = focus;
         focus.is_some_and(|f| self.reveal(f))
+    }
+
+    /// What has the focus, if it is in a scroll area, whole in view there as
+    /// last drawn, and the area hasn't been scrolled since.
+    fn focus_in_view(&self) -> Option<ui::Id> {
+        let focus = self.input.focus?;
+        let hit = self.hits.iter().rev().find(|h| h.id == focus)?;
+        let (sid, view) = hit.scroll?;
+        let still = self.scrolls.get(&sid).is_some_and(|s| s.offset == s.drawn);
+        let whole = view.y <= hit.full.y && hit.full.bottom() <= view.bottom();
+        (still && whole).then_some(focus)
     }
 
     /// Scrolls `id` into view within its scroll area, as little as will do.
@@ -2469,6 +2496,14 @@ impl ApplicationHandler<UserEvent> for App {
             self.pointer_moved(x, y);
             self.pointer_pressed(el, x, y);
             self.pointer_released(el);
+            self.redraw();
+        }
+        if self.dev.started
+            && !self.hits_stale.get()
+            && let Some((w, h)) = self.dev.resize.take()
+            && let Some(g) = &self.gfx
+        {
+            let _ = g.window.request_inner_size(LogicalSize::new(w, h));
             self.redraw();
         }
         // Keys go in once the clicks are done and their result is drawn.
