@@ -135,6 +135,9 @@ impl<T> Below<'_, T> {
 pub enum Asks<'a, T> {
     /// The values of all its children.
     Children,
+    /// The same, taken in turn, so that the walk can end before the last:
+    /// the first two are combined, then what they came to and the third.
+    InTurn,
     /// The value of this part of it alone: the base of a power whose
     /// exponent is read as typed, the u of `e^(ln u)`.
     Only(Part<'a>),
@@ -319,6 +322,15 @@ impl<'a> Part<'a> {
                 Asks::Children => {
                     todo.push(combine);
                     todo.extend(part.children().map(Todo::Ask));
+                }
+                Asks::InTurn => {
+                    let mut from_last = part.children().peekable();
+                    while let Some(child) = from_last.next() {
+                        if from_last.peek().is_some() {
+                            todo.push(Todo::Combine(part, values.len()));
+                        }
+                        todo.push(Todo::Ask(child));
+                    }
                 }
                 Asks::Only(one) => todo.extend([combine, Todo::Ask(one)]),
                 Asks::Both(a, b) => todo.extend([combine, Todo::Ask(b), Todo::Ask(a)]),
@@ -557,6 +569,36 @@ mod tests {
             |_, _| Ok(()),
         );
         assert_eq!(stopped, Err("y"));
+    }
+
+    #[test]
+    fn in_turn_the_walk_may_end_before_the_last() {
+        let e = read("max(1,2+x,3,y)-max(5)");
+        let mut asked = Vec::new();
+        let mut walk = |end: &str| {
+            asked.clear();
+            let written = e.part().up_some_by(
+                |p| {
+                    asked.push(text(p));
+                    Some(match p.view() {
+                        View::Call(..) => Asks::InTurn,
+                        View::Bin(BinOp::Add, ..) | View::Num(..) => Asks::Nothing(text(p)),
+                        _ => Asks::Children,
+                    })
+                },
+                |p, below| {
+                    let (View::Bin(..) | View::Call(..)) = p.view() else {
+                        return Some(text(p));
+                    };
+                    let (a, b) = below.two();
+                    (b != end).then(|| format!("[{a} {b}]"))
+                },
+            );
+            (written, asked[2..].join(" "))
+        };
+        let all = "[[[[1 2+x] 3] y] 5]".to_string();
+        assert_eq!(walk(""), (Some(all), "1 2+x 3 y max(5) 5".into()));
+        assert_eq!(walk("3"), (None, "1 2+x 3".into()));
     }
 
     /// Far deeper than any stack would take.

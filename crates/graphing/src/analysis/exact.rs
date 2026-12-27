@@ -8,8 +8,6 @@
 //! rational multiple of an exact period) and then checked exactly (the
 //! function, or its derivative, evaluates to exactly 0 there).
 
-use std::convert::Infallible;
-
 use crate::ast::{BinOp, Constant, Expr, Func, Lit};
 use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
@@ -761,25 +759,33 @@ pub fn eval(
     unit: TrigUnit,
     vars: &dyn crate::compile::VariableValues,
 ) -> Option<Ex> {
-    let Ok(v) = e.flat().part().up_by(
-        |e| {
-            Ok::<_, Infallible>(match e.view() {
-                // (Its value is b's: `exp_of`.)
-                View::Bin(BinOp::Pow, a, b) if a.view() == View::Const(Constant::E) => {
-                    Asks::Only(b)
-                }
-                _ => Asks::Children,
-            })
-        },
-        |e, below| Ok(value(e, below, x, unit, vars)),
-    );
-    v
+    e.flat()
+        .part()
+        .up_some_by(|e| asks(e, unit), |e, below| value(e, below, x, unit, vars))
+}
+
+/// What the value of a node takes (`None` if it has none here, whatever its
+/// operands are).
+fn asks(e: Part<'_>, unit: TrigUnit) -> Option<Asks<'_, Ex>> {
+    use Func::*;
+    match e.view() {
+        // (Its value is b's: `exp_of`.)
+        View::Bin(BinOp::Pow, a, b) if a.view() == View::Const(Constant::E) => Some(Asks::Only(b)),
+        View::Degrees(_) if unit != TrigUnit::Degrees => None,
+        View::Call(Min | Max, _) => Some(Asks::InTurn),
+        View::Call(
+            Asec | Acsc | Acot | Csch | Coth | Asech | Acsch | Acoth | Mod | DoubleFactorial | NCr
+            | NPr,
+            _,
+        ) => None,
+        _ => Some(Asks::Children),
+    }
 }
 
 /// The value of a node, from its operands' (`below`).
 fn value(
     e: Part<'_>,
-    mut below: Below<'_, Option<Ex>>,
+    mut below: Below<'_, Ex>,
     x: Ex,
     unit: TrigUnit,
     vars: &dyn crate::compile::VariableValues,
@@ -810,13 +816,12 @@ fn value(
             let (v, lit) = crate::compile::slider(vars, name);
             Some(Ex::q(lit.q(v)?))
         }
-        View::Neg(_) => below.one()?.neg(),
-        View::Degrees(_) => below.one().filter(|_| unit == TrigUnit::Degrees),
+        View::Neg(_) => below.one().neg(),
+        View::Degrees(_) => Some(below.one()),
         // eᵇ for b rational, or a + n·ln c.
-        View::Bin(BinOp::Pow, a, _) if a.view() == View::Const(Constant::E) => exp_of(below.one()?),
+        View::Bin(BinOp::Pow, a, _) if a.view() == View::Const(Constant::E) => exp_of(below.one()),
         View::Bin(op, _, b) => {
             let (u, v) = below.two();
-            let (u, v) = (u?, v?);
             match op {
                 BinOp::Add => u.add(v),
                 BinOp::Sub => u.sub(v),
@@ -825,8 +830,14 @@ fn value(
                 BinOp::Pow => pow(u, v, b),
             }
         }
+        View::Call(f @ (Func::Min | Func::Max), _) => {
+            let (best, v) = below.two();
+            let d = v.sub(best)?.sign()?;
+            let better = if f == Func::Min { d < 0 } else { d > 0 };
+            Some(if better { v } else { best })
+        }
         View::Call(f, _) => {
-            let a0 = below.next()??;
+            let a0 = below.next()?;
             let trig = |s: i32| -> Option<Ex> {
                 // s: 0 sin, 1 cos, 2 tan.
                 let t = a0.half_turns(unit)?;
@@ -849,7 +860,7 @@ fn value(
                 Func::Sqrt => a0.sqrt(),
                 Func::Cbrt => a0.nth_root(3),
                 Func::Root => {
-                    let n = below.one()?.rational()?;
+                    let n = below.one().rational()?;
                     let n = u32::try_from(n.as_int()?).ok()?;
                     (n >= 2).then(|| a0.nth_root(n)).flatten()
                 }
@@ -870,7 +881,7 @@ fn value(
                 }
                 // log_b(1) = 0, log_b(b) = 1.
                 Func::LogBase => {
-                    let x = below.one()?;
+                    let x = below.one();
                     let b = a0.rational()?;
                     if b.signum() <= 0 || b == Q::ONE {
                         return None;
@@ -921,17 +932,6 @@ fn value(
                             if n < 0 { -whole } else { whole }
                         }
                     }))
-                }
-                Func::Min | Func::Max => {
-                    let mut best = a0;
-                    for v in below {
-                        let v = v?;
-                        let d = v.sub(best)?.sign()?;
-                        if (f == Func::Min && d < 0) || (f == Func::Max && d > 0) {
-                            best = v;
-                        }
-                    }
-                    Some(best)
                 }
                 _ => None,
             }
@@ -1413,6 +1413,45 @@ mod tests {
         assert_eq!(r2.within(1.415, 2.0), Some(false));
         assert_eq!(Ex::Pi(q(1, 2)).within(1.57, 1.571), Some(true));
         assert_eq!(Ex::Pi(q(1, 2)).within(1.5709, 2.0), Some(false));
+    }
+
+    /// The value ends at the first part without one: nothing after it is
+    /// looked at.
+    #[test]
+    fn what_no_value_needs_isnt_evaluated() {
+        struct NoneAsked;
+        impl crate::compile::VariableValues for NoneAsked {
+            fn value(&self, name: &str) -> Option<f64> {
+                panic!("{name} was asked for")
+            }
+        }
+        let at0 = |s: &str, vars: &dyn crate::compile::VariableValues| {
+            let e = crate::equation::Equation::parse(&format!("y={s}")).unwrap();
+            let e = e.explicit().unwrap().1.clone();
+            eval(&e, Ex::int(0), TrigUnit::Radians, vars)
+        };
+        for s in [
+            "x mod a",
+            "nCr(a,x)",
+            "arccot(a)",
+            "a°",
+            "sin(1)+a",
+            "(1/x)^a",
+            "root(sin(1),a)",
+            "max(1/x,a)",
+            "min(ln(2),sqrt(2),a)",
+        ] {
+            assert_eq!(at0(s, &NoneAsked), None, "{s}");
+        }
+        assert_eq!(at0("max(1,3,2)+min(x)", &()), Some(Ex::int(3)));
+        // Rounded where it isn't needed: twice this is past an i128.
+        for s in [
+            "x mod round(10^38)",
+            "sin(1)+round(10^38)+x",
+            "sin(1)+round(10^(-38))",
+        ] {
+            assert_eq!(at0(s, &()), None, "{s}");
+        }
     }
 
     #[test]
