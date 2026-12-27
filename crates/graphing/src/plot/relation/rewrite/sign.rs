@@ -4,7 +4,7 @@ use super::poly::Poly;
 use super::{Any, Bounds, Claim, Rewriter, Sign, none_of, number, truth, zero_at};
 use crate::ast::Expr;
 use crate::big::Rat;
-use crate::simplify::neg;
+use crate::simplify::{mul, neg};
 
 impl Rewriter<'_> {
     /// e < 0 or e ≤ 0 by one rule, or `None` where none applies.
@@ -88,8 +88,16 @@ impl Rewriter<'_> {
             let odd = self.term(Rat::int(1), &odd)?;
             (if c.is_negative() { neg(odd) } else { odd }, even)
         } else {
-            let square = m.square();
-            (self.expr(&p.over(&square)?)?, square.by_parity().1)
+            // x³y − x⁴y² is x² times xy·(1 − xy). Its xy stays a factor:
+            // written out, the rest would have no plain sign along it.
+            let (factor, even) = m.by_parity();
+            let rest = self.expr(&p.over(&m.square())?.over(&factor)?)?;
+            let odd = if factor.is_one() {
+                rest
+            } else {
+                mul(self.term(Rat::int(1), &factor)?, rest)
+            };
+            (odd, even)
         };
         let area = Claim::Sign(odd.clone(), s);
         if even.is_one() {

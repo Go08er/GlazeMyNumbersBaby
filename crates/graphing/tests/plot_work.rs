@@ -72,3 +72,36 @@ fn a_common_square_is_taken_out_of_a_sum() {
         }
     }
 }
+
+/// Those that cost more than three times what is named, in millions, or have
+/// a guess though `certain`: each at 640 by 400.
+fn dearer(cases: &[(&str, f64)], certain: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for &(text, cost) in cases {
+        let p = plot(text, SIZES[1]);
+        let (work, guessed) = (p.work as f64 / 1e6, !p.plot.guess.is_empty());
+        if work > 3.0 * cost || certain && guessed {
+            out.push(format!(
+                "{text}: {work:.1} M, not {cost}; guessed: {guessed}"
+            ));
+        }
+    }
+    out
+}
+
+/// x⁴y² − x³y is x² times xy·(xy − 1), and the sign of that is only plain
+/// where its own common factor is taken out as well.
+#[test]
+fn the_rest_of_a_sum_keeps_its_common_factor() {
+    let cases = [
+        ("x^4*y^2<=x^3*y", 1.2),
+        ("x^4*y^2>=x^3*y", 2.0),
+        ("x^4*y^2<x^3*y", 1.2),
+        ("x^2*y^4<=x*y^3", 1.2),
+        ("x^4*y^4<=x^3*y^3", 1.2),
+        ("ln(x)^3*y<=ln(x)^4", 1.1),
+        ("ln(x)^3>=ln(x)^3*y", 0.9),
+    ];
+    let wrong = dearer(&cases, true);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
