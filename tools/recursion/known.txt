@@ -41,16 +41,12 @@ calls crates/gmnb-theme/src/value.rs ThemeValue as Drop::drop
 calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants
 calls crates/graphing/examples/oracle/checks.rs guarded
-calls crates/graphing/src/analysis/truth.rs reval_in
 calls crates/graphing/src/ast.rs Expr::any
 calls crates/graphing/src/ast.rs Expr::map
 calls crates/graphing/src/ast.rs Expr::visit
 calls crates/graphing/src/certify/fun.rs zero_factors::go
 calls crates/graphing/src/certify/fun.rs zero_factors::product
 calls crates/graphing/src/certify/fun.rs zero_factors::sign_of
-calls crates/graphing/src/compile.rs fold
-calls crates/graphing/src/compile.rs fold_literals::go
-calls crates/graphing/src/compile.rs lower_in
 calls crates/graphing/src/old/lexer.rs tokenize_with
 calls crates/graphing/src/old/parser.rs Parser::nested
 calls crates/graphing/src/old/parser.rs Parser::parse_denominator

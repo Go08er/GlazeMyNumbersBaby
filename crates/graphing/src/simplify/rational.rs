@@ -356,7 +356,7 @@ fn parts(e: Part<'_>) -> Option<(Poly, Poly)> {
             View::Bin(BinOp::Pow, _, b) => {
                 let (n, d) = below.one();
                 let typed = crate::compile::Reading::Typed;
-                let (p, q) = syntactic_rational(&b.tree(), typed)?;
+                let (p, q) = syntactic_rational(b, typed)?;
                 let times = p.unsigned_abs();
                 if q != 1 || times as usize > MAX_DEGREE || (p <= 0 && n.is_zero()) {
                     return None;

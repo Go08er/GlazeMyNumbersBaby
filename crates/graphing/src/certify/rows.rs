@@ -3815,7 +3815,7 @@ fn structural_parity(e: &crate::ast::Expr) -> Option<bool> {
                     return Some(true);
                 }
                 // (Any size: x^(1000001/3) is odd, review 15, R15-M-01.)
-                let r = written_ratio(&b.tree(), Reading::Typed)?;
+                let r = written_ratio(b, Reading::Typed)?;
                 r.odd_q().then(|| !r.odd_p())
             }
             View::Call(Func::Root, mut from_last) if e.children().count() == 2 => {
@@ -3825,7 +3825,7 @@ fn structural_parity(e: &crate::ast::Expr) -> Option<bool> {
                     return below.all(|even| even).then_some(true);
                 }
                 let pa = below.one();
-                match syntactic_rational(&n.tree(), Reading::Typed)? {
+                match syntactic_rational(n, Reading::Typed)? {
                     (n, 1) if pa || n % 2 == 1 => Some(pa),
                     _ => None,
                 }

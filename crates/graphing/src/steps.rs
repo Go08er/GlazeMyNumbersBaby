@@ -91,7 +91,7 @@ fn programs(e: &Expr, opts: CompileOptions<'_>) -> String {
     put(&mut out, Program::compile(e, &opts));
     put(&mut out, Program::compile_typed(e, &opts));
     put(&mut out, compile::fold_literals(e, &opts));
-    put(&mut out, compile::typed_enclosure(e, &opts));
+    put(&mut out, compile::typed_enclosure(e.flat().part(), &opts));
     out
 }
 
@@ -336,7 +336,7 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
 
 /// Each of these shows a mistake that the equations in the files may not:
 /// planted in the code before a rewrite, it showed in none of those tried.
-const ALSO: [&str; 23] = [
+const ALSO: [&str; 30] = [
     // A sign lost in a difference in brackets.
     "x^2-(x-1)",
     // A logarithm's base and argument taken for each other; its derivative
@@ -376,6 +376,18 @@ const ALSO: [&str; 23] = [
     // a step enclosed closely beside the box too.
     "max(floor(x)-3,x-20,x+2)",
     "min(x-9,|x-0.6|*floor(x^2-x+1.3))",
+    // A slider in a function of a value beside a number it turns on, as a
+    // divisor and as a base.
+    "x+1/(a+1+10^(-30))!!",
+    "x+1/tan(180+a*10^(-30))",
+    "x+ln(1+a*10^(-30))^(-2)",
+    // Arithmetic on literals: a division by 0 beside what isn't folded, a
+    // degree sign's error before the one under it, the parity of |3^20001|,
+    // a slider in the first argument alone.
+    "x+(1°+1/0)",
+    "x+(1/0)°",
+    "x^|3^20001|",
+    "x+1/min(a*0,0)",
 ];
 
 /// The equations among the texts, one for each that is read alike.

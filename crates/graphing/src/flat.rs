@@ -138,6 +138,9 @@ pub enum Asks<'a, T> {
     /// The value of this part of it alone: the base of a power whose
     /// exponent is read as typed, the u of `e^(ln u)`.
     Only(Part<'a>),
+    /// The values of these two alone, the first one's first: a and b of
+    /// `a/b^2`, computed as `a*b^(-2)`.
+    Both(Part<'a>, Part<'a>),
     /// No other: this is its value.
     Nothing(T),
 }
@@ -173,6 +176,13 @@ impl Expr {
         nodes.reserve_exact(b.size() + 1);
         nodes.extend_from_slice(b.0);
         cover(&mut nodes, What::Bin(op), 0);
+        Expr { nodes }
+    }
+
+    /// `-a`.
+    pub fn minus(a: Expr) -> Expr {
+        let mut nodes = a.nodes;
+        cover(&mut nodes, What::Neg, 0);
         Expr { nodes }
     }
 
@@ -229,6 +239,16 @@ impl<'a> Part<'a> {
     /// The number of nodes.
     pub fn size(self) -> usize {
         self.0.len()
+    }
+
+    /// What is under the minus signs in front, and whether they make it
+    /// negative: `--x` is x, `-(-(-x))` is −x.
+    pub fn past_signs(self) -> (Part<'a>, bool) {
+        let (mut e, mut negative) = (self, false);
+        while let View::Neg(a) = e.view() {
+            (e, negative) = (a, !negative);
+        }
+        (e, negative)
     }
 
     /// The double of a number that is exactly its double (`Lit::Exact`).
@@ -301,6 +321,7 @@ impl<'a> Part<'a> {
                     todo.extend(part.children().map(Todo::Ask));
                 }
                 Asks::Only(one) => todo.extend([combine, Todo::Ask(one)]),
+                Asks::Both(a, b) => todo.extend([combine, Todo::Ask(b), Todo::Ask(a)]),
                 Asks::Nothing(value) => values.push(value),
             }
         }

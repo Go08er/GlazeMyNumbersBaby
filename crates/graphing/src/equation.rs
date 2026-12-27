@@ -557,7 +557,7 @@ fn coefficient_sign(c: &Expr) -> Option<f64> {
             trig_unit: unit,
             variables: &(),
         };
-        let s = match crate::compile::typed_value(c, &opts) {
+        let s = match crate::compile::typed_value(c.flat().part(), &opts) {
             Some(crate::compile::TypedValue::Value(v)) if v != 0.0 => v.signum(),
             Some(crate::compile::TypedValue::Far(crate::wide::Wide::Val(m, _))) if m != 0.0 => {
                 m.signum()

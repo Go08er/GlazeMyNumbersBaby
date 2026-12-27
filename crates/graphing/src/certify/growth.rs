@@ -23,7 +23,7 @@ use super::fun::{Fun, affine};
 use crate::ast::{BinOp, Expr, Func};
 use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
-use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, taylor};
+use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, series};
 use crate::simplify::q::Q;
 
 /// How a node behaves as u → +∞.
@@ -594,7 +594,7 @@ fn at_inf(up: bool, phi: &dyn Fn(&DecInterval) -> DecInterval) -> Asy {
 
 /// The n-th root of a, for a degree n free of x.
 fn root(a: Asy, n: Part<'_>) -> Asy {
-    let n = crate::compile::syntactic_rational(&n.tree(), crate::compile::Reading::Typed);
+    let n = crate::compile::syntactic_rational(n, crate::compile::Reading::Typed);
     match n {
         Some((n, 1)) if n != 0 => match Q::new(1, i128::from(n)) {
             Some(k) => pow_q(a, k, n % 2 != 0),
@@ -682,9 +682,8 @@ impl Cx<'_, '_> {
             return Zero;
         }
         // (Literals and sliders alone by their exact value.)
-        let e = e.tree();
-        let v = crate::compile::typed_enclosure(&e, &self.ctx.opts)
-            .unwrap_or_else(|| taylor(&e, Interval::point(0.0), 0, &self.ctx)[0]);
+        let v = crate::compile::typed_enclosure(e, &self.ctx.opts)
+            .unwrap_or_else(|| series(e, Interval::point(0.0), 0, &self.ctx)[0]);
         if v.is_empty() || v.dec < Dec::Def || !v.iv.is_bounded() {
             return Unknown;
         }
@@ -825,11 +824,10 @@ impl Cx<'_, '_> {
 
     /// a^k for a k free of x.
     fn pow(&self, a: Asy, k: Part<'_>) -> Asy {
-        let k = k.tree();
         // Written as a ratio of integers, any size: its real root
         // (review 15, R15-M-01), or unknown past what a `Q` holds
         // (never the positive-base rule of an exponent read otherwise).
-        match crate::compile::written(&k, crate::compile::Reading::Typed) {
+        match crate::compile::written_as(k, crate::compile::Reading::Typed) {
             Some(crate::compile::Written::Ratio(r)) => {
                 return match r.parts().and_then(|(p, q)| Q::new(p, q)) {
                     Some(kq) => pow_q(a, kq, r.odd_q()),
@@ -840,12 +838,12 @@ impl Cx<'_, '_> {
             None => {}
         }
         if self.f.simplifier
-            && let Some(v) = crate::simplify::period::exact_constant(&k)
+            && let Some(v) = crate::simplify::period::exact_constant(&k.tree())
             && v.k == 0
         {
             return pow_q(a, v.q, v.q.is_int());
         }
-        let kv = taylor(&k, Interval::point(0.0), 0, &self.ctx)[0];
+        let kv = series(k, Interval::point(0.0), 0, &self.ctx)[0];
         if kv.is_empty() || kv.dec < Dec::Def {
             return Unknown;
         }

@@ -21,7 +21,7 @@ use crate::interval::{Dec, Interval};
 /// `x^(−1000002)`): `Some(true)` positive, `Some(false)` negative; `None`
 /// for 0 or anything else.
 fn whole_sign(e: &Expr) -> Option<bool> {
-    let r = written_ratio(e, crate::compile::Reading::Typed)?;
+    let r = written_ratio(e.flat().part(), crate::compile::Reading::Typed)?;
     (r.is_integer() && !r.is_zero()).then(|| !r.is_negative())
 }
 

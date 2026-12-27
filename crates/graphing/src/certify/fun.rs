@@ -103,7 +103,7 @@ fn monomial(e: Part<'_>) -> Option<(Q, u32)> {
             View::Bin(BinOp::Pow, _, b) => {
                 let (c, k) = below.one();
                 let typed = crate::compile::Reading::Typed;
-                let n = crate::compile::syntactic_rational(&b.tree(), typed)
+                let n = crate::compile::syntactic_rational(b, typed)
                     .filter(|&(_, q)| q == 1)
                     .map(|(p, _)| p)
                     .filter(|&p| (0..=64).contains(&p))?;
@@ -1624,7 +1624,11 @@ pub fn zero_factors(e: &Expr) -> Vec<Expr> {
             // (At face value: an even power is ≥ 0, and so is a power of a
             // base ≥ 0 if the exponent is in fact no integer.)
             Expr::Bin(BinOp::Pow, a, p) => {
-                match crate::compile::syntactic_rational(p, crate::compile::Reading::FaceValue) {
+                let p = p.flat();
+                match crate::compile::syntactic_rational(
+                    p.part(),
+                    crate::compile::Reading::FaceValue,
+                ) {
                     Some((n, 1)) if n % 2 == 0 => Some(never_zero(a)),
                     _ => sign_of(a).map(|pos| pos && never_zero(e)),
                 }

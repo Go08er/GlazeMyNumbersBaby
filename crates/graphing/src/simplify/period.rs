@@ -106,7 +106,7 @@ fn constant(e: Part<'_>) -> Option<PiQ> {
                     BinOp::Div => x.div(y)?,
                     BinOp::Pow => {
                         let typed = crate::compile::Reading::Typed;
-                        let (p, q) = syntactic_rational(&b.tree(), typed)?;
+                        let (p, q) = syntactic_rational(b, typed)?;
                         if q != 1 || p.unsigned_abs() > 64 {
                             return None;
                         }

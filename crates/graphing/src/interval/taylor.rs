@@ -16,7 +16,7 @@ use super::arith::Interval;
 use super::dec::{Dec, DecInterval};
 use super::elem;
 use crate::ast::{BinOp, Constant, Expr, Func};
-use crate::compile::{CompileOptions, Ratio, Reading, Written, written};
+use crate::compile::{CompileOptions, Ratio, Reading, Written, written_as};
 use crate::flat::{Asks, Below, FromLast, Part, View};
 use crate::functions::TrigUnit;
 use std::convert::Infallible;
@@ -436,7 +436,7 @@ fn pow<'a>(b: Part<'_>, u: &Series, v: &Series) -> Found<'a> {
     {
         return powi(u, m as i32);
     }
-    match written(&b.tree(), Reading::Typed) {
+    match written_as(b, Reading::Typed) {
         Some(Written::Ratio(r)) => pow_written(u, &r),
         // Written so, too long to carry: whether p and q are odd isn't
         // known, so for a base that may be ≤ 0 nothing is.

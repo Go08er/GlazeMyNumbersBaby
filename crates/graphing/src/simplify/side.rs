@@ -165,8 +165,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                     // Written as a ratio of integers, any size (review 15,
                     // R15-M-01: x^(1000001/3) took the positive-base
                     // condition).
-                    let written =
-                        crate::compile::written(&b.tree(), crate::compile::Reading::Typed);
+                    let written = crate::compile::written_as(b, crate::compile::Reading::Typed);
                     if let Some(crate::compile::Written::Ratio(r)) = &written {
                         if r.is_negative() || r.is_zero() {
                             push(out, Cond::NonZero(a.tree()), a);
@@ -286,7 +285,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Mod => push(out, Cond::NonZero(args[1].tree()), args[1]),
                 Root => {
                     let n = args[1];
-                    match syntactic_rational(&n.tree(), crate::compile::Reading::Typed) {
+                    match syntactic_rational(n, crate::compile::Reading::Typed) {
                         Some((k, 1)) if k % 2 != 0 && k > 0 => {}
                         Some((k, 1)) if k % 2 != 0 => push(out, Cond::NonZero(a.tree()), a),
                         Some((k, 1)) if k > 0 => push(out, Cond::NonNegative(a.tree()), a),

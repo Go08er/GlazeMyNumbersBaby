@@ -26,7 +26,7 @@ use super::fun::Fun;
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
-use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, taylor};
+use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, series, taylor};
 
 /// Coefficients are kept below t^P.
 const P: i32 = 4;
@@ -457,10 +457,9 @@ impl<'a> Ex<'a> {
 
     /// The constant `e`, defined and bounded.
     fn fixed(&self, e: Part<'_>) -> Option<Tm> {
-        let e = &e.tree();
         // (Literals and sliders alone by their exact value.)
         let v = crate::compile::typed_enclosure(e, &self.ctx.opts)
-            .unwrap_or_else(|| taylor(e, Interval::point(0.0), 0, &self.ctx)[0]);
+            .unwrap_or_else(|| series(e, Interval::point(0.0), 0, &self.ctx)[0]);
         if v.is_empty() || v.dec < Dec::Def || !v.iv.is_bounded() {
             return None;
         }
@@ -512,9 +511,9 @@ impl<'a> Ex<'a> {
             return self.exp(&self.mul(&v, &ln_a));
         }
         let u = below.one();
+        let typed = crate::compile::syntactic_rational(b, crate::compile::Reading::Typed);
         let b = b.tree();
-        if let Some((n, d)) = crate::compile::syntactic_rational(&b, crate::compile::Reading::Typed)
-        {
+        if let Some((n, d)) = typed {
             return self.power(&u, i64::from(n), i64::from(d), &b);
         }
         // Another constant exponent: a base tending to a positive value.

@@ -31,7 +31,7 @@ use egg::{Id, Language, RecExpr, Symbol, define_language};
 
 use super::q::Q;
 use crate::ast::{BinOp, Constant, Expr, Func, Lit};
-use crate::compile::{Reading, Written, written};
+use crate::compile::{Reading, Written, written_as};
 use crate::flat::{Asks, Below, Part, View};
 
 /// A number not known exactly (`ast::Lit::Near`): the double an analysis
@@ -222,9 +222,7 @@ pub fn to_rec(e: &Expr) -> Result<RecExpr<Math>, Unsupported> {
 /// added with its power.
 fn asks(e: Part<'_>) -> Asks<'_, Id> {
     match e.view() {
-        View::Bin(BinOp::Pow, a, b) if written(&b.tree(), Reading::Typed).is_some() => {
-            Asks::Only(a)
-        }
+        View::Bin(BinOp::Pow, a, b) if written_as(b, Reading::Typed).is_some() => Asks::Only(a),
         _ => Asks::Children,
     }
 }
@@ -255,7 +253,7 @@ fn add(e: Part<'_>, mut below: Below<'_, Id>, rec: &mut RecExpr<Math>) -> Result
             // (`^`), never `^c`'s positive-base rule (review 15, R15-M-01:
             // x^(1000001/3) was `^c`); past what a `Q` holds, not put in
             // the e-graph (its parities can't be read off a double).
-            match written(&b.tree(), Reading::Typed) {
+            match written_as(b, Reading::Typed) {
                 // (A whole number past 10⁶ too: `^c`'s interval of a
                 // power past i32 was the positive-base rule's.)
                 Some(Written::Ratio(r)) => {
