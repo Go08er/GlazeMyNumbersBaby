@@ -360,18 +360,21 @@ impl FixedBin {
         bin
     }
 
-    /// The bin's height, which its child is given whole.
+    /// The bin's height, which its child is given whole; its width is the
+    /// child's own.
     pub fn set_height(&self, height: i32) {
-        let height = Some(height.max(0));
-        if self.imp().height.replace(height) != height {
-            self.queue_resize();
-        }
+        self.fix(None, Some(height.max(0)));
     }
 
-    /// The bin's width, which its child is given whole.
+    /// The bin's width, which its child is given whole; its height is the
+    /// child's own.
     pub fn set_width(&self, width: i32) {
-        let width = Some(width.max(0));
-        if self.imp().width.replace(width) != width {
+        self.fix(Some(width.max(0)), None);
+    }
+
+    fn fix(&self, width: Option<i32>, height: Option<i32>) {
+        let imp = self.imp();
+        if (imp.width.replace(width), imp.height.replace(height)) != (width, height) {
             self.queue_resize();
         }
     }

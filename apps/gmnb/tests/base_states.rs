@@ -157,7 +157,7 @@ fn ink(p: &Pixbuf, bg: [u8; 3], (x0, y0, x1, y1): (i32, i32, i32, i32)) -> (i32,
 
 /// Currency's values, the line under the time included, have no scroll bar
 /// beside them where the keypad can give them the room, a theme's own gap
-/// and margins counted.
+/// and margins counted, however large its digits.
 #[test]
 fn currencys_values_fit_a_narrow_window() {
     let Some(display) = display() else {
@@ -165,7 +165,8 @@ fn currencys_values_fit_a_narrow_window() {
         return;
     };
     let spaced = "return { api = 1, name = 'Spaced', style = function()
-        return { layout = { converter = { gap = 14, margin = { 8, 12 } } } } end }";
+        return { keys = { number = { font = { size = 34 } } },
+            layout = { converter = { gap = 14, margin = { 8, 12 } } } } end }";
     for (size, w, theme) in [
         ("360x600", 360, None),
         ("380x640", 380, None),

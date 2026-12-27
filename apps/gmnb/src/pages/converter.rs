@@ -23,6 +23,7 @@ use crate::widgets::fit::{self, Align, FitLabel, Prefix, SizeBin, Texts, pango_f
 use crate::widgets::icon::{PathIcon, paths};
 use crate::widgets::keypad::{self, Keypad};
 use crate::widgets::value_rows::ValueRows;
+use crate::widgets::width_bin::FixedBin;
 use appcore::KeyPress;
 use appcore::input::{self, ClosedList};
 use appcore::keys::{self, conv};
@@ -63,6 +64,8 @@ pub struct ConverterPage {
     refresh: gtk::Button,
     spinner: adw::Spinner,
     keypad: Keypad,
+    /// The keypad's room, however much it would like (a theme's digits).
+    keypad_bin: FixedBin,
     /// The style the page was last laid out for.
     style: RefCell<Option<Rc<Style>>>,
     syncing: Cell<bool>,
@@ -447,7 +450,8 @@ impl ConverterPage {
 
         let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
         layout.append(&values);
-        layout.append(&keypad);
+        let keypad_bin = FixedBin::new(&keypad);
+        layout.append(&keypad_bin);
         let root = SizeBin::new(&layout);
 
         let page = Rc::new(ConverterPage {
@@ -469,6 +473,7 @@ impl ConverterPage {
             refresh: refresh.clone(),
             spinner,
             keypad: keypad.clone(),
+            keypad_bin,
             style: RefCell::new(None),
             syncing: Cell::new(false),
             told: RefCell::new(None),
@@ -713,21 +718,21 @@ impl ConverterPage {
         self.layout.set_margin_bottom(m.bottom.round() as i32);
         self.layout.set_margin_start(m.left.round() as i32 - side);
         if wide {
-            self.keypad.set_margin_top(top);
-            self.keypad.set_margin_start(0);
-            self.keypad.set_margin_end(0);
+            self.keypad_bin.set_margin_top(top);
+            self.keypad_bin.set_margin_start(0);
+            self.keypad_bin.set_margin_end(0);
         } else {
-            self.keypad.set_margin_top(0);
-            self.keypad.set_margin_start(side);
-            self.keypad.set_margin_end(end);
+            self.keypad_bin.set_margin_top(0);
+            self.keypad_bin.set_margin_start(side);
+            self.keypad_bin.set_margin_end(end);
         }
         self.wide.set(wide);
         if wide {
             self.layout.set_orientation(gtk::Orientation::Horizontal);
             self.layout.set_spacing(gap_wide.round() as i32 - end);
             let pad_w = style.number("layout.converter.keypad_width").round() as i32;
-            self.keypad.set_size_request(pad_w, -1);
-            self.keypad.set_vexpand(true);
+            self.keypad_bin.set_width(pad_w);
+            self.keypad_bin.set_vexpand(true);
         } else {
             self.layout.set_orientation(gtk::Orientation::Vertical);
             let gap = style.number("layout.converter.gap").round() as i32;
@@ -737,8 +742,8 @@ impl ConverterPage {
             let pad_h = (area - (values - top + gap) as f32)
                 .min(area * mc::PAD_SHARE)
                 .clamp(mc::PAD_MIN_H, mc::PAD_MAX_H);
-            self.keypad.set_size_request(-1, pad_h.round() as i32);
-            self.keypad.set_vexpand(false);
+            self.keypad_bin.set_height(pad_h.round() as i32);
+            self.keypad_bin.set_vexpand(false);
         }
     }
 
