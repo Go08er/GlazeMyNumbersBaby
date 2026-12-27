@@ -974,7 +974,11 @@ mod max_imp {
             if let Some(child) = self.obj().first_child() {
                 let least = child.measure(gtk::Orientation::Horizontal, -1).0;
                 let w = width.min(self.max.get()).max(least);
-                child.allocate(w, height, baseline, None);
+                let mirrored = self.obj().direction() == gtk::TextDirection::Rtl;
+                let x = if mirrored { width - w } else { 0 };
+                let start = gtk::graphene::Point::new(x as f32, 0.0);
+                let at = gtk::gsk::Transform::new().translate(&start);
+                child.allocate(w, height, baseline, Some(at));
             }
         }
     }

@@ -40,7 +40,7 @@ pub struct DatePage {
 }
 
 struct DateButton {
-    /// The button at its most width, from the left.
+    /// The button at its most width, from the side reading begins at.
     bin: MaxWidth,
     button: gtk::MenuButton,
     /// "Tuesday, November 10, 2026  ▾", drawn: the button is named by its
@@ -139,6 +139,7 @@ impl DateButton {
 fn section_label(text: &str, texts: &Texts) -> FitLabel {
     let l = FitLabel::new();
     l.set_text(text);
+    l.align_as_read();
     l.add_css_class("wc-date-label");
     l.set_size_request(-1, md::FIELD_LABEL_H as i32);
     texts.add(&l, "date.label", 1.0);
@@ -285,6 +286,7 @@ fn spin(
 /// `display` layer.
 fn result_line() -> Display {
     let r = Display::line();
+    r.set_align_end(r.direction() == gtk::TextDirection::Rtl);
     r.add_css_class("wc-date-result");
     r.set_size_request(-1, md::RESULT_H as i32);
     r.set_hexpand(true);

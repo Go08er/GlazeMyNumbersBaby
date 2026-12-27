@@ -482,6 +482,36 @@ fn numbers_read_from_left_to_right_in_every_language() {
     }
 }
 
+/// Date calculation begins at the side reading begins at, its captions and
+/// results too, as in Windows Calculator: each line is as far from the right
+/// edge right to left as it is from the left one otherwise.
+#[test]
+fn the_date_page_begins_where_reading_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // The first caption, its button, the last caption, the result.
+    let difference = [(108, 126), (130, 168), (258, 278), (285, 325)];
+    let added = [(108, 126), (130, 168), (312, 330), (338, 376)];
+    for (more, lines) in [(None, difference), (Some(("GMNB_DATE_ADD", "1")), added)] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more: Vec<_> = more.into_iter().chain([("LC_ALL", language)]).collect();
+            pictured(&display, "date-side", "date", "", "900x640", &more)
+        });
+        for (top, bottom) in lines {
+            let [was, now] =
+                [&left, &right].map(|p| ink(p, pixel(p, 4, 600), (0, top, 900, bottom)));
+            let case = format!("{more:?}, the line at {top}: {was:?}, then {now:?}");
+            assert!((899 - now.2 - was.0).abs() <= 2, "{case}");
+        }
+    }
+}
+
 /// Each number of "Add or subtract days" stands in its own field right to left
 /// too, with the focus and without: those of Years and Days were drawn outside
 /// theirs, which looked empty.
@@ -512,7 +542,7 @@ fn every_offset_shows_its_number_in_every_language() {
         });
         // Where each field begins, left to right and right to left; the
         // numbers stand a fraction of a pixel apart in them.
-        for (name, there, here) in [("Years", 48, 374), ("Months", 211, 211), ("Days", 374, 48)] {
+        for (name, there, here) in [("Years", 48, 762), ("Months", 211, 599), ("Days", 374, 436)] {
             let [was, now] = [(&left, there), (&right, here)].map(|(p, x)| {
                 let area = (x + 4, 256, x + 84, 284);
                 let (l, _, r, _) = ink(p, pixel(p, area.0, area.1), area);
