@@ -632,7 +632,7 @@ ones for `#3b6fd8`, the accent when the desktop has none.
 | `fg_faint` | `fg` at 0.40 | `fg` at 0.41 | Disabled text, scrollbars |
 | `accent` | the desktop accent (or `#3b6fd8`) at saturation ≤ 0.85 and lightness 0.62 dark / 0.48 light, then moved to 4.5:1 against `on_accent` | | The equals key, whatever is switched on |
 | `on_accent` | white or `#101014`, whichever contrasts more with `accent` | | Text on `accent` |
-| `accent_text` | the desktop accent moved to 4.5:1 against `bg` and `surface`, and 5:1 against the operators' rail (`keys.plates.operator`) | | Operators, the chosen page, the focus ring |
+| `accent_text` | the desktop accent moved to 4.5:1 against `bg` and `surface`, and 5:1 against the operators' rail (`keys.plates.operator`); for a theme that gives its own `accent`, `bg` or `surface` and no `accent_text`, the same worked out from its own (its `accent` if it gives one, else the desktop's) | | Operators, the chosen page, the focus ring |
 | `hover` | `fg` at 0.07 | `fg` at 0.05 | Laid over a control under the pointer |
 | `press` | `fg` at 0.13 | `fg` at 0.10 | Laid over a control being pressed |
 | `danger` | `#ff7b72` | `#c62828` | Errors |
@@ -969,7 +969,7 @@ calendar sits in a `popover`, and its arrows are `icon_button`s.
 | Path | Kind | Base | Notes |
 |---|---|---|---|
 | `converter.field` | Control | no background; radius 0; padding 0; `checked` changes nothing | A value's field; `checked`: the one being typed into |
-| `converter.marker` | `{ color, width, height }` or `false` | `{ accent, 36, 3 }` | A bar at the bottom left of the active field |
+| `converter.marker` | `{ color, width, height }` or `false` | `{ accent, 36, 3 }` | A bar at the bottom left of the active field, at the bottom right in a language read from right to left |
 | `converter.value` | `{ size, font, checked_weight, focus }` | 38; `fonts.display` weight 300 with `{ "tnum", "ss01" }`; 500; `focus` | The two values (readouts, `role = "converter"`), shrunk to fit down to 14 |
 | `converter.symbol` | Text | 26 / 400, `fg_dim` | A currency's symbol before a value |
 | `converter.unit` | Control | min_height 34; radius `shape.radius`; background `surface2`; `text.body`; `fg`; `checked = { background accent, color on_accent }` | A unit button; `checked` while its list is open. The list is a `menu` |
@@ -1347,7 +1347,7 @@ paint.
 | `rect` | The box round the whole value. |
 | `band` | The strip the value sits in, as wide as the readout: `rect` grown by 4 px above and below. Spread vertical gradients over this, so digits don't change colour as the number grows. |
 | `error` | The readout shows an error. |
-| `align` | `"end"` (the calculator) or `"start"` (converter, date). |
+| `align` | `"end"` (the calculator, and the converter in a language read from right to left) or `"start"` (otherwise the converter, and the date). |
 | `role` | `"calculator"`, `"converter"` or `"date"`. |
 | `change` | While a change is being shown: `{ kind, age, from }`. `kind` is `"typing"`, `"result"`, `"replace"` or `"error"`; `from` is the first glyph that differs from the old value. |
 | `previous` | The old value's `{ glyphs, size, rect }`, while `change` is there. Its glyphs carry `previous = true`. |
