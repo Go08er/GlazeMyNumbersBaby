@@ -108,6 +108,8 @@ pub mod text {
     pub const UNIT_ROW_MIN_SIZE: f32 = 10.0;
     /// An equation's error line's shrink floor.
     pub const GRAPH_ERROR_MIN_SIZE: f32 = 9.0;
+    /// Where a bound with an exponent stops shrinking, in the graph's options.
+    pub const BOUND_MIN_SIZE: f32 = 12.0;
     /// A graph variable's name.
     pub const GRAPH_VARIABLE: TextStyle = TextStyle::new(15.0, 600.0);
     /// The function analysis title.

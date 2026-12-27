@@ -166,21 +166,26 @@ fn range_field(i: usize) -> ui::Id {
     id(("range", i))
 }
 
-/// A bound's text with its exponent in sight in a field too short for all of
-/// it: digits at the end of its mantissa give way (`-1.23…e-8`).
-fn bound_at_rest(text: &str, mut fits: impl FnMut(&str) -> bool) -> String {
-    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
-        return text.to_string();
-    };
+/// What a bound with an exponent shows at rest, where `fits` tells what the
+/// field has room for: too long as it was typed, it is written the usual way
+/// (`-1.2345678e-7`), and then digits after its point give way (`-1.23…e-7`).
+/// The sign, the digit before the point and the exponent always stay. `None`
+/// for any other text.
+fn bound_at_rest(text: &str, point: char, mut fits: impl FnMut(&str) -> bool) -> Option<String> {
+    let value = variable::parse_bound(text, point).filter(|_| text.contains(['e', 'E']))?;
     if fits(text) {
-        return text.to_string();
+        return Some(text.to_string());
     }
-    let ends = mantissa.char_indices().map(|(at, _)| at).rev();
-    ends.filter(|end| *end > 0)
-        .map(|end| mantissa[..end].trim_end_matches(['.', ',']))
-        .map(|digits| format!("{digits}…e{exponent}"))
-        .find(|shorter| fits(shorter))
-        .unwrap_or_else(|| text.to_string())
+    let usual = variable::bound_shown(&format!("{value:e}"), point);
+    let (number, exponent) = usual.split_once('e')?;
+    let Some((whole, decimals)) = number.split_once(point).filter(|_| !fits(&usual)) else {
+        return Some(usual);
+    };
+    let shorter = (1..decimals.len())
+        .rev()
+        .map(|kept| format!("{whole}{point}{}…e{exponent}", &decimals[..kept]))
+        .find(|shorter| fits(shorter));
+    shorter.or_else(|| Some(format!("{whole}…e{exponent}")))
 }
 
 fn var_field(name: &str) -> ui::Id {
@@ -2250,10 +2255,13 @@ impl GraphPage {
                     f.label(l, label, SMALL, t.fg, Align::Start);
                     let edit = &self.ranges[i];
                     let room = e.w - 2.0 * ctl::FIELD_PAD_X;
-                    let text = &bound_at_rest(&edit.text, |t| f.text.layout(t, BODY).width <= room);
+                    let short = bound_at_rest(&edit.text, self.language_separator, |text| {
+                        f.text.width(text, BODY) <= room
+                    });
                     let rest = AtRest {
-                        text,
+                        text: short.as_deref().unwrap_or(&edit.text),
                         placeholder: "",
+                        min_size: short.is_some().then_some(txt::BOUND_MIN_SIZE),
                     };
                     f.text_field_at_rest(range_field(i), e, edit, rest, self.range_error, label);
                 }
@@ -3897,9 +3905,12 @@ mod tests {
         assert!(key.contains(new), "the first picture has its own key");
     }
 
-    /// The graph's options in a window of 900x700: each bound's field, with
-    /// what is drawn in it.
-    fn bounds_drawn(g: &mut GraphPage, range: Option<(f64, f64)>) -> Vec<(Rect, String, Ink)> {
+    /// The graph's options in a window of 900x700, after `then` is done to them:
+    /// each bound's field, with what is drawn in it.
+    fn bounds_drawn(
+        g: &mut GraphPage,
+        then: impl FnOnce(&mut GraphPage),
+    ) -> Vec<(Rect, String, Ink)> {
         let mut pm = tiny_skia::Pixmap::new(900, 700).unwrap();
         let (mut text, mut icons, input) = (
             crate::text::Text::new(),
@@ -3918,11 +3929,9 @@ mod tests {
         );
         let page = Rect::new(0.0, 46.0, 900.0, 654.0);
         g.view(&mut f, page);
-        if let (Some((least, most)), Some(vp)) = (range, &mut g.vp) {
-            vp.set_display_ranges(least, most, least, most).unwrap();
-        }
         g.popup = Some(Popup::Settings);
         g.fill_ranges();
+        then(g);
         f.text.record_boxes(true);
         g.overlay(&mut f, page);
         let drawn = f.text.take_boxes();
@@ -3943,7 +3952,7 @@ mod tests {
     #[test]
     fn a_long_bound_shows_its_minus() {
         let mut g = GraphPage::for_test(session::from_list("x"));
-        for (field, bound, drawn) in bounds_drawn(&mut g, None) {
+        for (field, bound, drawn) in bounds_drawn(&mut g, |_| {}) {
             assert_eq!(drawn.text, bound);
             let from = field.x + ctl::FIELD_PAD_X;
             assert!(drawn.x as f32 >= from, "{bound}");
@@ -3955,7 +3964,12 @@ mod tests {
     #[test]
     fn a_long_bound_shows_its_exponent() {
         let mut g = GraphPage::for_test(session::from_list("x"));
-        let bounds = bounds_drawn(&mut g, Some((-1.2345678e-8, 1.2345678e-8)));
+        let bounds = bounds_drawn(&mut g, |g| {
+            let (least, most) = (-1.2345678e-8, 1.2345678e-8);
+            let vp = g.vp.as_mut().unwrap();
+            vp.set_display_ranges(least, most, least, most).unwrap();
+            g.fill_ranges();
+        });
         for (field, bound, drawn) in bounds {
             assert!(bound.ends_with("1.2345678e-8"), "{bound}");
             assert!(drawn.text.ends_with("…e-8"), "{}", drawn.text);
@@ -3964,7 +3978,46 @@ mod tests {
             let end = field.right() - ctl::FIELD_PAD_X;
             assert!((drawn.x + drawn.w) as f32 <= end + 1.0, "{}", drawn.text);
         }
-        assert_eq!(bound_at_rest("1.5e-7", |_| true), "1.5e-7");
-        assert_eq!(bound_at_rest("-9.411764705", |_| false), "-9.411764705");
+    }
+
+    /// Only digits after the point give way, however the bound was typed.
+    #[test]
+    fn a_long_bound_keeps_its_size_in_sight() {
+        for (typed, shown) in [
+            ("1.5E-7", Some("1.5E-7")),
+            ("-1.2345678e-108", Some("-1…e-108")),
+            ("-123456789e-8", Some("-1.234…e0")),
+            ("-12.3456789e-8", Some("-1.23…e-7")),
+            ("-1.2345678e-0000000008", Some("-1.23…e-8")),
+            ("-0.000000000001234e13", Some("-1.234e1")),
+            ("\u{2212}1.2345678e8", Some("-1.234…e8")),
+            ("-1.2.3456789e-8", None),
+            ("-9.411764705", None),
+        ] {
+            let nine = |text: &str| text.chars().count() <= 9;
+            assert_eq!(bound_at_rest(typed, '.', nine).as_deref(), shown, "{typed}");
+            let (typed, shown) = (typed.replace('.', ","), shown.map(|s| s.replace('.', ",")));
+            assert_eq!(bound_at_rest(&typed, ',', nine), shown, "{typed}");
+        }
+    }
+
+    /// As it was left after typing, the caret at its end, it is drawn whole
+    /// within its field; the text itself stays.
+    #[test]
+    fn a_long_bound_typed_is_drawn_within_its_field() {
+        for (typed, shown) in [
+            ("-1,2345678e-108", "-1…e-108"),
+            ("-9,87654321e-300", "-9…e-300"),
+            ("-4e-0000000000300", "-4e-300"),
+            ("-1,2345678e-0000000008", "-1,2…e-8"),
+        ] {
+            let mut g = GraphPage::build(session::from_list("x"), None, ',');
+            let bounds = bounds_drawn(&mut g, |g| g.ranges[0].set_text(typed));
+            let (field, bound, drawn) = &bounds[0];
+            assert_eq!((bound.as_str(), drawn.text.as_str()), (typed, shown));
+            let (from, to) = (field.x + ctl::FIELD_PAD_X, field.right() - ctl::FIELD_PAD_X);
+            assert!(drawn.x as f32 >= from - 1.0, "{typed}: {drawn:?}");
+            assert!((drawn.x + drawn.w) as f32 <= to + 1.0, "{typed}: {drawn:?}");
+        }
     }
 }

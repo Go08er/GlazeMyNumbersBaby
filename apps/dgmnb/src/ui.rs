@@ -299,6 +299,8 @@ pub struct AtRest<'a> {
     pub text: &'a str,
     /// In place of an empty text.
     pub placeholder: &'a str,
+    /// Shown from its start and shrunk to the field, down to this size.
+    pub min_size: Option<f32>,
 }
 
 pub struct Frame<'a, 'p> {
@@ -1097,8 +1099,12 @@ impl<'a, 'p> Frame<'a, 'p> {
         error: bool,
         name: &str,
     ) {
-        let text = &e.text;
-        self.text_field_at_rest(id, r, e, AtRest { text, placeholder }, error, name);
+        let rest = AtRest {
+            text: &e.text,
+            placeholder,
+            min_size: None,
+        };
+        self.text_field_at_rest(id, r, e, rest, error, name);
     }
 
     /// A text field that shows `rest` while it hasn't the focus.
@@ -1143,10 +1149,14 @@ impl<'a, 'p> Frame<'a, 'p> {
             s.insert_str(e.cursor, preedit);
             s
         };
-        let line = self.text.layout(&shown, BODY);
+        let min_size = rest.min_size.filter(|_| !focused);
+        let line = self.layout_fit(&shown, BODY, min_size.unwrap_or(BODY.size), inner.w);
         // Keep the caret in view.
         let caret = line.caret_x(e.cursor + preedit.len());
-        let scroll = (caret - inner.w + ctl::CARET_MARGIN).max(0.0);
+        let scroll = match min_size {
+            Some(_) => 0.0,
+            None => (caret - inner.w + ctl::CARET_MARGIN).max(0.0),
+        };
         let x0 = inner.x - scroll;
         let base = inner.cy() + line.cap / 2.0;
         if focused && e.has_selection() {
