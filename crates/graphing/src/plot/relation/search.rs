@@ -1217,7 +1217,6 @@ impl<'a> Search<'a> {
         if sides.contains(&Truth::Unknown) {
             return None;
         }
-        let mut gradient = gradient;
         if turns && sides[0] == sides[1] {
             // Each half is within this much of its outer edge. Near a
             // flat crossing, prove the neighbours by narrowing across.
@@ -1239,16 +1238,8 @@ impl<'a> Search<'a> {
                     .thin_halves(c, across, THIN)
                     .map(|_| Found::AtEdge(across));
             }
-        } else if turns {
-            if !small {
-                return None;
-            }
-            // Only the direction between opposite sides is known.
-            gradient[i] = if sides[0] == Truth::True {
-                Interval::new(0.0, d.hi())
-            } else {
-                Interval::new(d.lo(), 0.0)
-            };
+        } else if turns && !small {
+            return None;
         }
         match sides {
             [Truth::False, Truth::False] => Some(Found::Outside),

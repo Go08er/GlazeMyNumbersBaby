@@ -448,9 +448,8 @@ pub(crate) enum State {
     /// follows from analyticity. The part `along` may be all of ℝ.
     ///
     /// In a smallest cell of a region, opposite sides alone can prove a
-    /// crossing. There may be several within the pixel. Then the part
-    /// across bounds only chords from one side to the other, including 0
-    /// so it cannot give a distance from the line.
+    /// crossing: one sign on the one, the other on the other. Then the part
+    /// across has both, and there may be several crossings within the pixel.
     ///
     /// A number past the relation's conditions is one of [`Cells::sides`]: in
     /// this cell one of the relation's own holds just where that one does,
