@@ -632,7 +632,7 @@ ones for `#3b6fd8`, the accent when the desktop has none.
 | `fg_faint` | `fg` at 0.40 | `fg` at 0.41 | Disabled text, scrollbars |
 | `accent` | the desktop accent (or `#3b6fd8`) at saturation ≤ 0.85 and lightness 0.62 dark / 0.48 light, then moved to 4.5:1 against `on_accent` | | The equals key, whatever is switched on |
 | `on_accent` | white or `#101014`, whichever contrasts more with `accent` | | Text on `accent` |
-| `accent_text` | the desktop accent moved to 4.5:1 against `bg` and `surface`, and 5:1 against the operators' rail (`keys.plates.operator`); for a theme that gives its own `accent`, `bg` or `surface` and no `accent_text`, the same worked out from its own (its `accent` if it gives one, else the desktop's) | | Operators, the chosen page, the focus ring |
+| `accent_text` | the desktop accent, its lightness moved towards 4.5:1 against `bg`, then towards 4.5:1 against `surface`, then towards 5:1 against the operators' default rail (`accent` at 0.20 dark / 0.14 light over `bg`, as `keys.plates.operator` has it), each move starting from the one before, so that a later one can undo an earlier one: with unusual colours not every figure is reached. A theme that gives its own `accent`, `bg` or `surface` and no `accent_text` gets the same moves from its own colours (its `accent`, else the base look's). A theme that needs a certain contrast gives `accent_text` | | Operators, the chosen page, the focus ring |
 | `hover` | `fg` at 0.07 | `fg` at 0.05 | Laid over a control under the pointer |
 | `press` | `fg` at 0.13 | `fg` at 0.10 | Laid over a control being pressed |
 | `danger` | `#ff7b72` | `#c62828` | Errors |
