@@ -28,8 +28,8 @@ impl Drop for Profile {
     }
 }
 
-/// Graphing with `equations` in a window of `size`, after `keys` and then
-/// made the size `then`, if that is given: the top
+/// Graphing with `equations` in a window of `size`, after `keys`, with
+/// `more` in its environment: the top
 /// and the bottom of the equation that then reads `text`, and those of the
 /// room its list has, from under the header down to the keypad.
 fn drawn(
@@ -38,7 +38,7 @@ fn drawn(
     equations: &str,
     keys: &str,
     text: &str,
-    then: Option<&str>,
+    more: &[(&str, &str)],
 ) -> ([f64; 2], [f64; 2]) {
     let named = format!("dgmnb-view-{}-{text}", std::process::id());
     let profile = Profile(std::env::temp_dir().join(named));
@@ -60,9 +60,6 @@ fn drawn(
     ] {
         cmd.env_remove(name);
     }
-    if let Some(size) = then {
-        cmd.env("DGMNB_RESIZE", size);
-    }
     let out = cmd
         .env("WAYLAND_DISPLAY", display)
         .env("XDG_RUNTIME_DIR", dir("run"))
@@ -77,6 +74,7 @@ fn drawn(
         .env("DGMNB_TEXT_BOXES", dir("boxes.json"))
         .env("DGMNB_SCREENSHOT", dir("shot.png"))
         .env("DGMNB_SCREENSHOT_DELAY_MS", "1500")
+        .envs(more.iter().copied())
         .stdin(Stdio::null())
         .output()
         .expect("dgmnb runs");
@@ -114,7 +112,7 @@ fn an_equation_given_the_focus_is_in_view() {
         .iter()
         .filter_map(|(keys, text)| {
             let ([top, bottom], [from, to]) =
-                drawn(&display, "810x480", "x;1;2;3;4;5;6;7", keys, text, None);
+                drawn(&display, "810x480", "x;1;2;3;4;5;6;7", keys, text, &[]);
             let seen = from <= top && bottom <= to;
             (!seen).then(|| format!("{keys}: {text} at {top}..{bottom}, the list {from}..{to}"))
         })
@@ -124,14 +122,17 @@ fn an_equation_given_the_focus_is_in_view() {
 
 /// A letter typed straight after Enter in the last equation, before the new
 /// one is drawn, goes into the new one, as `DGMNB_KEYS` types them all at
-/// once and a busy machine hands them over.
+/// once and a busy machine hands them over; so does what an input method
+/// gives then.
 #[test]
 fn a_letter_straight_after_enter_goes_into_the_new_equation() {
     let Some(display) = display() else {
         eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    drawn(&display, "810x480", "x", "{enter}7z", "7z", None);
+    drawn(&display, "810x480", "x", "{enter}7z", "7z", &[]);
+    let commit = [("DGMNB_COMMIT", "é")];
+    drawn(&display, "810x480", "x", "{enter}", "é", &commit);
 }
 
 /// A window made smaller keeps the row in use above the keypad: the last
@@ -143,8 +144,14 @@ fn the_row_in_use_stays_in_view_as_the_window_gets_smaller() {
         return;
     };
     let (equations, keys) = ("x;1;2;3;4;5;6;7", format!("{}9", "{enter}".repeat(7)));
-    let ([top, bottom], [from, to]) =
-        drawn(&display, "810x720", equations, &keys, "79", Some("810x480"));
+    let ([top, bottom], [from, to]) = drawn(
+        &display,
+        "810x720",
+        equations,
+        &keys,
+        "79",
+        &[("DGMNB_RESIZE", "810x480")],
+    );
     assert!(
         from <= top && bottom <= to,
         "the last row at {top}..{bottom}, the list {from}..{to}"
@@ -168,8 +175,7 @@ fn an_equation_is_in_view_as_its_variables_go() {
     let end = "{pagedown}{pagedown}{pagedown}";
     let keys = format!("{end}{to_last}{{end}}{to_value}3{to_plus}{{space}}");
     let text = "a*x+b+c+";
-    let ([top, bottom], [from, to]) =
-        drawn(&display, "810x400", "x;1;2;a*x+b+c", &keys, text, None);
+    let ([top, bottom], [from, to]) = drawn(&display, "810x400", "x;1;2;a*x+b+c", &keys, text, &[]);
     assert!(
         from <= top && bottom <= to,
         "{text} at {top}..{bottom}, the list {from}..{to}"

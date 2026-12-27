@@ -342,6 +342,8 @@ struct Dev {
     /// `DGMNB_KEYS`: a key script (`input::parse_key_script`), typed once
     /// the clicks are done.
     keys: Option<String>,
+    /// `DGMNB_COMMIT`: a text the input method gives straight after them.
+    commit: Option<String>,
     /// `DGMNB_CLICKS="x,y;x,y"`: pointer clicks (logical px), one per frame.
     clicks: std::collections::VecDeque<(f32, f32)>,
     /// `DGMNB_RESIZE=WxH`: the size the window is made once the keys are
@@ -422,6 +424,7 @@ impl App {
             toasts: Vec::new(),
             dev: Dev {
                 keys: env("KEYS").map(|k| k.replace("\\n", "\n")),
+                commit: env("COMMIT"),
                 clicks: env("CLICKS")
                     .map(|c| {
                         c.split(';')
@@ -1131,6 +1134,21 @@ impl App {
             .then_some(f)
     }
 
+    /// Whether the focus is on what isn't drawn yet: Enter gave it to a new
+    /// equation.
+    fn focus_undrawn(&self) -> bool {
+        let drawn = |f| self.hits.iter().any(|h| h.id == f);
+        self.hits_stale.get() && !self.input.focus.is_none_or(drawn)
+    }
+
+    /// Draws what has the focus, if it isn't yet: what is typed now goes
+    /// there.
+    fn draw_focus(&mut self) {
+        if self.focus_undrawn() {
+            self.render();
+        }
+    }
+
     /// Brings what has the focus into view, once it is drawn, whatever gave
     /// it the focus but a press of the pointer: a key, the page, a popup
     /// that closed, an assistive technology. What is typed next is seen
@@ -1503,9 +1521,13 @@ impl App {
     }
 
     /// Enable the input method while a text field has focus (only telling
-    /// the compositor when something changed). The focus may have moved.
+    /// the compositor when something changed). The focus may have moved; to
+    /// what isn't drawn yet, the input method stays as it is until then.
     fn sync_ime(&mut self) {
         self.follow_focus();
+        if self.focus_undrawn() {
+            return;
+        }
         let focus = self.live_focus();
         let field = focus.and_then(|f| {
             ui::active_layer(&self.hits)
@@ -1525,6 +1547,23 @@ impl App {
                 LogicalSize::new(r.w as f64, r.h as f64),
             );
         }
+    }
+
+    /// What the input method writes goes to the focused text field.
+    fn ime_event(&mut self, ime: Ime) {
+        self.draw_focus();
+        let Some(id) = self.live_focus() else { return };
+        let Some(e) = self.field(id) else { return };
+        match ime {
+            Ime::Preedit(s, _) => e.preedit = s,
+            Ime::Commit(s) => {
+                e.preedit.clear();
+                e.insert(&s);
+                self.field_changed(id);
+            }
+            _ => {}
+        }
+        self.redraw();
     }
 
     /// Editing keys for the focused text field; true if consumed.
@@ -1792,12 +1831,7 @@ impl App {
     }
 
     fn route_key(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
-        // The key before gave the focus to what isn't drawn yet (Enter, to
-        // a new equation): this one goes there too.
-        let drawn = |f| self.hits.iter().any(|h| h.id == f);
-        if self.hits_stale.get() && !self.input.focus.is_none_or(drawn) {
-            self.render();
-        }
+        self.draw_focus();
         if self.access_key(el, &kp) {
             return;
         }
@@ -2517,6 +2551,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.key_release(&kp);
                 }
             }
+            if let Some(text) = self.dev.commit.take() {
+                self.ime_event(Ime::Commit(text));
+            }
         }
         // Sleep until the next timer (toast expiry, dev hooks) or event.
         let next = self
@@ -2754,21 +2791,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let text = event.text.as_ref().map(|t| t.to_string());
                 self.key_press(el, kp, text);
             }
-            WindowEvent::Ime(ime) => {
-                let Some(id) = self.live_focus() else { return };
-                if let Some(e) = self.field(id) {
-                    match ime {
-                        Ime::Preedit(s, _) => e.preedit = s,
-                        Ime::Commit(s) => {
-                            e.preedit.clear();
-                            e.insert(&s);
-                            self.field_changed(id);
-                        }
-                        _ => {}
-                    }
-                    self.redraw();
-                }
-            }
+            WindowEvent::Ime(ime) => self.ime_event(ime),
             _ => {}
         }
     }
