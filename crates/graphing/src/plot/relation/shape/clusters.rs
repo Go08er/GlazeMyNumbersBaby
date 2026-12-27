@@ -380,8 +380,9 @@ impl Group<'_> {
                 }
             }
             // One interior, fifteen points and their surroundings,
-            // four opposite corners and at most six sides.
-            if !p.budget.has(41 * p.costs.enclosure + 15 * p.costs.value) {
+            // four opposite corners, at most six sides and as many lines
+            // between them.
+            if !p.budget.has(47 * p.costs.enclosure + 15 * p.costs.value) {
                 return false;
             }
             let r = u.cell.rect();
@@ -1198,13 +1199,30 @@ fn middle(r: &Rect) -> Point {
     Point::new(r.x.mid(), r.y.mid())
 }
 
+/// Whether something is to be filled in a cell between two lines of zeros: on
+/// lines through it F is less than 0 somewhere, or 0 on each. (They are at
+/// uneven parts of it, as more lines of zeros may be at even ones.)
+fn fills_between(p: &Probe, r: &Rect, axis: Axis) -> bool {
+    let inside = [0.3125, 0.5625, 0.8125].map(|t| {
+        let at = |i: Interval| Interval::point(i.lo() + t * i.width());
+        let v = p.enclose(&match axis {
+            Axis::X => Rect { y: at(r.y), ..*r },
+            Axis::Y => Rect { x: at(r.x), ..*r },
+        });
+        (v.dec >= Dec::Dac).then_some(v)
+    });
+    let is_less = inside.iter().flatten().any(|v| v.lt0());
+    is_less || (inside.iter()).all(|v| v.is_some_and(|v| v.iv == Interval::point(0.0)))
+}
+
 /// Bound the strip by sides at most two cells apart. A whole side may
 /// already have a definite sign where neither of its cells does.
 ///
 /// One side of a cell may be a line of zeros: it belongs to what a weak
 /// inequality fills, and to what a strict one leaves empty. But two are no
 /// bound, nor is one that is two cells from another side with a sign: from line
-/// to line F may be greater, or less, however wide that is.
+/// to line F may be greater, or less, however wide that is. (To fill it,
+/// [`fills_between`] looks.)
 fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
     // Whether a side bounds the strip, or, `Some(false)`, is a line.
     let bound = |r: &Rect| {
@@ -1227,9 +1245,15 @@ fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
                 ..s
             },
         };
-        lo.zip(hi).is_some_and(|(lo, hi)| lo || hi)
-            || lo == Some(true) && bound(&outer(b, 1.0)) == Some(true)
-            || hi == Some(true) && bound(&outer(a, -1.0)) == Some(true)
+        let between = || fill && fills_between(p, r, axis);
+        match (lo, hi) {
+            (Some(lo), Some(hi)) => lo || hi || between(),
+            (Some(lo), None) => bound(&outer(b, 1.0)).is_some_and(|other| lo && other || between()),
+            (None, Some(hi)) => {
+                bound(&outer(a, -1.0)).is_some_and(|other| hi && other || between())
+            }
+            (None, None) => false,
+        }
     })
 }
 
