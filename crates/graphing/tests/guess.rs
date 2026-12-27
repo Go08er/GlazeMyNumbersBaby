@@ -65,7 +65,8 @@ fn middle(points: &[Point]) -> Point {
 /// edge is part of them.
 fn is_in_or_on(areas: &[Polyline], p: Point) -> bool {
     let (dx, dy) = (view().x_per_px() * 1e-3, view().y_per_px() * 1e-3);
-    [(dx, dy), (-dx, dy), (dx, -dy), (-dx, -dy)]
+    // (And `p` itself: beside a pole an area may be thinner than that.)
+    [(0.0, 0.0), (dx, dy), (-dx, dy), (dx, -dy), (-dx, -dy)]
         .iter()
         .any(|d| is_in(areas, Point::new(p.x + d.0, p.y + d.1)))
 }
@@ -293,4 +294,43 @@ fn a_strip_keeps_its_mark_as_the_view_moves() {
         }
     }
     assert!(without.is_empty(), "{without:#?}");
+}
+
+/// How far a point is from the nearest of `lines` (pixels).
+fn distance(lines: &[Polyline], p: Point) -> f64 {
+    let (ax, ay) = (view().x_per_px(), view().y_per_px());
+    let to = |a: Point, b: Point| {
+        let (x, y) = ((a.x - p.x) / ax, (a.y - p.y) / ay);
+        let (u, v) = ((b.x - a.x) / ax, (b.y - a.y) / ay);
+        let t = (-(x * u + y * v) / (u * u + v * v)).clamp(0.0, 1.0);
+        (x + t * u).hypot(y + t * v)
+    };
+    let pieces = lines.iter().flat_map(|l| l.windows(2));
+    pieces.map(|w| to(w[0], w[1])).fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_line_along_the_edge_of_its_domain_is_guessed_at() {
+    // (Each is nearer to the edge than samples are to each other.)
+    let line = |x: f64| Point::new(x, x.exp() - x);
+    let steep = |x: f64| Point::new(x, x - x.exp());
+    let ten = |y: f64| Point::new(10f64.powf(y / 4.0) - y, y);
+    type At<'a> = &'a dyn Fn(f64) -> Point;
+    let cases: [(&str, At, (f64, f64)); 3] = [
+        ("ln(x+y)=x", &line, (-6.8, 1.0)),
+        ("ln(x-y)=x", &steep, (-6.8, 1.0)),
+        ("log(x+y)=y/4", &ten, (-6.8, 1.0)),
+    ];
+    for (text, at, (from, to)) in cases {
+        let p = plotted(text);
+        let lines = [&p.curves[..], &p.guess.curves].concat();
+        for k in 0..=100 {
+            let q = at(from + (to - from) * f64::from(k) / 100.0);
+            let off = distance(&lines, q);
+            assert!(
+                off < 1.0,
+                "{text} at {q:?}: the nearest line is {off} px away"
+            );
+        }
+    }
 }
