@@ -421,7 +421,8 @@ impl DatePage {
         spins.append(&db);
         // DGMNB's three cells fall on fractions of a pixel, the toolkit's
         // boxes on whole ones: each number is set where DGMNB's field puts
-        // it, past its step button and the field's inset and padding.
+        // it, past its step button and the field's inset and padding. Right to
+        // left the first cell is the last one from the left.
         for (i, line) in [yl, ml, dl].into_iter().enumerate() {
             let (Some(line), row) = (line, spins.downgrade()) else {
                 continue;
@@ -432,7 +433,9 @@ impl DatePage {
                 };
                 let gap = md::OFFSETS_GAP;
                 let cell = (row.width() as f32 - 2.0 * gap) / 3.0;
-                let want = i as f32 * (cell + gap)
+                let mirrored = l.direction() == gtk::TextDirection::Rtl;
+                let from_left = if mirrored { 2 - i } else { i };
+                let want = from_left as f32 * (cell + gap)
                     + md::OFFSET_STEP_W
                     + md::OFFSET_FIELD_INSET
                     + ctl::FIELD_PAD_X;

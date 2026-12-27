@@ -266,6 +266,52 @@ fn numbers_read_from_left_to_right_in_every_language() {
     }
 }
 
+/// Each number of "Add or subtract days" stands in its own field right to left
+/// too, with the focus and without: those of Years and Days were drawn outside
+/// theirs, which looked empty.
+#[test]
+fn every_offset_shows_its_number_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // 12 in Years; the others are 0.
+    for steps in [
+        "focus:wc-spin;focuskeys:12",
+        "focus:wc-spin;focuskeys:12;unfocus",
+    ] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS", steps),
+                ("GMNB_STEPS_AFTER_MS", "300"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            pictured(&display, "offsets", "date", "", "900x640", &more)
+        });
+        // Where each field begins, left to right and right to left; the
+        // numbers stand a fraction of a pixel apart in them.
+        for (name, there, here) in [("Years", 48, 374), ("Months", 211, 211), ("Days", 374, 48)] {
+            let [was, now] = [(&left, there), (&right, here)].map(|(p, x)| {
+                let area = (x + 4, 256, x + 84, 284);
+                let (l, _, r, _) = ink(p, pixel(p, area.0, area.1), area);
+                assert!(l <= r, "{name}, {steps}: looks empty at {x}");
+                (l - x, r - x)
+            });
+            let case = format!("{name}, {steps}: {was:?}, then {now:?}");
+            assert!(
+                (now.0 - was.0).abs() <= 2 && (now.1 - was.1).abs() <= 2,
+                "{case}"
+            );
+        }
+    }
+}
+
 /// The keys from `from.0` across the window left to right and `from.1` right
 /// to left, `wide` and from `rows.0` to `rows.1` down it, are the same ones in
 /// the same places, as every keypad of Windows Calculator is.
