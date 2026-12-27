@@ -144,11 +144,12 @@ impl<T> Below<'_, T> {
         self.values.pop().expect("a value for each operand")
     }
 
-    /// The values of the two operands.
+    /// The values of the two operands, or of the last two.
     pub fn two(self) -> (T, T) {
-        debug_assert!(!self.turned);
-        let last = self.values.pop();
-        (self.one(), last.expect("a value for each operand"))
+        debug_assert_eq!(self.values.len(), self.from + 2);
+        let mut at_end = || self.values.pop().expect("a value for each operand");
+        let (a, b) = (at_end(), at_end());
+        if self.turned { (a, b) } else { (b, a) }
     }
 }
 
@@ -643,6 +644,21 @@ mod tests {
             }
         });
         assert_eq!((end, asked), (Err("y"), 3));
+    }
+
+    #[test]
+    fn the_last_two_after_one_taken_first() {
+        let digits = read("min(1,2,3)").part().up_some(|p, mut below| {
+            Some(match p.view() {
+                View::Num(v, _) => vec![v],
+                _ => {
+                    let first = below.next()?;
+                    let (a, b) = below.two();
+                    [first, a, b].concat()
+                }
+            })
+        });
+        assert_eq!(digits, Some(vec![1.0, 2.0, 3.0]));
     }
 
     #[test]
