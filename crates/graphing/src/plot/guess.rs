@@ -188,10 +188,18 @@ fn silent(
     vp: &Viewport,
     cancel: &Cancel<'_>,
 ) -> Vec<Polyline> {
-    // What is shown in each row. (On the edge of a row it is in both.)
+    // What is shown in each row. (On the edge of a row it is in both.) A piece
+    // beside the view isn't, nor a fill without an area, as samples have them
+    // along a line that belongs to a region.
     let mut shown = vec![Vec::new(); within.rows.len()];
-    let lines = guess.curves.iter().chain(&guess.fill).chain(&guess.unclear);
-    for (step, p) in lines.flatten().enumerate() {
+    let pieces = guess
+        .curves
+        .iter()
+        .flat_map(|l| l.windows(l.len().clamp(1, 2)));
+    let fills = guess.fill.iter().filter(|p| signed_area(p) != 0.0);
+    let areas = fills.chain(&guess.unclear).map(|p| &p[..]);
+    let seen = pieces.chain(areas).filter(|p| is_in_view(p, vp));
+    for (step, p) in seen.flatten().enumerate() {
         if step.is_multiple_of(1024) {
             cancel.spend(1024 * SHOWN);
             if cancel.is_set() {
@@ -214,7 +222,8 @@ fn silent(
     }
     let is_silent = |area: &&Polyline| {
         let (w, h) = across(area);
-        if (w / vp.x_per_px()).max(h / vp.y_per_px()) <= UNNOTICED_PX || cancel.is_set() {
+        let is_small = (w / vp.x_per_px()).max(h / vp.y_per_px()) <= UNNOTICED_PX;
+        if is_small || !is_in_view(area, vp) || cancel.is_set() {
             return false;
         }
         let area = Area::new(std::slice::from_ref(*area), within.height, cancel);
@@ -247,12 +256,25 @@ fn is_thin_strip(area: &[Point], size: (f64, f64), vp: &Viewport) -> bool {
 
 /// The width and the height of an area.
 fn across(area: &[Point]) -> (f64, f64) {
-    let across = |of: fn(&Point) -> f64| {
-        let ends = |(lo, hi): (f64, f64), p| (lo.min(of(p)), hi.max(of(p)));
-        let (lo, hi) = area.iter().fold((f64::MAX, f64::MIN), ends);
-        hi - lo
+    let across = |(lo, hi): (f64, f64)| hi - lo;
+    let [x, y] = ends(area);
+    (across(x), across(y))
+}
+
+/// The least and the greatest x of some points, and y.
+fn ends(points: &[Point]) -> [(f64, f64); 2] {
+    let ends = |of: fn(&Point) -> f64| {
+        let more = |(lo, hi): (f64, f64), p| (lo.min(of(p)), hi.max(of(p)));
+        points.iter().fold((f64::MAX, f64::MIN), more)
     };
-    (across(|p| p.x), across(|p| p.y))
+    [ends(|p| p.x), ends(|p| p.y)]
+}
+
+/// Whether a short line or an area may be seen: a relation is drawn a little
+/// past the view.
+fn is_in_view(points: &[Point], vp: &Viewport) -> bool {
+    let [x, y] = ends(points);
+    x.1 >= vp.x_min && x.0 <= vp.x_max && y.1 >= vp.y_min && y.0 <= vp.y_max
 }
 
 /// Whether a line is as long as a quarter of the `size` of the smallest cells,
@@ -722,6 +744,50 @@ mod tests {
         let apart = [(at(2.5, 2.0), at(4.0, 0.5)), (at(0.5, 4.0), at(2.0, 2.5))];
         assert_eq!(line(at(0.5, 4.0), at(4.0, 0.5)), apart);
         assert!(line(at(2.5, 4.0), at(4.0, 2.5)).is_empty());
+    }
+
+    /// Only what can be seen in an area says that there may be something.
+    #[test]
+    fn what_cannot_be_seen_is_not_shown() {
+        let strip = |x: f64, y: (f64, f64)| {
+            let (a, b) = (x + 0.2, y);
+            vec![at(x, b.0), at(a, b.0), at(a, b.1), at(x, b.1)]
+        };
+        // (The view ends at −10.)
+        let unknown = [strip(3.0, (-10.4, 5.0))];
+        let is_silent = |unknown: &[Polyline], guess: &Guess| {
+            let within = Area::new(unknown, view().y_per_px(), &Cancel(None));
+            !silent(unknown, guess, &within, &view(), &Cancel(None)).is_empty()
+        };
+        let line = |points: &[(f64, f64)]| Guess {
+            curves: vec![points.iter().map(|&(x, y)| at(x, y)).collect()],
+            ..Guess::default()
+        };
+        let fill = |points: &[(f64, f64)]| Guess {
+            fill: line(points).curves,
+            ..Guess::default()
+        };
+        for (guess, is_seen) in [
+            (Guess::default(), false),
+            (line(&[(3.1, -10.1), (3.1, -10.3)]), false),
+            (line(&[(3.1, -9.9), (3.1, -10.3)]), true),
+            (line(&[(3.1, 2.0)]), true),
+            // One that goes on in the view, but not in this area.
+            (
+                line(&[(3.1, -10.3), (3.1, -10.1), (3.3, -10.1), (3.3, -9.0)]),
+                false,
+            ),
+            (fill(&[(3.1, 2.0), (3.1, 2.5), (3.1, 2.2)]), false),
+            (fill(&[(3.0, 2.0), (3.1, 2.0), (3.1, 2.2)]), true),
+            (fill(&[(3.0, -10.4), (3.1, -10.4), (3.1, -10.1)]), false),
+            // Its corners are out of view, and it fills all of the strip.
+            (fill(&[(3.0, -10.3), (3.2, -10.3), (3.1, 11.0)]), true),
+        ] {
+            let silent = is_silent(&unknown, &guess);
+            assert_eq!(silent, !is_seen, "{:?} {:?}", guess.curves, guess.fill);
+        }
+        // Nor can an area be seen that is out of view itself.
+        assert!(!is_silent(&[strip(10.1, (-5.0, 5.0))], &Guess::default()));
     }
 
     /// Where the field is finer than the samples, there is no guess but that

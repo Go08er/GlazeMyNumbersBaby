@@ -267,3 +267,30 @@ fn an_unknown_area_never_looks_empty() {
     }
     assert!(hidden.is_empty(), "{hidden:#?}");
 }
+
+/// What is guessed at beside the view, or has no area, isn't seen, and says
+/// nothing of the strip it is in: `log(x)·y ≥ 1` has one beside x = 0.
+#[test]
+fn a_strip_keeps_its_mark_as_the_view_moves() {
+    let mut without = Vec::new();
+    for text in ["log(x)*y>=1", "root(3,x)>y^2", "abs(x)^y>1"] {
+        for step in 0..10 {
+            let (by, half) = (0.15 * f64::from(step), (16.0, 10.0));
+            let vp = Viewport::new(
+                by - half.0,
+                by + half.0,
+                by - half.1,
+                by + half.1,
+                640.0,
+                400.0,
+            );
+            let mut g = Graph::new();
+            let id = g.add_equation(text);
+            assert!(g.error(id).is_none(), "{text}");
+            if g.plot(&vp).remove(0).plot.guess.unclear.is_empty() {
+                without.push(format!("{text} moved by {by}"));
+            }
+        }
+    }
+    assert!(without.is_empty(), "{without:#?}");
+}
