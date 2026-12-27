@@ -12,7 +12,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use appcore::metrics::{controls as ctl, converter as mc, text as txt};
 use gmnb_theme::Style;
-use gmnb_theme::types::{Font, Spacing, Value};
+use gmnb_theme::types::{Control, Font, Spacing, Value};
 use gtk::{gio, glib};
 use unitconv::{ConverterMode, NetworkAccessBehavior, SupplementaryResult, UnitConverterViewModel};
 
@@ -320,6 +320,37 @@ fn value_box(text: &str, name: &str) -> gtk::Box {
     chip.append(&label);
     chip.update_property(&[gtk::accessible::Property::Label(name)]);
     chip
+}
+
+/// How wide `text` is in `font`.
+fn text_width(widget: &impl IsA<gtk::Widget>, text: &str, font: &Font) -> f32 {
+    let (fd, attrs) = pango_font(font, font.size);
+    let layout = widget.create_pango_layout(Some(text));
+    layout.set_font_description(Some(&fd));
+    layout.set_attributes(Some(&attrs));
+    let (_, logical) = layout.extents();
+    logical.width() as f32 / gtk::pango::SCALE as f32
+}
+
+/// The width the text of a value under "About equal to" keeps, if the
+/// theme's `chip` has another weight under the pointer: the widest one's.
+/// Growing there, a value could take the room of the one before it, and so
+/// slip from under the pointer and shrink again.
+fn kept_width(value: &gtk::Box, text: &str, whimsical: bool, chip: &Control) -> Option<i32> {
+    let own = chip.checked.font_weight.filter(|_| whimsical);
+    let rest = own.unwrap_or(chip.font.weight);
+    let pointed = [&chip.hover, &chip.active].map(|s| s.font_weight.unwrap_or(rest));
+    if pointed == [rest; 2] {
+        return None;
+    }
+    let width = |weight| {
+        let font = Font {
+            weight,
+            ..chip.font.clone()
+        };
+        text_width(value, text, &font).ceil() as i32
+    };
+    pointed.into_iter().chain([rest]).map(width).max()
 }
 
 /// Map GIO's view of connectivity onto the loader's behaviour enum.
@@ -808,7 +839,15 @@ impl ConverterPage {
     /// One of the values under "About equal to".
     fn about_value(&self, r: &SupplementaryResult) -> gtk::Box {
         let name = r.localized_automation_name();
-        let chip = value_box(&format!("{} {}", r.value, r.unit.abbreviation), &name);
+        let text = format!("{} {}", r.value, r.unit.abbreviation);
+        let chip = value_box(&text, &name);
+        let style = self.style.borrow();
+        let look = style.as_ref().and_then(|s| s.control("converter.chip"));
+        if let Some(width) = look.and_then(|c| kept_width(&chip, &text, r.is_whimsical(), c))
+            && let Some(label) = chip.first_child()
+        {
+            label.set_width_request(width);
+        }
         if r.is_whimsical() {
             chip.add_css_class("wc-chip-whimsy");
             if self.whimsy_icon.get() {
@@ -869,12 +908,7 @@ impl ConverterPage {
             }
             // DGMNB's unit button: the unit's width and room for the arrow.
             if let (Some(u), Some(font)) = (unit, &unit_font) {
-                let (fd, attrs) = pango_font(font, font.size);
-                let layout = f.dropdown.create_pango_layout(Some(&u.name));
-                layout.set_font_description(Some(&fd));
-                layout.set_attributes(Some(&attrs));
-                let (_, logical) = layout.extents();
-                let text = logical.width() as f32 / gtk::pango::SCALE as f32;
+                let text = text_width(&f.dropdown, &u.name, font);
                 f.dropdown
                     .set_size_request((text + mc::UNIT_ARROW).ceil() as i32, mc::UNIT_H as i32);
             }

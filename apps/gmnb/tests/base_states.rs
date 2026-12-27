@@ -173,7 +173,7 @@ fn currencys_values_fit_a_narrow_window() {
         ("360x600", 360, Some(spaced)),
     ] {
         let p = match theme {
-            Some(source) => themed(&display, "currency", source, "currency", size),
+            Some(source) => themed(&display, "currency", source, "currency", "", size),
             None => pictured(&display, "currency", "currency", "", size, &[]),
         };
         // Right of the first value, from the view's top on, where the
@@ -221,6 +221,34 @@ fn the_values_about_equal_are_in_view() {
     assert!(!bar, "a scroll bar");
     let wide = bands(&picture("12.5", "760x600"), 22);
     assert_eq!(wide.iter().filter(is_value).count(), 5, "{wide:?}");
+}
+
+/// A theme's heavier text under the pointer moves no value under "About
+/// equal to": each has the room it needs there from the start, the playful
+/// one too. Growing into it, one drove another away, slipped from under the
+/// pointer, shrank and came back, without end.
+#[test]
+fn the_values_have_their_room_before_the_pointer_is_on_them() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    // Where the values begin and end, along the top of their row.
+    let chips = |weights: &str| {
+        let theme = format!(
+            "return {{ api = 1, name = 'Heavier', style = function()
+                return {{ converter = {{ chip = {{ background = '#ff0000', {weights} }} }} }}
+                end }}"
+        );
+        let p = themed(&display, "heavier", &theme, "volume", "12.5", "402x600");
+        let red = |x| pixel(&p, x, 326) == [255, 0, 0];
+        (1..402)
+            .filter(|&x| red(x) != red(x - 1))
+            .collect::<Vec<i32>>()
+    };
+    let [light, heavy] = ["", "font = { weight = 900 }"].map(chips);
+    assert_ne!(light, heavy);
+    assert_eq!(chips("hover = { font = { weight = 900 } }"), heavy);
 }
 
 /// In a language read from right to left the converter's values and the
@@ -1001,12 +1029,12 @@ fn a_guess_goes_with_the_second_picture() {
     );
 }
 
-fn themed(display: &Path, name: &str, source: &str, mode: &str, size: &str) -> Pixbuf {
+fn themed(display: &Path, name: &str, source: &str, mode: &str, keys: &str, size: &str) -> Pixbuf {
     let folder = Profile::new(name);
     std::fs::write(folder.0.join("theme.luau"), source).unwrap();
     let dir = folder.0.to_string_lossy().to_string();
     let env = [("GMNB_THEME", "dev"), ("GMNB_THEME_DIR", dir.as_str())];
-    pictured(display, name, mode, "", size, &env)
+    pictured(display, name, mode, keys, size, &env)
 }
 
 /// A theme of 0.4's whose keys are pills (`keys.radius = 999`) and that
@@ -1021,7 +1049,7 @@ fn the_corner_digits_of_a_theme_with_pill_keys_lie_on_their_plate() {
     };
     let pills = "return { api = 1, name = 'Pills', style = function()
         return { keys = { radius = 999 } } end }";
-    let p = themed(&display, "pills", pills, "standard", "360x600");
+    let p = themed(&display, "pills", pills, "standard", "", "360x600");
     // Above the label, in the middle of each key.
     let [seven, eight, nine] = [49, 136, 223].map(|x| pixel(&p, x, 350));
     assert_eq!([seven, nine], [eight, eight]);
@@ -1043,7 +1071,7 @@ fn the_short_pad_fits_a_label_unless_the_theme_sets_its_size() {
     let plain = pictured(&display, "fit", "scientific", "", "300x400", &[]);
     let short = "return { api = 1, name = 'Short', style = function()
         return { keys = { short = { below = 60 } } } end }";
-    let own = themed(&display, "short", short, "scientific", "300x400");
+    let own = themed(&display, "short", short, "scientific", "", "300x400");
     let height = |p| {
         let (_, top, _, bottom) = ink(p, pixel(p, 132, 326), (132, 317, 169, 336));
         assert!(bottom > top, "the 8 is missing");
@@ -1065,7 +1093,7 @@ fn a_function_key_reads_over_a_themes_own_background() {
         draw = function(draw, frame)
             draw:rect(0, 0, frame.width, frame.height, '#10131c')
         end } } }";
-    ce_is_read(&themed(&display, "night", night, "standard", "360x600"));
+    ce_is_read(&themed(&display, "night", night, "standard", "", "360x600"));
 }
 
 /// The least of CE that must be seen: something, on what it lies on.
@@ -1088,7 +1116,7 @@ fn a_function_key_reads_with_the_tile_colour_a_theme_gives() {
     let tiles = "return { api = 1, name = 'Tiles', style = function()
         return { colors = { surface2 = '#24406e' }, keys = { func = { color = '#ffffff' } } }
         end }";
-    ce_is_read(&themed(&display, "tiles", tiles, "standard", "360x600"));
+    ce_is_read(&themed(&display, "tiles", tiles, "standard", "", "360x600"));
 }
 
 /// A theme whose `style` fails has the base look's keys and still its own
@@ -1104,5 +1132,7 @@ fn a_function_key_reads_over_a_background_whose_style_failed() {
         layers = { background = { draw = function(draw, frame)
             draw:rect(0, 0, frame.width, frame.height, '#10131c')
         end } } }";
-    ce_is_read(&themed(&display, "failing", failing, "standard", "360x600"));
+    ce_is_read(&themed(
+        &display, "failing", failing, "standard", "", "360x600",
+    ));
 }
