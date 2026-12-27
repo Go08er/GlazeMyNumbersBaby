@@ -405,7 +405,8 @@ fn merge_colors(colors: &mut Colors, dark: bool, v: Given<'_>, notes: &mut Notes
         notes.push("colors", format!("expected a table, got {}", v.type_name()));
         return;
     };
-    let desktops = colors.accent;
+    let base = [colors.accent, colors.bg, colors.surface];
+    let mut own_accent = false;
     for (key, value) in m.iter() {
         let path = join("colors", key);
         if key == "series" {
@@ -431,13 +432,15 @@ fn merge_colors(colors: &mut Colors, dark: bool, v: Given<'_>, notes: &mut Notes
             Some(slot) => {
                 if let Some(c) = check::color(value, &path, notes) {
                     *slot = c;
+                    own_accent |= key == "accent";
                 }
             }
             None => notes.push(&path, "unknown key"),
         }
     }
     // Text in the accent is in the theme's own, unless it names another.
-    if colors.accent != desktops && !m.contains_key("accent_text") {
+    let changed = [colors.accent, colors.bg, colors.surface] != base;
+    if own_accent && changed && !m.contains_key("accent_text") {
         let rail = appcore::palette::rail(dark, colors.bg, colors.accent);
         colors.accent_text =
             appcore::palette::accent_text(colors.accent, colors.bg, colors.surface, rail);

@@ -21,7 +21,7 @@ use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::install::{self, Record};
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self, BUILT_IN, BuiltIn, Source, Theme};
-use gmnb_theme::{Ctx, Engine, Given, Op, OptionValue, ThemeError};
+use gmnb_theme::{Ctx, Engine, Given, Op, OptionValue, ThemeError, Tokens};
 
 /// A folder of the test's own, gone when dropped.
 struct Dir(PathBuf);
@@ -407,6 +407,35 @@ fn the_operators_are_in_a_themes_own_accent() {
         let c = &resolved.style.tokens.colors;
         let [r, g, b, _] = appcore::palette::rail(dark, c.bg, c.accent);
         assert!(color::contrast(sign, [r, g, b]) >= 4.99, "dark={dark}");
+    }
+}
+
+/// A theme that gives the desktop's own accent on backgrounds of its own has
+/// signs that read there; on the base look's, they are the base look's.
+#[test]
+fn the_operators_read_on_a_themes_own_background() {
+    let ctx = Ctx::default();
+    for own in ["", ", bg = '#333333', surface = '#333333'"] {
+        let dir = Dir::new("accent-as-it-was");
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = 'T', style = function(ctx) return {{ \
+                 colors = {{ accent = ctx.base.colors.accent{own} }} }} end }}"
+            ),
+        );
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&ctx).unwrap();
+        assert!(resolved.notes.is_empty(), "{:#?}", resolved.notes);
+        let c = &resolved.style.tokens.colors;
+        if own.is_empty() {
+            assert_eq!(c.accent_text, Tokens::base(&ctx).colors.accent_text);
+        }
+        let solid = |[r, g, b, _]: [f32; 4]| [r, g, b];
+        let sign = solid(resolved.style.control("keys.operator").unwrap().color);
+        let rail = solid(appcore::palette::rail(ctx.dark, c.bg, c.accent));
+        let contrast = color::contrast(sign, rail);
+        assert!(contrast >= 4.99, "{own}: {contrast}");
     }
 }
 
