@@ -8,7 +8,8 @@
 use super::implicit::{ContourResult, Look, Sampled, contour_within};
 use super::relation::{RelationFn, smallest_cell};
 use super::{
-    Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, UNNOTICED_PX, stop_at,
+    Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, UNNOTICED_PX, signed_area,
+    stop_at,
 };
 use crate::equation::CompiledEquation;
 use crate::viewport::Viewport;
@@ -25,7 +26,7 @@ pub struct Guess {
     /// Closed polygons in which not even samples show anything: the relation
     /// is finer there than they are apart (`sin(1000x·y) = 0`), and what they
     /// make of it would be a pattern of their own; or the area itself is, and
-    /// a curve may run along it (`y² = x!`).
+    /// a curve may run along it (`y² = x!`); or samples find nothing in it.
     pub unclear: Vec<Polyline>,
     /// The work it took, in the units of [`PlotOptions::max_work`]: the
     /// proof's budget doesn't pay for it.
@@ -72,6 +73,8 @@ pub(crate) fn with_guess(
         }
         CompiledForm::Explicit { .. } => Guess::default(),
     };
+    let silent = silent(&plot.unknown, &guess, &within, vp, cancel);
+    guess.unclear.extend(silent);
     let proven = within.along(&plot.curves, size.0, cancel);
     guess.curves = without(&proven, &guess.curves, size, cancel);
     guess.curves.retain(|line| is_seen(line, size));
@@ -175,18 +178,81 @@ fn without(
     out
 }
 
+/// The `unknown` areas large enough to be seen in which samples show nothing
+/// at all. That nothing is there isn't proven, and nothing else would say so.
+/// `within`: all that is unknown.
+fn silent(
+    unknown: &[Polyline],
+    guess: &Guess,
+    within: &Area,
+    vp: &Viewport,
+    cancel: &Cancel<'_>,
+) -> Vec<Polyline> {
+    // What is shown in each row. (On the edge of a row it is in both.)
+    let mut shown = vec![Vec::new(); within.rows.len()];
+    let lines = guess.curves.iter().chain(&guess.fill).chain(&guess.unclear);
+    for (step, p) in lines.flatten().enumerate() {
+        if step.is_multiple_of(1024) {
+            cancel.spend(1024 * SHOWN);
+            if cancel.is_set() {
+                return Vec::new();
+            }
+        }
+        let rows = [p.y, p.y.next_down()].map(|y| within.row(y));
+        let several = if rows[0] == rows[1] { 1 } else { 2 };
+        for row in rows.into_iter().take(several).flatten() {
+            if let Some(row) = shown.get_mut(row) {
+                row.push(p.x);
+            }
+        }
+    }
+    for row in &mut shown {
+        if cancel.is_set() {
+            return Vec::new();
+        }
+        row.sort_unstable_by(f64::total_cmp);
+    }
+    let is_silent = |area: &&Polyline| {
+        let (w, h) = across(area);
+        if (w / vp.x_per_px()).max(h / vp.y_per_px()) <= UNNOTICED_PX || cancel.is_set() {
+            return false;
+        }
+        let area = Area::new(std::slice::from_ref(*area), within.height, cancel);
+        let rows = &shown[(area.first - within.first) as usize..];
+        !area.rows.iter().zip(rows).any(|(runs, shown)| {
+            runs.iter().any(|&(from, to)| {
+                let next = shown.partition_point(|x| *x < from);
+                shown.get(next).is_some_and(|x| *x <= to)
+            })
+        })
+    };
+    let (areas, holes): (Vec<_>, Vec<_>) = unknown.iter().partition(|a| signed_area(a) > 0.0);
+    let mut silent: Vec<Polyline> = areas.into_iter().filter(is_silent).cloned().collect();
+    if !silent.is_empty() {
+        let within = Area::new(&silent, within.height, cancel);
+        let holes = holes.into_iter().filter(|hole| within.holds(&hole[0]));
+        silent.extend(holes.cloned());
+    }
+    silent
+}
+
 /// Whether an unknown area is long enough to be seen, but thinner than the
 /// `size` of the smallest cells, and so than samples are apart. The curve may
 /// run all along it: `y² = x!` goes up beside the poles of x!, nearer to them
 /// than a millionth of a pixel. (A region that thin isn't seen.)
 fn is_thin_strip(area: &[Point], size: (f64, f64), vp: &Viewport) -> bool {
+    let (w, h) = across(area);
+    (w < size.0 || h < size.1) && (w / vp.x_per_px()).max(h / vp.y_per_px()) > UNNOTICED_PX
+}
+
+/// The width and the height of an area.
+fn across(area: &[Point]) -> (f64, f64) {
     let across = |of: fn(&Point) -> f64| {
         let ends = |(lo, hi): (f64, f64), p| (lo.min(of(p)), hi.max(of(p)));
         let (lo, hi) = area.iter().fold((f64::MAX, f64::MIN), ends);
         hi - lo
     };
-    let (w, h) = (across(|p| p.x), across(|p| p.y));
-    (w < size.0 || h < size.1) && (w / vp.x_per_px()).max(h / vp.y_per_px()) > UNNOTICED_PX
+    (across(|p| p.x), across(|p| p.y))
 }
 
 /// Whether a line is as long as a quarter of the `size` of the smallest cells,
@@ -310,6 +376,9 @@ pub(super) struct Area {
 /// find, and to sort among the others.
 const SIDE: usize = 50;
 
+/// What a point that is shown costs, to put in its row and to sort there.
+const SHOWN: usize = 10;
+
 impl Area {
     /// (Stopped by `cancel`, it lacks something.)
     pub(super) fn new(polygons: &[Polyline], height: f64, cancel: &Cancel<'_>) -> Area {
@@ -387,10 +456,14 @@ impl Area {
         Area::between(sides, self.height, first, cancel)
     }
 
+    /// Which of the rows `y` is in, if it isn't below them all.
+    fn row(&self, y: f64) -> Option<usize> {
+        usize::try_from((y / self.height).floor() as i64 - self.first).ok()
+    }
+
     /// Whether a point is inside.
     fn holds(&self, p: &Point) -> bool {
-        let row = (p.y / self.height).floor() as i64 - self.first;
-        let runs = usize::try_from(row).ok().and_then(|k| self.rows.get(k));
+        let runs = self.row(p.y).and_then(|k| self.rows.get(k));
         runs.is_some_and(|runs| {
             let after = runs.partition_point(|run| run.0 <= p.x);
             after > 0 && runs[after - 1].1 >= p.x
@@ -843,14 +916,15 @@ mod tests {
     #[test]
     fn a_field_that_is_0_all_over_is_told_from_one_that_is_not() {
         let area = |polygons: &[Polyline]| crate::plot::total_area(polygons);
-        // (0 where x is from an even number to the next, 1 elsewhere.)
-        for (text, filled) in [
-            ("floor(mod(x,2))*(1+0*y)<=0", 128.0),
-            ("floor(mod(x,2))*(1+0*y)<0", 0.0),
+        // (0 where x is from an even number to the next, 1 elsewhere. Where
+        // that shows nothing at all, the area says that it isn't proven.)
+        for (text, filled, unclear) in [
+            ("floor(mod(x,2))*(1+0*y)<=0", 128.0, 0.0),
+            ("floor(mod(x,2))*(1+0*y)<0", 0.0, 256.0),
         ] {
             let guess = guess_in(text, &[whole()], &opts());
             assert!((area(&guess.fill) - filled).abs() < 8.0, "{text}");
-            assert!(guess.unclear.is_empty(), "{text}");
+            assert_eq!(area(&guess.unclear), unclear, "{text}");
         }
         let guess = guess_in("floor(mod(x,2))*(1+0*y)=0", &[whole()], &opts());
         assert!(guess.curves.is_empty() && guess.unclear.is_empty());
