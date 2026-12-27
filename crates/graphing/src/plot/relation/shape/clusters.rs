@@ -295,11 +295,7 @@ impl Group<'_> {
         }
         let single = lines.meet.len() == 1 && lines.left.is_empty();
         if !fills && !single && lines.left.is_empty() && self.is_tiny() {
-            // (Beside a tip its two sides can be drawn in some cells and not
-            // in others: many short pieces. A point where they all seem to
-            // meet may be beyond the tip.)
-            lines.past.append(&mut lines.meet);
-            return self.lead(&lines, None, &sides, pen);
+            return self.join(lines, &ways, pen);
         }
         let ways: Vec<Way> = lines.meeting().map(|k| ways[k]).collect();
         let near = self.meeting(&ways);
@@ -436,11 +432,15 @@ impl Group<'_> {
                 Rect { x, y: at }
             }
         };
-        let mut lines = [side.mid(), side.lo(), side.hi()]
+        let lines = [side.mid(), side.lo(), side.hi()]
             .into_iter()
             .filter(|t| t - side.lo() <= px && side.hi() - t <= px)
             .map(line);
-        let Some(line) = lines.find(|r| self.all.iter().all(|p| p.holds_on(r))) else {
+        // At a step at its end, as in ⌊x⌋ = y², it holds only short of that.
+        let along = if vertical { Axis::Y } else { Axis::X };
+        let short = lines.clone().map(|r| r.without_ends(along));
+        let holds = |r: &Rect| self.all.iter().all(|p| p.holds_on(r));
+        let Some(line) = lines.chain(short).find(holds) else {
             return false;
         };
         // A whole area may be zero beside the strip. Its edge is no
@@ -499,6 +499,41 @@ impl Group<'_> {
             pen.pieces.push(piece);
         }
         pen.fill(ring);
+        true
+    }
+
+    /// Joins each two ends of a tiny group for themselves: beside a tip its
+    /// two sides can be drawn in some cells and not in others, many short
+    /// pieces, and a point where they all seem to meet may be beyond the tip.
+    /// False, and nothing is drawn, if some of the group isn't near them.
+    fn join(&self, lines: Lines, ways: &[Way], pen: &mut Pen) -> bool {
+        let Lines { past, meet, left } = lines;
+        let all = [&past[..], &meet].concat();
+        let each = Lines {
+            past: all,
+            meet: Vec::new(),
+            left,
+        };
+        if !self.is_beside(&self.led(&each, None)) {
+            return false;
+        }
+        let turns = |&[a, b]: &[usize; 2]| {
+            let (probe, [p, q]) = (&self.all[self.ends[a].condition], [ways[a], ways[b]]);
+            let is_back = p.to.0 * q.to.0 + p.to.1 * q.to.1 > 0.0;
+            let place = (is_back && p.at != q.at)
+                .then(|| self.turn(probe, p, q))
+                .flatten();
+            ([a, b], place)
+        };
+        let straight = past.into_iter().map(|ends| (ends, None));
+        for ([a, b], place) in straight.chain(meet.iter().map(turns)) {
+            let inner = place.map_or(0..0, |p| {
+                let id = pen.point(p);
+                id..id + 1
+            });
+            let piece = self.piece(&self.ends[a], self.ends[b].id, inner);
+            pen.pieces.push(piece);
+        }
         true
     }
 
@@ -699,6 +734,14 @@ impl Group<'_> {
         Point::new(within(p.x, self.bounds.x), within(p.y, self.bounds.y))
     }
 
+    /// The same, if that is as good as `p` itself: what is on an edge of the
+    /// group is often found next to it.
+    fn inside(&self, p: Point) -> Option<Point> {
+        let inside = self.within(p);
+        let (x, y) = self.scale.between(p, inside);
+        (length(x, y) <= RESTS_PX).then_some(inside)
+    }
+
     /// Where the edges of two conditions meet, given one end of each and a
     /// point near it. That is only as good as the ways of the lines: if they
     /// are nearly parallel, it may be pixels farther along. (A guess, by
@@ -718,9 +761,7 @@ impl Group<'_> {
             let step = ((b * g - d * f) / det, (c * f - a * g) / det);
             at = self.scale.step(at, step, 1.0);
             if length(step.0, step.1) <= RESTS_PX {
-                let inside = self.within(at);
-                let (x, y) = self.scale.between(at, inside);
-                return (length(x, y) <= RESTS_PX).then_some(inside);
+                return self.inside(at);
             }
         }
         None
@@ -800,7 +841,7 @@ impl Group<'_> {
                 (near, far) = (at, between(start, at, 2.0));
             }
         }
-        (is_past && self.bounds.meets(&Rect::point(far.x, far.y))).then_some(far)
+        is_past.then(|| self.inside(far)).flatten()
     }
 
     /// Whether the group is so small that it doesn't matter where in it a

@@ -703,10 +703,14 @@ impl<'a> Tracer<'a> {
                 let (mut all, own) = self
                     .probe
                     .enclose_with_slopes(&r, |v| Side::of(v, want).is_none());
-                // Where its terms nearly cancel, as beside a cusp, F's slopes
-                // tell sooner than halves on which side it is.
-                if let Some(s) = &own
-                    && !one_sign(turned(s.gradient, line.runs).0)
+                // Where a curve's terms nearly cancel, as beside a cusp, F's
+                // slopes tell sooner than halves on which side it is. (Not
+                // where it may change by more than its values are apart.)
+                if want == Want::Zero
+                    && let Some(s) = &own
+                    && let along = turned(s.gradient, line.runs).0
+                    && !one_sign(along)
+                    && along.mig_mag().1 * (b.t - a.t) < all.iv.width()
                 {
                     self.probe.budget.spend(2 * self.probe.costs.enclosure);
                     all = self.probe.condition.field.tighten(&r, &all, s.gradient);

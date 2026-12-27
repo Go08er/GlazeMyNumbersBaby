@@ -68,7 +68,7 @@ const DIVIDED_PX: f64 = 32.0;
 
 /// The same on a curve, where every field is continuous: at a cusp its two
 /// sides part so slowly that a group is many cells long.
-const CUSP_PX: f64 = 64.0;
+const CUSP_PX: f64 = 192.0;
 
 /// How many times as many the open cells of such a group may become as they
 /// are divided, where every field is continuous, and where one isn't: along a
@@ -89,6 +89,11 @@ const ROUNDS: usize = 4;
 /// Largest size of a group in which a line is drawn to a tip wherever that
 /// is (pixels).
 const TIP_PX: f64 = 1.0;
+
+/// A group that is still longer than this part of what it was isn't divided
+/// again: it is no cusp, but a line on which F and its slopes are 0. (At a
+/// cusp whose sides part like t^(5/2) less than a half of it is left.)
+const SHORTER: f64 = 0.75;
 
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
@@ -187,6 +192,8 @@ struct Tile {
     waiting: Option<Arc>,
     /// The most cells a level may have: with more the tile is given up.
     most: usize,
+    /// The size of the group it was made of, if it was (pixels).
+    size: f64,
     /// The short direction of a long group beside a domain edge.
     narrow: Option<Axis>,
     /// The cells still open at the smallest size.
@@ -208,6 +215,7 @@ impl Tile {
             halves: Vec::new(),
             waiting: None,
             most: usize::MAX,
+            size: f64::INFINITY,
             narrow: None,
             smallest: Vec::new(),
             to_prove: None,
@@ -251,6 +259,8 @@ struct Search<'a> {
     smallest: Vec<(Cell, bool)>,
     /// Those that have one, once they are divided further.
     having: HashSet<Cell>,
+    /// Those of groups that got hardly shorter as they were divided.
+    lasting: HashSet<Cell>,
     /// How often the small groups have been divided further. The tiles are
     /// those groups, once they have been.
     rounds: usize,
@@ -367,6 +377,7 @@ impl<'a> Search<'a> {
             tiles: Vec::new(),
             smallest: Vec::new(),
             having: HashSet::new(),
+            lasting: HashSet::new(),
             rounds: 0,
             sides: HashMap::new(),
             lines: HashMap::new(),
@@ -524,6 +535,7 @@ impl<'a> Search<'a> {
                 let more = MORE[usize::from(jump)];
                 let mut tile = Tile::new(group[0]);
                 tile.most = more * group.len().max(4);
+                tile.size = self.size(&group);
                 // Halving along an edge can double the number of open
                 // cells without shortening the group. Narrow it first,
                 // until the ends are decided (as at the tips of √(5−x²)).
@@ -589,7 +601,7 @@ impl<'a> Search<'a> {
                 self.prove_point(groups.pop().unwrap_or_default());
             } else {
                 let smallest = std::mem::take(&mut tile.smallest);
-                tile.to_prove = Some(self.worth_a_proof(smallest));
+                tile.to_prove = Some(self.worth_a_proof(smallest, tile.size));
             }
             moved = true;
         }
@@ -599,11 +611,15 @@ impl<'a> Search<'a> {
     /// The groups of a tile's `smallest` cells for which it matters whether a
     /// point is proven to be in them; the rest is left unknown. It does where
     /// a group is small enough to be drawn as a point, and where a proof may
-    /// show that there is none.
-    fn worth_a_proof(&mut self, smallest: Vec<Cell>) -> Vec<Vec<Cell>> {
+    /// show that there is none. `before` is the size of the group they are
+    /// from (pixels).
+    fn worth_a_proof(&mut self, smallest: Vec<Cell>, before: f64) -> Vec<Vec<Cell>> {
         let none_may_be = self.all.iter().filter(|c| c.want == Want::Zero).count() > 1;
         let mut out = Vec::new();
         for group in groups(&smallest, &self.cancel) {
+            if self.size(&group) > SHORTER * before {
+                self.lasting.extend(&group);
+            }
             if self.is_within(&group, POINT_PX) {
                 out.push(group);
             } else if none_may_be {
@@ -617,13 +633,19 @@ impl<'a> Search<'a> {
 
     /// Whether a group of cells is no larger than so many pixels.
     fn is_within(&self, group: &[Cell], px: f64) -> bool {
+        self.size(group) <= px
+    }
+
+    /// The width or the height of a group of cells, whichever is more
+    /// (pixels).
+    fn size(&self, group: &[Cell]) -> f64 {
         let r = hull(group);
-        r.x.width() <= px * self.px.0 && r.y.width() <= px * self.px.1
+        (r.x.width() / self.px.0).max(r.y.width() / self.px.1)
     }
 
     /// Leaves one of the smallest cells unknown, for now or for good.
     fn leave(&mut self, c: Cell, exists: bool) {
-        if self.rounds == ROUNDS {
+        if self.rounds == ROUNDS || self.lasting.contains(&c) {
             self.settle(c, State::Unknown { exists });
         } else {
             self.smallest.push((c, exists));
@@ -640,7 +662,7 @@ impl<'a> Search<'a> {
             }
             if tile.level.len() > tile.most {
                 for c in std::mem::take(&mut tile.level) {
-                    self.leave(c, false);
+                    self.settle(c, State::Unknown { exists: false });
                 }
             }
         }
@@ -759,7 +781,7 @@ impl<'a> Search<'a> {
                     // a denominator. Before leaving a cell open, and for
                     // each in a small group, bound the sum with its slopes.
                     if cond.want == Want::Zero
-                        && (self.rounds > 0 || within(c, self.floor))
+                        && (self.rounds > 0 || all.len() > 1 && within(c, self.floor))
                         && let Some(slopes) = &slopes
                     {
                         self.spend(2 * costs.enclosure);
@@ -2084,7 +2106,7 @@ mod tests {
         let all = conditions("x*y = 0");
         let mut s = Search::new(&all, &square(), &opts, &cancel);
         s.held = both.len();
-        let mut kept = s.worth_a_proof(both.clone());
+        let mut kept = s.worth_a_proof(both.clone(), f64::INFINITY);
         assert_eq!(kept.len(), 1);
         kept[0].sort_by_key(|c| (c.j, c.i));
         assert_eq!(kept[0], group);
@@ -2092,7 +2114,10 @@ mod tests {
         // (For two curves a proof may take a cell away.)
         let two = both_zero("x < 0", "y < 0");
         let mut s = Search::new(&two, &square(), &opts, &cancel);
-        assert_eq!(s.worth_a_proof(both.clone()).concat().len(), both.len());
+        assert_eq!(
+            s.worth_a_proof(both.clone(), f64::INFINITY).concat().len(),
+            both.len()
+        );
     }
 
     #[test]

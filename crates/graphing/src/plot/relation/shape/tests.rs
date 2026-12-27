@@ -1685,6 +1685,22 @@ fn lines_go_all_the_way_to_a_tip_and_through_a_crossing() {
     }
 }
 
+/// Where F and its slopes are 0 on a whole line, that is drawn, up to a step
+/// at its end: ⌊x⌋ is 0 from 0 on, and 1 at 1.
+#[test]
+fn a_line_of_double_zeros_is_drawn_up_to_a_step() {
+    for (text, on, off) in [
+        ("floor(x) = y^2", (0.5, 0.0), (-0.5, 0.0)),
+        ("floor(y) = x^2", (0.0, 0.5), (0.0, -0.5)),
+    ] {
+        let p = whole(text);
+        let from = |(x, y)| distance(&p.curves, Point::new(x, y));
+        assert!(from(on) < 0.1, "{text}: {}", from(on));
+        assert!(from(off) > 1.0, "{text}: {}", from(off));
+        assert_eq!(p.unknown.len(), 0, "{text}");
+    }
+}
+
 #[test]
 fn an_isolated_point_off_the_grid_is_a_dot() {
     let p = whole("sin(x)^2 + sin(y)^2 = 0");
