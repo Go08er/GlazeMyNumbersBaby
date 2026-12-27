@@ -1,5 +1,5 @@
-//! Graphing's variable value field in both apps: how it reads what is typed
-//! or pasted into it, and how it shows its value.
+//! Graphing's number fields in both apps, a variable's value and the bounds in
+//! Graph options: how they read what is typed or pasted, and how they show it.
 //!
 //! Windows Calculator's variable box reads its text with .NET's
 //! `double.TryParse` in the current culture, and keeps the old value when
@@ -13,6 +13,9 @@
 //! The field shows its value with at most three decimals and the
 //! language's separator, trailing zeros left out (`1,5` in German, where
 //! GMNB 0.4.0 showed `1,500`; `1`, `0,125`).
+//!
+//! A bound is read the same way ([`parse_bound`]), but for the variable's
+//! range; it keeps all its digits ([`bound_shown`]).
 
 /// The field's range: a value past it keeps the old one.
 pub const LIMIT: f64 = 1e9;
@@ -34,12 +37,29 @@ pub const LIMIT: f64 = 1e9;
 /// Either way an infinity, NaN, or a value past [`LIMIT`] keeps the old
 /// value, and so does anything else.
 pub fn parse_variable(text: &str, language_separator: char) -> Option<f64> {
-    let value = if language_separator == '.' {
+    let value = number_in_language(text, language_separator)?;
+    (value.is_finite() && value.abs() <= LIMIT).then_some(value)
+}
+
+/// The bound `text` gives the graph, `None` where it is none: a number as
+/// [`parse_variable`] reads it, without its limit, and `−` as the minus too.
+pub fn parse_bound(text: &str, language_separator: char) -> Option<f64> {
+    let value = number_in_language(&text.replace('−', "-"), language_separator)?;
+    value.is_finite().then_some(value)
+}
+
+/// A bound's text (`graphing::viewport::range_text`) with the language's
+/// separator as its point.
+pub fn bound_shown(text: &str, language_separator: char) -> String {
+    text.replace('.', language_separator.encode_utf8(&mut [0; 4]))
+}
+
+fn number_in_language(text: &str, language_separator: char) -> Option<f64> {
+    if language_separator == '.' {
         number(text, &['.'], Some(','))
     } else {
         number(text, &['.', language_separator], None)
-    }?;
-    (value.is_finite() && value.abs() <= LIMIT).then_some(value)
+    }
 }
 
 /// The value GMNB's field takes from `text`: the one it will show, so that
@@ -138,7 +158,7 @@ pub fn shown(value: f64, language_separator: char) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_variable;
+    use super::{bound_shown, parse_bound, parse_variable};
 
     /// `None`: the old value is kept.
     fn check(separator: char, rows: &[(&str, Option<f64>)]) {
@@ -149,6 +169,27 @@ mod tests {
                 "{text:?} under {separator:?}"
             );
         }
+    }
+
+    /// A bound of the graph is read as a variable's value is, past its limit
+    /// too, and what is shown reads back.
+    #[test]
+    fn a_bound_reads_in_the_language() {
+        for (text, point, comma) in [
+            ("2.5", Some(2.5), Some(2.5)),
+            ("2,5", Some(25.0), Some(2.5)),
+            ("\u{2212}2.5", Some(-2.5), Some(-2.5)),
+            (" -1e12 ", Some(-1e12), Some(-1e12)),
+            ("1e999", None, None),
+            ("inf", None, None),
+            ("", None, None),
+        ] {
+            assert_eq!(parse_bound(text, '.'), point, "{text:?}");
+            assert_eq!(parse_bound(text, ','), comma, "{text:?}");
+        }
+        assert_eq!(bound_shown("-2.5e20", ','), "-2,5e20");
+        assert_eq!(parse_bound("-2,5e20", ','), Some(-2.5e20));
+        assert_eq!(bound_shown("1.0001", '.'), "1.0001");
     }
 
     /// The brief's acceptance table, A's column, where the language's

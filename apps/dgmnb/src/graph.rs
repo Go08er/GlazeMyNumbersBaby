@@ -633,7 +633,7 @@ impl GraphPage {
     }
 
     fn apply_ranges(&mut self) {
-        let p = |e: &TextEdit| e.text.replace('−', "-").trim().parse::<f64>().ok();
+        let p = |e: &TextEdit| variable::parse_bound(&e.text, self.language_separator);
         let ok = match (
             p(&self.ranges[0]),
             p(&self.ranges[1]),
@@ -667,7 +667,8 @@ impl GraphPage {
                 (vp.y_min, ys),
                 (vp.y_max, ys),
             ]) {
-                e.set_text(&graphing::viewport::range_text(v, span));
+                let text = graphing::viewport::range_text(v, span);
+                e.set_text(&variable::bound_shown(&text, self.language_separator));
                 // Shown from its start: a long one lost its minus.
                 e.home(false);
             }
@@ -2698,6 +2699,22 @@ mod tests {
         }
         assert!(g.adjust_slider(var_slider("a"), Adjust::To(0.5)));
         assert_eq!(g.vars["a"].text, "0,5");
+    }
+
+    /// So do the bounds in the graph's options.
+    #[test]
+    fn a_bound_is_read_and_shown_in_the_language() {
+        let mut g = GraphPage::build(session::from_list("x"), None, ',');
+        g.vp = Some(graphing::Viewport::default_for_size(640.0, 480.0));
+        for (typed, bound, text) in [("2,5", 2.5, "2,5"), ("3.5", 3.5, "3,5")] {
+            g.fill_ranges();
+            g.ranges[1].set_text(typed);
+            g.apply_ranges();
+            assert!(!g.range_error, "{typed}");
+            assert_eq!(g.vp.unwrap().x_max, bound, "{typed}");
+            g.fill_ranges();
+            assert_eq!(g.ranges[1].text, text);
+        }
     }
 
     /// Enter ends a run of typing: undone after typing on, the field has

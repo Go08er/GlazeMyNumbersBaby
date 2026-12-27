@@ -889,6 +889,37 @@ fn the_variable_field_reads_in_the_language() {
     });
 }
 
+/// The bounds in Graph options are read in the language too, and shown in it:
+/// X-Min typed with either point, then read again.
+#[test]
+fn the_range_fields_read_in_the_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    let typed = |text: &str| {
+        format!(
+            "focus:wc-range-entry;focuskeys:{text}{{enter}};wait:200;focus:wc-range-entry;fieldtext"
+        )
+    };
+    let steps = format!(
+        "clicktip:Graph options;wait:400;{};{}",
+        typed("-2.5"),
+        typed("-3,25")
+    );
+    let german = [("LANG", "de_DE.UTF-8")];
+    let said = stepped(&display, "range", &steps, &german);
+    let shown: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: fieldtext "))
+        .collect();
+    assert_eq!(shown, ["-2,5 | -2,5", "-3,25 | -3,25"], "{said}");
+}
+
 /// Graphing's variable field takes as its value what it shows, three
 /// decimals at most in the language, trailing zeros left out, so that
 /// reading that again (GTK does on Enter and as focus leaves, the text
