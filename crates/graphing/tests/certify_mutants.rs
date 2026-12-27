@@ -157,27 +157,6 @@ enum Seg {
     I(usize),
 }
 
-fn visit(v: &Value, path: &mut Vec<Seg>, f: &mut dyn FnMut(&[Seg], &Value)) {
-    f(path, v);
-    match v {
-        Value::Array(a) => {
-            for (i, x) in a.iter().enumerate() {
-                path.push(Seg::I(i));
-                visit(x, path, f);
-                path.pop();
-            }
-        }
-        Value::Object(o) => {
-            for (k, x) in o {
-                path.push(Seg::K(k.clone()));
-                visit(x, path, f);
-                path.pop();
-            }
-        }
-        _ => {}
-    }
-}
-
 fn at<'v>(v: &'v mut Value, path: &[Seg]) -> &'v mut Value {
     let mut cur = v;
     for s in path {
@@ -203,14 +182,25 @@ fn show(path: &[Seg]) -> String {
     if s.is_empty() { "value".into() } else { s }
 }
 
-/// The paths in `v` of the nodes `is` holds of.
+/// The paths in `v` of the nodes `is` holds of, each before those in it.
 fn paths(v: &Value, is: &dyn Fn(&Value) -> bool) -> Vec<Vec<Seg>> {
     let mut out = Vec::new();
-    visit(v, &mut Vec::new(), &mut |p, n| {
-        if is(n) {
-            out.push(p.to_vec());
+    let mut todo = vec![(Vec::new(), v)];
+    while let Some((path, v)) = todo.pop() {
+        let to = |last: Seg| [&path[..], &[last]].concat();
+        match v {
+            Value::Array(a) => {
+                todo.extend(a.iter().enumerate().rev().map(|(i, x)| (to(Seg::I(i)), x)));
+            }
+            Value::Object(o) => {
+                todo.extend(o.iter().rev().map(|(k, x)| (to(Seg::K(k.clone())), x)));
+            }
+            _ => {}
         }
-    });
+        if is(v) {
+            out.push(path);
+        }
+    }
     out
 }
 

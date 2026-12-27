@@ -14,7 +14,8 @@ mod iv;
 
 use super::judge::{Hard, Truth, Verdict, around};
 use super::list::Case;
-use graphing::ast::{BinOp, Constant, Expr, Func, Lit};
+use graphing::ast::{BinOp, Constant, Func, Lit};
+use graphing::flat::{self, Expr, View};
 use graphing::lexer::{ParseOptions, RelOp};
 use graphing::parser::parse_input;
 use graphing::{Point, TrigUnit, Viewport};
@@ -104,23 +105,22 @@ fn number(v: f64, lit: &Lit) -> Rational {
 
 /// An exponent written as an integer or a ratio of integers (only these
 /// give odd roots of negative numbers).
-fn written_ratio(e: &Expr) -> Option<Rational> {
-    let whole = |e: &Expr| match e {
-        Expr::Num(v, lit) => Some(number(*v, lit)).filter(|q| q.is_integer()),
-        Expr::Neg(a) => match &**a {
-            Expr::Num(v, lit) => Some(-number(*v, lit)).filter(|q| q.is_integer()),
-            _ => None,
-        },
-        _ => None,
+fn written_ratio(e: flat::Part<'_>) -> Option<Rational> {
+    let whole = |e: flat::Part<'_>| {
+        let (e, negative) = e.past_signs();
+        let View::Num(v, lit) = e.view() else {
+            return None;
+        };
+        let q = Some(number(v, lit)).filter(|q| q.is_integer())?;
+        Some(if negative { -q } else { q })
     };
-    match e {
-        Expr::Neg(a) => written_ratio(a).map(|q| -q),
-        Expr::Bin(BinOp::Div, a, b) => {
-            let (a, b) = (whole(a)?, whole(b)?);
-            (b != 0).then(|| a / b)
-        }
-        _ => whole(e),
-    }
+    let (ratio, negative) = e.past_signs();
+    let View::Bin(BinOp::Div, a, b) = ratio.view() else {
+        return whole(e);
+    };
+    let (a, b) = (whole(a)?, whole(b)?);
+    let q = (b != 0).then(|| a / b)?;
+    Some(if negative { -q } else { q })
 }
 
 /// b^k for a whole k: 0 only to a positive power.
@@ -145,61 +145,72 @@ fn power(b: &Val, k: &Integer) -> Val {
     }
 }
 
+/// `base` to the power written as `b`, which is `exponent`.
+fn pow(b: flat::Part<'_>, base: &Val, exponent: &Val) -> Val {
+    if let Some(q) = written_ratio(b) {
+        return if q.is_integer() {
+            power(base, q.numer())
+        } else {
+            Val::Within(iv::pow_ratio(&base.iv(), q.numer(), q.denom()))
+        };
+    }
+    let varies = b.contains_x() || b.contains_y();
+    match exponent {
+        // A constant exactly a whole number, however written.
+        Val::Exact(q) if q.is_integer() && !varies => power(base, q.numer()),
+        // An exponent that varies: a positive base, or 0 to a positive
+        // power.
+        Val::Exact(q) if q.is_integer() => match base {
+            Val::Exact(p) if *p < 0 => Val::undefined(),
+            Val::Exact(_) => power(base, q.numer()),
+            Val::Within(b) => Val::Within(iv::pow_var(b, &exponent.iv())),
+        },
+        // (Exactly not a whole number: as one that varies.)
+        Val::Exact(_) => Val::Within(iv::pow_var(&base.iv(), &exponent.iv())),
+        Val::Within(e) if varies => Val::Within(iv::pow_var(&base.iv(), e)),
+        Val::Within(e) => Val::Within(iv::pow_const(&base.iv(), e)),
+    }
+}
+
 impl Context {
     fn eval(&self, e: &Expr, x: &Val, y: &Val) -> Val {
-        match e {
-            Expr::Num(v, lit) => Val::Exact(number(*v, lit)),
-            Expr::Const(Constant::Pi) => Val::Within(iv::pi()),
-            Expr::Const(Constant::E) => Val::Within(iv::e()),
-            Expr::X => x.clone(),
-            Expr::Y => y.clone(),
-            Expr::Var(name) => {
+        // The values of the operands come before that of their operation.
+        let mut done: Vec<Val> = Vec::new();
+        for e in e.part().all() {
+            let operands = done.split_off(done.len() - e.children().count());
+            done.push(match e.view() {
+                View::X => x.clone(),
+                View::Y => y.clone(),
+                _ => self.value(e, &operands),
+            });
+        }
+        done.pop().expect("the whole")
+    }
+
+    /// That of one operation, or of what is no variable, given those of its
+    /// operands.
+    fn value(&self, e: flat::Part<'_>, of: &[Val]) -> Val {
+        match e.view() {
+            View::Num(v, lit) => Val::Exact(number(v, lit)),
+            View::Const(Constant::Pi) => Val::Within(iv::pi()),
+            View::Const(Constant::E) => Val::Within(iv::e()),
+            View::X | View::Y => unreachable!("told where they are"),
+            View::Var(name) => {
                 let v = self.sliders.iter().find(|(n, _)| n == name);
                 let v = v.unwrap_or_else(|| panic!("no slider {name}")).1;
                 Val::Exact(Rational::from_f64(v).expect("a finite slider"))
             }
-            Expr::Neg(a) => match self.eval(a, x, y) {
-                Val::Exact(q) => Val::Exact(-q),
-                Val::Within(v) => Val::Within(iv::neg(&v)),
+            View::Neg(_) => match &of[0] {
+                Val::Exact(q) => Val::Exact(Rational::from(-q)),
+                Val::Within(v) => Val::Within(iv::neg(v)),
             },
-            Expr::Degrees(a) => {
+            View::Degrees(_) => {
                 assert_eq!(self.unit, Unit::Degrees, "° outside degrees");
-                self.eval(a, x, y)
+                of[0].clone()
             }
-            Expr::Bin(BinOp::Pow, a, b) => self.pow(a, b, x, y),
-            Expr::Bin(op, a, b) => arithmetic(*op, &self.eval(a, x, y), &self.eval(b, x, y)),
-            Expr::Call(f, args) => {
-                let args: Vec<Val> = args.iter().map(|a| self.eval(a, x, y)).collect();
-                self.call(*f, &args)
-            }
-        }
-    }
-
-    fn pow(&self, a: &Expr, b: &Expr, x: &Val, y: &Val) -> Val {
-        let base = self.eval(a, x, y);
-        if let Some(q) = written_ratio(b) {
-            return if q.is_integer() {
-                power(&base, q.numer())
-            } else {
-                Val::Within(iv::pow_ratio(&base.iv(), q.numer(), q.denom()))
-            };
-        }
-        let exponent = self.eval(b, x, y);
-        let varies = b.contains_x() || b.contains_y();
-        match &exponent {
-            // A constant exactly a whole number, however written.
-            Val::Exact(q) if q.is_integer() && !varies => power(&base, q.numer()),
-            // An exponent that varies: a positive base, or 0 to a positive
-            // power.
-            Val::Exact(q) if q.is_integer() => match &base {
-                Val::Exact(p) if *p < 0 => Val::undefined(),
-                Val::Exact(_) => power(&base, q.numer()),
-                Val::Within(b) => Val::Within(iv::pow_var(b, &exponent.iv())),
-            },
-            // (Exactly not a whole number: as one that varies.)
-            Val::Exact(_) => Val::Within(iv::pow_var(&base.iv(), &exponent.iv())),
-            Val::Within(e) if varies => Val::Within(iv::pow_var(&base.iv(), e)),
-            Val::Within(e) => Val::Within(iv::pow_const(&base.iv(), e)),
+            View::Bin(BinOp::Pow, _, b) => pow(b, &of[0], &of[1]),
+            View::Bin(op, ..) => arithmetic(op, &of[0], &of[1]),
+            View::Call(f, _) => self.call(f, of),
         }
     }
 
@@ -364,11 +375,11 @@ fn part(text: &str) -> Part {
         let p = parse_input(piece, ParseOptions::default())
             .unwrap_or_else(|e| panic!("{piece}: {e:?}"));
         for (i, (op, _)) in p.rels.iter().enumerate() {
-            let (a, b) = (p.sides[i].clone(), p.sides[i + 1].clone());
+            let (a, b) = (p.sides[i].flat(), p.sides[i + 1].flat());
             let (f, op) = match op {
-                RelOp::Gt => (Expr::bin(BinOp::Sub, b, a), RelOp::Lt),
-                RelOp::Ge => (Expr::bin(BinOp::Sub, b, a), RelOp::Le),
-                op => (Expr::bin(BinOp::Sub, a, b), *op),
+                RelOp::Gt => (Expr::bin(BinOp::Sub, b, a.part()), RelOp::Lt),
+                RelOp::Ge => (Expr::bin(BinOp::Sub, b, a.part()), RelOp::Le),
+                op => (Expr::bin(BinOp::Sub, a, b.part()), *op),
             };
             out.push(Condition { f, op });
         }

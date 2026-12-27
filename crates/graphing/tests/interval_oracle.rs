@@ -16,6 +16,7 @@
 use graphing::Equation;
 use graphing::ast::{BinOp, Constant, Expr, Func, Lit};
 use graphing::compile::CompileOptions;
+use graphing::flat::{Part, View};
 use graphing::functions::TrigUnit;
 use graphing::interval::{Ctx, Dec, DecInterval, Interval, derivs_valid, elem, taylor};
 use graphing::plot::relation_probe;
@@ -1921,120 +1922,111 @@ fn constants_enclose_mpfr() {
 /// (`1.0000000000000001` is none, though its double is 1: each number of
 /// the tree carries the decimal typed, `Lit`), of any size, in lowest
 /// terms (review 15, R15-M-01: 1000001/3 is one, 1000001/3000003 is 1/3).
-fn written_ratio(e: &Expr) -> Option<(rug::Integer, rug::Integer)> {
-    fn int(e: &Expr) -> Option<rug::Integer> {
-        match e {
-            Expr::Num(v, Lit::Exact) if *v == v.trunc() => rug::Integer::from_f64(*v),
-            Expr::Num(_, Lit::Decimal(d)) if !d.contains('.') => d.parse().ok(),
-            Expr::Neg(a) => int(a).map(|v| -v),
-            _ => None,
-        }
-    }
-    let (p, q) = match e {
-        Expr::Neg(a) => {
-            let (p, q) = written_ratio(a)?;
-            return Some((-p, q));
-        }
-        Expr::Bin(BinOp::Div, a, b) => (int(a)?, int(b)?),
-        _ => (int(e)?, rug::Integer::from(1)),
+fn written_ratio(e: Part<'_>) -> Option<(rug::Integer, rug::Integer)> {
+    let int = |e: Part<'_>| {
+        let (e, negative) = e.past_signs();
+        let n: rug::Integer = match e.view() {
+            View::Num(v, Lit::Exact) if v == v.trunc() => rug::Integer::from_f64(v)?,
+            View::Num(_, Lit::Decimal(d)) if !d.contains('.') => d.parse().ok()?,
+            _ => return None,
+        };
+        Some(if negative { -n } else { n })
+    };
+    let (ratio, negative) = e.past_signs();
+    let (p, q) = match ratio.view() {
+        View::Bin(BinOp::Div, a, b) => (int(a)?, int(b)?),
+        _ => (int(ratio)?, rug::Integer::from(1)),
     };
     if q == 0 {
         return None;
     }
+    let p = if negative { -p } else { p };
     Some(rug::Rational::from((p, q)).into_numer_denom())
 }
 
 /// The app's function at an exact point, in MPFR.
 fn mp_eval(e: &Expr, x: &Float, unit: TrigUnit, prec: u32) -> Option<Float> {
-    let ev = |a: &Expr| mp_eval(a, x, unit, prec);
-    Some(match e {
+    // The values of the operands come before that of their operation.
+    let mut done: Vec<Option<Float>> = Vec::new();
+    for e in e.flat().part().all() {
+        let operands = done.split_off(done.len() - e.children().count());
+        let operands: Option<Vec<Float>> = operands.into_iter().collect();
+        done.push(operands.and_then(|of| mp_node(e, &of, x, unit, prec)));
+    }
+    done.pop().expect("the whole")
+}
+
+/// One operation of it, given its operands' values.
+fn mp_node(e: Part<'_>, of: &[Float], x: &Float, unit: TrigUnit, prec: u32) -> Option<Float> {
+    let value = match e.view() {
         // The decimal typed, as the tree records it for each number.
-        Expr::Num(v, lit) => match lit.digits() {
+        View::Num(v, lit) => match lit.digits() {
             Some(t) => Float::with_val(prec, Float::parse(t).ok()?),
-            None => Float::with_val(prec, *v),
+            None => Float::with_val(prec, v),
         },
-        Expr::Const(Constant::Pi) => Float::with_val(prec, MpConst::Pi),
-        Expr::Const(Constant::E) => Float::with_val(prec, 1u32).exp(),
-        Expr::X => x.clone(),
-        Expr::Y => Y.with_borrow(|y| y.clone())?,
-        Expr::Var(_) => return None,
-        Expr::Neg(a) => -ev(a)?,
-        Expr::Degrees(a) => ev(a)?,
-        Expr::Bin(BinOp::Pow, a, b) => {
-            let u = ev(a)?;
-            if let Some((p, q)) = written_ratio(b) {
-                return match (p.to_i32(), q.to_i32()) {
-                    (Some(p), Some(1)) => mp_powi(&u, p),
-                    (Some(p), Some(q)) => mp_powrat(&u, p, q),
-                    _ => mp_powratio(&u, &p, &q),
-                };
-            }
-            let v = ev(b)?;
-            let constant = !b.contains_x() && !b.contains_y();
-            if constant && v.is_integer() && v.clone().abs() < 1e6 {
-                return mp_powi(&u, v.to_f64() as i32);
-            }
-            return mp_pow(&u, &v);
-        }
-        Expr::Bin(op, a, b) => {
-            let (u, v) = (ev(a)?, ev(b)?);
+        View::Const(Constant::Pi) => Float::with_val(prec, MpConst::Pi),
+        View::Const(Constant::E) => Float::with_val(prec, 1u32).exp(),
+        View::X => x.clone(),
+        View::Y => Y.with_borrow(|y| y.clone())?,
+        View::Var(_) => return None,
+        View::Neg(_) => -of[0].clone(),
+        View::Degrees(_) => of[0].clone(),
+        View::Bin(op, _, b) => {
+            let (u, v) = (&of[0], &of[1]);
             match op {
                 BinOp::Add => Float::with_val(prec, u + v),
                 BinOp::Sub => Float::with_val(prec, u - v),
                 BinOp::Mul => Float::with_val(prec, u * v),
-                BinOp::Div => {
-                    if v.is_zero() {
-                        return None;
-                    }
-                    Float::with_val(prec, u / v)
-                }
-                BinOp::Pow => unreachable!(),
+                BinOp::Div if v.is_zero() => return None,
+                BinOp::Div => Float::with_val(prec, u / v),
+                BinOp::Pow => return mp_power(u, b, v),
             }
         }
-        Expr::Call(f, args) => {
-            let a0 = ev(&args[0])?;
-            match f {
-                Func::LogBase => {
-                    let x2 = ev(&args[1])?;
-                    if a0 <= 0 || a0 == 1 || x2 <= 0 {
-                        return None;
-                    }
-                    Float::with_val(prec, x2.ln() / a0.ln())
-                }
-                Func::Mod => mp_mod(&a0, &ev(&args[1])?)?,
-                Func::NCr | Func::NPr => mp_ncr(&a0, &ev(&args[1])?, *f == Func::NPr)?,
-                Func::Root => {
-                    let n = ev(&args[1])?;
-                    if n.is_integer() && n.clone().abs() < 1e6 && !n.is_zero() {
-                        let k = n.to_f64() as i32;
-                        return if k > 0 {
-                            mp_powrat(&a0, 1, k)
-                        } else {
-                            mp_powrat(&a0, -1, -k)
-                        };
-                    }
-                    return mp_root(&a0, &n, prec);
-                }
-                Func::Min | Func::Max => {
-                    let mut acc = a0;
-                    for a in &args[1..] {
-                        let b = ev(a)?;
-                        acc = if *f == Func::Min {
-                            acc.min(&b)
-                        } else {
-                            acc.max(&b)
-                        };
-                    }
-                    acc
-                }
-                f => {
-                    let r = mp_unary(*f, &a0, unit)?;
-                    Float::with_val(prec, r)
-                }
+        View::Call(f, _) => return mp_call(f, of, unit, prec),
+    };
+    defined(value)
+}
+
+/// u to the power written as `b`, which is v.
+fn mp_power(u: &Float, b: Part<'_>, v: &Float) -> Option<Float> {
+    if let Some((p, q)) = written_ratio(b) {
+        return match (p.to_i32(), q.to_i32()) {
+            (Some(p), Some(1)) => mp_powi(u, p),
+            (Some(p), Some(q)) => mp_powrat(u, p, q),
+            _ => mp_powratio(u, &p, &q),
+        };
+    }
+    let constant = !b.contains_x() && !b.contains_y();
+    if constant && v.is_integer() && v.clone().abs() < 1e6 {
+        return mp_powi(u, v.to_f64() as i32);
+    }
+    mp_pow(u, v)
+}
+
+fn mp_call(f: Func, of: &[Float], unit: TrigUnit, prec: u32) -> Option<Float> {
+    let a = &of[0];
+    let value = match f {
+        Func::LogBase => {
+            if *a <= 0 || *a == 1 || of[1] <= 0 {
+                return None;
             }
+            Float::with_val(prec, of[1].clone().ln() / a.clone().ln())
         }
-    })
-    .and_then(defined)
+        Func::Mod => mp_mod(a, &of[1])?,
+        Func::NCr | Func::NPr => mp_ncr(a, &of[1], f == Func::NPr)?,
+        Func::Root => {
+            let n = &of[1];
+            if n.is_integer() && n.clone().abs() < 1e6 && !n.is_zero() {
+                let k = n.to_f64() as i32;
+                return mp_powrat(a, k.signum(), k.abs());
+            }
+            return mp_root(a, n, prec);
+        }
+        Func::Min => of[1..].iter().fold(a.clone(), |m, b| m.min(b)),
+        Func::Max => of[1..].iter().fold(a.clone(), |m, b| m.max(b)),
+        f => Float::with_val(prec, mp_unary(f, a, unit)?),
+    };
+    defined(value)
 }
 
 /// Expressions covering every function, with their units.
@@ -2727,22 +2719,12 @@ fn written_ratios_of_any_size_are_enclosed() {
                         );
                         // f′ = (p/q)·f/x, where it is valid.
                         if derivs_valid(&s, 1) && x != 0.0 {
-                            let (p, q) = written_ratio(match f {
-                                Expr::Bin(BinOp::Pow, _, b) => b,
-                                _ => unreachable!(),
-                            })
-                            .unwrap();
+                            let Expr::Bin(BinOp::Pow, base, power) = f else {
+                                unreachable!()
+                            };
+                            let (p, q) = written_ratio(power.flat().part()).unwrap();
                             let r = Float::with_val(P, rug::Rational::from((p, q)));
-                            let base = mp_eval(
-                                match f {
-                                    Expr::Bin(BinOp::Pow, a, _) => a,
-                                    _ => unreachable!(),
-                                },
-                                &mp(x),
-                                TrigUnit::Radians,
-                                P,
-                            )
-                            .unwrap();
+                            let base = mp_eval(base, &mp(x), TrigUnit::Radians, P).unwrap();
                             if !base.is_zero() {
                                 let d = Float::with_val(P, r * &v) / base;
                                 assert!(

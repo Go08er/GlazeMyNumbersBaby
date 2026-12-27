@@ -32,6 +32,30 @@ def rs(f):
 units = {'R': mp.mpf(1), 'D': mp.pi / 180, 'G': mp.pi / 200}
 
 
+def by_turns(name, u, x):
+    """A circular function at x >= 0 degrees or grads."""
+    turn = 360 if u == 'D' else 400
+    # Exactly x mod a turn (a dyadic rational), then exact quarters.
+    r = Fraction(x) % turn
+    X = mp.mpf(r.numerator) / r.denominator
+    q = r / (Fraction(turn) / 4)
+    if q.denominator == 1:
+        qi = int(q) % 4
+        s, c = [(0, 1), (1, 0), (0, -1), (-1, 0)][qi]
+        vals = {
+            'sin': s, 'cos': c,
+            'tan': None if c == 0 else mp.mpf(s) / c,
+            'sec': None if c == 0 else mp.mpf(1) / c,
+            'csc': None if s == 0 else mp.mpf(1) / s,
+            'cot': None if s == 0 else mp.mpf(c) / s,
+        }
+        v = vals[name]
+        return None if v is None else mp.mpf(v)
+    a = X * units[u]
+    return {'sin': mp.sin, 'cos': mp.cos, 'tan': mp.tan, 'sec': mp.sec,
+            'csc': mp.csc, 'cot': mp.cot}[name](a)
+
+
 def F(name, u, x):
     X = mp.mpf(x)
     k = units[u] if u else None
@@ -43,36 +67,12 @@ def F(name, u, x):
                      'csc': mp.csc, 'cot': mp.cot}[name](X) if not (
                          name in ('csc', 'cot') and X == 0) else None
                 return None if v is None else +v
-        if u != 'R' and x < 0:
-            # Odd (sin, tan, csc, cot) or even (cos, sec): |x| reduced exactly
-            # beats x mod a turn, which is a turn less a tiny amount.
-            v = F(name, u, -x)
-            if v is None:
-                return None
-            return v if name in ('cos', 'sec') else -v
-        if u != 'R':
-            turn = 360 if u == 'D' else 400
-            # Exactly x mod a turn (a dyadic rational), then exact quarters.
-            r = Fraction(x) % turn
-            X = mp.mpf(r.numerator) / r.denominator
-            q = r / (Fraction(turn) / 4)
-            if q.denominator == 1:
-                qi = int(q) % 4
-                s, c = [(0, 1), (1, 0), (0, -1), (-1, 0)][qi]
-                vals = {
-                    'sin': s, 'cos': c,
-                    'tan': None if c == 0 else mp.mpf(s) / c,
-                    'sec': None if c == 0 else mp.mpf(1) / c,
-                    'csc': None if s == 0 else mp.mpf(1) / s,
-                    'cot': None if s == 0 else mp.mpf(c) / s,
-                }
-                v = vals[name]
-                return None if v is None else mp.mpf(v)
-        if name in ('csc', 'cot') and X == 0:
-            return None
-        a = X * k
-        return {'sin': mp.sin, 'cos': mp.cos, 'tan': mp.tan, 'sec': mp.sec,
-                'csc': mp.csc, 'cot': mp.cot}[name](a)
+        # Odd (sin, tan, csc, cot) or even (cos, sec): |x| reduced exactly
+        # beats x mod a turn, which is a turn less a tiny amount.
+        v = by_turns(name, u, abs(x))
+        if v is None or x >= 0 or name in ('cos', 'sec'):
+            return v
+        return -v
     if name in ('asin', 'acos', 'atan', 'asec', 'acsc', 'acot'):
         if name == 'asin':
             if abs(X) > 1:

@@ -106,7 +106,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use generate::{Case, T};
+use generate::{Case, T, What};
 use graphing::TrigUnit;
 use views::{Finding, Outcome, Setup, group};
 
@@ -190,28 +190,29 @@ fn minimise(case: &Case, class: &str, budget: usize) -> Case {
         if tries >= budget {
             break;
         }
-        for path in best.expr.paths() {
-            let node = best.expr.at(&path).clone();
-            let mut with: Vec<T> = node.children().into_iter().cloned().collect();
+        for place in best.expr.places() {
+            let node = best.expr.at(place);
+            let is_text = matches!(node.what(), What::Raw(_) | What::Var(_));
+            let mut with = node.children();
             for leaf in [
-                T::X,
+                generate::x(),
                 generate::num("1"),
                 generate::num("2"),
                 generate::num("0"),
             ] {
-                if node.size() > 1 || matches!(node, T::Raw(_) | T::Var(_)) {
+                if node.size() > 1 || is_text {
                     with.push(leaf);
                 }
             }
             for w in with {
-                if w == node || w.size() >= node.size() && !matches!(node, T::Raw(_) | T::Var(_)) {
+                if w == node || w.size() >= node.size() && !is_text {
                     continue;
                 }
                 if tries >= budget {
                     break 'again;
                 }
                 let cand = Case {
-                    expr: best.expr.replaced(&path, &w),
+                    expr: best.expr.replaced(place, &w),
                     ..best.clone()
                 };
                 if cand.expr.text().len() < best.expr.text().len() && still(&cand, &mut tries) {

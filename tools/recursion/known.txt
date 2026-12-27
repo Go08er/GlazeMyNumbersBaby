@@ -38,9 +38,6 @@ calls crates/gmnb-theme/src/schema.rs check
 calls crates/gmnb-theme/src/schema.rs neutral
 calls crates/gmnb-theme/src/style.rs unknown
 calls crates/gmnb-theme/src/value.rs ThemeValue as Drop::drop
-calls crates/graphing/examples/oracle/checks.rs F::error
-calls crates/graphing/examples/oracle/checks.rs constants
-calls crates/graphing/examples/oracle/checks.rs guarded
 calls crates/graphing/src/old/lexer.rs tokenize_with
 calls crates/graphing/src/old/parser.rs Parser::nested
 calls crates/graphing/src/old/parser.rs Parser::parse_denominator
@@ -85,28 +82,6 @@ calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_by_rule
 calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_atom
 calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_choice
 calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_sum
-calls crates/graphing/tests/certify_mutants.rs visit
-calls crates/graphing/tests/crossfuzz/generate.rs Gen::ordinary
-calls crates/graphing/tests/crossfuzz/generate.rs T::at
-calls crates/graphing/tests/crossfuzz/generate.rs T::has_var
-calls crates/graphing/tests/crossfuzz/generate.rs T::paths::go
-calls crates/graphing/tests/crossfuzz/generate.rs T::replaced
-calls crates/graphing/tests/crossfuzz/generate.rs T::size
-calls crates/graphing/tests/crossfuzz/generate.rs T::text
-calls crates/graphing/tests/crossfuzz/generate.rs T::unit
-calls crates/graphing/tests/crossfuzz/generate.rs gcd
-calls crates/graphing/tests/crossfuzz/views.rs first_difference
-calls crates/graphing/tests/crossfuzz/views.rs literal_arithmetic
-calls crates/graphing/tests/crossfuzz/views.rs noisy
-calls crates/graphing/tests/far_invariant.rs Case::core
-calls crates/graphing/tests/far_invariant.rs Case::other
-calls crates/graphing/tests/far_invariant.rs Case::transform
-calls crates/graphing/tests/interval_oracle.rs mp_eval
-calls crates/graphing/tests/interval_oracle.rs written_ratio
-calls crates/graphing/tests/interval_oracle.rs written_ratio::int
-calls crates/graphing/tests/relations/truth.rs Context::eval
-calls crates/graphing/tests/relations/truth.rs Context::pow
-calls crates/graphing/tests/relations/truth.rs written_ratio
 calls crates/graphing/tests/replay/algebra.rs Field::call
 calls crates/graphing/tests/replay/algebra.rs Field::d
 calls crates/graphing/tests/replay/algebra.rs Field::dpoly
@@ -181,12 +156,6 @@ calls crates/graphing/tests/replay/rows.rs shared_item::assign
 calls crates/graphing/tests/replay/series.rs div
 calls crates/graphing/tests/replay/series.rs div_shift
 calls crates/graphing/tests/replay/series.rs step
-calls crates/graphing/tests/replay_fuzz.rs Gen::rough_stretch
-calls crates/graphing/tests/replay_fuzz.rs Gen::stretch
-calls crates/graphing/tests/replay_fuzz.rs Truth::judge_list_periodic::search
-calls crates/graphing/tests/replay_fuzz.rs matched::assign
-calls crates/graphing/tests/review11_primitives.py F
-calls crates/graphing/tests/simplify_rules.rs sample
 calls crates/unitconv/src/view_model.rs UnitConverterViewModel::localize
 calls crates/unitconv/src/view_model.rs UnitConverterViewModel::on_currency_data_load_finished
 calls crates/unitconv/src/view_model.rs UnitConverterViewModel::on_unit_changed
@@ -202,7 +171,6 @@ calls tools/native/atspi.py walk
 
 # Types that contain themselves.
 type appcore::dbus::Value
-type crossfuzz::generate::T
 type gmnb_theme::schema::Node
 type gmnb_theme::types::Value
 type gmnb_theme::value::ThemeValue

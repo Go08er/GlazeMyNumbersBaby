@@ -211,7 +211,6 @@ impl Expr {
         Expr { nodes }
     }
 
-    /// `-a`.
     /// `what` over these operands, the first one first.
     pub(crate) fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
         let mut nodes: Vec<Node> = operands.into_iter().flat_map(|a| a.nodes).collect();
@@ -219,6 +218,7 @@ impl Expr {
         Expr { nodes }
     }
 
+    /// `-a`.
     pub fn minus(a: Expr) -> Expr {
         let mut nodes = a.nodes;
         cover(&mut nodes, What::Neg, 0);
@@ -530,7 +530,7 @@ impl<'a> Part<'a> {
     }
 
     /// Until everything reads the flat form: this in the old one.
-    pub(crate) fn tree(self) -> ast::Expr {
+    pub fn tree(self) -> ast::Expr {
         self.into()
     }
 

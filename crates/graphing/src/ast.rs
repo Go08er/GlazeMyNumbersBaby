@@ -622,7 +622,7 @@ impl Expr {
     }
 
     /// Until everything reads the flat form: this one in it.
-    pub(crate) fn flat(&self) -> flat::Expr {
+    pub fn flat(&self) -> flat::Expr {
         self.into()
     }
 

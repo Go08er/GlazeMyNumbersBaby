@@ -3921,6 +3921,15 @@ fn c_kink_at(a: f64, b: f64, at: f64, left: bool, right: bool) -> Value {
 
 // ------------------------------------------------------------ claim sets
 
+/// What is left of a stretch to make claims about once it is divided.
+enum Rest {
+    Stretch(f64, f64),
+    /// A point, claims about which come with this chance.
+    Point(f64, f64),
+    /// The box [l, r] about a cut ([`Gen::kink_box`]).
+    KinkBox(f64, f64, Place),
+}
+
 /// Makes up true claims about f⁽ᵏ⁾ over stretches of x, aimed at the
 /// shapes that bear on row inference: boxes ending on a feature or a
 /// double off it, one-ulp gaps, points at and beside zeros.
@@ -4077,7 +4086,7 @@ impl Gen<'_> {
     /// value: the certifier's shape (the stretches up to the kink box
     /// beside it, the box of the doubles about it), a kink box over all of
     /// [a, b], or a gap.
-    fn rough_stretch(&mut self, a: f64, b: f64, c: &Place, inner: &[f64], depth: u32) {
+    fn rough_stretch(&mut self, a: f64, b: f64, c: &Place, inner: &[f64], rest: &mut Vec<Rest>) {
         let (cl, ch) = c.clone().enc();
         let (bl, bh) = if cl == ch {
             (cl.next_down(), ch.next_up())
@@ -4088,11 +4097,11 @@ impl Gen<'_> {
             0..=2 => {
                 // Up to the kink's box, the box, and on from it.
                 if a < bl {
-                    self.stretch(a, bl.min(b), depth + 1);
+                    rest.push(Rest::Stretch(a, bl.min(b)));
                 }
-                self.kink_box(bl, bh, c);
+                rest.push(Rest::KinkBox(bl, bh, c.clone()));
                 if bh < b {
-                    self.stretch(bh.max(a), b, depth + 1);
+                    rest.push(Rest::Stretch(bh.max(a), b));
                 }
             }
             3 if a < cl && ch < b => self.kink_box(a, b, c),
@@ -4100,7 +4109,7 @@ impl Gen<'_> {
             _ if !inner.is_empty() => {
                 let mut last = a;
                 for &m in inner.iter().chain(std::iter::once(&b)) {
-                    self.stretch(last, m, depth + 1);
+                    rest.push(Rest::Stretch(last, m));
                     last = m;
                 }
             }
@@ -4110,10 +4119,30 @@ impl Gen<'_> {
 
     /// Claims covering [a, b] (a < b, both atoms).
     fn stretch(&mut self, a: f64, b: f64, depth: u32) {
-        let k = self.k;
-        if a >= b || depth > 40 {
-            return;
+        // What is still to be claimed, the next last, each with how many
+        // times the stretch it is of was divided.
+        let mut ahead = vec![(Rest::Stretch(a, b), depth)];
+        while let Some((next, depth)) = ahead.pop() {
+            match next {
+                Rest::Stretch(a, b) if a < b && depth <= 40 => {
+                    let mut rest = Vec::new();
+                    self.undivided(a, b, &mut rest);
+                    ahead.extend(rest.into_iter().rev().map(|r| (r, depth + 1)));
+                }
+                Rest::Stretch(..) => {}
+                Rest::Point(x, chance) => {
+                    if self.rng.chance(chance) {
+                        self.point(x);
+                    }
+                }
+                Rest::KinkBox(l, r, c) => self.kink_box(l, r, &c),
+            }
         }
+    }
+
+    /// Claims covering [a, b], or into `rest` what covers it, in order.
+    fn undivided(&mut self, a: f64, b: f64, rest: &mut Vec<Rest>) {
+        let k = self.k;
         if self.t.dom.misses_box(a, b) {
             if self.rng.chance(0.4) {
                 self.push(c_box("Undefined", a, b));
@@ -4126,16 +4155,14 @@ impl Gen<'_> {
             .copied()
             .filter(|g| a < *g && *g < b)
             .collect();
-        let split = |g: &mut Gen, inner: &[f64]| {
+        let split = |rest: &mut Vec<Rest>| {
             // At every atom inside, each piece then elementary.
             let mut last = a;
-            for &m in inner.iter().chain(std::iter::once(&b)) {
-                g.stretch(last, m, depth + 1);
-                if m < b && g.rng.chance(0.2) {
-                    g.point(m);
-                }
+            for &m in &inner {
+                rest.extend([Rest::Stretch(last, m), Rest::Point(m, 0.2)]);
                 last = m;
             }
+            rest.push(Rest::Stretch(last, b));
         };
         if !self.t.dom.holds_box(a, b) {
             // A domain end or the hole inside: elementary pieces, and a gap
@@ -4143,7 +4170,7 @@ impl Gen<'_> {
             if inner.is_empty() {
                 self.gap(a, b);
             } else {
-                split(self, &inner);
+                split(rest);
             }
             return;
         }
@@ -4168,12 +4195,12 @@ impl Gen<'_> {
                 let evs = self.t.events_within(k, a, b);
                 match evs.as_slice() {
                     [(c, true)] if self.rng.chance(0.7) => {
-                        self.rough_stretch(a, b, &c.clone(), &inner, depth)
+                        self.rough_stretch(a, b, c, &inner, rest)
                     }
                     _ => self.gap(a, b),
                 }
             } else {
-                split(self, &inner);
+                split(rest);
             }
             return;
         }
@@ -4203,7 +4230,7 @@ impl Gen<'_> {
             }
             1 if rs[0].1 => {
                 let c = rs[0].0.clone();
-                self.rough_stretch(a, b, &c, &inner, depth);
+                self.rough_stretch(a, b, &c, &inner, rest);
             }
             1 => {
                 let mut r = rs[0].0.clone();
@@ -4219,11 +4246,11 @@ impl Gen<'_> {
                                 self.push(c_sides(k, a, b, Some(e), sl, sr, k == 2));
                             }
                             _ => {
-                                self.stretch(a, e, depth + 1);
-                                if self.rng.chance(0.6) {
-                                    self.point(e);
-                                }
-                                self.stretch(e, b, depth + 1);
+                                rest.extend([
+                                    Rest::Stretch(a, e),
+                                    Rest::Point(e, 0.6),
+                                    Rest::Stretch(e, b),
+                                ]);
                             }
                         }
                     } else {
@@ -4235,15 +4262,17 @@ impl Gen<'_> {
                             1 | 2 if s.is_some() => {
                                 self.push(c_touch(k, a, b, e, s.expect("signed")));
                             }
-                            _ if !inner.is_empty() => split(self, &inner),
+                            _ if !inner.is_empty() => split(rest),
                             _ => self.gap(a, b),
                         }
                     }
                 } else if a < rl && rh < b {
                     // Between two doubles inside: a box about it.
-                    self.stretch(a, rl, depth + 1);
-                    self.stretch(rl, rh, depth + 1);
-                    self.stretch(rh, b, depth + 1);
+                    rest.extend([
+                        Rest::Stretch(a, rl),
+                        Rest::Stretch(rl, rh),
+                        Rest::Stretch(rh, b),
+                    ]);
                 } else {
                     // The box is [rl, rh] (or within it).
                     let (pa, pb) = (self.above(a), self.above(b));
@@ -4262,7 +4291,7 @@ impl Gen<'_> {
                 if inner.is_empty() {
                     self.gap(a, b);
                 } else {
-                    split(self, &inner);
+                    split(rest);
                 }
             }
         }
@@ -4572,44 +4601,87 @@ fn items_of(row: &str, value: &Value) -> Option<Vec<Item>> {
         .collect()
 }
 
-/// A bipartite matching that gives each of `left` an item of its own.
+/// The first of `options` that can't be given an item of its own from its
+/// list, the ones before it having one each (a bipartite matching).
 fn matched(options: &[Vec<usize>]) -> Option<usize> {
-    fn assign(
-        p: usize,
-        options: &[Vec<usize>],
-        owner: &mut BTreeMap<usize, usize>,
-        seen: &mut Vec<bool>,
-    ) -> bool {
-        for &o in &options[p] {
-            if seen[o] {
-                continue;
-            }
-            seen[o] = true;
-            let free = match owner.get(&o).copied() {
-                None => true,
-                Some(q) => assign(q, options, owner, seen),
-            };
-            if free {
-                owner.insert(o, p);
-                return true;
-            }
-        }
-        false
-    }
-    let n = options.iter().flatten().max().map_or(0, |m| m + 1);
     let mut owner = BTreeMap::new();
-    for p in 0..options.len() {
-        let mut seen = vec![false; n];
-        if !assign(p, options, &mut owner, &mut seen) {
-            return Some(p);
+    (0..options.len()).find(|&p| !assign(p, options, &mut owner))
+}
+
+/// Gives `p` one of its options, if need be by moving who has it to another
+/// of theirs, and so on (an augmenting path).
+fn assign(p: usize, options: &[Vec<usize>], owner: &mut BTreeMap<usize, usize>) -> bool {
+    let mut seen = Vec::new();
+    // Each has what the one before wants, and the option to look at next.
+    let mut path = vec![(p, 0)];
+    while let Some((q, next)) = path.last_mut() {
+        let Some(&o) = options[*q].get(*next) else {
+            path.pop();
+            continue;
+        };
+        *next += 1;
+        if seen.contains(&o) {
+            continue;
         }
+        seen.push(o);
+        let Some(&other) = owner.get(&o) else {
+            owner.extend(path.iter().map(|&(q, next)| (options[q][next - 1], q)));
+            return true;
+        };
+        path.push((other, 0));
     }
-    None
+    false
 }
 
 /// A monotone piece's end: where (an enclosure), whether included; None:
 /// infinite.
 type End = Option<((f64, f64), bool)>;
+
+/// What an item of a periodic f's row may stand for: a feature (its s), or
+/// an orbit s0 + i·step of them.
+#[derive(Clone)]
+enum Reading {
+    One(Rational),
+    Orbit(Rational, Rational),
+}
+
+/// Whether some choice of a reading for every item, no two that `meet`, is
+/// `ok`: depth first, and None where a few thousand choices don't settle it.
+fn one_of_each(
+    readings: &[Vec<Reading>],
+    meet: &dyn Fn(&Reading, &Reading) -> bool,
+    ok: &dyn Fn(&[Reading]) -> bool,
+) -> Option<bool> {
+    if readings.is_empty() {
+        return Some(ok(&[]));
+    }
+    let mut chosen: Vec<Reading> = Vec::new();
+    let mut tried = 1;
+    // For each item up to the one looked at, the reading to try next.
+    let mut next = vec![0];
+    while let Some(at) = next.pop() {
+        let item = next.len();
+        chosen.truncate(item);
+        let Some(r) = readings[item].get(at) else {
+            continue;
+        };
+        next.push(at + 1);
+        if chosen.iter().any(|c| meet(c, r)) {
+            continue;
+        }
+        tried += 1;
+        if tried > 20_000 {
+            return None;
+        }
+        chosen.push(r.clone());
+        if chosen.len() < readings.len() {
+            next.push(0);
+        } else if ok(&chosen) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
 
 /// A piece's low (`low`) or high end: `NegInf` only low, `PosInf` only
 /// high, or at an enclosure that holds a real. (Any string was read as
@@ -5307,11 +5379,6 @@ impl Truth {
         // 180 of −cot(−x + ½)° holds two zeros of one orbit; through
         // [−382.5, −292.5] every 180 of −sin(2x − 135)°'s inflections, two
         // orbits, either a true family.)
-        #[derive(Clone)]
-        enum Reading {
-            One(Rational),
-            Orbit(Rational, Rational),
-        }
         let mut readings: Vec<Vec<Reading>> = Vec::new();
         let mut alone = false;
         let feats = per.feats_s(row);
@@ -5429,36 +5496,6 @@ impl Truth {
                 Reading::Orbit(s0, st) => in_orbit(s, s0, st),
             })
         };
-        // A reading of every item, each apart from the others (depth
-        // first, a few thousand at most).
-        let mut tried = 0u32;
-        fn search(
-            i: usize,
-            readings: &[Vec<Reading>],
-            chosen: &mut Vec<Reading>,
-            ok: &dyn Fn(&[Reading]) -> bool,
-            meet: &dyn Fn(&Reading, &Reading) -> bool,
-            tried: &mut u32,
-        ) -> bool {
-            *tried += 1;
-            if *tried > 20_000 {
-                return false;
-            }
-            if i == readings.len() {
-                return ok(chosen);
-            }
-            for r in &readings[i] {
-                if chosen.iter().any(|c| meet(c, r)) {
-                    continue;
-                }
-                chosen.push(r.clone());
-                if search(i + 1, readings, chosen, ok, meet, tried) {
-                    return true;
-                }
-                chosen.pop();
-            }
-            false
-        }
         let ok = |chosen: &[Reading]| {
             if let Some(wanted) = &whole_density {
                 let density = chosen.iter().fold(qi(0), |sum, r| match r {
@@ -5470,20 +5507,18 @@ impl Truth {
                 wanted.iter().all(|s| covered(chosen, s))
             }
         };
-        if search(0, &readings, &mut Vec::new(), &ok, &meet, &mut tried) {
-            Verdict::True
-        } else if tried > 20_000 {
+        match one_of_each(&readings, &meet, &ok) {
+            Some(true) => Verdict::True,
             // (Not every reading tried: no verdict, rather than a false one.)
-            Verdict::Unknown("too many readings of the items".into())
-        } else {
-            Verdict::False(format!(
+            None => Verdict::Unknown("too many readings of the items".into()),
+            Some(false) => Verdict::False(format!(
                 "no reading of its items lists each {row} item once{}",
                 if scope.complete() {
                     format!(" and every one in {scope:?}")
                 } else {
                     String::new()
                 }
-            ))
+            )),
         }
     }
 

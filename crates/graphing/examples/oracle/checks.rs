@@ -16,8 +16,9 @@ use graphing::analysis::{
     AnalysisError, Family, Interval, KeyGraphFeatures, Monotonicity, Parity, Periodicity, analyze,
     flags,
 };
-use graphing::ast::Expr;
+use graphing::ast::{BinOp, Expr, Func};
 use graphing::compile::{CompileOptions, Program, Sliders, VariableValues};
+use graphing::flat::{Down, Part, View};
 use graphing::lexer::ParseOptions;
 use graphing::{Equation, TrigUnit};
 
@@ -364,9 +365,23 @@ impl F {
     /// over the error at twelve points of it if that is more). x and the
     /// literals are exact.
     pub fn error(&self, e: &Expr, x: f64) -> (f64, f64) {
-        use graphing::ast::BinOp;
+        let e = e.flat();
+        // The parts whose node is still to come, each with its value.
+        let mut open: Vec<(Part<'_>, f64, f64)> = Vec::new();
+        for part in e.part().all() {
+            let operands = open.split_off(open.len() - part.children().count());
+            let (v, error) = self.error_over(part, &operands, x);
+            open.push((part, v, error));
+        }
+        let (_, v, error) = open.pop().expect("one expression");
+        (v, error)
+    }
+
+    /// e's value and the bound on its error, over its operands' values and
+    /// theirs.
+    fn error_over(&self, e: Part<'_>, operands: &[(Part<'_>, f64, f64)], x: f64) -> (f64, f64) {
         let eps = f64::EPSILON;
-        let v = match reval_typed(e, x, self.unit) {
+        let v = match reval_typed(&e.tree(), x, self.unit) {
             R::V(xf) => xf.f(),
             _ => return (f64::NAN, 0.0),
         };
@@ -375,90 +390,89 @@ impl F {
         }
         // ε of the result, but never below the subnormals' spacing.
         let r = v.abs().max(f64::from_bits(1) / eps);
-        let er = match e {
-            Expr::X | Expr::Num(..) => 0.0,
-            Expr::Neg(a) | Expr::Degrees(a) => self.error(a, x).1,
-            Expr::Bin(op, a, b) => {
-                let ((va, ea), (vb, eb)) = (self.error(a, x), self.error(b, x));
-                match op {
-                    BinOp::Add | BinOp::Sub => ea + eb + eps * r,
-                    BinOp::Mul => va.abs() * eb + vb.abs() * ea + eps * r,
-                    // (A divisor not told from 0 by its own error leaves
-                    // the quotient anywhere: 8/(1 − cos(x − 2⁶³)), whose
-                    // cosine is anyone's, is 8.1 in doubles at −30 and
-                    // 783 in fact.)
-                    BinOp::Div if eb >= vb.abs() => f64::INFINITY,
-                    BinOp::Div => (ea + r * eb) / (vb.abs() - eb) + eps * r,
-                    BinOp::Pow => {
-                        let base = if va == 0.0 {
-                            0.0
-                        } else {
-                            vb.abs() * ea / va.abs()
-                        };
-                        let expo = if va > 0.0 { va.ln().abs() * eb } else { 0.0 };
-                        r * (base + expo) + 2.0 * eps * r
-                    }
+        let er = match (e.view(), operands) {
+            (View::X | View::Num(..), _) => 0.0,
+            (View::Neg(_) | View::Degrees(_), &[(_, _, ea)]) => ea,
+            (View::Bin(op, ..), &[(_, va, ea), (_, vb, eb)]) => match op {
+                BinOp::Add | BinOp::Sub => ea + eb + eps * r,
+                BinOp::Mul => va.abs() * eb + vb.abs() * ea + eps * r,
+                // (A divisor not told from 0 by its own error leaves
+                // the quotient anywhere: 8/(1 − cos(x − 2⁶³)), whose
+                // cosine is anyone's, is 8.1 in doubles at −30 and
+                // 783 in fact.)
+                BinOp::Div if eb >= vb.abs() => f64::INFINITY,
+                BinOp::Div => (ea + r * eb) / (vb.abs() - eb) + eps * r,
+                BinOp::Pow => {
+                    let base = if va == 0.0 {
+                        0.0
+                    } else {
+                        vb.abs() * ea / va.abs()
+                    };
+                    let expo = if va > 0.0 { va.ln().abs() * eb } else { 0.0 };
+                    r * (base + expo) + 2.0 * eps * r
                 }
-            }
-            Expr::Call(func, args) => {
-                let mut total = 2.0 * eps * r;
-                for (i, arg) in args.iter().enumerate() {
-                    let (va, ea) = self.error(arg, x);
-                    if ea == 0.0 || !va.is_finite() {
-                        continue;
-                    }
-                    let h = ea.max(1e-8 * va.abs().max(1.0));
-                    let at = |t: f64| {
-                        let mut a2 = args.clone();
-                        a2[i] = Expr::exact(t);
-                        match reval(&Expr::Call(*func, a2), x, self.unit) {
-                            R::V(xf) => xf.f(),
-                            _ => f64::NAN,
-                        }
-                    };
-                    let slope = ((at(va + h) - at(va - h)) / (2.0 * h)).abs();
-                    // And the function's change over the error itself, at
-                    // twelve points of it: a slope over an error of many
-                    // periods says nothing (8/cos(x − 2⁶³) at −1.8·10¹⁴,
-                    // where x − 2⁶³ is rounded by up to 1024: the slope
-                    // gave 10⁻⁷ for a value that is anyone's).
-                    // (At every scale of it, halving twelve times: 2048
-                    // and 848 are both within a third of a radian of whole
-                    // turns.)
-                    let here = at(va);
-                    let spread = (0..12)
-                        .map(|j| {
-                            let t = if j % 2 == 0 { 1.0 } else { -1.0 } / f64::from(1 << j);
-                            (at(va + t * ea) - here).abs()
-                        })
-                        .fold(
-                            0.0f64,
-                            |m, d| if d.is_nan() { f64::INFINITY } else { m.max(d) },
-                        );
-                    // A circular function of an argument out by a tenth of
-                    // a turn or more is anywhere in its range: and the
-                    // doubles beside 2⁶³ are 2048 apart, 326 turns less a
-                    // twentieth, so the function at them says little of it
-                    // between them.
-                    use graphing::ast::Func;
-                    let turn = match self.unit {
-                        TrigUnit::Radians => std::f64::consts::TAU,
-                        TrigUnit::Degrees => 360.0,
-                        TrigUnit::Grads => 400.0,
-                    };
-                    let lost = ea >= turn / 10.0;
-                    total += match func {
-                        Func::Sin | Func::Cos if lost => 2.0,
-                        Func::Tan | Func::Cot | Func::Sec | Func::Csc if lost => f64::INFINITY,
-                        _ if slope.is_finite() => (slope * ea).max(spread),
-                        _ => f64::INFINITY,
-                    };
-                }
-                total
+            },
+            (View::Call(func, _), _) => {
+                let carried = (0..operands.len()).map(|i| self.carried(func, operands, i, x));
+                carried.fold(2.0 * eps * r, |total, error| total + error)
             }
             _ => eps * r,
         };
         (v, if er.is_nan() { f64::INFINITY } else { er })
+    }
+
+    /// How much of a function's error at x its operand i brings.
+    fn carried(&self, func: Func, operands: &[(Part<'_>, f64, f64)], i: usize, x: f64) -> f64 {
+        let (_, va, ea) = operands[i];
+        if ea == 0.0 || !va.is_finite() {
+            return 0.0;
+        }
+        let args: Vec<Expr> = operands.iter().map(|(a, ..)| a.tree()).collect();
+        let h = ea.max(1e-8 * va.abs().max(1.0));
+        let at = |t: f64| {
+            let mut a2 = args.clone();
+            a2[i] = Expr::exact(t);
+            match reval(&Expr::Call(func, a2), x, self.unit) {
+                R::V(xf) => xf.f(),
+                _ => f64::NAN,
+            }
+        };
+        let slope = ((at(va + h) - at(va - h)) / (2.0 * h)).abs();
+        // And the function's change over the error itself, at
+        // twelve points of it: a slope over an error of many
+        // periods says nothing (8/cos(x − 2⁶³) at −1.8·10¹⁴,
+        // where x − 2⁶³ is rounded by up to 1024: the slope
+        // gave 10⁻⁷ for a value that is anyone's).
+        // (At every scale of it, halving twelve times: 2048
+        // and 848 are both within a third of a radian of whole
+        // turns.)
+        let here = at(va);
+        let spread = (0..12)
+            .map(|j| {
+                let t = if j % 2 == 0 { 1.0 } else { -1.0 } / f64::from(1 << j);
+                (at(va + t * ea) - here).abs()
+            })
+            .fold(
+                0.0f64,
+                |m, d| if d.is_nan() { f64::INFINITY } else { m.max(d) },
+            );
+        // A circular function of an argument out by a tenth of
+        // a turn or more is anywhere in its range: and the
+        // doubles beside 2⁶³ are 2048 apart, 326 turns less a
+        // twentieth, so the function at them says little of it
+        // between them.
+        let turn = match self.unit {
+            TrigUnit::Radians => std::f64::consts::TAU,
+            TrigUnit::Degrees => 360.0,
+            TrigUnit::Grads => 400.0,
+        };
+        let lost = ea >= turn / 10.0;
+        match func {
+            Func::Sin | Func::Cos if lost => 2.0,
+            Func::Tan | Func::Cot | Func::Sec | Func::Csc if lost => f64::INFINITY,
+            _ if slope.is_finite() => (slope * ea).max(spread),
+            _ => f64::INFINITY,
+        }
     }
 
     /// The tolerance of f's value at x: 4 ulp, plus twice its rounding
@@ -778,45 +792,32 @@ pub fn defined_nearby(f: &F, y: f64) -> bool {
 /// sec) or sine (cot, csc) of a circular function's argument, a log base
 /// less 1, and the base of a power whose exponent isn't a positive whole
 /// number (a square is defined where its base is 0).
-pub fn guarded(e: &Expr, out: &mut Vec<Expr>) {
-    use graphing::ast::{BinOp, Func};
-    if let Expr::Call(func, args) = e
-        && let Some(a) = args.first()
-    {
-        match func {
-            Func::Tan | Func::Sec => out.push(Expr::Call(Func::Cos, vec![a.clone()])),
-            Func::Cot | Func::Csc => out.push(Expr::Call(Func::Sin, vec![a.clone()])),
-            Func::LogBase => out.push(Expr::bin(BinOp::Sub, a.clone(), Expr::exact(1.0))),
-            _ => {}
-        }
-    }
-    if !e.contains_x() {
-        return;
-    }
-    match e {
-        Expr::Neg(a) | Expr::Degrees(a) => guarded(a, out),
-        Expr::Bin(op, a, b) => {
-            match op {
-                BinOp::Div => out.push((**b).clone()),
-                BinOp::Pow => {
-                    let whole = matches!(&**b, Expr::Num(n, lit) if lit.is_exact() && *n >= 1.0 && n.fract() == 0.0);
-                    if !whole {
-                        out.push((**a).clone());
-                    }
-                }
+pub fn guarded(e: Part<'_>) -> Vec<Expr> {
+    let mut out: Vec<Expr> = Vec::new();
+    let whole = |b: Part<'_>| matches!(b.view(), View::Num(n, lit) if lit.is_exact() && n >= 1.0 && n.fract() == 0.0);
+    e.down(|e| {
+        if let View::Call(func, args) = e.view()
+            && let Some(a) = args.last()
+        {
+            match func {
+                Func::Tan | Func::Sec => out.push(Expr::call1(Func::Cos, a.tree())),
+                Func::Cot | Func::Csc => out.push(Expr::call1(Func::Sin, a.tree())),
+                Func::LogBase => out.push(Expr::bin(BinOp::Sub, a.tree(), Expr::exact(1.0))),
                 _ => {}
             }
-            guarded(a, out);
-            guarded(b, out);
         }
-        Expr::Call(_, args) => {
-            for a in args {
-                out.push(a.clone());
-                guarded(a, out);
-            }
+        if !e.contains_x() {
+            return Down::<()>::Past;
         }
-        _ => {}
-    }
+        match e.view() {
+            View::Bin(BinOp::Div, _, b) => out.push(b.tree()),
+            View::Bin(BinOp::Pow, a, b) if !whole(b) => out.push(a.tree()),
+            View::Call(_, args) => out.extend(args.map(Part::tree)),
+            _ => {}
+        }
+        Down::Into
+    });
+    out
 }
 
 /// Points at and around x: x, the 8 floats either side, and floats at
@@ -855,9 +856,7 @@ pub fn exclusion_unsupported(f: &F, e: f64, slack: i64) -> Option<Val> {
             return None;
         }
     }
-    let mut g = Vec::new();
-    guarded(&f.ast, &mut g);
-    for sub in &g {
+    for sub in &guarded(f.ast.flat().part()) {
         let mut sign = None;
         for &y in &pts {
             match reval_typed(sub, y, f.unit) {
@@ -963,23 +962,17 @@ impl Ctx<'_> {
 
 /// Every x-free subtree's value.
 pub fn constants(e: &Expr, unit: TrigUnit, out: &mut Vec<f64>) {
-    if !e.contains_x()
-        && let R::V(xf) = reval(e, 0.0, unit)
-    {
-        let v = xf.f();
-        if v.is_finite() && v != 0.0 {
-            out.push(v);
+    e.flat().part().down(|e| {
+        if !e.contains_x()
+            && let R::V(xf) = reval(&e.tree(), 0.0, unit)
+        {
+            let v = xf.f();
+            if v.is_finite() && v != 0.0 {
+                out.push(v);
+            }
         }
-    }
-    match e {
-        Expr::Neg(a) | Expr::Degrees(a) => constants(a, unit, out),
-        Expr::Bin(_, a, b) => {
-            constants(a, unit, out);
-            constants(b, unit, out);
-        }
-        Expr::Call(_, args) => args.iter().for_each(|a| constants(a, unit, out)),
-        _ => {}
-    }
+        Down::<()>::Into
+    });
 }
 
 pub fn probes(p: f64, window: bool, xs: &mut Vec<f64>) {
