@@ -20,6 +20,7 @@
 //! Boxes nearest the origin are decided first, so when the budget runs out
 //! what is left undecided is far out.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -239,6 +240,8 @@ impl Cover {
         let mut found = 0;
         // Doubles where h is exactly a threshold (point, threshold).
         let mut exacts: Vec<(f64, usize)> = Vec::new();
+        // The target's zero factors, once a box asks for them.
+        let factors = OnceCell::new();
         while let Some(Item { a, b, .. }) = heap.pop() {
             if stopped.is_some() {
                 leaves.push(Leaf::Flag {
@@ -259,7 +262,7 @@ impl Cover {
                 });
                 continue;
             }
-            match step(fun, t, cs, a, b, &exacts) {
+            match step(fun, t, cs, a, b, &exacts, &factors) {
                 Ok(Step::Leaves(ls)) => {
                     // Each crossing once (one at a known exact point is
                     // already counted).
@@ -356,6 +359,7 @@ fn step(
     a: f64,
     b: f64,
     exacts: &[(f64, usize)],
+    factors: &OnceCell<Vec<Expr>>,
 ) -> Result<Step, Stop> {
     let k = t.k;
     let s = fun.ser_of(t.expr, Interval::new(a, b), k + 1)?;
@@ -440,18 +444,20 @@ fn step(
     // with no factor reaching 0 keeps one sign, or with each that does
     // exactly 0 at an end and strictly monotone, is 0 only there.
     if k == 0 && c == 0.0 && cs.len() == 1 && cont {
-        let fs = if t.in_domain {
-            fun.factors(t.expr)
-        } else {
-            super::fun::zero_factors(t.expr)
-        };
+        let fs = factors.get_or_init(|| {
+            if t.in_domain {
+                fun.factors(t.expr)
+            } else {
+                super::fun::zero_factors(t.expr)
+            }
+        });
         if fs.len() != 1 || fs[0] != *t.expr {
             let ends: Vec<f64> = exacts
                 .iter()
                 .filter(|e| e.1 == j && finite && (e.0 == a || e.0 == b))
                 .map(|e| e.0)
                 .collect();
-            if let Some(leaf) = by_factors(fun, &fs, a, b, &ends, t)? {
+            if let Some(leaf) = by_factors(fun, fs, a, b, &ends, t)? {
                 return Ok(Step::Leaves(vec![leaf]));
             }
         }
