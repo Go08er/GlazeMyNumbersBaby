@@ -33,6 +33,7 @@ use super::{Cancel, Cell, Cells, Condition, Costs, Field, PlotOptions};
 use super::{Cut, Holds, Rect, State, Truth, Viewport, Want, exp2, in_shares, log2_floor, other};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
+use crate::plot::stop_at;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -563,11 +564,19 @@ impl<'a> Search<'a> {
 
     /// Ends the search. What is still open is unknown.
     fn cells(mut self) -> Cells {
-        for (c, exists) in std::mem::take(&mut self.smallest) {
+        for (k, (c, exists)) in (0..).zip(std::mem::take(&mut self.smallest)) {
+            if stop_at(k, &self.cancel) {
+                self.out.exhausted = true;
+                break;
+            }
             self.settle(c, State::Unknown { exists });
         }
         let level = std::mem::take(&mut self.level).into_iter().map(Tile::new);
         for tile in std::mem::take(&mut self.tiles).into_iter().chain(level) {
+            if self.cancel.is_set() {
+                self.out.exhausted = true;
+                break;
+            }
             self.give_up(tile);
         }
         self.out
