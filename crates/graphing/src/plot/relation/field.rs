@@ -334,9 +334,10 @@ impl Field {
     /// Whether every zero of F, of one variable alone, from `lo` to `hi` is
     /// within `reach` of `at`, a place between them. Beside a flat crossing
     /// neither F's values nor its slopes tell: (x − 1)³ and its slope are
-    /// next to 0 there. But of its Taylor terms at `at` the first one whose
-    /// coefficient keeps its sign, `reach` away, may be more than all before
-    /// it together, and then it is so all the farther on.
+    /// next to 0 there. But one of its Taylor terms at `at` may be more than
+    /// all others together. Against those before it that has to be so `reach`
+    /// away, where they count most, and against those after it at the far end.
+    /// Only the last is taken for all of the stretch: there it is F's rest.
     ///
     /// Costs [`Costs::series`].
     pub(super) fn vanishes_only_near(&self, [lo, hi]: [f64; 2], at: f64, reach: f64) -> bool {
@@ -347,20 +348,22 @@ impl Field {
         };
         let f = turned.as_ref().unwrap_or(&self.tree);
         let whole = f.series(lo, hi, ORDER);
-        let Some(k) = (1..=ORDER).find(|&k| whole[k].ne0()) else {
+        if self.level.is_some() || !derivs_valid(&whole, ORDER) {
             return false;
+        }
+        let mut terms = f.series(at, at, ORDER - 1);
+        terms.push(whole[ORDER]);
+        let [near, far] = [reach, (at - lo).max(hi - at).max(reach)].map(Interval::point);
+        let sum = |terms: &mut dyn Iterator<Item = &DecInterval>, s: Interval| {
+            // (By Horner's rule, the nearest last.)
+            terms.fold(Interval::point(0.0), |sum, t| (sum + t.iv.abs()) * s)
         };
-        if self.level.is_some() || !derivs_valid(&whole, k) {
-            return false;
-        }
-        let reach = Interval::point(reach);
-        let mut power = Interval::point(1.0);
-        let mut before = Interval::point(0.0);
-        for term in f.series(at, at, k - 1) {
-            before = before + term.iv.abs() * power;
-            power = power * reach;
-        }
-        before.hi() < (whole[k].iv.abs() * power).lo()
+        (0..ORDER).any(|k| {
+            let own = terms[k].iv.abs();
+            let after = sum(&mut terms[k + 1..].iter().rev(), far);
+            let before = sum(&mut terms[..k].iter(), Interval::point(1.0) / near);
+            (before + after).hi() < own.lo()
+        })
     }
 
     /// `v`, F's enclosure on `r`, cut with what its gradient there says of

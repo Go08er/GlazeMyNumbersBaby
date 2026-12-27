@@ -748,14 +748,8 @@ impl<'a> Tracer<'a> {
         })
     }
 
-    /// Add crossings in order. Halve a stretch until the field is proven
-    /// monotone or on one side throughout. Each split needs the side of
-    /// its new endpoint, even when F there is very close to zero.
-    ///
-    /// Of a region in one variable alone every line goes straight on, and
-    /// several within a part of the tolerance ([`NARROW`]) are drawn as one:
-    /// a stretch between two sides may stay open once it is that short. So
-    /// is x (x − 1)² ≤ 0 beside x = 1, where F is 0 and turns.
+    /// Add the crossings between `a` and `b` in order. Of one variable alone, a
+    /// flat one is told first, and only what is beside it is halved.
     fn zeros_between(
         &mut self,
         line: Line,
@@ -767,11 +761,59 @@ impl<'a> Tracer<'a> {
         let alone = self.is_alone(line) && a.side.inside != b.side.inside;
         if alone
             && !one_sign(slope)
-            && let Some(t) = self.flat_zero(line, a, b)
+            && let Some((low, t, high)) = self.flat_zero(line, a, b)
         {
-            self.grid.add(line.point(t));
-            return Some(());
+            let end = self.grid.end();
+            if self
+                .around(line, [a, low], t, [high, b], rises_inward)
+                .is_some()
+            {
+                return Some(());
+            }
+            // (Cut there, a stretch may be harder than all of it.)
+            self.grid.cut_back(end);
+            self.looks = LOOKS;
+            self.touched = false;
         }
+        self.halve(line, a, b, slope, rises_inward)
+    }
+
+    /// Adds the crossing at `t`, and those in the stretches before and after it.
+    fn around(
+        &mut self,
+        line: Line,
+        before: [Mark; 2],
+        t: f64,
+        after: [Mark; 2],
+        rises_inward: bool,
+    ) -> Option<()> {
+        if before[0].t < before[1].t {
+            self.halve(line, before[0], before[1], Interval::ENTIRE, rises_inward)?;
+        }
+        self.grid.add(line.point(t));
+        if after[0].t < after[1].t {
+            self.halve(line, after[0], after[1], Interval::ENTIRE, rises_inward)?;
+        }
+        Some(())
+    }
+
+    /// Add crossings in order. Halve a stretch until the field is proven
+    /// monotone or on one side throughout. Each split needs the side of
+    /// its new endpoint, even when F there is very close to zero.
+    ///
+    /// Of a region in one variable alone every line goes straight on, and
+    /// several within a part of the tolerance ([`NARROW`]) are drawn as one:
+    /// a stretch between two sides may stay open once it is that short. So
+    /// is x (x − 1)² ≤ 0 beside x = 1, where F is 0 and turns.
+    fn halve(
+        &mut self,
+        line: Line,
+        a: Mark,
+        b: Mark,
+        slope: Interval,
+        rises_inward: bool,
+    ) -> Option<()> {
+        let alone = self.is_alone(line);
         let short = self.tolerance(NARROW, line.runs);
         let mut later = Vec::new();
         let mut next = Some((a, b, slope));
@@ -857,25 +899,36 @@ impl<'a> Tracer<'a> {
         Some(())
     }
 
-    /// The one place where F, of one variable alone, crosses 0 between `a` and
-    /// `b`, however flat it is there. Another zero is nearer to it than is seen.
-    fn flat_zero(&self, line: Line, a: Mark, b: Mark) -> Option<f64> {
-        let Probe {
-            condition,
-            budget,
-            costs,
-        } = self.probe;
-        if !budget.has(costs.series) {
-            return None;
-        }
-        budget.spend(costs.series);
+    /// A place where F, of one variable alone, crosses 0 between `a` and `b`,
+    /// however flat it is there, and two places beside it: between those every
+    /// other zero is nearer to it than is seen. They are as far away as F's
+    /// Taylor terms tell.
+    fn flat_zero(&self, line: Line, a: Mark, b: Mark) -> Option<(Mark, f64, Mark)> {
+        let field = &self.probe.condition.field;
         let t = self.guess(line, a.t, b.t);
         let near = self.tolerance(NARROW, line.runs);
-        if !condition.field.vanishes_only_near([a.t, b.t], t, near) {
-            return None;
+        let (mut low, mut high) = (a.t, b.t);
+        loop {
+            if high - low <= near || !self.probe.budget.has(self.probe.costs.series) {
+                return None;
+            }
+            self.probe.budget.spend(self.probe.costs.series);
+            if field.vanishes_only_near([low, high], t, near) {
+                break;
+            }
+            (low, high) = (0.5 * (low + t), 0.5 * (t + high));
         }
+        let mark = |t: f64, end: Mark| {
+            if t == end.t {
+                return Some(end);
+            }
+            let side = self.side(line.point(t))?;
+            (side.inside == end.side.inside).then_some(Mark { t, side })
+        };
+        let (low, high) = (mark(low, a)?, mark(high, b)?);
         let p = line.point(t);
-        self.others_hold(&Rect::point(p.x, p.y)).then_some(t)
+        let holds = self.others_hold(&Rect::point(p.x, p.y));
+        holds.then_some((low, t, high))
     }
 
     /// Whether F may be 0 between `a` and `b`, where its enclosure has a 0 in it.
