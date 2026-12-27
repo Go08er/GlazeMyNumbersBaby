@@ -170,6 +170,9 @@ impl BitFlip {
                 let label = gtk::Label::new(Some(&top_bit.to_string()));
                 label.add_css_class("wc-bit-index");
                 label.set_xalign(0.0);
+                // Under the first of its bits, which stand from the left in
+                // every language.
+                label.set_direction(gtk::TextDirection::Ltr);
                 label.set_parent(&root);
                 indexes.push(label);
             }

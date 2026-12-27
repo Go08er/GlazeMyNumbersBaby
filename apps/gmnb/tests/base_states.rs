@@ -476,6 +476,14 @@ fn graphings_keys_stay_in_their_places_in_every_language() {
     keys_stay("graphing", "", "wait:0", (8, 552), 340, (424, 632));
 }
 
+/// So does Programmer's bit panel: 63 stands under bit 63, not bit 60.
+#[test]
+fn the_bits_stay_in_their_places_in_every_language() {
+    let panel = "clicktip:Bit toggling keypad";
+    let keys = "305419896";
+    keys_stay("programmer", keys, panel, (8, 308), 584, (290, 632));
+}
+
 /// What is copied there is the number, and pasted back it is the same one.
 #[test]
 fn a_negative_number_is_copied_and_pasted_in_every_language() {
