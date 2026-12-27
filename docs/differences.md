@@ -129,8 +129,8 @@ and why.
     pixel apart can be drawn as one filled strip (`x*abs((x-1)*(x-2))<=0`,
     zoomed far out). None of this is marked, and such a piece can be long:
     zoomed out, `(y-0.3)*(y-0.4)*(y-0.5)<=0.0000005*x` misses one beside
-    its line for hundreds of pixels. Both show rightly when zoomed in, and
-    curves (`=`) have neither.
+    its line for hundreds of pixels. Zoomed in, both are drawn correctly,
+    and curves (`=`) have neither.
   - **Single-point graphs:** a graph that is a single point is drawn as
     a dot where the plotter can prove the point. In some spellings,
     however, it finds nothing, so nothing is drawn and nothing is
