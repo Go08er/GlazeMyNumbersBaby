@@ -424,7 +424,7 @@ impl ConvPage {
             // The keypad gives up height (down to a minimum) before the
             // values do; anything still left over scrolls.
             let needed = if self.vm.is_currency_current_category() {
-                mc::NEEDED_CURRENCY
+                mc::needed_currency(!self.vm.currency_status().text().is_empty())
             } else {
                 mc::NEEDED
             };
@@ -839,6 +839,7 @@ impl ConvPage {
 mod tests {
     use super::*;
     use crate::ui::{Frame, Icons, Input};
+    use unitconv::CurrencyStatus;
 
     /// The page on Weight, whose units come in no other order.
     fn weights() -> ConvPage {
@@ -1043,5 +1044,38 @@ mod tests {
         let end = page.deadline().expect("lit");
         assert!(page.tick(end));
         assert_eq!(page.deadline(), None);
+    }
+
+    /// Currency's values fit a new window, 360x600, and one of 380x640,
+    /// with the line under the time and without it: no scroll bar.
+    #[test]
+    fn currencys_values_fit_a_narrow_window() {
+        let mut page = ConvPage::new(None);
+        page.vm.set_current_mode(ConverterMode::Currency);
+        for (available, status) in [
+            (true, CurrencyStatus::Normal),
+            (false, CurrencyStatus::Offline),
+        ] {
+            page.network(Some((available, false)), false);
+            assert_eq!(page.vm.currency_status(), status);
+            for (w, h) in [(360, 600), (380, 640)] {
+                let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
+                let (mut text, mut icons, input) =
+                    (crate::text::Text::new(), Icons::default(), Input::default());
+                let mut scrolls = std::collections::HashMap::new();
+                let mut f = Frame::new(
+                    crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+                    &mut text,
+                    &mut icons,
+                    crate::theme::Theme::new(false, None),
+                    &input,
+                    &mut scrolls,
+                    false,
+                );
+                page.view(&mut f, Rect::new(0.0, 46.0, w as f32, h as f32 - 46.0));
+                let hidden = scrolls[&id("conv-values")].max();
+                assert_eq!(hidden, 0.0, "{w}x{h}, {status:?}");
+            }
+        }
     }
 }

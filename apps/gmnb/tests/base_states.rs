@@ -11,6 +11,8 @@
 //!   a segmented control (R4-C-2);
 //! - an equation's Analyze button is off while the equation is empty or
 //!   has an error, as DGMNB's (R4-C-3);
+//! - Currency's values fit a new window, 360x600, and one of 380x640,
+//!   without a scroll bar;
 //! - Graphing's variable field reads what is typed and pasted into it in
 //!   the language, as Windows' variable box does, `.` too where the
 //!   language's separator is a comma, and keeps its value where it can't
@@ -150,6 +152,24 @@ fn ink(p: &Pixbuf, bg: [u8; 3], (x0, y0, x1, y1): (i32, i32, i32, i32)) -> (i32,
         }
     }
     found
+}
+
+/// Currency's values, the line under the time included, have no scroll bar
+/// beside them where the keypad can give them the room.
+#[test]
+fn currencys_values_fit_a_narrow_window() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    for (size, w) in [("360x600", 360), ("380x640", 380)] {
+        let p = pictured(&display, "currency", "currency", "", size, &[]);
+        // Right of the first value, from the view's top on, where the
+        // thumb of a view not scrolled is.
+        let bg = pixel(&p, w - 40, 70);
+        let bar = (60..80).any(|y| (w - 20..w).any(|x| pixel(&p, x, y) != bg));
+        assert!(!bar, "a scroll bar at {size}");
+    }
 }
 
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,

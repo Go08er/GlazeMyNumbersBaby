@@ -619,9 +619,8 @@ pub mod converter {
     /// The wide window's space between the values and the keypad.
     pub const WIDE_GAP: f32 = 20.0;
     /// The narrow keypad: the least height the page keeps for the
-    /// values, with and without the currency lines, the keypad's share
-    /// at most, and its least and greatest heights.
-    pub const NEEDED_CURRENCY: f32 = 320.0;
+    /// values without the currency lines ([`needed_currency`] with them),
+    /// the keypad's share at most, and its least and greatest heights.
     pub const NEEDED: f32 = 250.0;
     pub const PAD_SHARE: f32 = 0.5;
     pub const PAD_MIN_H: f32 = 168.0;
@@ -659,6 +658,15 @@ pub mod converter {
     pub const TIMESTAMP_STEP: f32 = 28.0;
     pub const STATUS_H: f32 = 20.0;
     pub const STATUS_STEP: f32 = 22.0;
+    /// The least height the page keeps for Currency's values above the
+    /// narrow keypad: all that is laid out there, with the `status` line
+    /// or without it, so that none of it scrolls.
+    pub const fn needed_currency(status: bool) -> f32 {
+        let units = 2.0 * (FIELD_STEP + UNIT_STEP) + SWAP_STEP;
+        let lines = SECTION_GAP + RATIO_H + TIMESTAMP_STEP;
+        let status = if status { STATUS_STEP } else { 0.0 };
+        units + lines + status + BOTTOM_PAD + NARROW_GAP
+    }
     /// The "Updating…" line's gap from the timestamp and its width; the
     /// refresh button's gap and width.
     pub const UPDATING_GAP: f32 = 10.0;

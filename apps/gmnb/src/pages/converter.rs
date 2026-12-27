@@ -717,7 +717,7 @@ impl ConverterPage {
                 .set_spacing(style.number("layout.converter.gap").round() as i32);
             let area = h as f32 - m.top - m.bottom;
             let needed = if self.vm.borrow().is_currency_current_category() {
-                mc::NEEDED_CURRENCY
+                mc::needed_currency(self.status.get_visible())
             } else {
                 mc::NEEDED
             };
@@ -893,8 +893,11 @@ impl ConverterPage {
             self.timestamp.set_text(vm.currency_timestamp());
             let status = vm.currency_status();
             let text = status.text();
-            self.status.set_visible(!text.is_empty());
             self.status.set_text(&text);
+            if self.status.get_visible() == text.is_empty() {
+                self.status.set_visible(!text.is_empty());
+                self.lay_out();
+            }
             self.refresh
                 .set_visible(status.refresh_visible() || !vm.is_currency_fetch_in_flight());
         }
