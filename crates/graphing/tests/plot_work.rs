@@ -4,7 +4,7 @@
 
 use graphing::graph::EquationPlot;
 use graphing::plot::total_length;
-use graphing::{Graph, Viewport};
+use graphing::{Graph, Point, Viewport};
 
 const SIZES: [(f64, f64); 3] = [(320.0, 200.0), (640.0, 400.0), (1280.0, 800.0)];
 
@@ -47,13 +47,20 @@ fn no_plot_costs_twice_what_it_did() {
     assert!(dearer.is_empty(), "{dearer:#?}");
 }
 
-/// What a cusp takes is not missing where the rest of its curve is drawn.
+/// What a cusp takes is not missing where the rest of its curve is drawn: if
+/// it isn't followed to its tip, only the place beside that is marked.
 #[test]
 fn a_cusp_leaves_its_curve_certain() {
     for size in SIZES {
         let p = plot("(y-sin(x))^2=x^7", size).plot;
         assert!(!p.curves.is_empty(), "{size:?}");
-        assert!(p.guess.is_empty(), "{size:?}");
+        assert!(p.guess.curves.is_empty(), "{size:?}");
+        assert!(p.guess.fill.is_empty(), "{size:?}");
+        let view = Viewport::default_for_size(size.0, size.1);
+        let far = |p: &Point| (p.x / view.x_per_px()).hypot(p.y / view.y_per_px());
+        let marked = p.guess.unclear.iter().flatten().map(far);
+        let farthest = marked.fold(0.0, f64::max);
+        assert!(farthest < 100.0, "{size:?}: marked {farthest} px off");
     }
 }
 
@@ -126,4 +133,25 @@ fn a_common_square_is_taken_out_beside_a_quotient() {
     ];
     wrong.extend(dearer(&guessed, false));
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Following a cusp to its tip costs no more than three times what the
+/// picture did before that was tried, or 100 million.
+#[test]
+fn a_cusp_is_followed_only_as_far_as_it_can_be_paid_for() {
+    // (With what they cost then, in millions.)
+    let cases = [
+        ("(y-sin(x))^2=x^7", 1, 6.0),
+        ("(y-x)^2=x^7", 1, 5.1),
+        ("(y-3*x)^2=(x-0.3)^5", 1, 7.7),
+        ("(x^2+y^2)^2+18*(x^2+y^2)-27=8*(x^3-3*x*y^2)", 2, 76.8),
+    ];
+    let mut dearer = Vec::new();
+    for (text, size, cost) in cases {
+        let work = plot(text, SIZES[size]).work as f64 / 1e6;
+        if work > f64::max(3.0 * cost, 100.0) {
+            dearer.push(format!("{text}: {work:.1} M, not {cost}"));
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:#?}");
 }

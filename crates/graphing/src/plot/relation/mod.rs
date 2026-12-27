@@ -715,15 +715,67 @@ mod tests {
         }
     }
 
+    /// What a plot takes in which every cusp is followed to its tip, whatever
+    /// that costs.
+    fn followed(text: &str, vp: &Viewport, cancel: &Cancel<'_>) -> usize {
+        let (relation, opts) = (parsed(text), PlotOptions::default());
+        let mut p = Plotting::new(&relation, false, vp, &opts, cancel);
+        if let Stage::Search(s) = &mut p.stage {
+            s.follow_all();
+        }
+        p.go_on(opts.relation_max_work);
+        p.used()
+    }
+
+    /// 11,000 lines end in one group beside this tip. All pairs of them would
+    /// take fifty times as long as the rest of the picture, and 2 GB.
+    #[test]
+    fn what_joining_lines_at_a_tip_takes_is_counted() {
+        let vp = Viewport::new(-16.0, 16.0, -10.0, 10.0, 640.0, 400.0);
+        let per_unit = |text: &str| {
+            let start = Instant::now();
+            let work = followed(text, &vp, &Cancel(None));
+            start.elapsed().as_secs_f64() / work as f64
+        };
+        let (tip, plain) = (per_unit("(y-x)^2 = x^7"), per_unit("sin(5x) = cos(5y)"));
+        assert!(tip < 8.0 * plain, "{tip:e} s for a unit, not {plain:e} s");
+    }
+
+    /// A search whose budget for its cusps wasn't enough leaves what it had
+    /// before them, and no smaller cells.
+    #[test]
+    fn a_cusp_is_followed_to_its_tip_or_not_at_all() {
+        let vp = Viewport::new(-16.0, 16.0, -10.0, 10.0, 640.0, 400.0);
+        let relation = parsed("(y-x)^2 = x^7");
+        let opts = PlotOptions::default();
+        let smallest = |follows: bool| {
+            let mut s = search::Searches::new(&relation.any, &vp, &opts, &Cancel(None));
+            if follows {
+                s.follow_all();
+            }
+            s.go_on(opts.relation_max_work);
+            assert!(s.is_done());
+            let cells = s.cells().remove(0);
+            assert!(!cells.exhausted);
+            cells
+                .cells
+                .iter()
+                .map(|(c, _)| exp2(c.kx))
+                .fold(1.0, f64::min)
+        };
+        let once = search::smallest_cell(&vp).0 / 8.0;
+        assert_eq!(smallest(false), once);
+        assert!(smallest(true) < once);
+    }
+
     #[test]
     fn a_cusp_where_many_lines_end_can_be_stopped() {
         // (Nearly 4,000 ends in one group of cells beside its tip. How long
         // it takes depends on the computer, but not so much which part of it.)
         let vp = Viewport::new(-16.0, 16.0, -10.0, 10.0, 640.0, 400.0);
-        let (relation, opts) = (parsed("(y-sin(x))^2 = x^7"), PlotOptions::default());
         let start = Instant::now();
         let asked = Asked(Mutex::new((start, Duration::ZERO)));
-        plot(&relation, false, &vp, &opts, &Cancel(Some(&asked)));
+        followed("(y-sin(x))^2 = x^7", &vp, &Cancel(Some(&asked)));
         let (all, (_, longest)) = (start.elapsed(), asked.0.into_inner().expect("it is over"));
         assert!(
             longest * 5 < all,

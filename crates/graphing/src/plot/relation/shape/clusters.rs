@@ -78,6 +78,14 @@ const ASKED: [f64; 2] = [0.5, 0.75];
 /// last pointed: beside a tip a curve goes there and back in much less.
 const CLOSER: [f64; 3] = [1.0, 0.25, 0.0625];
 
+/// How many of the ends beside it each is tried with, in a tiny group in
+/// which more end than that. Which are joined there makes no difference to
+/// be seen, and beside a cusp 10,000 can end in one group.
+const TRIED: usize = 64;
+
+/// The work of a try, with that of sorting them.
+const TRY: usize = 100;
+
 const NONE: u32 = u32::MAX;
 
 /// The point where a boundary ends at a group.
@@ -285,7 +293,9 @@ impl Group<'_> {
             return self.covered();
         }
         let ways: Vec<Way> = self.ends.iter().map(|e| self.way(e)).collect();
-        let mut lines = self.pair_up(&ways);
+        let Some(mut lines) = self.pair_up(&ways) else {
+            return false;
+        };
         if !(fills || lines.left.is_empty() || self.all.len() > 1) {
             return false;
         }
@@ -930,33 +940,34 @@ impl Group<'_> {
 
     /// The ends that are one line's, and those left alone. Of each condition
     /// those are taken together first that are surely one line's, and then
-    /// those between which a line is the straightest.
-    fn pair_up(&self, ways: &[Way]) -> Lines {
-        let cancel = &self.all[0].budget.cancel;
+    /// those between which a line is the straightest. `None` if the work for
+    /// it isn't left.
+    fn pair_up(&self, ways: &[Way]) -> Option<Lines> {
+        let budget = self.all[0].budget;
+        let is_curve = self.all[0].condition.want == Want::Zero;
+        let nearby = is_curve && self.ends.len() > TRIED && self.is_tiny();
+        let tried = if nearby { TRIED } else { self.ends.len() };
         let mut links: Vec<Link> = Vec::new();
         let mut free = vec![true; ways.len()];
         let mut first = 0;
         for ends in self.ends.chunk_by(|a, b| a.condition == b.condition) {
-            let here = first..first + ends.len();
-            first = here.end;
-            // (At a cusp thousands can end in one group.)
-            let mut may_be: Vec<Link> = Vec::new();
-            for j in here.clone() {
-                if cancel.is_set() {
-                    break;
-                }
-                may_be.extend((here.start..j).map(|i| self.link([i, j], ways)));
+            let mut open: Vec<usize> = (first..first + ends.len()).collect();
+            first += ends.len();
+            if nearby {
+                open = self.in_order(open);
             }
-            let order = |a: &Link, b: &Link| {
-                (b.is_sure.cmp(&a.is_sure))
-                    .then(a.bend.total_cmp(&b.bend))
-                    .then(a.ends.cmp(&b.ends))
-            };
-            sort_by(&mut may_be, &order, cancel);
-            for link in may_be {
-                if link.ends.iter().all(|&k| free[k]) {
-                    link.ends.iter().for_each(|&k| free[k] = false);
-                    links.push(link);
+            // (Those left alone have none left beside them, but may have each
+            // other: fewer than one in `tried` of them, each time.)
+            loop {
+                let work = open.len() * tried.min(open.len()) * TRY;
+                if !budget.has(work) {
+                    return None;
+                }
+                budget.spend(work);
+                self.take(&open, tried, ways, &mut free, &mut links);
+                open.retain(|&k| free[k]);
+                if open.len() < 2 || budget.cancel.is_set() {
+                    break;
                 }
             }
         }
@@ -967,13 +978,60 @@ impl Group<'_> {
                 .into_iter()
                 .any(|b| cross_over(ends(a), ends(b), self.scale))
         };
-        let (past, meet): (Vec<Link>, Vec<Link>) =
-            links.iter().partition(|a| a.is_straight && !crosses(a));
+        // (So many are only joined, each two for themselves.)
+        let (past, meet): (Vec<Link>, Vec<Link>) = links
+            .iter()
+            .partition(|a| !nearby && a.is_straight && !crosses(a));
         let ends = |of: Vec<Link>| of.into_iter().map(|l| l.ends).collect();
-        Lines {
+        Some(Lines {
             past: ends(past),
             meet: ends(meet),
             left: (0..ways.len()).filter(|&k| free[k]).collect(),
+        })
+    }
+
+    /// The ends `open` in order along the longer side of the group.
+    fn in_order(&self, mut open: Vec<usize>) -> Vec<usize> {
+        let Rect { x, y } = self.bounds;
+        let is_wide = x.width() / self.scale.x_per_px >= y.width() / self.scale.y_per_px;
+        let along = |k: usize| {
+            let at = self.ends[k].at;
+            if is_wide { at.x } else { at.y }
+        };
+        open.sort_by(|&a, &b| along(a).total_cmp(&along(b)).then(a.cmp(&b)));
+        open
+    }
+
+    /// Takes together those of the ends `open` that go best with each other,
+    /// each tried with so many of those after it.
+    fn take(
+        &self,
+        open: &[usize],
+        tried: usize,
+        ways: &[Way],
+        free: &mut [bool],
+        links: &mut Vec<Link>,
+    ) {
+        let cancel = &self.all[0].budget.cancel;
+        let mut may_be: Vec<Link> = Vec::new();
+        for (n, &a) in open.iter().enumerate() {
+            if cancel.is_set() {
+                return;
+            }
+            let beside = open[n + 1..].iter().take(tried);
+            may_be.extend(beside.map(|&b| self.link([a.min(b), a.max(b)], ways)));
+        }
+        let order = |a: &Link, b: &Link| {
+            (b.is_sure.cmp(&a.is_sure))
+                .then(a.bend.total_cmp(&b.bend))
+                .then(a.ends.cmp(&b.ends))
+        };
+        sort_by(&mut may_be, &order, cancel);
+        for link in may_be {
+            if link.ends.iter().all(|&k| free[k]) {
+                link.ends.iter().for_each(|&k| free[k] = false);
+                links.push(link);
+            }
         }
     }
 
