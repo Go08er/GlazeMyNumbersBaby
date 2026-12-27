@@ -13,11 +13,11 @@
 
 use super::analysis::{Facts, rec_interval};
 use super::lang::to_rec;
-use super::period::{PiQ, affine, exact_constant};
+use super::period::{PiQ, affine, constant, exact_constant};
 use super::q::Q;
 use super::rational::{Dir, RationalLimit, rational_form};
 use crate::ast::{BinOp, Constant, Expr, Func};
-use crate::compile::{Written, written};
+use crate::compile::{Written, written_as};
 use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{DecInterval, Interval, elem};
@@ -818,6 +818,39 @@ fn ln(a: Asy) -> Asy {
     }
 }
 
+/// The exponent `b`, free of x, as a rational, and whether a base of either
+/// sign has a power by it.
+fn exponent(b: Part<'_>) -> Option<(Q, bool)> {
+    // Written as a ratio of integers, any size: its real root (review 15,
+    // R15-M-01), or unknown past what a `Q` holds (never the positive-base
+    // rule below).
+    match written_as(b, crate::compile::Reading::Typed) {
+        Some(Written::Ratio(r)) => {
+            let (p, q) = r.parts()?;
+            Some((Q::new(p, q)?, true))
+        }
+        Some(Written::Long) => None,
+        // functions::pow: a non-integer exponent needs a base ≥ 0.
+        None => {
+            let r = constant(b).filter(|v| v.k == 0)?.q;
+            Some((r, r.is_int()))
+        }
+    }
+}
+
+/// Aᵇ for a b free of x.
+fn fixed_power(base: Asy, b: Part<'_>) -> Asy {
+    let positive = match base {
+        Asy::Term(t) | Asy::Slow(t, _) => t.c.sign() == Some(1),
+        Asy::Huge(s) | Asy::Mid(s, _) => s > 0,
+        _ => false,
+    };
+    match exponent(b) {
+        Some((r, any_sign)) if any_sign || positive => pow(base, r),
+        _ => Asy::Unknown,
+    }
+}
+
 impl Cx<'_> {
     fn asy(&self, e: &Expr) -> Asy {
         let Ok(known) = e.flat().part().up_by(
@@ -831,9 +864,19 @@ impl Cx<'_> {
         if !e.contains_x() {
             return Asks::Nothing(self.fixed(&e.tree()));
         }
+        use Func::*;
+        let unknown = Asks::Nothing(Known::new(Asy::Unknown, None));
         match e.view() {
-            View::Bin(BinOp::Pow, a, b) if !b.contains_x() => Asks::Only(a),
+            View::Bin(BinOp::Pow, a, b) if !b.contains_x() => {
+                exponent(b).map_or(unknown, |_| Asks::Only(a))
+            }
             View::Bin(BinOp::Pow, a, b) if !a.contains_x() => Asks::Only(b),
+            View::Call(
+                Exp | Ln | Log | Sqrt | Cbrt | Sinh | Cosh | Tanh | Atan | Acot | Sin | Cos | Abs
+                | Floor | Ceil | Round,
+                _,
+            ) => Asks::Children,
+            View::Call(..) => unknown,
             _ => Asks::Children,
         }
     }
@@ -859,9 +902,7 @@ impl Cx<'_> {
             }),
             View::Neg(_) => return below.one().neg(),
             View::Degrees(_) => below.one().class,
-            View::Bin(BinOp::Pow, _, b) if !b.contains_x() => {
-                self.fixed_power(below.one().class, &b.tree())
-            }
+            View::Bin(BinOp::Pow, _, b) if !b.contains_x() => fixed_power(below.one().class, b),
             View::Bin(BinOp::Pow, a, b) => self.power(a, b, below),
             View::Bin(op, ..) => {
                 let (a, b) = below.two();
@@ -886,37 +927,6 @@ impl Cx<'_> {
             _ => Asy::Unknown,
         };
         Known::new(class, None)
-    }
-
-    /// Aᵇ for a b free of x.
-    fn fixed_power(&self, base: Asy, b: &Expr) -> Asy {
-        // Written as a ratio of integers, any size: its real root (review
-        // 15, R15-M-01), or unknown past what a `Q` holds (never the
-        // positive-base rule below).
-        match written(b, crate::compile::Reading::Typed) {
-            Some(Written::Ratio(r)) => {
-                return match r.parts().and_then(|(p, q)| Q::new(p, q)) {
-                    Some(r) => pow(base, r),
-                    None => Asy::Unknown,
-                };
-            }
-            Some(Written::Long) => return Asy::Unknown,
-            None => {}
-        }
-        // functions::pow: a non-integer exponent needs a base ≥ 0.
-        let Some(r) = exact_constant(b).filter(|v| v.k == 0) else {
-            return Asy::Unknown;
-        };
-        let positive = match base {
-            Asy::Term(t) | Asy::Slow(t, _) => t.c.sign() == Some(1),
-            Asy::Huge(s) | Asy::Mid(s, _) => s > 0,
-            _ => false,
-        };
-        if r.q.is_int() || positive {
-            pow(base, r.q)
-        } else {
-            Asy::Unknown
-        }
     }
 
     /// a^b for a b with x in it: e^b is exp(b); a^b = e^(b·ln a) where
@@ -1213,6 +1223,15 @@ mod tests {
             q: Q::new(n, d).unwrap(),
             k,
         })
+    }
+
+    /// Nothing under a function without a rule is looked at: this power's
+    /// coefficient is π to the −2³¹.
+    #[test]
+    fn no_rule_no_look() {
+        let s = "max(x,1/((((((x/π)^2)^64)^64)^64)^64)^64)";
+        assert_eq!(lim(s, Dir::PosInf), Limit::Unknown);
+        assert_eq!(lim(s, Dir::NegInf), Limit::Unknown);
     }
 
     #[test]

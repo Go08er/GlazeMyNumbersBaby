@@ -90,7 +90,7 @@ pub fn exact_constant(e: &Expr) -> Option<PiQ> {
     constant(e.flat().part())
 }
 
-fn constant(e: Part<'_>) -> Option<PiQ> {
+pub(super) fn constant(e: Part<'_>) -> Option<PiQ> {
     e.up_some(|e, below: Below<'_, PiQ>| {
         Some(match e.view() {
             View::Num(v, lit) => PiQ { q: lit.q(v)?, k: 0 },
