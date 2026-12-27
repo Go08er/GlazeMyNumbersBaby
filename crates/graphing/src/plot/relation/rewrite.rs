@@ -36,6 +36,8 @@ mod read;
 mod settle;
 mod sign;
 #[cfg(test)]
+pub(crate) mod steps;
+#[cfg(test)]
 mod tests;
 mod zero;
 
@@ -420,13 +422,16 @@ struct Rewriter<'a> {
 
 impl<'a> Rewriter<'a> {
     fn new(opts: &'a CompileOptions<'a>) -> Rewriter<'a> {
+        let most = MOST_WORK;
+        #[cfg(test)]
+        let most = most.min(steps::MOST.get());
         Rewriter {
             opts,
             atoms: Vec::new(),
             nonzero: Vec::new(),
             waves: Vec::new(),
             depth: 0,
-            work: Work::new(MOST_WORK),
+            work: Work::new(most),
         }
     }
 

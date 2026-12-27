@@ -37,6 +37,8 @@ pub use relation::RelationFn;
 #[cfg(feature = "mpfr-oracle")]
 #[doc(hidden)]
 pub use relation::probe as relation_probe;
+#[cfg(test)]
+pub(crate) use relation::rewriting;
 pub(crate) use relation::{Condition, Field, Rect, Want};
 
 /// A point in world coordinates.

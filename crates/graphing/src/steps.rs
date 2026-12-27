@@ -7,7 +7,8 @@
 //! must be equal. `STEPS_TEXT='sin(x)/x'` prints that text's results in full
 //! instead, to see where they part. `STEPS_MADE=1000` adds as many made texts,
 //! `STEPS_PART=0/4` takes every fourth from the first on, and
-//! `STEPS_ONLY='taylor field'` these steps alone.
+//! `STEPS_ONLY='taylor field'` these steps alone. `STEPS_FILE=texts.txt` takes
+//! the texts from there, one in a line.
 //!
 //! It goes when the last function that calls itself does.
 
@@ -20,10 +21,13 @@ use crate::equation::Axis;
 use crate::interval::{Ctx, DecInterval, Interval, taylor};
 use crate::lexer::ParseOptions;
 use crate::parser::parse_input;
-use crate::plot::{Condition, Field, IntervalFn, Rect, Want};
+use crate::plot::{
+    Cancel, Condition, ExplicitSampler, Field, IntervalFn, Meter, PlotOptions, Rect, Want,
+    rewriting,
+};
 use crate::simplify::{self, Dir, Settings};
 use crate::texts::{Random, in_the_files, made};
-use crate::{Equation, TrigUnit, diff};
+use crate::{Equation, TrigUnit, Viewport, diff};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -49,6 +53,8 @@ const STEPS: &[Step] = &[
     ("sides", sides),
     ("places", places),
     ("cells", cells),
+    ("curve", curve),
+    ("rules", rules),
 ];
 
 const POINTS: [f64; 9] = [0.0, 1.0, -1.0, 0.5, -2.5, 3.0, 1e-9, 1e8, -1e300];
@@ -362,6 +368,88 @@ fn places(e: &Expr, opts: CompileOptions<'_>) -> String {
     out
 }
 
+/// What is drawn of it: proven and from samples, beside a fill and without,
+/// near by and from afar, with work that runs out in every pass and a plot
+/// that is stopped halfway.
+fn curve(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let Ok(f) = Program::compile_typed(e, &opts) else {
+        return "doesn't compile".into();
+    };
+    let iv = IntervalFn::new(e.clone(), &opts);
+    let view = |by: f64| Viewport::new(-8.0 * by, 8.0 * by, -6.0 * by, 6.0 * by, 160.0, 120.0);
+    let mut plot = |proven: bool, by: f64, max_work: usize, fills: bool, most: usize| {
+        let most = Meter::new(Cancel(None), most);
+        let plot_opts = PlotOptions {
+            max_work,
+            ..PlotOptions::default()
+        };
+        let axis = if fills { Axis::Y } else { Axis::X };
+        let mut s = ExplicitSampler::new(&f, axis, &view(by), &plot_opts);
+        s.set_interval(proven.then_some(&iv));
+        if fills {
+            s.set_fills();
+        }
+        s.set_cancel(Cancel(Some(&most)));
+        s.run();
+        put(&mut out, s.state());
+        most.spent()
+    };
+    const MOST: usize = 3_000_000;
+    for proven in [true, false] {
+        let spent = plot(proven, 1.0, MOST, false, usize::MAX);
+        for share in [16, 4, 2] {
+            plot(proven, 1.0, spent / share, false, usize::MAX);
+        }
+        plot(proven, 1.0, MOST, false, spent / 2);
+        plot(proven, 0.01, MOST, true, usize::MAX);
+        plot(proven, 100.0, MOST, true, usize::MAX);
+    }
+    out
+}
+
+/// Values for the letters in a text: whole ones, as an exponent is read, and
+/// others, one below 0 and one a long fraction.
+const SLIDERS: [[(&str, f64); 4]; 2] = [
+    [("a", 1.0), ("b", 0.0), ("c", 2.0), ("d", 0.1)],
+    [("a", 3.0), ("b", -2.0), ("c", 0.5), ("d", -0.3)],
+];
+
+/// `f` with values for the letters, if there are any, and in grads too beside
+/// degrees.
+fn with_sliders(
+    letters: bool,
+    opts: CompileOptions<'_>,
+    f: impl Fn(&CompileOptions<'_>) -> String,
+) -> String {
+    let units = match opts.trig_unit {
+        TrigUnit::Degrees => vec![TrigUnit::Degrees, TrigUnit::Grads],
+        unit => vec![unit],
+    };
+    let mut out = String::new();
+    for trig_unit in units {
+        for variables in &SLIDERS[..if letters { 2 } else { 1 }] {
+            out += &f(&CompileOptions {
+                trig_unit,
+                variables,
+            });
+        }
+    }
+    out
+}
+
+/// Each of the relation rewriter's rules by itself.
+fn rules(e: &Expr, opts: CompileOptions<'_>) -> String {
+    let letters = !e.variables().is_empty();
+    with_sliders(letters, opts, |opts| rewriting::rules(e, opts))
+}
+
+/// What a relation is proven by.
+fn claims(eq: &Equation, opts: CompileOptions<'_>) -> String {
+    let letters = !eq.variables().is_empty();
+    with_sliders(letters, opts, |opts| rewriting::relation(eq, opts))
+}
+
 /// The certificate and the panel written from it, and certificates whose
 /// budget runs out.
 fn analysis(eq: &Equation, opts: CompileOptions<'_>) -> String {
@@ -403,6 +491,9 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
         for (name, step) in STEPS.iter().filter(|(name, _)| wanted(name)) {
             out.push((format!("{name}{i}"), come_to(|| step(e, opts))));
         }
+    }
+    if wanted("claims") {
+        out.push(("claims".into(), come_to(|| claims(&eq, opts))));
     }
     if wanted("analysis") {
         out.push(("analysis".into(), come_to(|| analysis(&eq, opts))));
@@ -476,8 +567,14 @@ const ALSO: [&str; 35] = [
 
 /// The equations among the texts, one for each that is read alike.
 fn equations(extra: usize) -> Vec<String> {
-    let mut texts = in_the_files();
-    texts.extend(ALSO.map(String::from));
+    let mut texts = match std::env::var("STEPS_FILE") {
+        Ok(file) => std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect(),
+        Err(_) => [in_the_files(), ALSO.map(String::from).to_vec()].concat(),
+    };
     let mut r = Random(20_261_226);
     texts.extend((0..extra).map(|_| made(&mut r, &[String::new()])));
     let mut seen = BTreeSet::new();

@@ -369,6 +369,15 @@ impl<'a> ExplicitSampler<'a> {
         &self.pieces
     }
 
+    /// All that came of it, for the comparison of steps.
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> impl std::fmt::Debug {
+        (
+            (&self.pieces, &self.guessed, &self.holes, &self.unsure),
+            (self.work, self.uncharged, self.exhausted, self.partial),
+        )
+    }
+
     pub(crate) fn run(&mut self) {
         match self.iv {
             Some(iv) => self.run_certified(iv),
