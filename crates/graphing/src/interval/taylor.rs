@@ -626,19 +626,24 @@ fn keep_winner(winner: Series, loser: &Series) -> (Series, bool) {
 /// an odd integer, by its own exact value (the decimal typed: `Lit`);
 /// `None` when that isn't known (a degree computed otherwise, or a number
 /// known only to round to its double).
-pub(crate) fn typed_odd(e: &Expr) -> Option<bool> {
-    let r = match e {
-        Expr::Num(v, lit) => lit.rat(*v)?,
-        Expr::Neg(a) => match &**a {
-            Expr::Num(v, lit) => lit.rat(*v)?,
-            _ => return None,
-        },
-        _ => return None,
+fn is_odd(degree: Part<'_>) -> Option<bool> {
+    let number = match degree.view() {
+        View::Neg(a) => a,
+        _ => degree,
     };
+    let View::Num(v, lit) = number.view() else {
+        return None;
+    };
+    let r = lit.rat(v)?;
     if !r.is_integer() {
         return Some(false);
     }
     Some(!r.div(&crate::big::Rat::int(2))?.is_integer())
+}
+
+/// Until everything reads the flat form: [`is_odd`] of the old one.
+pub(crate) fn typed_odd(degree: &Expr) -> Option<bool> {
+    is_odd(degree.flat().part())
 }
 
 /// True if the step function `step` takes one value on `v` widened by an
@@ -952,9 +957,7 @@ fn root(mut args: FromLast<'_>, (u, k): (Series, Series)) -> Series {
     // (review 14, R14-M-04: the typed −(10³⁰¹ + 1) was asked only if its
     // enclosure was thought to hold an odd integer, which a clipped test
     // denied).
-    let odd = (u[0].lo() < 0.0)
-        .then(|| typed_odd(&degree.tree()))
-        .flatten();
+    let odd = (u[0].lo() < 0.0).then(|| is_odd(degree)).flatten();
     let c0 = match odd {
         Some(odd) => elem::root_of_parity(&u[0], &k[0], odd),
         None => elem::root(&u[0], &k[0]),
