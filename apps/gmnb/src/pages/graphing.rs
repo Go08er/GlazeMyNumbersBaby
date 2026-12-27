@@ -319,6 +319,17 @@ impl ModeToggle {
     }
 }
 
+/// Shows a row that slides open whole. Opened anew without a duration, it is
+/// there at once; but the slide begun goes on with the next frame, from
+/// nothing, so it is begun again from where the row is now: open.
+fn end_slide(row: &gtk::Revealer) {
+    for ms in [0, row.transition_duration()] {
+        row.set_transition_duration(ms);
+        row.set_reveal_child(false);
+        row.set_reveal_child(true);
+    }
+}
+
 impl GraphingPage {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Self> {
         let graph = Rc::new(RefCell::new(Graph::new()));
@@ -634,18 +645,19 @@ impl GraphingPage {
         }
         {
             // A new equation that slides open has the focus before it is
-            // shown, and GTK drops a key on the way to what isn't shown: a
-            // letter typed straight after Enter goes there from here.
+            // shown, and GTK drops a key on the way to what isn't shown: one
+            // typed straight after Enter shows it at once.
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             keys.connect_key_pressed(|keys, _, _, _| {
                 let focus = keys.widget().and_then(|list| list.root()?.focus());
-                match focus {
-                    Some(field) if !field.is_mapped() && keys.forward(&field) => {
-                        glib::Propagation::Stop
-                    }
-                    _ => glib::Propagation::Proceed,
+                let row = focus
+                    .filter(|field| !field.is_mapped())
+                    .and_then(|field| field.ancestor(gtk::Revealer::static_type()));
+                if let Some(row) = row.and_downcast::<gtk::Revealer>() {
+                    end_slide(&row);
                 }
+                glib::Propagation::Proceed
             });
             page.list.add_controller(keys);
         }

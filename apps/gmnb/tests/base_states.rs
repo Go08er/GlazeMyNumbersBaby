@@ -17,7 +17,7 @@
 //!   the language, as Windows' variable box does, `.` too where the
 //!   language's separator is a comma, and keeps its value where it can't
 //!   read the text; Tab and Enter on the field's own text change nothing;
-//! - the equation Enter adds has a letter typed straight after it.
+//! - the equation Enter adds has the keys typed straight after it.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`, which the workspace's tests are run
@@ -725,14 +725,43 @@ fn a_fields_letter_keys_work_on_a_layout_of_another_script() {
     assert_eq!(fields, want, "{said}");
 }
 
-/// The equation Enter adds has a letter typed straight after it, before
-/// the next frame: its field wasn't shown yet, and the letter was lost.
+/// The equation Enter adds has the keys typed straight after it, all before
+/// the next frame, whether its row slides open (a theme's
+/// `motion.equation_row`) or not: Enter goes on to one more equation, and
+/// undo takes back all that was typed. The field keeps the focus after.
 #[test]
-fn a_letter_straight_after_enter_goes_into_the_new_equation() {
+fn keys_straight_after_enter_go_into_the_new_equation() {
     let Some(display) = display() else { return };
-    let steps = "motion:on;landed;focus:wc-eq-entry;focuskeys:{enter}7z;fieldtext";
-    let said = stepped(&display, "after-enter", steps, &[]);
-    assert!(said.contains("GMNB_STEPS: fieldtext 7z | "), "{said}");
+    let profile = Profile::new("after-enter-theme");
+    let sliding = r#"return { api = 1, name = "Sliding", style = function()
+        return { motion = { equation_row = 260 } }
+    end }"#;
+    std::fs::write(profile.path("theme.luau"), sliding).unwrap();
+    let folder = profile.path("").to_string_lossy().to_string();
+    let slides = [("GMNB_THEME", "dev"), ("GMNB_THEME_DIR", folder.as_str())];
+    for (keys, equations, text) in [
+        ("a{enter}b{enter}c", 4, "c"),
+        ("ab{backspace}c", 2, "ac"),
+        ("ab{left}c", 2, "acb"),
+        ("abc{ctrl+z}", 2, ""),
+    ] {
+        for more in [&slides[..], &[]] {
+            let steps = format!(
+                "motion:on;landed;focus:wc-eq-entry;focuskeys:{{enter}}{keys};state;fieldtext;\
+                 wait:500;focuskeys:z;fieldtext"
+            );
+            let said = stepped(&display, "after-enter", &steps, more);
+            let has = |line: &str| assert!(said.contains(line), "{keys} {more:?}: {said}");
+            has(&format!("; equations {equations};"));
+            has(&format!("GMNB_STEPS: fieldtext {text} | \n"));
+            let then = if keys.contains("left") {
+                "aczb".into()
+            } else {
+                format!("{text}z")
+            };
+            has(&format!("GMNB_STEPS: fieldtext {then} | \n"));
+        }
+    }
 }
 
 /// An equation has the focus back as Settings closes with nothing of it

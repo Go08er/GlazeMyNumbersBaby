@@ -100,8 +100,8 @@
 //!   focus, `focusdown:<script>` and `focusup:<script>` the one or the
 //!   other: given to the key controllers of what has the focus and of what
 //!   holds it, the window's or the open popover's first, as GTK gives them
-//!   a key (of GTK's own bindings only a text field's Enter and its
-//!   characters are run, in one turn with the keys before them);
+//!   a key (of GTK's own bindings only a text field's Enter, Backspace,
+//!   Left and characters are run, in one turn with the keys before them);
 //!   `ctrlkey:<character><letter>`:
 //!   the same with Ctrl and the key that types `<character>`, where a US
 //!   layout has `<letter>` (`фa`: a Russian layout's A key); `fieldtext`: a
@@ -1360,6 +1360,7 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
     let name = match kp.key {
         Key::Char(c) => typing(c).name().unwrap_or_default().to_string(),
         Key::Named(Named::Enter) => "Return".to_string(),
+        Key::Named(Named::Backspace) => "BackSpace".to_string(),
         Key::Named(Named::F(n)) => format!("F{n}"),
         Key::Named(named) => format!("{named:?}"),
     };
@@ -1412,17 +1413,21 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
     }
 }
 
-/// What a text field does with a key no controller took, Enter or a
-/// character: GTK gives a key only to a widget that is mapped.
+/// What a text field does with a key no controller took: Enter, Backspace,
+/// Left or a character. GTK gives a key only to a widget that is mapped.
 fn field_takes(text: &gtk::Text, kp: &appcore::KeyPress) {
+    use appcore::{Key, Named};
+    if kp.ctrl || kp.alt || !text.is_mapped() {
+        return;
+    }
     match kp.key {
-        _ if kp.ctrl || kp.alt => {}
-        appcore::Key::Named(appcore::Named::Enter) if !kp.shift => {
-            text.emit_by_name::<()>("activate", &[]);
+        Key::Named(Named::Enter) if !kp.shift => text.emit_by_name("activate", &[]),
+        Key::Named(Named::Backspace) => text.emit_by_name("backspace", &[]),
+        Key::Named(Named::Left) => {
+            let step = gtk::MovementStep::VisualPositions;
+            text.emit_by_name("move-cursor", &[&step, &-1, &kp.shift])
         }
-        appcore::Key::Char(c) if text.is_mapped() => {
-            crate::paste::replace_selection(text, c.encode_utf8(&mut [0; 4]));
-        }
+        Key::Char(c) => crate::paste::replace_selection(text, c.encode_utf8(&mut [0; 4])),
         _ => {}
     }
 }
