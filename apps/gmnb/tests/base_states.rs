@@ -82,10 +82,10 @@ fn pictured(
     size: &str,
     more: &[(&str, &str)],
 ) -> Pixbuf {
-    pictured_saying(display, name, mode, keys, size, more, "")
+    pictured_saying(display, name, mode, keys, size, more, &[])
 }
 
-/// [`pictured`], of a window that says `says` as its `GMNB_STEPS` are done:
+/// [`pictured`], of a window that says each of `says` as its `GMNB_STEPS` are done:
 /// after a step that found nothing, two pictures can still be the same.
 fn pictured_saying(
     display: &Path,
@@ -94,7 +94,7 @@ fn pictured_saying(
     keys: &str,
     size: &str,
     more: &[(&str, &str)],
-    says: &str,
+    says: &[&str],
 ) -> Pixbuf {
     let profile = Profile::new(name);
     let shot = profile.path("shot.png");
@@ -140,7 +140,9 @@ fn pictured_saying(
         .output()
         .expect("GMNB ran");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains(says), "not said: {says}: {err}");
+    for line in says {
+        assert!(err.contains(line), "not said: {line}: {err}");
+    }
     let p = Pixbuf::from_file(&shot).unwrap_or_else(|e| panic!("no picture ({e}): {err}"));
     // Over its bytes, which `pixel` then reads without a copy of them all.
     Pixbuf::from_bytes(
@@ -499,7 +501,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
                 ],
             ]
             .concat();
-            pictured_saying(&display, "numbers", mode, keys, "900x640", &more, says)
+            pictured_saying(&display, "numbers", mode, keys, "900x640", &more, &[says])
         });
         for (place, [there, here], (top, bottom)) in places {
             assert!(
@@ -571,9 +573,11 @@ fn every_offset_shows_its_number_in_every_language() {
         return;
     }
     // 12 in Years; the others are 0.
-    for steps in [
-        "landed;focus:wc-spin;focuskeys:12;fieldtext",
-        "landed;focus:wc-spin;focuskeys:12;fieldtext;unfocus",
+    let typed = "landed;focus:wc-spin;focuskeys:12;fieldtext";
+    let left = format!("{typed};unfocus;focused");
+    for (steps, says) in [
+        (typed, &["fieldtext 12 |"][..]),
+        (&left, &["fieldtext 12 |", "focus none"]),
     ] {
         let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
             let more = [
@@ -583,7 +587,6 @@ fn every_offset_shows_its_number_in_every_language() {
                 ("GMNB_STEPS_AFTER_MS", "300"),
                 ("GMNB_STEPS_GAP_MS", "100"),
             ];
-            let says = "fieldtext 12 |";
             pictured_saying(&display, "offsets", "date", "", "900x640", &more, says)
         });
         // Where each field begins, left to right and right to left; the
@@ -630,7 +633,7 @@ fn keys_stay(
             ("GMNB_STEPS_AFTER_MS", "500"),
             ("GMNB_STEPS_GAP_MS", "100"),
         ];
-        pictured_saying(&display, "keys", mode, keys, "900x640", &more, says)
+        pictured_saying(&display, "keys", mode, keys, "900x640", &more, &[says])
     };
     let (left, right) = (picture("C.UTF-8"), picture("ar_EG.UTF-8"));
     for y in rows.0..rows.1 {
