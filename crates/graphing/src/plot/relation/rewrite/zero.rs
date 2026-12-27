@@ -5,9 +5,10 @@ use super::settle::is_step;
 use super::{Any, Choice, Claim, End, Head, MOST_CHOICES, Parity, Rewriter};
 use super::{none_of, number, truth, zero_at};
 use crate::ast::{Constant, Expr, Func};
-use crate::big::Rat;
+use crate::big::{Rat, Round};
+use crate::compile::exact_number;
 use crate::functions::TrigUnit;
-use crate::simplify::{add, div, mul, neg, sub};
+use crate::simplify::{add, div, mul, neg, pow_rat, sub};
 
 impl Rewriter<'_> {
     /// e ≠ 0, from the rules for e = 0: none of its alternatives holds.
@@ -143,8 +144,7 @@ impl Rewriter<'_> {
     /// `max(sin(x), cos(x)) = sin(x)`. And only where both angles vary and
     /// neither has steps: else there are no saddles, and `sin(1) = cos(⌊y⌋)`
     /// would be two areas.
-    pub(super) fn equal_waves(&mut self, e: &Expr) -> Option<Any> {
-        let p = self.read(e, false)?;
+    pub(super) fn equal_waves(&mut self, p: &Poly) -> Option<Any> {
         let mut terms = p.terms();
         let ((m, c), (n, d)) = (terms.next()?, terms.next()?);
         let is_sum = c == d;
@@ -161,6 +161,42 @@ impl Rewriter<'_> {
         let differ = self.half_sine(sub(a.clone(), b.clone()));
         let add_up = self.half_sine(add(a, b));
         Some([zero_at(differ), zero_at(add_up)].concat())
+    }
+
+    /// c·Aᵏ = d·M² with k odd and A never below 0: Aᵏ is then the square of
+    /// A^(k/2), which is one of ±√(d/c)·M. Two curves, each of which has only
+    /// crossings where A and M are both 0. As typed every branch of both
+    /// touches the others there: the leaves of `(x²+y²)³ = 4x²y²`.
+    ///
+    /// Asked for only of an equation that stands alone, as [`equal_waves`]
+    /// is. Where A can be below 0 its root would end at A = 0, so the astroid
+    /// `(x²+y²−1)³ = −27x²y²` stays as typed.
+    ///
+    /// [`equal_waves`]: Self::equal_waves
+    pub(super) fn equal_squares(&mut self, p: &Poly) -> Option<Any> {
+        let mut terms = p.terms();
+        let (one, other) = (terms.next()?, terms.next()?);
+        if terms.next().is_some() {
+            return None;
+        }
+        for ((m, c), (n, d)) in [(one, other), (other, one)] {
+            let (Some(a), Some(side)) = (m.root_atom(), n.root(2)) else {
+                continue;
+            };
+            let k = m.exponent(a);
+            let ratio = d.div(c)?.neg();
+            if k < 3 || k % 2 == 0 || ratio.is_negative() || !n.negative().is_one() {
+                continue;
+            }
+            if n.is_one() || !self.ends_of_atom(a).0.is_some_and(|lo| lo.not_negative()) {
+                continue;
+            }
+            let power = pow_rat(self.atoms[a].e.clone(), k.into(), 2);
+            let side = mul(square_root(&ratio)?, self.term(Rat::int(1), &side)?);
+            let minus = zero_at(sub(power.clone(), side.clone()));
+            return Some([minus, zero_at(add(power, side))].concat());
+        }
+        None
     }
 
     /// The angle whose cosine is sin u or cos u, or (`minus`) its opposite:
@@ -312,4 +348,18 @@ fn zero_at_end(lo: Option<End>, hi: Option<End>) -> Option<Any> {
     } else {
         truth(false)
     })
+}
+
+/// √c, as a number where it is one.
+fn square_root(c: &Rat) -> Option<Expr> {
+    let c = c.reduced();
+    let whole = |n: &Rat| {
+        let root = Rat::from_f64(n.to_f64(Round::Nearest).sqrt())?;
+        (root.mul(&root)? == *n).then_some(root)
+    };
+    let under = Rat::nat(c.denominator().clone());
+    match (whole(&c.numerator()), whole(&under)) {
+        (Some(a), Some(b)) => exact_number(a.div(&b)?),
+        _ => Some(Expr::call1(Func::Sqrt, exact_number(c)?)),
+    }
 }
