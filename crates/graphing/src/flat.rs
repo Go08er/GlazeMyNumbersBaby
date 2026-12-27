@@ -167,6 +167,8 @@ pub enum Asks<'a, T> {
     Both(Part<'a>, Part<'a>),
     /// No other: this is its value.
     Nothing(T),
+    /// No other either: its value is told from itself, in its turn.
+    Itself,
 }
 
 /// What a copy has for a part, see [`Part::map`].
@@ -383,6 +385,7 @@ impl<'a> Part<'a> {
                 Asks::Only(one) => todo.extend([combine, Todo::Ask(one)]),
                 Asks::Both(a, b) => todo.extend([combine, Todo::Ask(b), Todo::Ask(a)]),
                 Asks::Nothing(value) => values.push(value),
+                Asks::Itself => todo.push(combine),
             }
         }
         Ok(values.pop().expect("the whole was asked for"))
@@ -546,6 +549,7 @@ mod tests {
     use super::*;
     use crate::lexer::ParseOptions;
     use crate::parser::parse_flat;
+    use std::convert::Infallible;
 
     fn read(text: &str) -> Expr {
         let parsed = parse_flat(text, ParseOptions::default()).unwrap();
@@ -647,6 +651,25 @@ mod tests {
             |_, _| Ok(()),
         );
         assert_eq!(stopped, Err("y"));
+    }
+
+    #[test]
+    fn what_is_told_from_itself_comes_in_its_turn() {
+        let e = read("x+2-y*3");
+        let mut seen = Vec::new();
+        let Ok(()) = e.part().up_by(
+            |p| {
+                Ok::<_, Infallible>(match p.view() {
+                    View::Bin(BinOp::Mul, ..) => Asks::Itself,
+                    _ => Asks::Children,
+                })
+            },
+            |p, _| {
+                seen.push(text(p));
+                Ok(())
+            },
+        );
+        assert_eq!(seen, ["x", "2", "x+2", "y*3", "x+2-y*3"]);
     }
 
     #[test]

@@ -29,4 +29,4 @@ pub use arith::Interval;
 pub use dec::{Dec, DecInterval};
 pub use series::Series;
 pub use taylor::{Ctx, derivs_valid, enclose, taylor};
-pub(crate) use taylor::{apply, series, typed_odd, unit_scale};
+pub(crate) use taylor::{apply, is_odd, series, unit_scale};

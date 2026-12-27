@@ -625,7 +625,7 @@ fn keep_winner(winner: Series, loser: &Series) -> (Series, bool) {
 /// an odd integer, by its own exact value (the decimal typed: `Lit`);
 /// `None` when that isn't known (a degree computed otherwise, or a number
 /// known only to round to its double).
-fn is_odd(degree: Part<'_>) -> Option<bool> {
+pub(crate) fn is_odd(degree: Part<'_>) -> Option<bool> {
     let number = match degree.view() {
         View::Neg(a) => a,
         _ => degree,
@@ -638,11 +638,6 @@ fn is_odd(degree: Part<'_>) -> Option<bool> {
         return Some(false);
     }
     Some(!r.div(&crate::big::Rat::int(2))?.is_integer())
-}
-
-/// Until everything reads the flat form: [`is_odd`] of the old one.
-pub(crate) fn typed_odd(degree: &Expr) -> Option<bool> {
-    is_odd(degree.flat().part())
 }
 
 /// True if the step function `step` takes one value on `v` widened by an

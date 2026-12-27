@@ -19,13 +19,15 @@ mod price;
 
 use super::Rect;
 use crate::ast::{BinOp, Constant, Expr, Func};
-use crate::compile::{CompileOptions, Ratio, Reading, Written, slider, written};
+use crate::compile::{CompileOptions, Ratio, Reading, Written, slider, written_as};
 use crate::equation::Axis;
+use crate::flat::{Asks, Below, FromLast, Part, View};
 use crate::functions::{SMALL_COUNT, TrigUnit};
-use crate::interval::{Dec, DecInterval, Interval, elem, typed_odd, unit_scale};
+use crate::interval::{Dec, DecInterval, Interval, elem, is_odd, unit_scale};
 use std::array::from_fn;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::LazyLock;
 
 /// The slopes of a register's chords in one variable within the rectangle,
@@ -216,7 +218,7 @@ impl Tape {
             registers: 2,
             known: HashMap::new(),
         };
-        let out = b.expr(e);
+        let out = b.expr(e.flat().part());
         b.finish(out)
     }
 
@@ -480,81 +482,86 @@ impl Builder<'_> {
         self.binary(op, a, a)
     }
 
-    fn expr(&mut self, e: &Expr) -> usize {
-        match e {
-            Expr::Num(v, lit) => self.constant(DecInterval::new(lit.enclose(*v))),
-            Expr::Const(Constant::Pi) => self.constant(DecInterval::new(elem::pi())),
-            Expr::Const(Constant::E) => self.constant(DecInterval::new(elem::e())),
-            Expr::X => 0,
-            Expr::Y => 1,
-            Expr::Var(name) => {
+    /// The register `e` is in.
+    fn expr(&mut self, e: Part<'_>) -> usize {
+        let unit = self.rules.unit;
+        let asks = |e| Ok::<_, Infallible>(asks(e, unit));
+        let Ok(r) = e.up_by(asks, |e, below| Ok(self.node(e, below)));
+        r
+    }
+
+    /// The register of `e`, whose operands are in those `below`.
+    fn node(&mut self, e: Part<'_>, below: Below<'_, usize>) -> usize {
+        match e.view() {
+            View::Num(v, lit) => self.constant(DecInterval::new(lit.enclose(v))),
+            View::Const(Constant::Pi) => self.constant(DecInterval::new(elem::pi())),
+            View::Const(Constant::E) => self.constant(DecInterval::new(elem::e())),
+            View::X => 0,
+            View::Y => 1,
+            View::Var(name) => {
                 let (v, lit) = slider(self.opts.variables, name);
                 self.constant(DecInterval::new(lit.enclose(v)))
             }
-            Expr::Neg(a) => {
-                let a = self.expr(a);
-                self.unary(Op::Neg, a)
+            View::Neg(_) => self.unary(Op::Neg, below.one()),
+            View::Degrees(_) if self.rules.unit != TrigUnit::Degrees => {
+                self.constant(DecInterval::ill())
             }
-            Expr::Degrees(a) => {
-                if self.rules.unit != TrigUnit::Degrees {
-                    return self.constant(DecInterval::ill());
-                }
-                self.expr(a)
-            }
-            Expr::Bin(op, a, b) => {
+            View::Degrees(_) => below.one(),
+            View::Bin(BinOp::Pow, base, exponent) => match written(exponent) {
+                Some(Written::Ratio(r)) => self.ratio_power(below.one(), &r),
+                // (More digits than the parser takes.)
+                Some(Written::Long) => self.constant(DecInterval::unknown()),
+                None => self.power(base, below.two()),
+            },
+            View::Bin(op, ..) => {
                 let op = match op {
-                    BinOp::Pow => return self.power(a, b),
                     BinOp::Add => Op::Add,
                     BinOp::Sub => Op::Sub,
                     BinOp::Mul => Op::Mul,
-                    BinOp::Div => Op::Div,
+                    _ => Op::Div,
                 };
-                let (a, b) = (self.expr(a), self.expr(b));
+                let (a, b) = below.two();
                 self.binary(op, a, b)
             }
-            Expr::Call(f, args) => self.call(*f, args),
+            View::Call(f, args) => self.call(f, args, below),
         }
     }
 
-    fn call(&mut self, f: Func, args: &[Expr]) -> usize {
-        let a = self.expr(&args[0]);
+    fn call(&mut self, f: Func, mut args: FromLast<'_>, below: Below<'_, usize>) -> usize {
         match f {
-            Func::Sin => self.sin_cos(a).0,
-            Func::Cos => self.sin_cos(a).1,
-            Func::Cbrt => self.pow_rational(a, 1, 3),
+            Func::Sin => self.sin_cos(below.one()).0,
+            Func::Cos => self.sin_cos(below.one()).1,
+            Func::Cbrt => self.pow_rational(below.one(), 1, 3),
             Func::Log => {
                 let ln10 = elem::ln(&DecInterval::point(10.0));
                 let b = self.constant(elem::recip(&ln10));
-                self.binary(Op::Call(f), a, b)
+                self.binary(Op::Call(f), below.one(), b)
             }
             // log(b, x) = ln x / ln b.
             Func::LogBase => {
-                let x = self.expr(&args[1]);
-                let (ln_x, ln_b) = (
-                    self.unary(Op::Call(Func::Ln), x),
-                    self.unary(Op::Call(Func::Ln), a),
-                );
+                let (b, x) = below.two();
+                let ln_x = self.unary(Op::Call(Func::Ln), x);
+                let ln_b = self.unary(Op::Call(Func::Ln), b);
                 self.binary(Op::Div, ln_x, ln_b)
             }
             Func::Root => {
-                let k = self.expr(&args[1]);
+                let (a, k) = below.two();
                 match self.value_of(k).and_then(|k| whole_degree(&k)) {
                     Some(degree) => {
                         let r = self.whole_root(a, degree);
                         self.within(r, k)
                     }
-                    None => self.binary(Op::Root(typed_odd(&args[1])), a, k),
+                    None => {
+                        let odd = is_odd(args.next().expect("a degree"));
+                        self.binary(Op::Root(odd), a, k)
+                    }
                 }
             }
-            Func::Min | Func::Max => args[1..].iter().fold(a, |acc, e| {
-                let b = self.expr(e);
-                self.binary(Op::Call(f), acc, b)
-            }),
-            Func::Mod | Func::NCr | Func::NPr => {
-                let b = self.expr(&args[1]);
+            Func::Min | Func::Max | Func::Mod | Func::NCr | Func::NPr => {
+                let (a, b) = below.two();
                 self.binary(Op::Call(f), a, b)
             }
-            _ => self.unary(Op::Call(f), a),
+            _ => self.unary(Op::Call(f), below.one()),
         }
     }
 
@@ -575,17 +582,11 @@ impl Builder<'_> {
         }
     }
 
-    fn power(&mut self, base: &Expr, exponent: &Expr) -> usize {
-        let a = self.expr(base);
-        match written(exponent, Reading::Typed) {
-            Some(Written::Ratio(r)) => return self.ratio_power(a, &r),
-            // (More digits than the parser takes.)
-            Some(Written::Long) => return self.constant(DecInterval::unknown()),
-            None => {}
-        }
-        let b = self.expr(exponent);
+    /// `a` to the power `b`, which isn't written as a ratio; `base` is what
+    /// `a` is the register of.
+    fn power(&mut self, base: Part<'_>, (a, b): (usize, usize)) -> usize {
         match self.value_of(b) {
-            None if matches!(base, Expr::Const(Constant::E)) => self.unary(Op::PowE, b),
+            None if base.view() == View::Const(Constant::E) => self.unary(Op::PowE, b),
             None => self.binary(Op::Pow(Exponent::Varying), a, b),
             // An integer written otherwise (x^(1+1), a slider at 2) is an
             // integer power too.
@@ -647,6 +648,21 @@ impl Builder<'_> {
             d => self.pow_rational(a, d.signum(), d.abs()),
         }
     }
+}
+
+/// Which registers an operation needs, its angles in `unit`.
+fn asks(e: Part<'_>, unit: TrigUnit) -> Asks<'_, usize> {
+    match e.view() {
+        View::Degrees(_) if unit != TrigUnit::Degrees => Asks::Itself,
+        View::Bin(BinOp::Pow, a, b) if written(b).is_some() => Asks::Only(a),
+        View::Call(Func::Min | Func::Max, _) => Asks::InTurn,
+        _ => Asks::Children,
+    }
+}
+
+/// The exponent `e` if it is written as a number or a ratio.
+fn written(e: Part<'_>) -> Option<Written> {
+    written_as(e, Reading::Typed)
 }
 
 fn ratio(p: i32, q: i32) -> DecInterval {
@@ -1391,6 +1407,7 @@ mod tests {
     use super::*;
     use crate::ast::Lit;
     use crate::compile::fold_literals;
+    use crate::flat::{self, New, What};
     use crate::interval::derivs_valid;
     use crate::plot::IntervalFn;
 
@@ -1448,7 +1465,8 @@ mod tests {
         }
     }
 
-    fn exponent(rng: &mut Rng, depth: u32) -> Expr {
+    /// A constant one, or none: then it is to be made like any other operand.
+    fn exponent(rng: &mut Rng) -> Option<Expr> {
         let e = match rng.below(8) {
             0..=2 => typed(rng.pick(&["0", "1", "2", "3", "4", "5", "7", "12"])),
             3..=5 => {
@@ -1465,13 +1483,13 @@ mod tests {
                 Expr::bin(BinOp::Div, typed(p), typed(q))
             }
             6 => Expr::bin(BinOp::Add, typed("0.1"), typed("0.9")),
-            _ => return random(rng, depth),
+            _ => return None,
         };
-        if rng.below(3) == 0 {
+        Some(if rng.below(3) == 0 {
             Expr::Neg(Box::new(e))
         } else {
             e
-        }
+        })
     }
 
     const UNARY: [Func; 36] = [
@@ -1522,31 +1540,57 @@ mod tests {
         Func::Max,
     ];
 
+    /// What is still to be made of a random tree.
+    enum Place {
+        /// Of at most so many levels more.
+        Any(u32),
+        Exponent(u32),
+        /// A count or a degree: mostly a small number.
+        Count(u32),
+    }
+
     fn random(rng: &mut Rng, depth: u32) -> Expr {
-        if depth == 0 || rng.below(6) == 0 {
-            return leaf(rng);
+        flat::write(Place::Any(depth), |place| random_node(rng, place))
+            .part()
+            .tree()
+    }
+
+    fn random_node(rng: &mut Rng, place: Place) -> New<Place> {
+        let known = match place {
+            Place::Exponent(_) => exponent(rng),
+            Place::Count(_) if rng.below(3) > 0 => {
+                Some(typed(rng.pick(&["0", "1", "2", "3", "5"])))
+            }
+            _ => None,
+        };
+        if let Some(e) = known {
+            return New::Ready(e.flat());
         }
-        let d = depth - 1;
+        let (Place::Any(depth) | Place::Exponent(depth) | Place::Count(depth)) = place;
+        if depth == 0 || rng.below(6) == 0 {
+            return New::Ready(leaf(rng).flat());
+        }
+        let any = || Place::Any(depth - 1);
         match rng.below(12) {
             0..=4 => {
                 let op = rng.pick(&[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Mul, BinOp::Div]);
-                Expr::bin(op, random(rng, d), random(rng, d))
+                New::Node(What::Bin(op), vec![any(), any()])
             }
-            5 | 6 => Expr::bin(BinOp::Pow, random(rng, d), exponent(rng, d)),
-            7 => Expr::Neg(Box::new(random(rng, d))),
+            5 | 6 => New::Node(
+                What::Bin(BinOp::Pow),
+                vec![any(), Place::Exponent(depth - 1)],
+            ),
+            7 => New::Node(What::Neg, vec![any()]),
             8 => {
                 let f = rng.pick(&BINARY);
-                let mut args = vec![random(rng, d), random(rng, d)];
-                // A count or a degree is mostly a small number.
-                if matches!(f, Func::Root | Func::NCr | Func::NPr) && rng.below(3) > 0 {
-                    args[1] = typed(rng.pick(&["0", "1", "2", "3", "5"]));
-                }
-                if matches!(f, Func::Min | Func::Max) && rng.below(2) == 0 {
-                    args.push(random(rng, d));
-                }
-                Expr::Call(f, args)
+                let args = match f {
+                    Func::Root | Func::NCr | Func::NPr => vec![any(), Place::Count(depth - 1)],
+                    Func::Min | Func::Max if rng.below(2) == 0 => vec![any(), any(), any()],
+                    _ => vec![any(), any()],
+                };
+                New::Node(What::Call(f), args)
             }
-            _ => Expr::call1(rng.pick(&UNARY), random(rng, d)),
+            _ => New::Node(What::Call(rng.pick(&UNARY)), vec![any()]),
         }
     }
 
