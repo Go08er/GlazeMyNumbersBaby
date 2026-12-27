@@ -17,7 +17,7 @@ use crate::ast::Expr;
 use crate::certify::cert::{R, Toward};
 use crate::certify::{self, Fun, expand, fun, growth, pole, side};
 use crate::compile::{self, CompileOptions, Program};
-use crate::equation::Axis;
+use crate::equation::{Axis, CompiledForm};
 use crate::interval::{Ctx, DecInterval, Interval, taylor};
 use crate::lexer::ParseOptions;
 use crate::parser::parse_input;
@@ -368,44 +368,67 @@ fn places(e: &Expr, opts: CompileOptions<'_>) -> String {
     out
 }
 
-/// What is drawn of it: proven and from samples, beside a fill and without,
-/// near by and from afar, with work that runs out in every pass and a plot
-/// that is stopped halfway.
+/// What is drawn of it as y = f(x), and of the region beside x = f(y).
 fn curve(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let Ok(f) = Program::compile_typed(e, &opts) else {
         return "doesn't compile".into();
     };
     let iv = IntervalFn::new(e.clone(), &opts);
+    draw(&mut out, &f, &iv, Axis::X, false);
+    draw(&mut out, &f, &iv, Axis::Y, true);
+    out
+}
+
+/// What is drawn of an equation solved for y or x, or of such a bound of a
+/// region: the function the app samples, along the same axis.
+fn solved(eq: &Equation, opts: &CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    let compiled = match eq.compile(opts) {
+        Ok(compiled) => compiled,
+        Err(error) => return format!("{error:?}"),
+    };
+    let (f, iv, axis, fills) = match &compiled.form {
+        CompiledForm::Explicit { axis, f, iv } => (f, iv, *axis, false),
+        CompiledForm::Inequality { bound: Some(b), .. } => (&b.f, &b.iv, b.axis, true),
+        _ => return "not solved".into(),
+    };
+    let iv = iv.as_ref().expect("an interval form");
+    draw(&mut out, f, iv, axis, fills);
+    out
+}
+
+/// The sampler's curve of `f`: proven and from samples, near by and from
+/// afar, with work that runs out in every pass and a plot that is stopped
+/// halfway; and the work that its caller is told of.
+fn draw(out: &mut String, f: &Program, iv: &IntervalFn, axis: Axis, fills: bool) {
     let view = |by: f64| Viewport::new(-8.0 * by, 8.0 * by, -6.0 * by, 6.0 * by, 160.0, 120.0);
-    let mut plot = |proven: bool, by: f64, max_work: usize, fills: bool, most: usize| {
+    let mut plot = |proven: bool, by: f64, max_work: usize, most: usize| {
         let most = Meter::new(Cancel(None), most);
         let plot_opts = PlotOptions {
             max_work,
             ..PlotOptions::default()
         };
-        let axis = if fills { Axis::Y } else { Axis::X };
-        let mut s = ExplicitSampler::new(&f, axis, &view(by), &plot_opts);
-        s.set_interval(proven.then_some(&iv));
+        let mut s = ExplicitSampler::new(f, axis, &view(by), &plot_opts);
+        s.set_interval(proven.then_some(iv));
         if fills {
             s.set_fills();
         }
         s.set_cancel(Cancel(Some(&most)));
         s.run();
-        put(&mut out, s.state());
+        put(out, (s.state(), most.spent()));
         most.spent()
     };
     const MOST: usize = 3_000_000;
     for proven in [true, false] {
-        let spent = plot(proven, 1.0, MOST, false, usize::MAX);
+        let spent = plot(proven, 1.0, MOST, usize::MAX);
         for share in [16, 4, 2] {
-            plot(proven, 1.0, spent / share, false, usize::MAX);
+            plot(proven, 1.0, spent / share, usize::MAX);
         }
-        plot(proven, 1.0, MOST, false, spent / 2);
-        plot(proven, 0.01, MOST, true, usize::MAX);
-        plot(proven, 100.0, MOST, true, usize::MAX);
+        plot(proven, 1.0, MOST, spent / 2);
+        plot(proven, 0.01, MOST, usize::MAX);
+        plot(proven, 100.0, MOST, usize::MAX);
     }
-    out
 }
 
 /// Values for the letters in a text: whole ones, as an exponent is read, and
@@ -491,6 +514,11 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
         for (name, step) in STEPS.iter().filter(|(name, _)| wanted(name)) {
             out.push((format!("{name}{i}"), come_to(|| step(e, opts))));
         }
+    }
+    if wanted("solved") {
+        let letters = !eq.variables().is_empty();
+        let result = || with_sliders(letters, opts, |opts| solved(&eq, opts));
+        out.push(("solved".into(), come_to(result)));
     }
     if wanted("claims") {
         out.push(("claims".into(), come_to(|| claims(&eq, opts))));

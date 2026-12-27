@@ -30,7 +30,13 @@ fn claim(c: &Claim) -> String {
 }
 
 fn claims(any: &Any) -> String {
-    let all = |all: &All| all.iter().map(claim).collect::<Vec<_>>().join("\n  and ");
+    if any.is_empty() {
+        return "nowhere".into();
+    }
+    let all = |all: &All| match &all[..] {
+        [] => "everywhere".into(),
+        all => all.iter().map(claim).collect::<Vec<_>>().join("\n  and "),
+    };
     any.iter().map(all).collect::<Vec<_>>().join("\n or ")
 }
 
@@ -88,6 +94,7 @@ pub(crate) fn rules(e: &Expr, opts: &CompileOptions<'_>) -> String {
     }
     for share in [1, 2, 3, 5, 7] {
         MOST.set(spent * share / 8);
+        SPENT.set(0);
         told(e, opts, 0, &mut out);
     }
     MOST.set(usize::MAX);
