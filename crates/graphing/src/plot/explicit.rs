@@ -12,7 +12,7 @@
 //! * **steep**: a box at most a pixel wide on which f is continuous and
 //!   stays within its end values (± tol) as far as it is in the band (the
 //!   stroke is clipped to it): the chord across it is within a pixel of
-//!   the curve in every direction;
+//!   the curve in every direction (four of them, where it is tall);
 //! * **peak**: a box at most a pixel wide on which f is continuous but
 //!   leaves its end values (a spike narrower than a pixel, an oscillation):
 //!   its lowest and highest values are found to within `tol` by branch and
@@ -69,6 +69,12 @@ pub(crate) const FLOOR_PX: f64 = 1e-5;
 /// Most interval evaluations spent finding one sub-pixel box's extreme
 /// values (each way).
 const EXTREME_EVALS: usize = 96;
+
+/// A box at most a pixel wide and taller than this (pixels) is drawn through
+/// points a quarter of it apart too. A single chord leans across its pixel
+/// all the way, and with it the edge of a fill (ln(x) beside x = 0); and
+/// between the lowest and the highest point the curve may turn back once more.
+const TALL_PX: f64 = 8.0;
 
 /// Most times a box at most a pixel wide is halved for its shape, where
 /// [`IntervalFn::close_series`] is in use.
@@ -925,10 +931,19 @@ impl<'a> ExplicitSampler<'a> {
                     }
                 }
                 Kind::Peak(a, b) => {
-                    let (p, q) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-                    self.work += 2 * self.pt_cost;
-                    let (fa, fb) = (self.f.eval(lo, 0.0), self.f.eval(hi, 0.0));
-                    for (t, d) in [(lo, fa), p, q, (hi, fb)] {
+                    let mut points = vec![a, b];
+                    let n = if self.is_tall(a.1, b.1) { 4 } else { 1 };
+                    self.work += (n + 1) * self.pt_cost;
+                    for k in 0..=n {
+                        let t = if k == n {
+                            hi
+                        } else {
+                            lo + (hi - lo) * k as f64 / n as f64
+                        };
+                        points.push((t, self.f.eval(t, 0.0)));
+                    }
+                    points.sort_by(|p, q| p.0.total_cmp(&q.0));
+                    for (t, d) in points {
                         self.push_vertex(iv, t, d);
                     }
                 }
@@ -937,7 +952,9 @@ impl<'a> ExplicitSampler<'a> {
                     // joined (it is continuous), through point samples half
                     // a seed spacing apart.
                     let n = if kind == Kind::Steep {
-                        1
+                        self.work += 2 * self.pt_cost;
+                        let ends = [lo, hi].map(|t| self.f.eval(t, 0.0));
+                        if self.is_tall(ends[0], ends[1]) { 4 } else { 1 }
                     } else {
                         ((2.0 * (hi - lo) / h).ceil() as usize).clamp(1, 1 << 20)
                     };
@@ -1005,6 +1022,12 @@ impl<'a> ExplicitSampler<'a> {
             i += 1;
         }
         self.break_piece();
+    }
+
+    /// Whether the part of [a, b] in the band is taller than [`TALL_PX`].
+    fn is_tall(&self, a: f64, b: f64) -> bool {
+        let [a, b] = [a, b].map(|d| d.clamp(self.band_lo, self.band_hi));
+        (b - a).abs() * self.d_px > TALL_PX
     }
 
     /// How far from `p`, in the break [g0, g1], f is known on both sides.
