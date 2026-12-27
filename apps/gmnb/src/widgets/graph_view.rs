@@ -56,8 +56,9 @@ mod imp {
         pub jobs: RefCell<PlotJobs>,
         /// What `jobs` shows, as paths on the canvas.
         pub paths: KeptPaths,
-        /// Heavy plots alone, at the surface's scale.
-        pub picture: RefCell<Option<(f64, gdk::Texture)>>,
+        /// Heavy plots alone, at the surface's scale, and where in a device
+        /// pixel the graph began in it.
+        pub picture: RefCell<Option<(f64, [f64; 2], gdk::Texture)>>,
         /// The equations of which not all is certain: what the key explains,
         /// and assistive technology is told.
         pub left_out: RefCell<LeftOut>,
@@ -1099,23 +1100,37 @@ impl GraphView {
         let scale = native.surface()?.scale();
         let (from, dx, dy) = imp.jobs.borrow().picture_from(vp, scale)?;
         let paths = self.paths(&from);
+        // The picture goes on whole device pixels; the graph can begin
+        // within one (at a scale of 1.25), and so does what is in it.
+        let at = self.compute_point(&native, &graphene::Point::zero())?;
+        let (left, top) = native.surface_transform();
+        let within = |at: f64| (at * scale).rem_euclid(1.0);
+        let begins = [
+            within(left + f64::from(at.x())),
+            within(top + f64::from(at.y())),
+        ];
         let mut picture = imp.picture.borrow_mut();
-        if picture.as_ref().is_none_or(|(old, _)| *old != scale) {
+        if picture
+            .as_ref()
+            .is_none_or(|p| (p.0, p.1) != (scale, begins))
+        {
             let layer = gtk::Snapshot::new();
+            layer.translate(&graphene::Point::new(begins[0] as f32, begins[1] as f32));
             layer.scale(scale as f32, scale as f32);
             self.draw_plots(&layer, style, look, &from, &paths);
-            let size = |length: f64| (length * scale).ceil() as f32;
-            let bounds = graphene::Rect::new(0.0, 0.0, size(vp.width), size(vp.height));
+            let size = |from: f64, length: f64| (from + length * scale).ceil() as f32;
+            let (w, h) = (size(begins[0], vp.width), size(begins[1], vp.height));
+            let bounds = graphene::Rect::new(0.0, 0.0, w, h);
             let texture = native
                 .renderer()?
                 .render_texture(&layer.to_node()?, Some(&bounds));
-            *picture = Some((scale, texture));
+            *picture = Some((scale, begins, texture));
         }
-        let (_, texture) = picture.as_ref()?;
+        let (.., texture) = picture.as_ref()?;
         let logical = |px: f64| (px / scale) as f32;
         let bounds = graphene::Rect::new(
-            logical(dx),
-            logical(dy),
+            logical(dx - begins[0]),
+            logical(dy - begins[1]),
             logical(f64::from(texture.width())),
             logical(f64::from(texture.height())),
         );

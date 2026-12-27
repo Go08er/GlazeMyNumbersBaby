@@ -147,6 +147,8 @@ pub struct GraphPage {
 struct PlotPicture {
     pixels: tiny_skia::Pixmap,
     scale: f32,
+    /// Where the canvas begins in its first device pixel.
+    begins: (f32, f32),
     bgra: bool,
     surface: Color,
     series: [Color; 6],
@@ -1660,20 +1662,30 @@ impl GraphPage {
             return false;
         };
         let (surface, series) = (f.t.surface, f.t.series);
+        // The picture goes on whole device pixels; the canvas can begin
+        // within one (at a scale of 1.25), and so does the graph in it.
+        let first = ((r.x * scale).floor(), (r.y * scale).floor());
+        let begins = (r.x * scale - first.0, r.y * scale - first.1);
         if self.picture.as_ref().is_none_or(|p| {
-            p.scale != scale || p.bgra != bgra || p.surface != surface || p.series != series
+            p.scale != scale
+                || p.begins != begins
+                || p.bgra != bgra
+                || p.surface != surface
+                || p.series != series
         }) {
             self.picture = None;
-            let size = |length: f32| (length * scale).ceil() as u32;
-            let Some(mut pixels) = tiny_skia::Pixmap::new(size(r.w), size(r.h)) else {
+            let size = |from: f32, length: f32| (from + length * scale).ceil() as u32;
+            let (w, h) = (size(begins.0, r.w), size(begins.1, r.h));
+            let Some(mut pixels) = tiny_skia::Pixmap::new(w, h) else {
                 return false;
             };
             let mut cv = Canvas::new(pixels.as_mut(), scale, bgra);
-            let bounds = Rect::new(0.0, 0.0, r.w, r.h);
+            let bounds = Rect::new(begins.0 / scale, begins.1 / scale, r.w, r.h);
             self.draw_plots(&mut cv, f.text, f.t, bounds, &from, colors);
             self.picture = Some(PlotPicture {
                 pixels,
                 scale,
+                begins,
                 bgra,
                 surface,
                 series,
@@ -1684,8 +1696,7 @@ impl GraphPage {
         if dx.abs() >= f64::from(picture.width()) || dy.abs() >= f64::from(picture.height()) {
             return true;
         }
-        let x = f64::from((r.x * scale).round()) + dx;
-        let y = f64::from((r.y * scale).round()) + dy;
+        let (x, y) = (f64::from(first.0) + dx, f64::from(first.1) + dy);
         f.cv.draw_pixmap(picture, x as i32, y as i32);
         true
     }
@@ -3508,6 +3519,59 @@ mod tests {
         g.plot_done(next.seq, Some(next.graph.plot(&next.vp)), &mut cx);
         assert!(g.picture.is_none());
         assert!(fresh.data() != draw(&mut g).data());
+    }
+
+    /// At a scale of 1.25, where the canvas begins in the middle of a device
+    /// pixel, a heavy graph's picture is what drawing the graph there gives.
+    #[test]
+    fn the_picture_lies_where_the_graph_does_at_any_scale() {
+        let (mut g, _) = heavy_page();
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        frame_nodes(&mut g);
+        let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        g.plot_done(job.seq, Some(job.graph.plot(&job.vp)), &mut cx);
+        let (r, vp) = (g.canvas, g.vp.unwrap());
+        assert_eq!((r.y * 1.25).fract(), 0.5);
+        let mut drawn = |picture: bool| {
+            let mut pm = tiny_skia::Pixmap::new(950, 875).unwrap();
+            let (mut text, mut icons, input) = (
+                crate::text::Text::new(),
+                ui::Icons::default(),
+                ui::Input::default(),
+            );
+            let mut scrolls = std::collections::HashMap::new();
+            let mut f = Frame::new(
+                crate::gfx::Canvas::new(pm.as_mut(), 1.25, false),
+                &mut text,
+                &mut icons,
+                crate::theme::Theme::new(false, None),
+                &input,
+                &mut scrolls,
+                false,
+            );
+            f.cv.fill(f.t.surface);
+            f.push_clip(r);
+            if picture {
+                assert!(g.draw_picture(&mut f, r, &vp, &[]));
+            } else {
+                g.draw_plots(&mut f.cv, f.text, f.t, r, &vp, &[]);
+            }
+            drop(f);
+            pm
+        };
+        let (picture, graph) = (drawn(true), drawn(false));
+        // (A line's edge can round otherwise in a pixel here and there.)
+        let pairs = picture.data().chunks(4).zip(graph.data().chunks(4));
+        let far = |(a, b): &(&[u8], &[u8])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8);
+        let apart = pairs.filter(far).count();
+        assert!(apart < 200, "{apart} pixels");
     }
 
     /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
