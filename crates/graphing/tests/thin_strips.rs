@@ -191,3 +191,119 @@ fn between_lines_of_double_zeros_nothing_is_filled() {
         assert!(off < 0.35, "{text}: {off}");
     }
 }
+
+/// Three lines come into a pixel and one leaves it: which one goes through is
+/// decided by what is between them, not by their order. Each way round, as
+/// the oval is on the one side of the line or on the other, and turned.
+#[test]
+fn a_line_beside_an_oval_is_not_drawn_across() {
+    let oval = |t: f64, u: f64| (t - 0.1).powi(2) + 0.001 * (u * u - 0.25);
+    let row = |t: f64, u: f64| (t - 0.1).powi(2) + 0.001 * (std::f64::consts::PI * u).cos();
+    let shapes: [(&str, &dyn Fn(f64, f64) -> f64); 2] = [
+        ("((T-0.1)^2+0.001*(U^2-0.25))*(T-0.98)", &oval),
+        ("((T-0.1)^2+0.001*cos(pi*U))*(T-0.98)", &row),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, value) in shapes {
+        for (across, along, turned) in [("x", "y", false), ("y", "x", true)] {
+            for sign in [1.0, -1.0] {
+                for op in [">", "<="] {
+                    let t = if sign < 0.0 {
+                        format!("(1-{across})")
+                    } else {
+                        across.to_string()
+                    };
+                    let text = format!("{shape}{op}0").replace('T', &t).replace('U', along);
+                    let at = |x: f64, y: f64| {
+                        let (t, u) = if turned { (y, x) } else { (x, y) };
+                        (if sign < 0.0 { 1.0 - t } else { t }, u)
+                    };
+                    let holds = |x: f64, y: f64| {
+                        let (t, u) = at(x, y);
+                        (value(t, u) * (t - 0.98) > 0.0) == (op == ">")
+                    };
+                    let off = wrong_side(&text, &units(), [-1.0..2.0, -1.0..2.0], holds);
+                    let p = plot(&text, &units());
+                    let astray = on_lines(&p, [-1.0..2.0, -1.0..2.0]).any(|q| {
+                        let (t, _) = at(q.x, q.y);
+                        (t - 0.1).abs() > 0.35 && (t - 0.98).abs() > 0.35
+                    });
+                    if off >= 0.35 || astray {
+                        wrong.push(format!("{text}: {off}, a line astray: {astray}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Places on the lines of `p` in `at`, 16 of each of their parts.
+fn on_lines(p: &Plot, at: [Range<f64>; 2]) -> impl Iterator<Item = Point> {
+    let parts = p.curves.iter().flat_map(|line| line.windows(2));
+    let places = parts.flat_map(|w| {
+        (0..=16).map(|k| {
+            let s = f64::from(k) / 16.0;
+            Point::new(
+                w[0].x + s * (w[1].x - w[0].x),
+                w[0].y + s * (w[1].y - w[0].y),
+            )
+        })
+    });
+    places.filter(move |q| at[0].contains(&q.x) && at[1].contains(&q.y))
+}
+
+/// Squares whose zeros are nearer to each other than a pixel leave a band
+/// open. It isn't empty, and may not look so.
+#[test]
+fn a_band_full_of_double_zeros_is_not_empty() {
+    let mut wrong = Vec::new();
+    for n in [4, 10] {
+        for (across, turned) in [("x", false), ("y", true)] {
+            let zeros: Vec<String> = (1..2 * n)
+                .map(|i| format!("({across}-{})", f64::from(i) / 2.0))
+                .collect();
+            let zeros = zeros.join("*");
+            for op in [">", ">="] {
+                let text = format!("{across}*({n}-{across})*({zeros})^2{op}0");
+                let ends = [-1.0..f64::from(n) + 1.0, 3.0..4.0];
+                let at = if turned {
+                    let [a, b] = ends;
+                    [b, a]
+                } else {
+                    ends
+                };
+                let off = wrong_side(&text, &units(), at, |x, y| {
+                    let t = if turned { y } else { x };
+                    0.0 < t && t < f64::from(n)
+                });
+                if off >= 0.35 {
+                    wrong.push(format!("{text}: {off}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A line that goes through the whole view within a hundredth of a pixel is
+/// the edge of what is filled beside it.
+#[test]
+fn a_steep_line_bounds_its_fill() {
+    let vp = Viewport::default_for_size(320.0, 200.0);
+    let mut wrong = Vec::new();
+    for (text, slope, above) in [
+        ("y>100000*x-100", 1e5, true),
+        ("y<100000*x-100", 1e5, false),
+        ("y>=100-100000*x", -1e5, true),
+        ("y<100-100000*x", -1e5, false),
+    ] {
+        let off = wrong_side(text, &vp, [-0.2..0.2, -9.9..9.9], |x, y| {
+            (y > slope * (x - 0.001)) == above
+        });
+        if off >= 0.35 {
+            wrong.push(format!("{text}: {off}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
