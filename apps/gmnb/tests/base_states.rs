@@ -156,20 +156,30 @@ fn ink(p: &Pixbuf, bg: [u8; 3], (x0, y0, x1, y1): (i32, i32, i32, i32)) -> (i32,
 }
 
 /// Currency's values, the line under the time included, have no scroll bar
-/// beside them where the keypad can give them the room.
+/// beside them where the keypad can give them the room, a theme's own gap
+/// and margins counted.
 #[test]
 fn currencys_values_fit_a_narrow_window() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    for (size, w) in [("360x600", 360), ("380x640", 380)] {
-        let p = pictured(&display, "currency", "currency", "", size, &[]);
+    let spaced = "return { api = 1, name = 'Spaced', style = function()
+        return { layout = { converter = { gap = 14, margin = { 8, 12 } } } } end }";
+    for (size, w, theme) in [
+        ("360x600", 360, None),
+        ("380x640", 380, None),
+        ("360x600", 360, Some(spaced)),
+    ] {
+        let p = match theme {
+            Some(source) => themed(&display, "currency", source, "currency", size),
+            None => pictured(&display, "currency", "currency", "", size, &[]),
+        };
         // Right of the first value, from the view's top on, where the
         // thumb of a view not scrolled is.
         let bg = pixel(&p, w - 40, 70);
         let bar = (60..80).any(|y| (w - 20..w).any(|x| pixel(&p, x, y) != bg));
-        assert!(!bar, "a scroll bar at {size}");
+        assert!(!bar, "a scroll bar at {size}, {theme:?}");
     }
 }
 

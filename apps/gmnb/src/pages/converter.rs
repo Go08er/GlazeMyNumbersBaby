@@ -713,11 +713,12 @@ impl ConverterPage {
             self.keypad.set_vexpand(true);
         } else {
             self.layout.set_orientation(gtk::Orientation::Vertical);
-            self.layout
-                .set_spacing(style.number("layout.converter.gap").round() as i32);
+            let gap = style.number("layout.converter.gap").round() as i32;
+            self.layout.set_spacing(gap);
             let area = h as f32 - m.top - m.bottom;
             let needed = if self.vm.borrow().is_currency_current_category() {
-                mc::needed_currency(self.status.get_visible())
+                let (values, ..) = self.column.measure(gtk::Orientation::Vertical, -1);
+                (values - top + gap) as f32
             } else {
                 mc::NEEDED
             };
