@@ -470,6 +470,8 @@ impl GraphingPage {
             .row_homogeneous(true)
             .build();
         pad.add_css_class("wc-graph-pad");
+        // As the calculator's keypads: 7 8 9 in every language.
+        pad.set_direction(gtk::TextDirection::Ltr);
         pad.set_size_request(-1, (mg::PAD_H - mg::PAD_TRIM) as i32);
         pad.set_margin_top((mg::PAD_TRIM - mg::DIVIDER) as i32);
         let divider = gtk::Box::new(gtk::Orientation::Horizontal, 0);

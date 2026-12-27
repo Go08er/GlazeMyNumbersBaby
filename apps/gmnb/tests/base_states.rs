@@ -443,6 +443,39 @@ fn numbers_read_from_left_to_right_in_every_language() {
     }
 }
 
+/// The keys from `from.0` across the window left to right and `from.1` right
+/// to left, `wide` and from `rows.0` to `rows.1` down it, are the same ones in
+/// the same places, as every keypad of Windows Calculator is.
+fn keys_stay(mode: &str, keys: &str, steps: &str, from: (i32, i32), wide: i32, rows: (i32, i32)) {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let picture = |language| {
+        let more = [("LC_ALL", language), ("GMNB_STEPS", steps)];
+        pictured(&display, "keys", mode, keys, "900x640", &more)
+    };
+    let (left, right) = (picture("C.UTF-8"), picture("ar_EG.UTF-8"));
+    for y in rows.0..rows.1 {
+        for x in 0..wide {
+            let there = pixel(&left, from.0 + x, y);
+            assert_eq!(pixel(&right, from.1 + x, y), there, "{x} across, {y} down");
+        }
+    }
+}
+
+/// Graphing's keys do what they show right to left too: a click on the 8
+/// typed "<=", as the keys stood from the right and their labels from the
+/// left, and backspace lay on the 7.
+#[test]
+fn graphings_keys_stay_in_their_places_in_every_language() {
+    keys_stay("graphing", "", "wait:0", (8, 552), 340, (424, 632));
+}
+
 /// What is copied there is the number, and pasted back it is the same one.
 #[test]
 fn a_negative_number_is_copied_and_pasted_in_every_language() {
