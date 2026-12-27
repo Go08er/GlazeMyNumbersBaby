@@ -8,13 +8,15 @@ use super::{both, number, truth, zero_at};
 use crate::ast::{BinOp, Expr, Func};
 use crate::big::Rat;
 use crate::compile::exact_number;
-use crate::simplify::{neg, sub};
+use crate::simplify::{div, neg, sub};
 
 impl Rewriter<'_> {
     /// The least value of `p`: each term's, added. Taken where each term
     /// takes its own. Or that of a sum of squares and a number.
     pub(super) fn low(&mut self, p: &Poly) -> Option<End> {
         self.spend(p.len());
+        let by_arccosines = self.by_arccosines(p);
+        let p = by_arccosines.as_ref().unwrap_or(p);
         self.low_by_terms(p).or_else(|| {
             if !p.may_have_least() {
                 return None;
@@ -28,6 +30,39 @@ impl Rewriter<'_> {
             let all = squares.iter().map(zero).collect::<Option<All>>()?;
             End::new(value, vec![all])
         })
+    }
+
+    /// `p` with an arccosine, which is 0 at its least, for each arcsine in
+    /// it and for each arccosine that counts at its greatest; `None` if there
+    /// is none. A quarter turn is no rational number in radians, but here it
+    /// goes away against one in `p`: arcsin(x) = π/2 + y² is
+    /// −arccos(x) = y².
+    fn by_arccosines(&mut self, p: &Poly) -> Option<Poly> {
+        use Func::{Acos, Asin};
+        let mut found = Vec::new();
+        for (m, c) in p.terms() {
+            let angle = m.single().map(|n| &self.atoms[n].e);
+            let (u, quarters) = match angle {
+                // arcsin u = π/2 − arccos u = arccos(−u) − π/2
+                Some(Expr::Call(Asin, u)) if c.is_negative() => (u[0].clone(), 1),
+                Some(Expr::Call(Asin, u)) => (neg(u[0].clone()), 1),
+                // −arccos u = arccos(−u) − π
+                Some(Expr::Call(Acos, u)) if c.is_negative() => (neg(u[0].clone()), 2),
+                _ => continue,
+            };
+            found.push((m.clone(), c.clone().abs(), u, quarters));
+        }
+        if found.is_empty() {
+            return None;
+        }
+        let quarter = self.read(&div(self.half_turn(), number(2)), false)?;
+        let (_, mut sum) = p.parted(|m| found.iter().any(|(n, ..)| n == m));
+        for (_, c, u, quarters) in found {
+            let angle = self.opaque(&Expr::call1(Acos, u)).scale(&c, &self.work)?;
+            let turn = quarter.scale(&c.mul(&Rat::int(quarters))?, &self.work)?;
+            sum = sum.add(&angle, &self.work)?.sub(&turn, &self.work)?;
+        }
+        Some(sum)
     }
 
     pub(super) fn high(&mut self, p: &Poly) -> Option<End> {
@@ -53,21 +88,30 @@ impl Rewriter<'_> {
         Some(sum)
     }
 
-    /// The ends of a product: of its one factor, or of factors that are all
-    /// never below 0.
+    /// The ends of a product: of its one factor, or of factors each of which
+    /// is never below 0 or never above.
     pub(super) fn ends(&mut self, m: &Mono) -> Ends {
-        let mut all: Option<Ends> = None;
-        for (n, k) in m.factors() {
-            let next = powered(self.ends_of_atom(n), k, &self.atoms[n].e);
-            all = Some(match all {
-                None => next,
-                Some(sofar) => match product_low(&sofar.0, &next.0) {
-                    Some(lo) => (Some(lo), None),
-                    None => return (None, None),
-                },
-            });
+        let factors: Vec<(usize, i32)> = m.factors().collect();
+        let of = |(n, k)| powered(self.ends_of_atom(n), k, &self.atoms[n].e);
+        let mut all: Vec<Ends> = factors.into_iter().map(of).collect();
+        if all.len() <= 1 {
+            return all.pop().unwrap_or((None, None));
         }
-        all.unwrap_or((None, None))
+        // (−y² − 1)·(1 + √x) is −1 at most, as (y² + 1)·(1 + √x) is 1 at least.
+        let mut minus = false;
+        for ends in &mut all {
+            let below = |hi: &End| hi.value.is_negative() || hi.value.is_zero();
+            if ends.1.as_ref().is_some_and(below) {
+                *ends = negated(std::mem::take(ends));
+                minus = !minus;
+            }
+        }
+        let product = all
+            .into_iter()
+            .map(|e| e.0)
+            .reduce(|a, b| product_low(&a, &b));
+        let ends = (product.flatten(), None);
+        if minus { negated(ends) } else { ends }
     }
 
     pub(super) fn ends_of_atom(&mut self, n: usize) -> Ends {

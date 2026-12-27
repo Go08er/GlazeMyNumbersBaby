@@ -270,7 +270,16 @@ impl Group<'_> {
             return false;
         }
         if !self.is_continuous() {
-            return !fills && sides.is_empty() && self.covered();
+            if fills || !sides.is_empty() {
+                return false;
+            }
+            if self.has_no_line(pen.grid) {
+                // (Nothing else shows it: a line of no length isn't drawn.)
+                let dot = self.cells.iter().any(|u| u.exists) && self.is_one_place();
+                dots.extend(dot.then(|| vec![self.ends[0].at]));
+                return dot;
+            }
+            return self.covered();
         }
         let ways: Vec<Way> = self.ends.iter().map(|e| self.way(e)).collect();
         let mut lines = self.pair_up(&ways);
@@ -593,6 +602,28 @@ impl Group<'_> {
             }
         }
         out
+    }
+
+    /// Whether every end is one of pieces without length, which lead from
+    /// one end here to another: the curve only touches the corner of cells.
+    fn has_no_line(&self, grid: &Grid) -> bool {
+        let is_end = |id: u32| self.ends.iter().any(|e| e.id == id);
+        self.ends.iter().all(|e| {
+            if e.from != e.at || grid.at(e.other) != e.at {
+                return false;
+            }
+            // (One piece, or two that meet at a point between them.)
+            let joins = |o: &End| o.id != e.id && o.other == e.other;
+            is_end(e.other) || self.ends.iter().any(joins)
+        })
+    }
+
+    /// Whether the ends are as near to each other as makes no difference.
+    fn is_one_place(&self) -> bool {
+        self.ends.iter().all(|e| {
+            let (x, y) = self.scale.between(self.ends[0].at, e.at);
+            length(x, y) <= self.scale.tolerance_px
+        })
     }
 
     /// Do not join across a hole. A cell needs nothing more drawn
