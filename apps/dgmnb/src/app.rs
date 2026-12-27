@@ -1764,6 +1764,12 @@ impl App {
     }
 
     fn route_key(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
+        // The key before gave the focus to what isn't drawn yet (Enter, to
+        // a new equation): this one goes there too.
+        let drawn = |f| self.hits.iter().any(|h| h.id == f);
+        if self.hits_stale.get() && !self.input.focus.is_none_or(drawn) {
+            self.render();
+        }
         if self.access_key(el, &kp) {
             return;
         }

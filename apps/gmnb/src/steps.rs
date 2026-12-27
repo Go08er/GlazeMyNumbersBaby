@@ -100,7 +100,9 @@
 //!   focus, `focusdown:<script>` and `focusup:<script>` the one or the
 //!   other: given to the key controllers of what has the focus and of what
 //!   holds it, the window's or the open popover's first, as GTK gives them
-//!   a key (GTK's own bindings don't run); `ctrlkey:<character><letter>`:
+//!   a key (of GTK's own bindings only a text field's Enter and its
+//!   characters are run, in one turn with the keys before them);
+//!   `ctrlkey:<character><letter>`:
 //!   the same with Ctrl and the key that types `<character>`, where a US
 //!   layout has `<letter>` (`фa`: a Russian layout's A key); `fieldtext`: a
 //!   line `GMNB_STEPS: fieldtext <text> | <selected>` of the field that
@@ -1377,7 +1379,26 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
                 c.emit_by_name::<bool>("key-pressed", &args)
             })
     };
-    let _ = inwards.iter().rev().any(|w| takes(w, true)) || inwards.iter().any(|w| takes(w, false));
+    let taken =
+        inwards.iter().rev().any(|w| takes(w, true)) || inwards.iter().any(|w| takes(w, false));
+    if let (false, false, Some(text)) = (taken, up, focus(win).and_downcast::<gtk::Text>()) {
+        field_takes(&text, kp);
+    }
+}
+
+/// What a text field does with a key no controller took, Enter or a
+/// character: GTK gives a key only to a widget that is mapped.
+fn field_takes(text: &gtk::Text, kp: &appcore::KeyPress) {
+    match kp.key {
+        _ if kp.ctrl || kp.alt => {}
+        appcore::Key::Named(appcore::Named::Enter) if !kp.shift => {
+            text.emit_by_name::<()>("activate", &[]);
+        }
+        appcore::Key::Char(c) if text.is_mapped() => {
+            crate::paste::replace_selection(text, c.encode_utf8(&mut [0; 4]));
+        }
+        _ => {}
+    }
 }
 
 /// The first widget in `root` (itself included) that `wanted` says is it,

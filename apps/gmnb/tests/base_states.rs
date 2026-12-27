@@ -16,7 +16,8 @@
 //! - Graphing's variable field reads what is typed and pasted into it in
 //!   the language, as Windows' variable box does, `.` too where the
 //!   language's separator is a comma, and keeps its value where it can't
-//!   read the text; Tab and Enter on the field's own text change nothing.
+//!   read the text; Tab and Enter on the field's own text change nothing;
+//! - the equation Enter adds has a letter typed straight after it.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`, which the workspace's tests are run
@@ -722,6 +723,16 @@ fn a_fields_letter_keys_work_on_a_layout_of_another_script() {
         "725 | ",
     ];
     assert_eq!(fields, want, "{said}");
+}
+
+/// The equation Enter adds has a letter typed straight after it, before
+/// the next frame: its field wasn't shown yet, and the letter was lost.
+#[test]
+fn a_letter_straight_after_enter_goes_into_the_new_equation() {
+    let Some(display) = display() else { return };
+    let steps = "motion:on;landed;focus:wc-eq-entry;focuskeys:{enter}7z;fieldtext";
+    let said = stepped(&display, "after-enter", steps, &[]);
+    assert!(said.contains("GMNB_STEPS: fieldtext 7z | "), "{said}");
 }
 
 /// An equation has the focus back as Settings closes with nothing of it

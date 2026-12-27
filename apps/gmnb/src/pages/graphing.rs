@@ -633,6 +633,23 @@ impl GraphingPage {
             graph_view.add_controller(keys);
         }
         {
+            // A new equation that slides open has the focus before it is
+            // shown, and GTK drops a key on the way to what isn't shown: a
+            // letter typed straight after Enter goes there from here.
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            keys.connect_key_pressed(|keys, _, _, _| {
+                let focus = keys.widget().and_then(|list| list.root()?.focus());
+                match focus {
+                    Some(field) if !field.is_mapped() && keys.forward(&field) => {
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            page.list.add_controller(keys);
+        }
+        {
             let weak = Rc::downgrade(&page);
             add.connect_clicked(move |_| {
                 if let Some(p) = weak.upgrade()
@@ -1071,10 +1088,7 @@ impl GraphingPage {
         self.show_drawn(&row);
         self.graph_view.set_color(id, series(&style_now, color));
         self.list.append(&revealer);
-        glib::idle_add_local_once({
-            let r = revealer.clone();
-            move || r.set_reveal_child(true)
-        });
+        revealer.set_reveal_child(true);
         self.rows.borrow_mut().push(row.clone());
         self.sync_actions();
 

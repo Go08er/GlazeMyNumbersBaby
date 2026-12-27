@@ -117,6 +117,18 @@ fn an_equation_given_the_focus_is_in_view() {
     assert!(hidden.is_empty(), "out of view: {hidden:#?}");
 }
 
+/// A letter typed straight after Enter in the last equation, before the new
+/// one is drawn, goes into the new one, as `DGMNB_KEYS` types them all at
+/// once and a busy machine hands them over.
+#[test]
+fn a_letter_straight_after_enter_goes_into_the_new_equation() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    drawn(&display, "810x480", "x", "{enter}7z", "7z");
+}
+
 /// The list ends sooner in the draw that brings the focus into view: from
 /// the end of the last equation on to `c`'s value, the list scrolled down to
 /// it, and the keypad's `+`, which leaves the equation without its variables
