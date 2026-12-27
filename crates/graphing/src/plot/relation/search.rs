@@ -81,10 +81,14 @@ const MORE: [usize; 2] = [16, 4];
 const DEEPER: i32 = 3;
 
 /// How often at most a group is divided further: after the first time only
-/// one that may be a cusp ([`CUSP_PX`]) and is still too large for a point.
+/// one that may be a cusp ([`CUSP_PX`]) and is still larger than [`TIP_PX`].
 /// (It gets shorter by less than half as its cells are halved. What is open
 /// along an area gets no shorter at all.)
-const ROUNDS: usize = 3;
+const ROUNDS: usize = 4;
+
+/// Largest size of a group in which a line is drawn to a tip wherever that
+/// is (pixels).
+const TIP_PX: f64 = 1.0;
 
 /// Largest size of the smallest cells (pixels).
 const FLOOR_PX: f64 = 1.0;
@@ -508,7 +512,7 @@ impl<'a> Search<'a> {
             let is_small = self.rounds == 1 && self.is_within(&group, DIVIDED_PX);
             let may_be_cusp = self.all[0].want == Want::Zero
                 && self.is_within(&group, CUSP_PX)
-                && (self.rounds == 1 || !self.is_within(&group, POINT_PX));
+                && (self.rounds == 1 || !self.is_within(&group, TIP_PX));
             let (mut divides, mut jump) = (is_small || may_be_cusp, false);
             if divides {
                 self.spend(cost(self.all));

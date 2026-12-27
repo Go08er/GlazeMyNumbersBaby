@@ -293,6 +293,14 @@ impl Group<'_> {
             // (There is more to it: what is filled doesn't end at them.)
             lines.meet.append(&mut lines.past);
         }
+        let single = lines.meet.len() == 1 && lines.left.is_empty();
+        if !fills && !single && lines.left.is_empty() && self.is_tiny() {
+            // (Beside a tip its two sides can be drawn in some cells and not
+            // in others: many short pieces. A point where they all seem to
+            // meet may be beyond the tip.)
+            lines.past.append(&mut lines.meet);
+            return self.lead(&lines, None, &sides, pen);
+        }
         let ways: Vec<Way> = lines.meeting().map(|k| ways[k]).collect();
         let near = self.meeting(&ways);
         let place = match (&lines.meet[..], &lines.left[..]) {
@@ -303,7 +311,6 @@ impl Group<'_> {
         let Some(mut place) = place else {
             return false;
         };
-        let single = lines.meet.len() == 1 && lines.left.is_empty();
         if !(single && self.is_tiny() || self.all_lead_to(place, &ways)) {
             return false;
         }
