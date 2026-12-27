@@ -225,6 +225,12 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("the axis up", [(627, 660), (279, 312)], (470, 485)),
     ];
     let equation: &[Place] = &[("the equation typed", [(48, 240), (658, 850)], (65, 84))];
+    let constant = ("GMNB_EQUATIONS", "2 - 5");
+    let analyzed = ("GMNB_STEPS", "clicktip:Analyze function");
+    let analysis: &[Place] = &[
+        ("the equation analyzed", [(8, 340), (560, 892)], (97, 118)),
+        ("a value found", [(16, 340), (560, 884)], (343, 360)),
+    ];
     for (mode, keys, more, places) in [
         ("standard", "5-17=", &[][..], standard),
         ("standard", "5-17={ctrl+m}", &[memory], memorized),
@@ -234,6 +240,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("temperature", "12{f9}", &[], converter),
         ("graphing", "", &[], graph),
         ("graphing", "", &[typed], equation),
+        ("graphing", "", &[constant, analyzed], analysis),
     ] {
         let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
             let more = [

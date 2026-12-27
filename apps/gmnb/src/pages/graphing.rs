@@ -435,7 +435,7 @@ impl GraphingPage {
         back.set_child(Some(&bb));
         let analysis_title = gtk::Label::new(None);
         analysis_title.add_css_class("wc-analysis-title");
-        analysis_title.set_xalign(0.0);
+        analysis_title.set_xalign(fit::read_left_to_right(&analysis_title));
         analysis_title.set_wrap(true);
         let analysis_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let an_col = gtk::Box::new(gtk::Orientation::Vertical, 8);
