@@ -32,38 +32,6 @@ pub fn bind_variables(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
     })
 }
 
-// Floats.
-
-/// Floats in order as integers (−0 and +0 coincide).
-pub fn to_ord(x: f64) -> i64 {
-    let b = x.to_bits() as i64;
-    if b < 0 { -(b & i64::MAX) } else { b }
-}
-
-pub fn from_ord(o: i64) -> f64 {
-    if o < 0 {
-        f64::from_bits(o.unsigned_abs() | (1 << 63))
-    } else {
-        f64::from_bits(o as u64)
-    }
-}
-
-/// The float `k` representable steps from x.
-pub fn nudge(x: f64, k: i64) -> f64 {
-    if !x.is_finite() {
-        return x;
-    }
-    let y = from_ord(to_ord(x).saturating_add(k));
-    if y.is_finite() { y } else { x }
-}
-
-/// Floats strictly between a and b, roughly (saturating).
-pub fn floats_between(a: f64, b: f64) -> i64 {
-    (to_ord(b) as i128 - to_ord(a) as i128)
-        .unsigned_abs()
-        .min(i64::MAX as u128) as i64
-}
-
 // ---------------------------------------------------------------------------
 // The reference evaluator.
 
