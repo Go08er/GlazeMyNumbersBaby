@@ -487,7 +487,7 @@ fn emit_field(out: &mut BTreeMap<String, String>, path: &str, f: &Field) {
 /// write nothing.
 pub fn emit(path: &str, kind: &Kind, value: &Value, out: &mut BTreeMap<String, String>) {
     let kind = match kind {
-        Kind::Opt(inner) => *inner,
+        Kind::Opt(optional) => &optional.kind(),
         kind => kind,
     };
     match (kind, value) {

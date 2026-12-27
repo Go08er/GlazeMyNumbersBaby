@@ -74,8 +74,27 @@ pub enum Kind {
     ColorOr(&'static str),
     /// A border.
     Border,
-    /// The kind (not an `Opt` itself), or `false` for none.
-    Opt(&'static Kind),
+    /// The kind, or `false` for none.
+    Opt(Optional),
+}
+
+/// The kinds a [`Kind::Opt`] can be.
+#[derive(Clone, Copy, Debug)]
+pub enum Optional {
+    Color,
+    Dash,
+    Border,
+}
+
+impl Optional {
+    /// The kind of a value that is there.
+    pub fn kind(self) -> Kind {
+        match self {
+            Optional::Color => Kind::Color,
+            Optional::Dash => Kind::Dash,
+            Optional::Border => Kind::Border,
+        }
+    }
 }
 
 /// The parts of a table: each one's name and kind.
@@ -1322,7 +1341,7 @@ pub static ROWS: &[Row] = &[
     row("date.calendar.other_month", Kind::Color, |s| {
         color(s.t.colors.fg_faint)
     }),
-    row("date.calendar.today", Kind::Opt(&Kind::Border), |s| {
+    row("date.calendar.today", Kind::Opt(Optional::Border), |s| {
         Value::Border(Border {
             width: metrics::date::TODAY_BORDER,
             color: s.t.colors.accent_text,
@@ -1431,7 +1450,7 @@ pub static ROWS: &[Row] = &[
     }),
     // -- Graphing.
     row("graph.side", Kind::Surface, |s| Value::Surface(s.bare())),
-    row("graph.divider", Kind::Opt(&Kind::Color), |s| {
+    row("graph.divider", Kind::Opt(Optional::Color), |s| {
         color(s.t.colors.border)
     }),
     row("graph.row", Kind::Surface, |s| {
@@ -1556,7 +1575,7 @@ pub static ROWS: &[Row] = &[
     row("graph.canvas.radius", SIZE, |_| {
         px(metrics::graph::CANVAS_RADIUS)
     }),
-    row("graph.canvas.border", Kind::Opt(&Kind::Border), |s| {
+    row("graph.canvas.border", Kind::Opt(Optional::Border), |s| {
         Value::Border(Border {
             width: metrics::shape::BORDER,
             color: s.t.colors.border,
@@ -1597,7 +1616,7 @@ pub static ROWS: &[Row] = &[
     }),
     row(
         "graph.canvas.trace.hair_dash",
-        Kind::Opt(&Kind::Dash),
+        Kind::Opt(Optional::Dash),
         |_| Value::Absent,
     ),
     optional(
@@ -1615,9 +1634,11 @@ pub static ROWS: &[Row] = &[
             ])
         }),
     ),
-    row("graph.canvas.trace.ring", Kind::Opt(&Kind::Border), |_| {
-        Value::Absent
-    }),
+    row(
+        "graph.canvas.trace.ring",
+        Kind::Opt(Optional::Border),
+        |_| Value::Absent,
+    ),
     table(
         "graph.canvas.trace.bubble",
         &[
@@ -1625,7 +1646,7 @@ pub static ROWS: &[Row] = &[
             ("color", Kind::Color),
             ("radius", SIZE),
             ("font", Kind::Font),
-            ("border", Kind::Opt(&Kind::Border)),
+            ("border", Kind::Opt(Optional::Border)),
             ("shadow", Kind::Shadows),
         ],
         |s| {
@@ -1845,18 +1866,19 @@ pub fn check(
     also: &[&str],
     notes: &mut Notes,
 ) -> Value {
-    let Kind::Opt(inner) = kind else {
+    let Kind::Opt(optional) = kind else {
         return check_present(kind, v, base, path, also, notes);
     };
+    let kind = &optional.kind();
     if matches!(v, Given::Bool(false)) {
         return Value::Absent;
     }
     let onto = match base {
-        Value::Absent => neutral(inner),
+        Value::Absent => neutral(kind),
         present => present.clone(),
     };
     let before = notes.list.len();
-    let checked = check_present(inner, v, &onto, path, also, notes);
+    let checked = check_present(kind, v, &onto, path, also, notes);
     // Wrong, and nothing to fall back on: stay absent.
     let noted = notes.list.len() > before;
     if *base == Value::Absent && noted && checked == onto {
@@ -1974,7 +1996,7 @@ fn check_present(
             Value::Field(b) => Value::Field(Box::new(check::field(v, b, path, also, notes))),
             _ => keep(),
         },
-        // (No `Opt` holds another.)
+        // (`check` asks with the kind it holds.)
         Kind::Opt(_) => keep(),
     }
 }
