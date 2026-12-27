@@ -473,20 +473,25 @@ impl<'a> Part<'a> {
 /// Until everything reads the flat form: its nodes, from the old one.
 impl From<&ast::Expr> for Expr {
     fn from(e: &ast::Expr) -> Expr {
-        write(e, |e| {
-            let (what, children) = match e {
-                ast::Expr::Num(v, lit) => (What::Num(*v, lit.clone()), vec![]),
-                ast::Expr::Const(c) => (What::Const(*c), vec![]),
-                ast::Expr::X => (What::X, vec![]),
-                ast::Expr::Y => (What::Y, vec![]),
-                ast::Expr::Var(name) => (What::Var(name.as_str().into()), vec![]),
-                ast::Expr::Neg(a) => (What::Neg, vec![&**a]),
-                ast::Expr::Degrees(a) => (What::Degrees, vec![&**a]),
-                ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![&**a, &**b]),
-                ast::Expr::Call(f, args) => (What::Call(*f), args.iter().collect()),
-            };
-            New::Node(what, children)
-        })
+        write(e, New::from)
+    }
+}
+
+/// The outermost node of the old form, over its operands.
+impl<'a> From<&'a ast::Expr> for New<&'a ast::Expr> {
+    fn from(e: &'a ast::Expr) -> New<&'a ast::Expr> {
+        let (what, operands) = match e {
+            ast::Expr::Num(v, lit) => (What::Num(*v, lit.clone()), vec![]),
+            ast::Expr::Const(c) => (What::Const(*c), vec![]),
+            ast::Expr::X => (What::X, vec![]),
+            ast::Expr::Y => (What::Y, vec![]),
+            ast::Expr::Var(name) => (What::Var(name.as_str().into()), vec![]),
+            ast::Expr::Neg(a) => (What::Neg, vec![&**a]),
+            ast::Expr::Degrees(a) => (What::Degrees, vec![&**a]),
+            ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![&**a, &**b]),
+            ast::Expr::Call(f, args) => (What::Call(*f), args.iter().collect()),
+        };
+        New::Node(what, operands)
     }
 }
 

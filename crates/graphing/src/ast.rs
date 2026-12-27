@@ -1,6 +1,6 @@
 //! Expression tree produced by the parser.
 
-use crate::flat::View;
+use crate::flat::{self, New, View};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::convert::Infallible;
@@ -575,23 +575,38 @@ impl Expr {
         }
     }
 
-    /// Depth (a leaf is 1) and number of nodes, computed without recursion
-    /// so it is safe on trees of any shape.
+    /// The operands, from the first to the last.
+    fn children(&self) -> impl DoubleEndedIterator<Item = &Expr> {
+        let (operands, args) = match self {
+            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => {
+                ([None; 2], &[][..])
+            }
+            Expr::Neg(a) | Expr::Degrees(a) => ([Some(&**a), None], &[][..]),
+            Expr::Bin(_, a, b) => ([Some(&**a), Some(&**b)], &[][..]),
+            Expr::Call(_, args) => ([None; 2], &args[..]),
+        };
+        operands.into_iter().flatten().chain(args)
+    }
+
+    /// Every subexpression, each before its operands and the first operand
+    /// first.
+    fn all(&self) -> impl Iterator<Item = &Expr> {
+        let mut todo = vec![self];
+        std::iter::from_fn(move || {
+            let e = todo.pop()?;
+            todo.extend(e.children().rev());
+            Some(e)
+        })
+    }
+
+    /// Depth (a leaf is 1) and number of nodes.
     pub fn depth_and_size(&self) -> (usize, usize) {
-        let mut stack = vec![(self, 1usize)];
+        let mut todo = vec![(self, 1)];
         let (mut depth, mut size) = (0, 0);
-        while let Some((e, d)) = stack.pop() {
+        while let Some((e, d)) = todo.pop() {
             size += 1;
             depth = depth.max(d);
-            match e {
-                Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => {}
-                Expr::Neg(a) | Expr::Degrees(a) => stack.push((a, d + 1)),
-                Expr::Bin(_, a, b) => {
-                    stack.push((a, d + 1));
-                    stack.push((b, d + 1));
-                }
-                Expr::Call(_, args) => stack.extend(args.iter().map(|a| (a, d + 1))),
-            }
+            todo.extend(e.children().map(|a| (a, d + 1)));
         }
         (depth, size)
     }
@@ -607,7 +622,7 @@ impl Expr {
     }
 
     /// Until everything reads the flat form: this one in it.
-    pub(crate) fn flat(&self) -> crate::flat::Expr {
+    pub(crate) fn flat(&self) -> flat::Expr {
         self.into()
     }
 
@@ -623,33 +638,12 @@ impl Expr {
 
     /// True if the predicate holds for this node or any descendant.
     pub fn any(&self, pred: &dyn Fn(&Expr) -> bool) -> bool {
-        if pred(self) {
-            return true;
-        }
-        match self {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => false,
-            Expr::Neg(a) | Expr::Degrees(a) => a.any(pred),
-            Expr::Bin(_, a, b) => a.any(pred) || b.any(pred),
-            Expr::Call(_, args) => args.iter().any(|a| a.any(pred)),
-        }
+        self.all().any(pred)
     }
 
     /// Visits every node (pre-order).
     pub fn visit(&self, f: &mut dyn FnMut(&Expr)) {
-        f(self);
-        match self {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => {}
-            Expr::Neg(a) | Expr::Degrees(a) => a.visit(f),
-            Expr::Bin(_, a, b) => {
-                a.visit(f);
-                b.visit(f);
-            }
-            Expr::Call(_, args) => {
-                for a in args {
-                    a.visit(f);
-                }
-            }
-        }
+        self.all().for_each(f);
     }
 
     /// Names of the parameter variables used (excluding x and y), in order of
@@ -678,16 +672,11 @@ impl Expr {
 
     /// Rebuilds the tree, replacing nodes for which `f` returns `Some`.
     pub fn map(&self, f: &dyn Fn(&Expr) -> Option<Expr>) -> Expr {
-        if let Some(r) = f(self) {
-            return r;
-        }
-        match self {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => self.clone(),
-            Expr::Neg(a) => Expr::Neg(Box::new(a.map(f))),
-            Expr::Degrees(a) => Expr::Degrees(Box::new(a.map(f))),
-            Expr::Bin(op, a, b) => Expr::Bin(*op, Box::new(a.map(f)), Box::new(b.map(f))),
-            Expr::Call(func, args) => Expr::Call(*func, args.iter().map(|a| a.map(f)).collect()),
-        }
+        let copy = flat::write(self, |e| match f(e) {
+            Some(other) => New::Ready(other.flat()),
+            None => New::from(e),
+        });
+        copy.part().tree()
     }
 
     /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`. Handy for tests,
