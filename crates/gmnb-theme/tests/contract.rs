@@ -410,25 +410,28 @@ fn the_operators_are_in_a_themes_own_accent() {
     }
 }
 
-/// A theme that gives the desktop's own accent on backgrounds of its own has
-/// signs that read there; on the base look's, they are the base look's.
+/// A theme with backgrounds of its own has signs in the desktop's accent that
+/// read there, whether it gives that accent or none, or the `accent_text` it
+/// names; on the base look's, they are the base look's.
 #[test]
 fn the_operators_read_on_a_themes_own_background() {
     let ctx = Ctx::default();
-    for own in ["", ", bg = '#333333', surface = '#333333'"] {
+    let accent = "accent = ctx.base.colors.accent";
+    let dark = "bg = '#333333', surface = '#333333'";
+    for own in [accent, dark, &format!("{accent}, {dark}")] {
         let dir = Dir::new("accent-as-it-was");
         dir.put(
             "theme.luau",
             format!(
                 "return {{ api = 1, name = 'T', style = function(ctx) return {{ \
-                 colors = {{ accent = ctx.base.colors.accent{own} }} }} end }}"
+                 colors = {{ {own} }} }} end }}"
             ),
         );
         let mut theme = Theme::load_ready(dir.source()).unwrap();
         let resolved = theme.style(&ctx).unwrap();
         assert!(resolved.notes.is_empty(), "{:#?}", resolved.notes);
         let c = &resolved.style.tokens.colors;
-        if own.is_empty() {
+        if own == accent {
             assert_eq!(c.accent_text, Tokens::base(&ctx).colors.accent_text);
         }
         let solid = |[r, g, b, _]: [f32; 4]| [r, g, b];
