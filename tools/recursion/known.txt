@@ -257,6 +257,4 @@ may apps/gmnb/src/watch.rs Watch::settle
 may apps/gmnb/src/watch.rs Watch::sync
 may apps/gmnb/src/widgets/graph_view.rs GraphView::replot_if_dirty
 may crates/gmnb-theme/src/module.rs Job::spawn
-may crates/graphing/src/certify/fun.rs exact_exponents
-may crates/graphing/src/certify/fun.rs one_sided
 may crates/graphing/src/plot/relation/field.rs once_each

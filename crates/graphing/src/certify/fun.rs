@@ -6,10 +6,11 @@ use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast::{BinOp, Expr, Func, Lit};
-use crate::compile::CompileOptions;
+use crate::compile::{CompileOptions, Reading, written_as};
 use crate::flat::{self, Asks, Below, Down, Part, Put, View};
 use crate::interval::{Ctx, DecInterval, Interval, Series, taylor};
 use crate::simplify::q::Q;
+use crate::simplify::rational::q_expr;
 
 /// Why certification stopped early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1324,27 +1325,27 @@ pub fn rational_numerators(e: &Expr) -> Option<[Expr; 3]> {
 /// written as the exact fraction it is (`x^(9/10)`). The two agree wherever
 /// the decimal power is defined (base ≥ 0, or an integer exponent).
 pub(crate) fn exact_exponents(e: &Expr) -> Expr {
-    e.map(&|n| match n {
-        Expr::Bin(BinOp::Pow, a, b)
-            if !b.contains_x()
-                && crate::compile::written(b, crate::compile::Reading::Typed).is_none() =>
-        {
-            let q = match &**b {
-                Expr::Num(v, lit) => lit.q(*v)?,
-                Expr::Neg(inner) => match &**inner {
-                    Expr::Num(v, lit) => lit.q(*v)?.neg()?,
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            Some(Expr::bin(
-                BinOp::Pow,
-                exact_exponents(a),
-                crate::simplify::rational::q_expr(q),
-            ))
+    let decimal = |exponent: Part<'_>| {
+        let (number, negative) = match exponent.view() {
+            View::Neg(a) => (a, true),
+            _ => (exponent, false),
+        };
+        let View::Num(v, lit) = number.view() else {
+            return None;
+        };
+        let q = lit.q(v)?;
+        if written_as(exponent, Reading::Typed).is_some() {
+            return None;
         }
-        _ => None,
-    })
+        if negative { q.neg() } else { Some(q) }
+    };
+    let copy = e.flat().part().map(|n| match n.view() {
+        View::Bin(BinOp::Pow, a, b) => {
+            decimal(b).map_or(Put::Node, |q| Put::Power(a, q_expr(q).flat()))
+        }
+        _ => Put::Node,
+    });
+    copy.part().tree()
 }
 
 /// Every constant of `e` is an integer or a typed literal (enclosed as the
@@ -1405,45 +1406,35 @@ pub fn one_sided(e: &Expr, sides: &[(Expr, bool, bool)], left: bool) -> Expr {
             .find(|(v, ..)| v == u)
             .map(|(_, l, r)| if left { *l } else { *r })
     };
-    e.map(&|n| match n {
-        Expr::Call(Func::Abs, a) if a[0].contains_x() => {
-            let inner = one_sided(&a[0], sides, left);
-            let pos = sign_of(&canonical(&a[0]))?;
-            Some(if pos {
-                inner
-            } else {
-                Expr::Neg(Box::new(inner))
-            })
-        }
-        Expr::Call(f @ (Func::Min | Func::Max), a)
-            if a.len() == 2 && a.iter().any(|v| v.contains_x()) =>
-        {
-            let d = difference(&a[0], &a[1]);
-            // a − b > 0: max picks a, min picks b.
-            let a_bigger = sign_of(&d)?;
-            let pick = if a_bigger == (*f == Func::Max) {
-                &a[0]
-            } else {
-                &a[1]
-            };
-            Some(one_sided(pick, sides, left))
-        }
-        // Of three or more: the argument that every difference it is in
-        // puts first (each of them known on this side, or it stays).
-        Expr::Call(f @ (Func::Min | Func::Max), a) if a.len() > 2 => {
-            let first = |k: usize| {
-                (0..a.len()).filter(|&j| j != k).all(|j| {
+    let copy = e.flat().part().map(|n| {
+        let View::Call(f, args) = n.view() else {
+            return Put::Node;
+        };
+        let mut args: Vec<Part<'_>> = args.collect();
+        args.reverse();
+        match f {
+            Func::Abs if args[0].contains_x() => match sign_of(&canonical(&args[0].tree())) {
+                Some(true) => Put::Inner(args[0]),
+                Some(false) => Put::Minus(args[0]),
+                None => Put::Node,
+            },
+            // The argument that every difference it is in puts first (each
+            // of them known on this side, or it stays).
+            Func::Min | Func::Max if args.len() > 1 => {
+                let before = |k: usize, j: usize| {
                     let (i, j, k_first) = if k < j { (k, j, true) } else { (j, k, false) };
                     // a_i − a_j > 0: max puts a_i first, min a_j.
-                    sign_of(&difference(&a[i], &a[j]))
-                        .is_some_and(|i_bigger| (i_bigger == (*f == Func::Max)) == k_first)
-                })
-            };
-            let k = (0..a.len()).find(|&k| first(k))?;
-            Some(one_sided(&a[k], sides, left))
+                    sign_of(&difference(&args[i].tree(), &args[j].tree()))
+                        .is_some_and(|i_bigger| (i_bigger == (f == Func::Max)) == k_first)
+                };
+                let is_first = |&k: &usize| (0..args.len()).all(|j| j == k || before(k, j));
+                let first = (0..args.len()).find(is_first);
+                first.map_or(Put::Node, |k| Put::Inner(args[k]))
+            }
+            _ => Put::Node,
         }
-        _ => None,
-    })
+    });
+    copy.part().tree()
 }
 
 /// a − b, canonical: the kink argument of min(a, b), max(a, b).
@@ -1775,3 +1766,34 @@ pub fn atomic(lo: f64, hi: f64) -> bool {
 /// 10¹⁵ doubles are integers apart and a periodic function's features
 /// can't be told apart.
 pub const REACH: f64 = 1e15;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Expr {
+        let eq = crate::Equation::parse(text).unwrap();
+        eq.explicit().unwrap().1.clone()
+    }
+
+    #[test]
+    fn a_side_of_a_kink_inside_another() {
+        let e = read("max(|x-1|,3)+|max(x,2)|");
+        let kinks = [
+            (read("x-1"), false, true),
+            (read("x-2"), false, true),
+            (read("|x-1|-3"), true, true),
+        ];
+        assert_eq!(one_sided(&e, &kinks, true), read("-(x-1)+|2|"));
+        assert_eq!(one_sided(&e, &kinks, false), read("x-1+|x|"));
+    }
+
+    #[test]
+    fn typed_decimals_as_exact_exponents() {
+        let e = read("(x^0.9+x^2)^-0.5");
+        assert_eq!(
+            exact_exponents(&e).to_string(),
+            read("(x^(9/10)+x^2)^-(1/2)").to_string()
+        );
+    }
+}

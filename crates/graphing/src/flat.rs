@@ -149,11 +149,15 @@ pub enum Asks<'a, T> {
 }
 
 /// What a copy has for a part, see [`Part::map`].
-pub enum Put {
+pub enum Put<'a> {
     /// The same node, over copies of its children.
     Node,
-    /// The same power, over a copy of its base: the exponent as it stands.
-    PowerOf,
+    /// A copy of this part of it: the x of `|x|` where x ≥ 0.
+    Inner(Part<'a>),
+    /// Minus a copy of this part of it.
+    Minus(Part<'a>),
+    /// A copy of this part of it, to this power.
+    Power(Part<'a>, Expr),
     /// This in its place.
     Other(Expr),
 }
@@ -201,6 +205,8 @@ pub(crate) fn cover(nodes: &mut Vec<Node>, what: What, start: usize) {
 pub(crate) enum New<T> {
     /// This node, over what stands in these places.
     Node(What, Vec<T>),
+    /// What stands in this other place.
+    As(T),
     /// All of this.
     Ready(Expr),
 }
@@ -220,6 +226,7 @@ pub(crate) fn write<T>(root: T, mut f: impl FnMut(T) -> New<T>) -> Expr {
             Todo::Cover(what, start) => cover(&mut nodes, what, start),
             Todo::Write(place) => match f(place) {
                 New::Ready(e) => nodes.extend(e.nodes),
+                New::As(place) => todo.push(Todo::Write(place)),
                 New::Node(what, places) => {
                     todo.push(Todo::Cover(what, nodes.len()));
                     todo.extend(places.into_iter().rev().map(Todo::Write));
@@ -379,25 +386,30 @@ impl<'a> Part<'a> {
     }
 
     /// A copy, where `f` says from the root down what stands for each part.
-    /// What is replaced isn't looked into.
-    pub fn map(self, mut f: impl FnMut(Part<'a>) -> Put) -> Expr {
-        // (Each part, and whether `f` has a say in it.)
-        write((self, true), |(part, asked)| {
-            let put = if asked {
-                f(part)
-            } else {
-                Put::Other(part.to_expr())
+    /// It is asked about what is copied, not about what is put there.
+    pub fn map(self, mut f: impl FnMut(Part<'a>) -> Put<'a>) -> Expr {
+        enum Place<'a> {
+            CopyOf(Part<'a>),
+            Ready(Expr),
+        }
+        write(Place::CopyOf(self), |place| {
+            let part = match place {
+                Place::CopyOf(part) => part,
+                Place::Ready(e) => return New::Ready(e),
             };
-            match (put, part.view()) {
-                (Put::Other(e), _) => New::Ready(e),
-                (Put::PowerOf, View::Bin(BinOp::Pow, a, b)) => {
-                    New::Node(part.what().clone(), vec![(a, true), (b, false)])
-                }
-                _ => {
-                    let mut children: Vec<_> = part.children().map(|p| (p, true)).collect();
+            match f(part) {
+                Put::Node => {
+                    let mut children: Vec<_> = part.children().map(Place::CopyOf).collect();
                     children.reverse();
                     New::Node(part.what().clone(), children)
                 }
+                Put::Inner(a) => New::As(Place::CopyOf(a)),
+                Put::Minus(a) => New::Node(What::Neg, vec![Place::CopyOf(a)]),
+                Put::Power(a, to) => {
+                    let places = vec![Place::CopyOf(a), Place::Ready(to)];
+                    New::Node(What::Bin(BinOp::Pow), places)
+                }
+                Put::Other(e) => New::Ready(e),
             }
         })
     }
@@ -659,13 +671,20 @@ mod tests {
         let e = read("max(x*x,2^(x*x),x)-x^2");
         let copy = e.part().map(|_| Put::Node);
         assert_eq!(copy, e);
-        let y = |p: Part<'_>| match p.view() {
+        let copy = e.part().map(|p| match p.view() {
             View::X => Put::Other(read("y+1")),
-            View::Bin(BinOp::Pow, ..) => Put::PowerOf,
+            View::Bin(BinOp::Pow, a, b) => Put::Power(a, b.to_expr()),
             _ => Put::Node,
-        };
-        let expected = read("max((y+1)*(y+1),2^(x*x),y+1)-(y+1)^2");
-        assert_eq!(e.part().map(y), expected);
+        });
+        assert_eq!(copy, read("max((y+1)*(y+1),2^(x*x),y+1)-(y+1)^2"));
+        // What is copied instead is asked about too.
+        let nested = read("1+max(max(|x-|y||,2),x)");
+        let copy = nested.part().map(|p| match p.view() {
+            View::Call(Func::Abs, args) => Put::Minus(args.last().unwrap()),
+            View::Call(Func::Max, args) => Put::Inner(args.last().unwrap()),
+            _ => Put::Node,
+        });
+        assert_eq!(copy, read("1+(-(x-(-y)))"));
         // From the leaves up, a part is seen with what is in it done.
         let square = |p: Part<'_>| match p.view() {
             View::Bin(BinOp::Mul, a, b) if a == b => {

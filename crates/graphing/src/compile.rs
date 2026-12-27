@@ -1968,7 +1968,7 @@ pub(crate) fn fold_literals(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
     };
     // (Written as a ratio, any size: its parities, not its value.)
     let is_written = |exponent: Part<'_>| written_as(exponent, Reading::Typed).is_some();
-    let put = |e: Part<'_>| {
+    let copy = exact_calls(e.flat(), opts).part().map(|e| {
         if !is_leaf(e)
             && constant(e)
             && let Some(n) = as_number(e)
@@ -1976,11 +1976,11 @@ pub(crate) fn fold_literals(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
             return Put::Other(n.flat());
         }
         match e.view() {
-            View::Bin(BinOp::Pow, _, b) if is_written(b) => Put::PowerOf,
+            View::Bin(BinOp::Pow, a, b) if is_written(b) => Put::Power(a, b.to_expr()),
             _ => Put::Node,
         }
-    };
-    exact_calls(e.flat(), opts).part().map(put).part().tree()
+    });
+    copy.part().tree()
 }
 
 /// What [`typed_value`] makes of a subtree.
