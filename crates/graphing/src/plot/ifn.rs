@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
-use crate::flat;
+use crate::flat::{self, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Ctx, DecInterval, Interval, Series, apply, series};
 use crate::simplify::Q;
@@ -187,37 +187,42 @@ impl IntervalFn {
     }
 
     fn exact(&self, x: Q, y: Option<Q>) -> Option<Q> {
-        fn ev(e: &Expr, x: Q, y: Option<Q>, f: &IntervalFn) -> Option<Q> {
-            match e {
-                Expr::Num(v, Lit::Exact) => Q::from_f64(*v),
-                Expr::X => Some(x),
-                Expr::Y => y,
-                Expr::Var(n) => {
-                    let (v, lit) = f.vars.0.get(n)?;
-                    lit.q(*v)
-                }
-                Expr::Neg(a) => ev(a, x, y, f)?.neg(),
-                Expr::Bin(op, a, b) => {
-                    let varies = b.contains_x() || b.contains_y();
-                    let (a, b) = (ev(a, x, y, f)?, ev(b, x, y, f)?);
-                    match op {
-                        // The TI rule: no negative base to a power that
-                        // varies, a whole one at this point or not.
-                        BinOp::Pow if varies && a.signum() < 0 => None,
-                        BinOp::Add => a.add(b),
-                        BinOp::Sub => a.sub(b),
-                        BinOp::Mul => a.mul(b),
-                        BinOp::Div if !b.is_zero() => a.div(b),
-                        // The TI rule: 0 to a power ≤ 0 is undefined.
-                        BinOp::Pow if b.is_int() && !(a.is_zero() && b.signum() <= 0) => {
-                            a.powi(b.as_int().filter(|k| k.abs() <= 64)?)
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
+        let f = self.f.part();
+        // (Seen from the tree alone, before anything is computed.)
+        if f.any(|e| matches!(e.view(), View::Const(_) | View::Degrees(_) | View::Call(..))) {
+            return None;
         }
-        ev(&self.expr, x, y, self)
+        f.up_some(|e, below| match e.view() {
+            View::Num(v, Lit::Exact) => Q::from_f64(v),
+            View::X => Some(x),
+            View::Y => y,
+            View::Var(n) => {
+                let (v, lit) = self.vars.0.get(n)?;
+                lit.q(*v)
+            }
+            View::Neg(_) => below.one().neg(),
+            View::Bin(op, _, exponent) => {
+                let (a, b) = below.two();
+                match op {
+                    // The TI rule: no negative base to a power that
+                    // varies, a whole one at this point or not.
+                    BinOp::Pow
+                        if a.signum() < 0 && (exponent.contains_x() || exponent.contains_y()) =>
+                    {
+                        None
+                    }
+                    BinOp::Add => a.add(b),
+                    BinOp::Sub => a.sub(b),
+                    BinOp::Mul => a.mul(b),
+                    BinOp::Div if !b.is_zero() => a.div(b),
+                    // The TI rule: 0 to a power ≤ 0 is undefined.
+                    BinOp::Pow if b.is_int() && !(a.is_zero() && b.signum() <= 0) => {
+                        a.powi(b.as_int().filter(|k| k.abs() <= 64)?)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
     }
 }
