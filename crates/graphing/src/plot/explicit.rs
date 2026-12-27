@@ -1197,13 +1197,17 @@ impl<'a> ExplicitSampler<'a> {
 
     /// Draws f between two samples, in halves until each is near a chord.
     fn segment(&mut self, a: Sample, b: Sample) {
-        let mut todo = vec![(a, b, 0)];
-        while let Some((a, b, depth)) = todo.pop() {
-            if let Some((a, b)) = self.finite_part(a, b)
+        let mut later = Vec::new();
+        let mut next = Some((a, b, 0));
+        while let Some((a, b, depth)) = next {
+            next = if let Some((a, b)) = self.finite_part(a, b)
                 && let Some(m) = self.middle(a, b, depth)
             {
-                todo.extend([(m, b, depth + 1), (a, m, depth + 1)]);
-            }
+                later.push((m, b, depth + 1));
+                Some((a, m, depth + 1))
+            } else {
+                later.pop()
+            };
         }
         if !b.1.is_finite() {
             self.break_piece();
@@ -1213,20 +1217,24 @@ impl<'a> ExplicitSampler<'a> {
     /// The part between two samples on which both ends are finite, if there
     /// is one; the current piece then ends where it starts.
     fn finite_part(&mut self, a: Sample, b: Sample) -> Option<(Sample, Sample)> {
-        if !a.1.is_finite() {
+        if a.1.is_finite() {
+            self.push(a.0, a.1);
+        } else {
             self.break_piece();
         }
-        let (from, to) = match (a.1.is_finite(), b.1.is_finite()) {
-            (false, false) => return None,
-            (true, false) => (a, Some(self.find_edge(a, b.0)).filter(|e| e.0 != a.0)),
+        match (a.1.is_finite(), b.1.is_finite()) {
+            (true, true) => Some((a, b)),
+            (true, false) => {
+                let edge = self.find_edge(a, b.0);
+                (edge.0 != a.0).then_some((a, edge))
+            }
             (false, true) => {
                 let edge = self.find_edge(b, a.0);
-                (edge, (edge.0 != b.0).then_some(b))
+                self.push(edge.0, edge.1);
+                (edge.0 != b.0).then_some((edge, b))
             }
-            (true, true) => (a, Some(b)),
-        };
-        self.push(from.0, from.1);
-        Some((from, to?))
+            (false, false) => None,
+        }
     }
 
     /// Locates the edge of the domain between a finite sample and a

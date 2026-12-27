@@ -531,7 +531,7 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
 
 /// Each of these shows a mistake that the equations in the files may not:
 /// planted in the code before a rewrite, it showed in none of those tried.
-const ALSO: [&str; 35] = [
+const ALSO: [&str; 38] = [
     // A sign lost in a difference in brackets.
     "x^2-(x-1)",
     // A logarithm's base and argument taken for each other; its derivative
@@ -591,6 +591,11 @@ const ALSO: [&str; 35] = [
     // A shared factor beside a negative rest; 0 taken for a positive term.
     "x*e^x+(-x)*2",
     "x^2+0",
+    // Whether a curve is lost in a box asked before the box is known to be
+    // the narrowest; the halves of a stretch along y from its other end.
+    "1/(x^2-x)",
+    "1/(x^2-5*x+6)",
+    "x=1/y",
 ];
 
 /// The equations among the texts, one for each that is read alike.
