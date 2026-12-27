@@ -646,6 +646,8 @@ impl GraphPage {
                 (vp.y_max, ys),
             ]) {
                 e.set_text(&graphing::viewport::range_text(v, span));
+                // Shown from its start: a long one lost its minus.
+                e.home(false);
             }
         }
         self.range_error = false;
@@ -3737,5 +3739,41 @@ mod tests {
             "the stripes and their equation are gone"
         );
         assert!(key.contains(new), "the first picture has its own key");
+    }
+
+    /// The graph's options show each bound from its start, the minus of
+    /// one too long for its field included (Y-Min in a window of 900x700).
+    #[test]
+    fn a_long_bound_shows_its_minus() {
+        let mut g = GraphPage::for_test(session::from_list("x"));
+        let mut pm = tiny_skia::Pixmap::new(900, 700).unwrap();
+        let (mut text, mut icons, input) = (
+            crate::text::Text::new(),
+            ui::Icons::default(),
+            ui::Input::default(),
+        );
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            true,
+        );
+        let page = Rect::new(0.0, 46.0, 900.0, 654.0);
+        g.view(&mut f, page);
+        g.popup = Some(Popup::Settings);
+        g.fill_ranges();
+        f.text.record_boxes(true);
+        g.overlay(&mut f, page);
+        let drawn = f.text.take_boxes();
+        for (i, e) in g.ranges.iter().enumerate() {
+            let field = f.hits.iter().find(|h| h.id == range_field(i)).unwrap();
+            let text = drawn.iter().find(|b| b.text == e.text).unwrap();
+            let from = field.rect.x + appcore::metrics::controls::FIELD_PAD_X;
+            assert!(text.x as f32 >= from, "{}", e.text);
+        }
     }
 }
