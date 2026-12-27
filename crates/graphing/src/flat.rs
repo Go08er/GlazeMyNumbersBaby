@@ -101,13 +101,33 @@ impl<'a> Iterator for FromLast<'a> {
 pub struct Below<'v, T> {
     values: &'v mut Vec<T>,
     from: usize,
+    /// They are turned round, to be taken one by one from the end.
+    turned: bool,
+}
+
+impl<'v, T> Below<'v, T> {
+    fn new(values: &'v mut Vec<T>, from: usize) -> Below<'v, T> {
+        Below {
+            values,
+            from,
+            turned: false,
+        }
+    }
 }
 
 impl<T> Iterator for Below<'_, T> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
-        (self.values.len() > self.from).then(|| self.values.remove(self.from))
+        if !self.turned {
+            self.values[self.from..].reverse();
+            self.turned = true;
+        }
+        if self.values.len() > self.from {
+            self.values.pop()
+        } else {
+            None
+        }
     }
 }
 
@@ -126,6 +146,7 @@ impl<T> Below<'_, T> {
 
     /// The values of the two operands.
     pub fn two(self) -> (T, T) {
+        debug_assert!(!self.turned);
         let last = self.values.pop();
         (self.one(), last.expect("a value for each operand"))
     }
@@ -309,11 +330,7 @@ impl<'a> Part<'a> {
         let mut values = Vec::with_capacity(self.size().min(8));
         for part in self.all() {
             let from = values.len() - part.children().count();
-            let below = Below {
-                values: &mut values,
-                from,
-            };
-            let value = f(part, below)?;
+            let value = f(part, Below::new(&mut values, from))?;
             values.push(value);
         }
         Ok(values.pop().expect("a part has a node"))
@@ -343,11 +360,7 @@ impl<'a> Part<'a> {
             let part = match next {
                 Todo::Ask(part) => part,
                 Todo::Combine(part, from) => {
-                    let below = Below {
-                        values: &mut values,
-                        from,
-                    };
-                    let value = f(part, below)?;
+                    let value = f(part, Below::new(&mut values, from))?;
                     values.push(value);
                     continue;
                 }
