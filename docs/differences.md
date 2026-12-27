@@ -165,15 +165,17 @@ and why.
     loses short pieces of its edge line in the same way, beside the steep
     branches of `tan` where it jumps to infinity; the key is shown there,
     but the missing pieces themselves aren't marked, and zoomed in 4 times
-    they're back. Roots and fractions (`sqrt(x+y)=e^x`, `1/(x+y)=e^(-x)`)
-    are drawn whole. 0.4.2 has the same fault and usually loses more,
-    though not in every view. 0.5.1 is to show at least that something is
-    missing.
+    they're back. The roots and fractions tried there, such as
+    `sqrt(x+y)=e^x` and `1/(x+y)=e^(-x)`, were drawn whole. 0.4.2 has the
+    same fault and usually loses more, though not in every view. 0.5.1 is
+    to show at least that something is missing.
   - **Unsettled areas without a mark:** an area that neither the proof nor
     the samples settle can stay unmarked where the samples find nothing
-    there; the area missing in such cases was less than a pixel wide in
-    ordinary graphs (`sin(x)/x<1` at x = 0), and up to 3 pixels with
-    squared factors as above. 0.5.1 is to repair this too.
+    there; the area missing in such cases was a strip up to about 1.25
+    pixels wide in ordinary graphs (`sin(x)/x<1` at x = 0, `abs(x)^y>1`),
+    though it can be hundreds of pixels long (800 for `log(x)<y^2`), and
+    up to 3 pixels wide with squared factors as above. 0.5.1 is to repair
+    this too.
 
   To be sure of an inequality zoomed far out, zoom in; along the edge of a
   logarithm (above) that brings back little.
