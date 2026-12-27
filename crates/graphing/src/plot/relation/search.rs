@@ -34,6 +34,7 @@ use super::{Cut, Holds, Rect, State, Truth, Viewport, Want, exp2, in_shares, log
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// How far past the view the relation is plotted (pixels), so that a
 /// stroke cut at the edge isn't seen.
@@ -595,10 +596,11 @@ impl<'a> Search<'a> {
                 self.divide(tile);
             } else if let Some(groups) = &mut tile.to_prove {
                 let Some(group) = groups.last() else { break };
-                if (group.len() + 1) * self.proof_cost() > left {
+                let proofs = (group.len() + 1) * self.proof_cost();
+                if proofs > left {
                     break;
                 }
-                self.prove_point(groups.pop().unwrap_or_default());
+                self.prove_point(groups.pop().unwrap_or_default(), left - proofs);
             } else {
                 let smallest = std::mem::take(&mut tile.smallest);
                 tile.to_prove = Some(self.worth_a_proof(smallest, tile.size));
@@ -1360,8 +1362,9 @@ impl<'a> Search<'a> {
     /// Finds out whether a point of the relation is proven to be in a group
     /// of the smallest cells, edges included. The whole of it is asked first:
     /// a point on an edge between two cells, or so near one that neither has
-    /// it for certain, is well within the group.
-    fn prove_point(&mut self, mut group: Vec<Cell>) {
+    /// it for certain, is well within the group. `left` is the work there
+    /// is for what lies round the group.
+    fn prove_point(&mut self, mut group: Vec<Cell>, left: usize) {
         let mut exists = false;
         if group.len() > 1 {
             let r = hull(&group);
@@ -1377,7 +1380,7 @@ impl<'a> Search<'a> {
                     self.held -= before - group.len();
                     self.others_hold(&near)
                 }
-                Zero::Unknown => self.has_point(&r) && self.is_alone(&group),
+                Zero::Unknown => self.has_point(&r) && self.is_alone(&group, left),
             };
         }
         for c in group {
@@ -1388,18 +1391,54 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Whether the rest of the rectangle round a group is proven outside.
-    fn is_alone(&mut self, group: &[Cell]) -> bool {
+    /// Whether the rest of the rectangle round a group is proven outside, in
+    /// blocks as large as can be: a long group has few cells for its rectangle.
+    /// Not if that takes more than `left`.
+    fn is_alone(&mut self, group: &[Cell], left: usize) -> bool {
+        let most = self.used().saturating_add(left);
         let (c, r) = (group[0], hull(group));
         let range = |v: Interval, k: i32| (v.lo() / exp2(k)) as i64..(v.hi() / exp2(k)) as i64;
-        let (columns, rows) = (range(r.x, c.kx), range(r.y, c.ky));
-        rows.flat_map(|j| columns.clone().map(move |i| Cell { i, j, ..c }))
-            .filter(|c| !group.contains(c))
-            .all(|c| {
+        let across = |v: &Range<i64>, k: i32| {
+            let size = exp2(k);
+            Interval::new(v.start as f64 * size, v.end as f64 * size)
+        };
+        let mut blocks = vec![(range(r.x, c.kx), range(r.y, c.ky), group.to_vec())];
+        while let Some((columns, rows, cells)) = blocks.pop() {
+            let (w, h) = (columns.end - columns.start, rows.end - rows.start);
+            let all = w.saturating_mul(h);
+            if cells.len() as i64 == all {
+                continue;
+            }
+            if cells.is_empty() {
+                if self.cancel.is_set() || self.used() + cost(self.all) > most {
+                    return false;
+                }
                 self.spend(cost(self.all));
-                let is_outside = |a: &Condition| a.of(&a.field.enclose(&c.rect())) == Truth::False;
-                self.all.iter().any(is_outside)
-            })
+                let block = Rect {
+                    x: across(&columns, c.kx),
+                    y: across(&rows, c.ky),
+                };
+                let is_outside = |a: &Condition| a.of(&a.field.enclose(&block)) == Truth::False;
+                if self.all.iter().any(is_outside) {
+                    continue;
+                }
+                if all == 1 {
+                    return false;
+                }
+            }
+            if w >= h {
+                let m = columns.start + w / 2;
+                let (a, b) = cells.into_iter().partition(|c| c.i < m);
+                blocks.push((columns.start..m, rows.clone(), a));
+                blocks.push((m..columns.end, rows, b));
+            } else {
+                let m = rows.start + h / 2;
+                let (a, b) = cells.into_iter().partition(|c| c.j < m);
+                blocks.push((columns.clone(), rows.start..m, a));
+                blocks.push((columns, m..rows.end, b));
+            }
+        }
+        true
     }
 
     /// Whether a point of the relation is proven to be in `r`, edges
