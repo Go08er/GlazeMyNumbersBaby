@@ -98,7 +98,7 @@ fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     r.learn(&domain);
     // Only shorten the original relation. Multiplying out again after
     // clearing denominators loses the tight enclosure of their factors.
-    let f = if r.zero(&f).or_else(|| r.equal_waves(&f)).is_some() {
+    let f = if r.zero(&f).or_else(|| r.splits_alone(&f)).is_some() {
         f
     } else {
         r.shorter(&f)?
@@ -465,7 +465,7 @@ impl<'a> Rewriter<'a> {
             let others = open.len() + done.len();
             let step = (from..all.len()).find_map(|n| {
                 let any = self.step(&all[n]).or_else(|| match &all[..] {
-                    [Claim::Zero(e)] => self.equal_waves(e),
+                    [Claim::Zero(e)] => self.splits_alone(e),
                     _ => None,
                 })?;
                 let few = any.len() <= 1 || others + any.len() <= most;
@@ -485,6 +485,12 @@ impl<'a> Rewriter<'a> {
             }
         }
         Some(done)
+    }
+
+    /// The rules for an equation that stands alone.
+    fn splits_alone(&mut self, e: &Expr) -> Option<Any> {
+        let p = self.read(e, false)?;
+        self.equal_waves(&p).or_else(|| self.equal_squares(&p))
     }
 
     fn step(&mut self, c: &Claim) -> Option<Any> {

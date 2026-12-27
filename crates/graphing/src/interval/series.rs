@@ -1,8 +1,9 @@
 //! A truncated Taylor series.
 
 use super::dec::DecInterval;
-use std::fmt;
+use std::iter::{self, Chain, Once};
 use std::ops::{Index, IndexMut};
+use std::{fmt, slice};
 
 /// A truncated Taylor series with interval coefficients. The first, all that
 /// an enclosure is, takes no memory of its own: a plot asks for thousands.
@@ -40,11 +41,20 @@ impl Series {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &DecInterval> {
-        std::iter::once(&self.first).chain(&self.rest)
+        self.into_iter()
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut DecInterval> {
-        std::iter::once(&mut self.first).chain(&mut self.rest)
+        iter::once(&mut self.first).chain(&mut self.rest)
+    }
+}
+
+impl<'a> IntoIterator for &'a Series {
+    type Item = &'a DecInterval;
+    type IntoIter = Chain<Once<&'a DecInterval>, slice::Iter<'a, DecInterval>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        iter::once(&self.first).chain(&self.rest)
     }
 }
 

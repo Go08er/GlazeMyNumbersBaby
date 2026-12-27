@@ -12,7 +12,8 @@
 //! * **steep**: a box at most a pixel wide on which f is continuous and
 //!   stays within its end values (± tol) as far as it is in the band (the
 //!   stroke is clipped to it): the chord across it is within a pixel of
-//!   the curve in every direction;
+//!   the curve in every direction (four of them, where it is tall and
+//!   bounds a fill);
 //! * **peak**: a box at most a pixel wide on which f is continuous but
 //!   leaves its end values (a spike narrower than a pixel, an oscillation):
 //!   its lowest and highest values are found to within `tol` by branch and
@@ -69,6 +70,13 @@ pub(crate) const FLOOR_PX: f64 = 1e-5;
 /// Most interval evaluations spent finding one sub-pixel box's extreme
 /// values (each way).
 const EXTREME_EVALS: usize = 96;
+
+/// Where a region is filled beside f, a box at most a pixel wide and taller
+/// than this (pixels) is drawn through points a quarter of it apart too. A
+/// single chord leans across its pixel all the way, and with it the edge of
+/// the fill (ln(x) beside x = 0); and between the lowest and the highest point
+/// the curve may turn back once more.
+const TALL_PX: f64 = 8.0;
 
 /// Most times a box at most a pixel wide is halved for its shape, where
 /// [`IntervalFn::close_series`] is in use.
@@ -208,6 +216,8 @@ pub(crate) struct ExplicitSampler<'a> {
     /// Some detail wasn't resolved: a box over its share of the budget, a
     /// column of more poles than a pixel shows, an undecided point.
     partial: bool,
+    /// Whether a region is filled beside f.
+    fills: bool,
     axis: Axis,
     t0: f64,
     t1: f64,
@@ -281,6 +291,7 @@ impl<'a> ExplicitSampler<'a> {
             may_be_close: false,
             halved: 0,
             partial: false,
+            fills: false,
             axis,
             t0,
             t1,
@@ -309,6 +320,11 @@ impl<'a> ExplicitSampler<'a> {
             (self.iv_cost, self.iv_factors) = (iv.price(), iv.factors());
             self.may_be_close = iv.has_loose_sum();
         }
+    }
+
+    /// A region is filled beside f, whose edge has to be more exact.
+    pub(crate) fn set_fills(&mut self) {
+        self.fills = true;
     }
 
     /// Proven holes, as points.
@@ -925,10 +941,13 @@ impl<'a> ExplicitSampler<'a> {
                     }
                 }
                 Kind::Peak(a, b) => {
-                    let (p, q) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-                    self.work += 2 * self.pt_cost;
-                    let (fa, fb) = (self.f.eval(lo, 0.0), self.f.eval(hi, 0.0));
-                    for (t, d) in [(lo, fa), p, q, (hi, fb)] {
+                    let n = if self.is_tall(a.1, b.1) { 4 } else { 1 };
+                    self.work += (n + 1) * self.pt_cost;
+                    let at = |t: f64| (t, self.f.eval(t, 0.0));
+                    let inside = (0..n).map(|k| at(lo + (hi - lo) * k as f64 / n as f64));
+                    let mut points: Vec<(f64, f64)> = inside.chain([a, b, at(hi)]).collect();
+                    points.sort_by(|p, q| p.0.total_cmp(&q.0));
+                    for (t, d) in points {
                         self.push_vertex(iv, t, d);
                     }
                 }
@@ -936,10 +955,14 @@ impl<'a> ExplicitSampler<'a> {
                     // A continuous box whose shape wasn't resolved is still
                     // joined (it is continuous), through point samples half
                     // a seed spacing apart.
-                    let n = if kind == Kind::Steep {
-                        1
-                    } else {
-                        ((2.0 * (hi - lo) / h).ceil() as usize).clamp(1, 1 << 20)
+                    let n = match kind {
+                        Kind::Steep if self.fills => {
+                            self.work += 2 * self.pt_cost;
+                            let ends = [lo, hi].map(|t| self.f.eval(t, 0.0));
+                            if self.is_tall(ends[0], ends[1]) { 4 } else { 1 }
+                        }
+                        Kind::Steep => 1,
+                        _ => ((2.0 * (hi - lo) / h).ceil() as usize).clamp(1, 1 << 20),
                     };
                     self.work += (n + 1) * self.pt_cost;
                     for k in 0..=n {
@@ -1005,6 +1028,13 @@ impl<'a> ExplicitSampler<'a> {
             i += 1;
         }
         self.break_piece();
+    }
+
+    /// Whether the edge of a fill is taller than [`TALL_PX`] from `a` to `b`,
+    /// as far as it is in the band.
+    fn is_tall(&self, a: f64, b: f64) -> bool {
+        let [a, b] = [a, b].map(|d| d.clamp(self.band_lo, self.band_hi));
+        self.fills && (b - a).abs() * self.d_px > TALL_PX
     }
 
     /// How far from `p`, in the break [g0, g1], f is known on both sides.

@@ -199,19 +199,17 @@ struct Arc {
     /// The corners on its edge ([`Grid::around`]).
     ring: Box<[u32]>,
     along: Axis,
-    /// F's slopes along and across. Those across have one sign.
+    /// F's slopes along and across. Those across have one sign, but in a
+    /// cell so small that all lines through it look like one.
     by_along: Interval,
     by_across: Interval,
+    /// F is higher at the end across than at its start.
+    rises: bool,
     /// The curve's slopes, across by along. (Unbounded where F's are.)
     slope: Interval,
 }
 
 impl Arc {
-    /// F increases across.
-    fn rises(&self) -> bool {
-        self.by_across.hi() > 0.0
-    }
-
     /// The way round the cell, from each corner to the next.
     fn ways(&self) -> impl Iterator<Item = (u32, u32)> {
         let next = self.ring.iter().cycle().skip(1);
@@ -324,6 +322,12 @@ impl Trace {
     }
 }
 
+/// Two places on a line, as bits, and whether F rises into the cell there.
+type Stretch = (u64, u64, bool);
+
+/// The zeros between them, and whether F touches 0 there.
+type Zeros = (Box<[f64]>, bool);
+
 /// Finds the arcs of one condition.
 pub(super) struct Tracer<'a> {
     /// The condition's number.
@@ -334,6 +338,8 @@ pub(super) struct Tracer<'a> {
     want: Want,
     /// Whether its arcs are drawn.
     line: bool,
+    /// What [`Tracer::zeros_between`] found of a field of one variable alone.
+    alone: HashMap<Stretch, Zeros>,
     scale: Scale,
     grid: &'a mut Grid,
     fill: &'a mut Outline,
@@ -373,6 +379,7 @@ impl<'a> Tracer<'a> {
             line: probe.condition.line,
             scale: picture.scale,
             sides,
+            alone: HashMap::new(),
             looks: 0,
             keep,
             // (Two zeros and what tells of them, on the halves of an edge.)
@@ -480,10 +487,16 @@ impl<'a> Tracer<'a> {
     }
 
     /// The arc in a cell; the cell itself where F isn't proven monotone
-    /// across.
+    /// across, nor, in a small one, to have two signs on its two sides.
     fn arc(&self, cell: Cell, along: Axis, gradient: [Interval; 2]) -> Result<Arc, Unproven> {
         let rect = cell.rect();
         let (by_along, by_across) = turned(gradient, along);
+        let monotone = one_sign(by_across) && by_across != Interval::point(0.0);
+        let rises = if monotone {
+            Some(by_across.hi() > 0.0)
+        } else {
+            self.rises_between(&rect, along)
+        };
         let arc = Arc {
             cell,
             rect,
@@ -491,6 +504,7 @@ impl<'a> Tracer<'a> {
             along,
             by_along,
             by_across,
+            rises: rises == Some(true),
             // A field constant along has a straight boundary even when
             // its slope across vanishes at the root.
             slope: if by_along == Interval::point(0.0) {
@@ -499,11 +513,25 @@ impl<'a> Tracer<'a> {
                 -(by_along / by_across)
             },
         };
-        if !one_sign(by_across) || by_across == Interval::point(0.0) {
-            Err(arc.unproven(None))
-        } else {
+        if rises.is_some() {
             Ok(arc)
+        } else {
+            Err(arc.unproven(None))
         }
+    }
+
+    /// Whether F rises from one side of a small cell to the other, `None`
+    /// unless it has one sign on each and they differ. How often it turns
+    /// back in between isn't told.
+    fn rises_between(&self, cell: &Rect, along: Axis) -> Option<bool> {
+        if !self.is_small(cell) {
+            return None;
+        }
+        let [low, high] = cell
+            .sides(along)
+            .map(|r| Side::of(&self.probe.enclose(&r), self.want));
+        let (low, high) = (low?.inside, high?.inside);
+        (low != high).then_some(low)
     }
 
     /// A part of the tolerance, in graph units along an axis.
@@ -599,15 +627,52 @@ impl<'a> Tracer<'a> {
         };
         let first = self.grid.end();
         let low = line.at == extent(&arc.rect, other(arc.along)).lo();
-        let rises_inward = arc.rises() == low;
-        if self
-            .zeros_between(line, a, b, e.slope, rises_inward)
-            .is_none()
-        {
-            return false;
+        let rises_inward = arc.rises == low;
+        // (F of one variable alone is the same on every line between the two.)
+        let alone = !one_sign(e.slope) && self.is_alone(line);
+        let stretch = (a.t.to_bits(), b.t.to_bits(), rises_inward);
+        if !(alone && self.zeros_again(line, stretch)) {
+            if self
+                .zeros_between(line, a, b, e.slope, rises_inward)
+                .is_none()
+            {
+                return false;
+            }
+            if alone {
+                let place = |id| coordinate(self.grid.at(id), line.runs);
+                let zeros = (first..self.grid.end()).map(place).collect();
+                self.alone.insert(stretch, (zeros, self.touched));
+            }
         }
         e.zeros = first..self.grid.end();
         e.touched = self.touched;
+        true
+    }
+
+    /// Whether the relation is a region, and F of the variable alone that
+    /// changes on `line`.
+    fn is_alone(&self, line: Line) -> bool {
+        self.want != Want::Zero && self.probe.condition.field.alone() == Some(line.runs)
+    }
+
+    /// Adds the zeros found on another line between the same two places. The
+    /// other conditions may differ here, so they have to hold at each.
+    fn zeros_again(&mut self, line: Line, stretch: Stretch) -> bool {
+        let Some((zeros, touched)) = self.alone.get(&stretch) else {
+            return false;
+        };
+        let near = self.place(line);
+        let hold = |&t: &f64| {
+            let r = line.rect(Interval::new(t - near, t + near));
+            self.others_hold(&r)
+        };
+        if !zeros.iter().all(hold) {
+            return false;
+        }
+        self.touched = *touched;
+        for &t in zeros {
+            self.grid.add(line.point(t));
+        }
         true
     }
 
@@ -683,9 +748,8 @@ impl<'a> Tracer<'a> {
         })
     }
 
-    /// Add crossings in order. Halve a stretch until the field is proven
-    /// monotone or on one side throughout. Each split needs the side of
-    /// its new endpoint, even when F there is very close to zero.
+    /// Add the crossings between `a` and `b` in order. Of one variable alone, a
+    /// flat one is told first, and only what is beside it is halved.
     fn zeros_between(
         &mut self,
         line: Line,
@@ -694,15 +758,83 @@ impl<'a> Tracer<'a> {
         slope: Interval,
         rises_inward: bool,
     ) -> Option<()> {
+        let alone = self.is_alone(line) && a.side.inside != b.side.inside;
+        if alone
+            && !one_sign(slope)
+            && let Some((low, t, high)) = self.flat_zero(line, a, b)
+        {
+            let end = self.grid.end();
+            if self
+                .around(line, [a, low], t, [high, b], rises_inward)
+                .is_some()
+            {
+                return Some(());
+            }
+            // (Cut there, a stretch may be harder than all of it.)
+            self.grid.cut_back(end);
+            self.looks = LOOKS;
+            self.touched = false;
+        }
+        self.halve(line, a, b, slope, rises_inward)
+    }
+
+    /// Adds the crossing at `t`, and those in the stretches before and after it.
+    fn around(
+        &mut self,
+        line: Line,
+        before: [Mark; 2],
+        t: f64,
+        after: [Mark; 2],
+        rises_inward: bool,
+    ) -> Option<()> {
+        if before[0].t < before[1].t {
+            self.halve(line, before[0], before[1], Interval::ENTIRE, rises_inward)?;
+        }
+        self.grid.add(line.point(t));
+        if after[0].t < after[1].t {
+            self.halve(line, after[0], after[1], Interval::ENTIRE, rises_inward)?;
+        }
+        Some(())
+    }
+
+    /// Add crossings in order. Halve a stretch until the field is proven
+    /// monotone or on one side throughout. Each split needs the side of
+    /// its new endpoint, even when F there is very close to zero.
+    ///
+    /// Of a region in one variable alone every line goes straight on, and
+    /// several within a part of the tolerance ([`NARROW`]) are drawn as one:
+    /// a stretch between two sides may stay open once it is that short. So
+    /// is x (x − 1)² ≤ 0 beside x = 1, where F is 0 and turns.
+    fn halve(
+        &mut self,
+        line: Line,
+        a: Mark,
+        b: Mark,
+        slope: Interval,
+        rises_inward: bool,
+    ) -> Option<()> {
+        let alone = self.is_alone(line);
+        let short = self.tolerance(NARROW, line.runs);
         let mut later = Vec::new();
         let mut next = Some((a, b, slope));
         while let Some((a, b, mut slope)) = next {
             if !one_sign(slope) {
                 let r = line.rect(Interval::new(a.t, b.t));
                 let want = self.want;
-                let (all, own) = self
+                let (mut all, own) = self
                     .probe
                     .enclose_with_slopes(&r, |v| Side::of(v, want).is_none());
+                // Where terms nearly cancel, as beside a cusp, F's slopes tell
+                // sooner than halves on which side it is. (Not where it may
+                // change by more than its values are apart.)
+                if let Some(s) = &own
+                    && let along = turned(s.gradient, line.runs).0
+                    && !one_sign(along)
+                    && along.mig_mag().1 * (b.t - a.t) < all.iv.width()
+                {
+                    self.probe.budget.spend(2 * self.probe.costs.enclosure);
+                    all = self.probe.condition.field.tighten(&r, &all, s.gradient);
+                }
                 // The curve can touch from either side. Accept the opposite
                 // sign only where it must run into this cell, or we could
                 // miss an isolated point or a whole excluded line. A change
@@ -736,7 +868,9 @@ impl<'a> Tracer<'a> {
                             && slope.mig_mag().1 * (b.t - a.t) * 0.5 <= near;
                     if !one_sign(slope) && close && self.crosses(&r, axis) {
                         self.touched |= a.side.inside == b.side.inside;
-                    } else if !one_sign(slope) {
+                    } else if !one_sign(slope)
+                        && !(alone && a.side.inside != b.side.inside && b.t - a.t <= short)
+                    {
                         let t = 0.5 * (a.t + b.t);
                         if t <= a.t || b.t <= t || !self.may_look() {
                             return None;
@@ -763,6 +897,38 @@ impl<'a> Tracer<'a> {
             next = later.pop();
         }
         Some(())
+    }
+
+    /// A place where F, of one variable alone, crosses 0 between `a` and `b`,
+    /// however flat it is there, and two places beside it: between those every
+    /// other zero is nearer to it than is seen. They are as far away as F's
+    /// Taylor terms tell.
+    fn flat_zero(&self, line: Line, a: Mark, b: Mark) -> Option<(Mark, f64, Mark)> {
+        let field = &self.probe.condition.field;
+        let t = self.guess(line, a.t, b.t);
+        let near = self.tolerance(NARROW, line.runs);
+        let (mut low, mut high) = (a.t, b.t);
+        loop {
+            if high - low <= near || !self.probe.budget.has(self.probe.costs.series) {
+                return None;
+            }
+            self.probe.budget.spend(self.probe.costs.series);
+            if field.vanishes_only_near([low, high], t, near) {
+                break;
+            }
+            (low, high) = (0.5 * (low + t), 0.5 * (t + high));
+        }
+        let mark = |t: f64, end: Mark| {
+            if t == end.t {
+                return Some(end);
+            }
+            let side = self.side(line.point(t))?;
+            (side.inside == end.side.inside).then_some(Mark { t, side })
+        };
+        let (low, high) = (mark(low, a)?, mark(high, b)?);
+        let p = line.point(t);
+        let holds = self.others_hold(&Rect::point(p.x, p.y));
+        holds.then_some((low, t, high))
     }
 
     /// Whether F may be 0 between `a` and `b`, where its enclosure has a 0 in it.
@@ -916,7 +1082,11 @@ impl<'a> Tracer<'a> {
     /// within the tolerance.
     fn pieces(&mut self, arc: &Arc, edges: &[Edge]) -> Option<Vec<Piece>> {
         let stops = self.stops(arc, edges)?;
-        let zeros = self.in_order(arc, &stops)?;
+        let zeros = if one_sign(arc.by_across) {
+            self.in_order(arc, &stops)?
+        } else {
+            self.side_by_side(arc, &stops)?
+        };
         let small = self.is_small(&arc.rect);
         let mut pieces = Vec::with_capacity(zeros.len() / 2);
         for &ends in zeros.as_chunks::<2>().0 {
@@ -924,6 +1094,22 @@ impl<'a> Tracer<'a> {
             let [a, b] = ends.map(|id| self.grid.at(id));
             if !small && !self.bend(arc, a, b, arc.slope) {
                 return None;
+            }
+            // It can leave over the edge it came in by. That edge is no
+            // picture of it, however small the cell is.
+            if small && a != b {
+                let comes_back = |axis| {
+                    let (at, edges) = (coordinate(a, axis), extent(&arc.rect, axis));
+                    at == coordinate(b, axis) && (at == edges.lo() || at == edges.hi())
+                };
+                let tip = if !one_sign(arc.by_across) && comes_back(arc.along) {
+                    self.tip(arc, a, b)
+                } else if comes_back(other(arc.along)) {
+                    self.midway(arc, a, b)
+                } else {
+                    None
+                };
+                tip.into_iter().for_each(|p| self.grid.add(p));
             }
             let inner = first..self.grid.end();
             let drawn = self.line;
@@ -933,6 +1119,25 @@ impl<'a> Tracer<'a> {
             self.fill_inside(arc, &stops, &pieces);
         }
         Some(pieces)
+    }
+
+    /// Where the curve that comes into a small cell at `a` and leaves at `b`,
+    /// both at one end of it, is right between them: near its tip.
+    fn tip(&self, arc: &Arc, a: Point, b: Point) -> Option<Point> {
+        let across = other(arc.along);
+        let line = Line {
+            runs: arc.along,
+            at: 0.5 * (coordinate(a, across) + coordinate(b, across)),
+        };
+        let ends = extent(&arc.rect, arc.along);
+        let [from, to] = [ends.lo(), ends.hi()].map(|t| {
+            let side = self.side(line.point(t))?;
+            Some(Mark { t, side })
+        });
+        let (from, to) = (from?, to?);
+        let t = (from.side.inside != to.side.inside)
+            .then(|| self.zero(line, from, to, Interval::ENTIRE))??;
+        Some(line.point(t))
     }
 
     /// Whether no chord in the cell needs a proof.
@@ -954,6 +1159,31 @@ impl<'a> Tracer<'a> {
         let away = zeros.get(1..).unwrap_or_default().as_chunks::<2>().0;
         let comes_back = away.iter().all(|[a, b]| (a.1 > 0) == (b.1 > 0));
         comes_back.then(|| zeros.into_iter().map(|z| z.2).collect())
+    }
+
+    /// The same where F may turn back across the cell. Its lines enter and
+    /// leave at the two ends, and as many as can go through from one to the
+    /// other: joined at one end, they would zigzag along a narrow strip.
+    /// `None` where one leaves elsewhere.
+    fn side_by_side(&self, arc: &Arc, stops: &[Stop]) -> Option<Vec<u32>> {
+        let ends = extent(&arc.rect, arc.along);
+        let place = |id: u32| {
+            let p = self.grid.at(id);
+            (coordinate(p, arc.along), coordinate(p, other(arc.along)))
+        };
+        let ids = || stops.iter().filter(|s| s.zero.is_some()).map(|s| s.id);
+        let [from, to] = [ends.lo(), ends.hi()].map(|end| {
+            let mut ids: Vec<u32> = ids().filter(|&id| place(id).0 == end).collect();
+            ids.sort_by(|&a, &b| place(a).1.total_cmp(&place(b).1));
+            ids
+        });
+        if from.len() + to.len() != ids().count() {
+            return None;
+        }
+        let through = from.len().min(to.len());
+        let pairs = from.iter().zip(&to).flat_map(|(&a, &b)| [a, b]);
+        let rest = from[through..].iter().chain(&to[through..]).copied();
+        Some(pairs.chain(rest).collect())
     }
 
     /// The way round a cell, if every edge has proven crossings.
@@ -1026,7 +1256,7 @@ impl<'a> Tracer<'a> {
         let line = Line { runs, at: t };
         let edges = extent(&arc.rect, runs);
         let [low, high] =
-            [(edges.lo(), arc.rises()), (edges.hi(), !arc.rises())].map(|(t, inside)| Mark {
+            [(edges.lo(), arc.rises), (edges.hi(), !arc.rises)].map(|(t, inside)| Mark {
                 t,
                 side: Side {
                     inside,
@@ -1093,8 +1323,8 @@ impl<'a> Tracer<'a> {
             Side::of(&v, self.want).is_some_and(|s| s.inside == inside)
         };
         let (low, high) = (da.min(db) - past, da.max(db) + past);
-        (low <= edges.lo() || clear(low, arc.rises()))
-            && (high >= edges.hi() || clear(high, !arc.rises()))
+        (low <= edges.lo() || clear(low, arc.rises))
+            && (high >= edges.hi() || clear(high, !arc.rises))
     }
 
     /// The part of the cell along from `a` to `b`, and as much more as they

@@ -88,11 +88,10 @@ pub(crate) fn apply(e: Part<'_>, x: &DecInterval, ctx: &Ctx<'_>) -> DecInterval 
 /// the box, so f is defined on a neighbourhood of it (what min and max
 /// rely on, `keep_winner`); a series built from an operation's value
 /// alone must show that neighbourhood (`steady_beside`).
-pub fn derivs_valid(s: &Series, k: usize) -> bool {
-    s[0].dec >= Dec::Dac
-        && s.iter()
-            .skip(1)
-            .take(k)
+pub fn derivs_valid<'a>(s: impl IntoIterator<Item = &'a DecInterval>, k: usize) -> bool {
+    let mut s = s.into_iter();
+    s.next().is_some_and(|value| value.dec >= Dec::Dac)
+        && s.take(k)
             .all(|c| c.iv.is_bounded() && !c.is_empty() && c.dec >= Dec::Def)
 }
 

@@ -31,6 +31,11 @@ impl VariableValues for Vars {
     }
 }
 
+/// The coefficients of `s` in a row, for who takes stretches of them.
+fn list(s: &Series) -> Vec<DecInterval> {
+    s.iter().copied().collect()
+}
+
 /// `f` of an explicit curve, for interval evaluation.
 #[derive(Clone, Debug)]
 pub struct IntervalFn {
@@ -78,16 +83,16 @@ impl IntervalFn {
 
     /// An enclosure of f over [lo, hi], decorated.
     pub fn enclose(&self, lo: f64, hi: f64) -> DecInterval {
-        self.series(lo, hi, 0)[0]
+        self.with_ctx(|ctx| series(self.f.part(), Interval::new(lo, hi), 0, ctx)[0])
     }
 
     /// [`IntervalFn::series`], closer where a sum holds x more than once
     /// ([`Ctx::close_sums`]).
-    pub(crate) fn close_series(&self, lo: f64, hi: f64, n: usize) -> Series {
+    pub(crate) fn close_series(&self, lo: f64, hi: f64, n: usize) -> Vec<DecInterval> {
         self.with_ctx(|ctx| {
             let mut ctx = *ctx;
             ctx.close_sums = true;
-            series(self.f.part(), Interval::new(lo, hi), n, &ctx)
+            list(&series(self.f.part(), Interval::new(lo, hi), n, &ctx))
         })
     }
 
@@ -112,6 +117,16 @@ impl IntervalFn {
             ctx.y = *y;
             apply(self.f.part(), x, &ctx)
         })
+    }
+
+    /// The same with x and y exchanged.
+    pub(crate) fn swapped(&self) -> IntervalFn {
+        let expr = self.expr.swap_xy();
+        IntervalFn {
+            f: expr.flat(),
+            expr,
+            ..self.clone()
+        }
     }
 
     /// The tree f is enclosed from.
@@ -147,8 +162,8 @@ impl IntervalFn {
     }
 
     /// Taylor coefficients `c[0..=n]` of f over [lo, hi].
-    pub fn series(&self, lo: f64, hi: f64, n: usize) -> Series {
-        self.with_ctx(|ctx| series(self.f.part(), Interval::new(lo, hi), n, ctx))
+    pub fn series(&self, lo: f64, hi: f64, n: usize) -> Vec<DecInterval> {
+        self.with_ctx(|ctx| list(&series(self.f.part(), Interval::new(lo, hi), n, ctx)))
     }
 
     /// Relative cost of one interval evaluation, in the units of
@@ -224,5 +239,26 @@ impl IntervalFn {
             }
             _ => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Equation;
+
+    #[test]
+    fn swapped_is_enclosed_with_y_for_x() {
+        let of = |f: &str| {
+            let eq = Equation::parse(&format!("y = {f}")).expect("it parses");
+            let (_, f) = eq.explicit().expect("a curve");
+            IntervalFn::new(f.clone(), &CompileOptions::default())
+        };
+        let cube = of("(x - 1)^3 + 2");
+        let turned = cube.swapped();
+        assert_eq!(turned.expr(), &cube.expr().swap_xy());
+        // (x is in it no more: a constant's slope is 0.)
+        assert_eq!(turned.series(2.0, 2.0, 1)[1].iv, Interval::point(0.0));
+        assert_eq!(turned.swapped().series(2.0, 2.0, 3), cube.series(2.0, 2.0, 3));
     }
 }

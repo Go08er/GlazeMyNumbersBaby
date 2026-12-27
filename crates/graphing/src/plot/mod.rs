@@ -369,6 +369,7 @@ pub(crate) fn plot_with(
             if let Some(b) = bound {
                 let mut s = ExplicitSampler::new(&b.f, b.axis, vp, opts);
                 s.set_interval(b.iv.as_deref());
+                s.set_fills();
                 s.set_cancel(*cancel);
                 s.run();
                 Plot {

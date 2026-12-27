@@ -215,6 +215,18 @@ const REWRITTEN: &[(&str, &str)] = &[
         "sin(0.5*x^2+0.5*x*y+0.5*y^2-0.25*π) = 0 or \
          sin(-(0.5*x^2)+0.5*x*y-0.5*y^2+0.25*π) = 0",
     ),
+    // Two squares as large as each other, one an odd power of what is never
+    // below 0.
+    (
+        "(x^2+y^2)^3=4x^2*y^2",
+        "(x^2+y^2)^(3/2)-2*(x*y) = 0 or (x^2+y^2)^(3/2)+2*(x*y) = 0",
+    ),
+    (
+        "9y^2=5*(1+x^2)^5",
+        "(1+x^2)^(5/2)-sqrt(1.8)*y = 0 or (1+x^2)^(5/2)+sqrt(1.8)*y = 0",
+    ),
+    // (But this cube is of what can be below 0.)
+    ("(x^2+y^2-4)^3=-108x^2*y^2", "108*x^2*y^2+(x^2+y^2-4)^3 = 0"),
     // Only where the two are defined, though half their sum is everywhere.
     (
         "sin(x+1/y)=sin(x-1/y)",
@@ -325,6 +337,7 @@ const TYPED: &[&str] = &[
     "abs(x+y)+abs(x-y)=4",
     "sign(x)*y=x*sign(y)",
     "x^2=y^2",
+    "x^3=y^2",
     "ln(x)=ln(y)",
     "sin(x)=2sin(y)",
     "sin(x)+sin(y)=1",
