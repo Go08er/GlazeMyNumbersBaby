@@ -165,6 +165,18 @@ fn a_flat_crossing_needs_no_guess() {
     }
 }
 
+/// The same where slopes along the edge of a whole pixel tell nothing yet: what
+/// is open elsewhere doesn't make a guess of the line.
+#[test]
+fn a_flat_crossing_of_a_sine_is_drawn() {
+    let vp = Viewport::new(-10.0, 10.0, -6.25, 6.25, 320.0, 200.0);
+    for u in ["(sin(x)-0.93)", "(cos(x)-0.9)"] {
+        let text = format!("e^{u} >= 1 + {u} + {u}^2/2");
+        let p = plot(&text, &vp);
+        assert!(!p.curves.is_empty() && p.guess.curves.is_empty(), "{text}");
+    }
+}
+
 /// Between the last filled side and lines on which F is 0 without changing
 /// its sign nothing is filled, however near to each other they are.
 #[test]
