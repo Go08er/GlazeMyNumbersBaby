@@ -1336,20 +1336,12 @@ impl<'a> ExplicitSampler<'a> {
                 }
                 continue;
             }
-            // From the nearer end: next to a pole one end can be 10³⁰ and
-            // pt + s·(t − pt) would cancel to nothing. Where the segment
-            // crosses the band its dependent value is the band's edge, not
-            // pd + s·(d − pd): for a line steeper than 10¹⁹ per pixel both
-            // crossings round to the same s and the stroke would collapse
-            // to a point instead of running down the pixel's column.
-            let lerp = |s: f64, edge: f64| {
-                let t = if s <= 0.5 {
-                    pt + s * (t - pt)
-                } else {
-                    t - (1.0 - s) * (t - pt)
-                };
-                axis_point(self.axis, t, edge)
-            };
+            // Where the segment crosses the band its dependent value is the
+            // band's edge, not pd + s·(d − pd): for a line steeper than 10¹⁹
+            // per pixel both crossings round to the same s and the stroke
+            // would collapse to a point instead of running down the pixel's
+            // column.
+            let lerp = |s: f64, edge: f64| axis_point(self.axis, part_way(pt, t, s), edge);
             let (enter, leave) = if d > pd { (lo, hi) } else { (hi, lo) };
             if cur.is_empty() {
                 cur.push(if s0 <= 0.0 {
@@ -1415,10 +1407,20 @@ impl<'a> ExplicitSampler<'a> {
             let (Some(first), Some(last)) = (p.first(), p.last()) else {
                 continue;
             };
-            let mut poly: Polyline = p
-                .iter()
-                .map(|&(t, d)| axis_point(self.axis, t, d.clamp(self.band_lo, self.band_hi)))
-                .collect();
+            let (lo, hi) = (self.band_lo, self.band_hi);
+            let clamped = |(t, d): (f64, f64)| axis_point(self.axis, t, d.clamp(lo, hi));
+            let mut poly = vec![clamped(*first)];
+            for &[(pt, pd), (t, d)] in p.array_windows() {
+                // Where the line leaves the band, as it is drawn. Clamped
+                // alone, the ends of a steep piece would lean its edge over.
+                let edges = if d > pd { [lo, hi] } else { [hi, lo] };
+                let is_crossed = |e: &f64| pd.min(d) < *e && *e < pd.max(d);
+                poly.extend(edges.into_iter().filter(is_crossed).map(|e| {
+                    let t = part_way(pt, t, (e - pd) / (d - pd));
+                    axis_point(self.axis, t, e)
+                }));
+                poly.push(clamped((t, d)));
+            }
             poly.push(axis_point(self.axis, last.0, edge));
             poly.push(axis_point(self.axis, first.0, edge));
             let area = scaled_area(&poly, axis_point(self.axis, self.t_px, self.d_px));
@@ -1431,6 +1433,16 @@ impl<'a> ExplicitSampler<'a> {
             out.push(poly);
         }
         out
+    }
+}
+
+/// So much of the way from `a` to `b`, from the nearer end: next to a pole one
+/// end can be 10³⁰ and a + s·(b − a) would cancel to nothing.
+fn part_way(a: f64, b: f64, s: f64) -> f64 {
+    if s <= 0.5 {
+        a + s * (b - a)
+    } else {
+        b - (1.0 - s) * (b - a)
     }
 }
 
