@@ -388,7 +388,7 @@ impl GraphPage {
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
-            let e = e.or_insert_with(|| TextEdit::new("", 24));
+            let e = e.or_insert_with(|| TextEdit::new("", 0));
             if variable::committed(&e.text, separator) != Some(v.value()) {
                 e.set_text(&variable::shown(v.value(), separator));
             }
@@ -2686,6 +2686,9 @@ mod tests {
             ("2.5", 2.5, "2,5"),
             ("2e9", 2.5, "2,5"),
             ("1.234,5", 2.5, "2,5"),
+            // Read to its end, however long it is.
+            ("00000000000000000000003,5", 3.5, "3,5"),
+            ("7.0000000000000000000000e9", 3.5, "3,5"),
         ] {
             g.focus_moved(Some(a));
             type_value(&mut g, typed);
