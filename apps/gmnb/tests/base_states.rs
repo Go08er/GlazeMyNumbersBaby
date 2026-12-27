@@ -199,8 +199,8 @@ fn numbers_read_from_left_to_right_in_every_language() {
         eprintln!("skipped: no ar_EG.UTF-8");
         return;
     }
-    let memory = ("GMNB_STEPS", "showtab:memory");
-    let typed = ("GMNB_STEPS", "focus:wc-eq-entry;focuskeys:-12");
+    let memory = ("GMNB_STEPS", "landed;showtab:memory");
+    let typed = ("GMNB_STEPS", "landed;focus:wc-eq-entry;focuskeys:-12");
     // Each place: what it is, from where to where across the window left to
     // right and right to left, and from where to where down it.
     type Place = (&'static str, [(i32, i32); 2], (i32, i32));
@@ -226,7 +226,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
     ];
     let equation: &[Place] = &[("the equation typed", [(48, 240), (658, 850)], (65, 84))];
     let constant = ("GMNB_EQUATIONS", "2 - 5");
-    let analyzed = ("GMNB_STEPS", "clicktip:Analyze function");
+    let analyzed = ("GMNB_STEPS", "landed;clicktip:Analyze function");
     let analysis: &[Place] = &[
         ("the equation analyzed", [(8, 340), (560, 892)], (97, 118)),
         ("a value found", [(16, 340), (560, 884)], (343, 360)),
@@ -281,8 +281,8 @@ fn every_offset_shows_its_number_in_every_language() {
     }
     // 12 in Years; the others are 0.
     for steps in [
-        "focus:wc-spin;focuskeys:12",
-        "focus:wc-spin;focuskeys:12;unfocus",
+        "landed;focus:wc-spin;focuskeys:12",
+        "landed;focus:wc-spin;focuskeys:12;unfocus",
     ] {
         let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
             let more = [
@@ -355,7 +355,7 @@ fn graphings_keys_stay_in_their_places_in_every_language() {
 /// So does Programmer's bit panel: 63 stands under bit 63, not bit 60.
 #[test]
 fn the_bits_stay_in_their_places_in_every_language() {
-    let panel = "clicktip:Bit toggling keypad";
+    let panel = "landed;clicktip:Bit toggling keypad";
     let keys = "305419896";
     keys_stay("programmer", keys, panel, (8, 308), 584, (290, 632));
 }
