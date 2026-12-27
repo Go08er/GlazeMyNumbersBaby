@@ -136,6 +136,9 @@
 //!   pointer's primary button taps them ([`crate::pages::Page::tap_lists`]);
 //! - `clicktip:<tooltip>`: the first button shown with that tooltip
 //!   (`Memory`: M▾) clicked, as a click on it;
+//! - `clickpad:<label>:<x>,<y>`: the graphing keypad's key with that label
+//!   clicked by the pointer, `<x>`,`<y>` from its bottom right corner (`1`
+//!   down: in the gap below it, which clicks it too);
 //! - `clickvalue`: the first readout on screen clicked by the pointer, at
 //!   its middle;
 //! - `across:<tooltip>`: how far from the window's left edge the first
@@ -205,6 +208,7 @@ enum Step {
     ShowTab(String),
     TapPanel,
     ClickTip(String),
+    ClickPad(String, f32, f32),
     ClickValue,
     Across(String),
     Debugging,
@@ -353,6 +357,11 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "rightclick" => Step::RightClick(arg.trim().to_string()),
                 "showtab" => Step::ShowTab(arg.trim().to_string()),
                 "clicktip" => Step::ClickTip(arg.trim().to_string()),
+                "clickpad" => {
+                    let (label, at) = arg.split_once(':')?;
+                    let (x, y) = at.split_once(',')?;
+                    Step::ClickPad(label.to_string(), x.parse().ok()?, y.parse().ok()?)
+                }
                 "across" => Step::Across(arg.trim().to_string()),
                 "size" => {
                     let (w, h) = arg.trim().split_once('x')?;
@@ -598,6 +607,23 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 Some(b) if b.is_sensitive() => b.emit_clicked(),
                 Some(_) => eprintln!("GMNB_STEPS: {tip} is insensitive"),
                 None => eprintln!("GMNB_STEPS: no button {tip} shown"),
+            }
+        }
+        Step::ClickPad(label, x, y) => {
+            let has_label = |b: &gtk::Button| {
+                let text = b.child().and_downcast::<crate::widgets::fit::FitLabel>();
+                b.has_css_class("wc-pad-key") && text.is_some_and(|t| t.text() == label)
+            };
+            let key = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(has_label);
+            match key {
+                Some(key) => {
+                    let at = (key.width() as f32 + x, key.height() as f32 + y);
+                    win.ctx().hub.layers().click_for_test(&key, at);
+                }
+                None => eprintln!("GMNB_STEPS: no graphing key {label}"),
             }
         }
         Step::ClickValue => {
