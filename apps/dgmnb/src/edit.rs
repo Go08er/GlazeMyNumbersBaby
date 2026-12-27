@@ -16,8 +16,6 @@ pub struct TextEdit {
     /// Takes digits alone (Date's offsets, as GMNB's numeric spin
     /// buttons): an insertion with anything else in it is refused whole.
     pub digits_only: bool,
-    /// Uncommitted input-method text shown at the caret.
-    pub preedit: String,
     /// The edits Ctrl+Z takes back ([`TextEdit::undo`]); positions in it
     /// are byte offsets, as here.
     history: History,

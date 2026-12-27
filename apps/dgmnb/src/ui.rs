@@ -180,6 +180,15 @@ impl Hit {
     }
 }
 
+/// What an input method has under way.
+#[derive(Debug)]
+pub struct Composition {
+    /// The field it was begun in, which gets its end.
+    pub field: Id,
+    /// Its text so far, shown at that field's caret.
+    pub text: String,
+}
+
 #[derive(Default, Debug)]
 pub struct Input {
     pub pointer: Option<(f32, f32)>,
@@ -190,6 +199,7 @@ pub struct Input {
     /// focused control takes its keys whether its ring shows or not
     /// (R17-L-03), as in GTK.
     pub focus_visible: bool,
+    pub composing: Option<Composition>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1099,16 +1109,20 @@ impl<'a, 'p> Frame<'a, 'p> {
             .rounded_border(r, shape::FIELD_RADIUS, border, border_w);
         let inner = r.inset_xy(ctl::FIELD_PAD_X, 0.0);
         self.push_clip(inner);
-        let shown = if e.preedit.is_empty() {
+        let composing = self.input.composing.as_ref();
+        let preedit = composing
+            .filter(|c| focused && c.field == id)
+            .map_or("", |c| &c.text);
+        let shown = if preedit.is_empty() {
             e.text.clone()
         } else {
             let mut s = e.text.clone();
-            s.insert_str(e.cursor, &e.preedit);
+            s.insert_str(e.cursor, preedit);
             s
         };
         let line = self.text.layout(&shown, BODY);
         // Keep the caret in view.
-        let caret = line.caret_x(e.cursor + e.preedit.len());
+        let caret = line.caret_x(e.cursor + preedit.len());
         let scroll = (caret - inner.w + ctl::CARET_MARGIN).max(0.0);
         let x0 = inner.x - scroll;
         let base = inner.cy() + line.cap / 2.0;
@@ -1130,10 +1144,10 @@ impl<'a, 'p> Frame<'a, 'p> {
         } else {
             self.text.draw(&mut self.cv, &line, x0, base, t.fg);
         }
-        if !e.preedit.is_empty() {
+        if !preedit.is_empty() {
             let (a, b) = (
                 line.caret_x(e.cursor),
-                line.caret_x(e.cursor + e.preedit.len()),
+                line.caret_x(e.cursor + preedit.len()),
             );
             self.cv.fill_rect(
                 Rect::new(x0 + a, base + ctl::PREEDIT_DROP, b - a, ctl::PREEDIT_H),

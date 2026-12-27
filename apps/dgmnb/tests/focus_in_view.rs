@@ -135,6 +135,25 @@ fn a_letter_straight_after_enter_goes_into_the_new_equation() {
     drawn(&display, "810x480", "x", "{enter}", "é", &commit);
 }
 
+/// What an input method has under way belongs to the equation it was begun
+/// in: another one that gets the focus doesn't show it, nor does it get its
+/// end, which the first one gets, or nobody once that is removed.
+#[test]
+fn a_composition_stays_with_its_equation() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let begun = ("DGMNB_PREEDIT", "e");
+    let ended = [begun, ("DGMNB_COMMIT", "é")];
+    let draws = |keys, text, more: &[_]| drawn(&display, "810x480", "x+1", keys, text, more);
+    draws("", "x+1e", &[begun]);
+    draws("", "x+1é", &ended);
+    draws("{enter}", "x+1", &[begun]);
+    draws("{enter}", "x+1é", &ended);
+    draws("{shift+f10}{end}{enter}", "Enter an expression", &ended);
+}
+
 /// A window made smaller keeps the row in use above the keypad: the last
 /// equation, in view before.
 #[test]

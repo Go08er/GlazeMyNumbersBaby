@@ -342,7 +342,10 @@ struct Dev {
     /// `DGMNB_KEYS`: a key script (`input::parse_key_script`), typed once
     /// the clicks are done.
     keys: Option<String>,
-    /// `DGMNB_COMMIT`: a text the input method gives straight after them.
+    /// `DGMNB_PREEDIT`: a text the input method has under way as they are
+    /// typed.
+    preedit: Option<String>,
+    /// `DGMNB_COMMIT`: a text it gives straight after them.
     commit: Option<String>,
     /// `DGMNB_CLICKS="x,y;x,y"`: pointer clicks (logical px), one per frame.
     clicks: std::collections::VecDeque<(f32, f32)>,
@@ -424,6 +427,7 @@ impl App {
             toasts: Vec::new(),
             dev: Dev {
                 keys: env("KEYS").map(|k| k.replace("\\n", "\n")),
+                preedit: env("PREEDIT"),
                 commit: env("COMMIT"),
                 clicks: env("CLICKS")
                     .map(|c| {
@@ -1549,17 +1553,26 @@ impl App {
         }
     }
 
-    /// What the input method writes goes to the focused text field.
+    /// What the input method writes goes to the focused text field; what it
+    /// began in another one is that one's to its end, and nobody's once that
+    /// field is gone.
     fn ime_event(&mut self, ime: Ime) {
         self.draw_focus();
-        let Some(id) = self.live_focus() else { return };
-        let Some(e) = self.field(id) else { return };
-        match ime {
-            Ime::Preedit(s, _) => e.preedit = s,
-            Ime::Commit(s) => {
-                e.preedit.clear();
-                e.insert(&s);
-                self.field_changed(id);
+        // An empty text is the end of what was under way: only the commit
+        // straight after it still belongs to it.
+        let commit = matches!(ime, Ime::Commit(_));
+        let begun = self.input.composing.take();
+        let begun = begun.filter(|c| commit || !c.text.is_empty());
+        let field = begun.map(|c| c.field).or_else(|| self.live_focus());
+        match (ime, field) {
+            (Ime::Preedit(text, _), Some(field)) => {
+                self.input.composing = Some(ui::Composition { field, text });
+            }
+            (Ime::Commit(text), Some(field)) => {
+                if let Some(e) = self.field(field) {
+                    e.insert(&text);
+                    self.field_changed(field);
+                }
             }
             _ => {}
         }
@@ -2544,6 +2557,9 @@ impl ApplicationHandler<UserEvent> for App {
         if !self.dev.started && self.dev.clicks.is_empty() && self.dev.frames > self.dev.clicked_at
         {
             self.dev.started = true;
+            if let Some(text) = self.dev.preedit.take() {
+                self.ime_event(Ime::Preedit(text, None));
+            }
             if let Some(keys) = self.dev.keys.take() {
                 for kp in input::parse_key_script(&keys) {
                     let text = kp.text().map(String::from);
@@ -2552,6 +2568,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             if let Some(text) = self.dev.commit.take() {
+                // As winit gives it.
+                self.ime_event(Ime::Preedit(String::new(), None));
                 self.ime_event(Ime::Commit(text));
             }
         }
@@ -2647,6 +2665,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let Some(g) = self.gfx.as_mut() {
             g.adapter.process_event(&g.window, &event);
+        }
+        if !matches!(event, WindowEvent::Ime(_)) {
+            // A composition that ended had no text.
+            self.input.composing.take_if(|c| c.text.is_empty());
         }
         let scale = self.gfx.as_ref().map_or(1.0, |g| g.window.scale_factor()) as f32;
         match event {
