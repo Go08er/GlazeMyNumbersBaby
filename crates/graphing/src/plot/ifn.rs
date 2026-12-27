@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
-use crate::flat::{self, View};
+use crate::flat::{self, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Ctx, DecInterval, Interval, Series, apply, series};
 use crate::simplify::Q;
@@ -129,7 +129,12 @@ impl IntervalFn {
         }
     }
 
-    /// The tree f is enclosed from.
+    /// What f is enclosed from.
+    pub(crate) fn part(&self) -> Part<'_> {
+        self.f.part()
+    }
+
+    /// Until everything reads the flat form: the same in the old one.
     pub(crate) fn expr(&self) -> &Expr {
         &self.expr
     }
@@ -259,6 +264,9 @@ mod tests {
         assert_eq!(turned.expr(), &cube.expr().swap_xy());
         // (x is in it no more: a constant's slope is 0.)
         assert_eq!(turned.series(2.0, 2.0, 1)[1].iv, Interval::point(0.0));
-        assert_eq!(turned.swapped().series(2.0, 2.0, 3), cube.series(2.0, 2.0, 3));
+        assert_eq!(
+            turned.swapped().series(2.0, 2.0, 3),
+            cube.series(2.0, 2.0, 3)
+        );
     }
 }

@@ -37,6 +37,7 @@ use super::{Field, Parts, Rect, Truth};
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
+use crate::flat::{self, Below, FromLast, New, View, What};
 use crate::functions::TrigUnit;
 use crate::interval::{Dec, DecInterval, Interval, elem};
 use crate::plot::IntervalFn;
@@ -677,7 +678,7 @@ enum Op {
     X,
     Y,
     /// A tree without x and y, enclosed.
-    Const(Expr, DecInterval),
+    Const(flat::Expr, DecInterval),
     Neg(usize),
     Sign(usize),
     /// A function with cuts of its own, of an argument cut at a site.
@@ -691,7 +692,7 @@ enum Op {
     /// The expanded remainder, its divisor, and the original call. The
     /// expansion shares both operands, but writing it out for another
     /// cut's argument would duplicate them at every level of nesting.
-    Remainder(usize, usize, Expr),
+    Remainder(usize, usize, flat::Expr),
     /// Any other operation, x and y standing for its operands.
     Other(IntervalFn, usize, Option<usize>),
 }
@@ -813,7 +814,7 @@ impl Cuts {
             nodes: Vec::new(),
             sites: Vec::new(),
         };
-        let root = b.lower(f);
+        let root = b.lower(f.flat().part());
         more(&mut b, root);
         (!b.sites.is_empty()).then_some(Cuts {
             nodes: b.nodes,
@@ -825,32 +826,42 @@ impl Cuts {
     /// With the argument of every site as a field.
     pub(super) fn with_arguments(mut self, opts: &CompileOptions<'_>) -> Cuts {
         for k in 0..self.sites.len() {
-            let argument = self.tree(self.sites[k].arg);
+            let argument = self.tree(self.sites[k].arg).part().tree();
             self.sites[k].field = Field::continuous(&argument, opts).ok().map(Box::new);
         }
         self
     }
 
     /// The node `n` written out.
-    fn tree(&self, n: usize) -> Expr {
-        let bin = |op, a: usize, b: usize| Expr::bin(op, self.tree(a), self.tree(b));
-        match &self.nodes[n].op {
-            Op::X => Expr::X,
-            Op::Y => Expr::Y,
-            Op::Const(e, _) | Op::Remainder(_, _, e) => e.clone(),
-            Op::Neg(a) => Expr::Neg(Box::new(self.tree(*a))),
-            Op::Sign(a) => Expr::call1(Func::Sign, self.tree(*a)),
-            Op::Cut(f, a, _) => Expr::call1(*f, self.tree(*a)),
-            Op::Kept(a, ..) => self.tree(*a),
-            Op::Add(a, b) => bin(BinOp::Add, *a, *b),
-            Op::Mul(a, b) => bin(BinOp::Mul, *a, *b),
-            Op::Div(a, b) => bin(BinOp::Div, *a, *b),
-            Op::Other(f, a, b) => f.expr().map(&|e| match e {
-                Expr::X => Some(self.tree(*a)),
-                Expr::Y => b.map(|b| self.tree(b)),
-                _ => None,
-            }),
+    fn tree(&self, n: usize) -> flat::Expr {
+        enum Place<'a> {
+            Node(usize),
+            /// This part of an operation, x and y standing for these nodes.
+            In(flat::Part<'a>, usize, Option<usize>),
         }
+        use Place::{In, Node};
+        let bin = |op, a, b| New::Node(What::Bin(op), vec![Node(a), Node(b)]);
+        let call = |f, a| New::Node(What::Call(f), vec![Node(a)]);
+        flat::write(Node(n), |place| match place {
+            In(part, a, b) => match (part.view(), b) {
+                (View::X, _) => New::As(Node(a)),
+                (View::Y, Some(b)) => New::As(Node(b)),
+                _ => New::over_children(part, |child| In(child, a, b)),
+            },
+            Node(n) => match &self.nodes[n].op {
+                Op::X => New::Node(What::X, vec![]),
+                Op::Y => New::Node(What::Y, vec![]),
+                Op::Const(e, _) | Op::Remainder(_, _, e) => New::Ready(e.clone()),
+                Op::Neg(a) => New::Node(What::Neg, vec![Node(*a)]),
+                Op::Sign(a) => call(Func::Sign, *a),
+                Op::Cut(f, a, _) => call(*f, *a),
+                Op::Kept(a, ..) => New::As(Node(*a)),
+                Op::Add(a, b) => bin(BinOp::Add, *a, *b),
+                Op::Mul(a, b) => bin(BinOp::Mul, *a, *b),
+                Op::Div(a, b) => bin(BinOp::Div, *a, *b),
+                Op::Other(f, a, b) => New::As(In(f.part(), *a, *b)),
+            },
+        })
     }
 
     /// Whether an edge of `r` across this variable seems to lie on one, by its
@@ -1015,86 +1026,88 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn lower(&mut self, e: &Expr) -> usize {
-        if is_constant(e) {
-            return self.constant(e);
+    fn lower(&mut self, e: flat::Part<'_>) -> usize {
+        flat::work_out(Term::Of(e), Term::asks, |term, below| {
+            self.over(term, below)
+        })
+    }
+
+    /// The node of `term` over those of what it [`Term::asks`] for.
+    fn over(&mut self, term: Term<'_>, below: Below<'_, usize>) -> usize {
+        if term.is_constant() {
+            return self.constant(&term.written(), false);
         }
-        match e {
-            Expr::X => self.node(Op::X),
-            Expr::Y => self.node(Op::Y),
-            Expr::Neg(a) => {
-                let a = self.lower(a);
-                self.neg(a)
-            }
+        let (what, operands) = term.opened();
+        match what {
+            What::X => self.node(Op::X),
+            What::Y => self.node(Op::Y),
+            What::Neg => self.neg(below.one()),
             // (In degrees, as `Cuts::new` has seen to.)
-            Expr::Degrees(a) => self.lower(a),
-            Expr::Bin(BinOp::Sub, a, b) => {
-                let minus_b = Expr::Neg(b.clone());
-                let (a, b) = (self.lower(a), self.lower(&minus_b));
-                self.either_order(Op::Add, a, b)
-            }
-            Expr::Bin(BinOp::Pow, _, b) => {
-                let n = self.other(e);
-                self.cut_base(n, b);
+            What::Degrees => below.one(),
+            What::Bin(BinOp::Pow) => {
+                let n = self.other(what, &operands, below);
+                self.cut_base(n, operands[1]);
                 n
             }
-            Expr::Bin(op, a, b) => {
-                let (a, b) = (self.lower(a), self.lower(b));
+            What::Bin(BinOp::Sub) if operands[1].is_constant() => {
+                let a = below.one();
+                let minus_b = self.constant(&operands[1].written(), true);
+                self.either_order(Op::Add, a, minus_b)
+            }
+            What::Bin(op) => {
+                let (a, b) = below.two();
                 match op {
                     BinOp::Add => self.either_order(Op::Add, a, b),
+                    BinOp::Sub => {
+                        let minus_b = self.neg(b);
+                        self.either_order(Op::Add, a, minus_b)
+                    }
                     BinOp::Mul => self.either_order(Op::Mul, a, b),
                     _ => self.div(a, b),
                 }
             }
-            Expr::Call(f, args) => self.call(*f, args, e),
-            Expr::Num(..) | Expr::Const(_) | Expr::Var(_) => unreachable!("a constant"),
+            What::Call(f) => self.call(f, &operands, term, below),
+            What::Num(..) | What::Const(_) | What::Var(_) => unreachable!("a constant"),
         }
     }
 
-    fn call(&mut self, f: Func, args: &[Expr], e: &Expr) -> usize {
+    fn call(
+        &mut self,
+        f: Func,
+        operands: &[Term<'_>],
+        term: Term<'_>,
+        below: Below<'_, usize>,
+    ) -> usize {
         use Func::*;
         match f {
-            Floor | Ceil | Round | Factorial | Tan | Sec | Csc | Cot => {
-                let a = self.lower(&args[0]);
-                self.cut(f, a)
-            }
+            Floor | Ceil | Round | Factorial | Tan | Sec | Csc | Cot => self.cut(f, below.one()),
             Sign => {
-                let a = self.lower(&args[0]);
+                let a = below.one();
                 self.cut_zero(a);
                 self.node(Op::Sign(a))
             }
             Mod => {
                 // a − b·⌊a/b⌋, between 0 and b.
-                let (a, b) = (self.lower(&args[0]), self.lower(&args[1]));
+                let (a, b) = below.two();
                 let quotient = self.div(a, b);
                 let k = self.cut(Floor, quotient);
                 let multiple = self.either_order(Op::Mul, b, k);
                 let minus = self.neg(multiple);
                 let rest = self.either_order(Op::Add, a, minus);
-                self.node(Op::Remainder(rest, b, e.clone()))
-            }
-            LogBase => {
-                let ln = |a: &Expr| Expr::call1(Ln, a.clone());
-                let (a, b) = (self.lower(&ln(&args[1])), self.lower(&ln(&args[0])));
-                self.div(a, b)
+                self.node(Op::Remainder(rest, b, term.written()))
             }
             Csch | Coth | Acsch => {
-                let n = self.other(e);
+                let n = self.other(What::Call(f), operands, below);
                 self.cut_operand(n);
                 n
             }
             Root => {
-                let n = self.other(e);
-                self.cut_base(n, &args[1]);
+                let n = self.other(What::Call(f), operands, below);
+                self.cut_base(n, operands[1]);
                 n
             }
-            Min | Max if args.len() == 1 => self.lower(&args[0]),
-            Min | Max if args.len() > 2 => {
-                let (last, first) = args.split_last().expect("three or more");
-                let first = Expr::Call(f, first.to_vec());
-                self.lower(&Expr::Call(f, vec![first, last.clone()]))
-            }
-            _ => self.other(e),
+            Min | Max if operands.len() == 1 => below.one(),
+            _ => self.other(What::Call(f), operands, below),
         }
     }
 
@@ -1131,14 +1144,15 @@ impl Builder<'_> {
         }
     }
 
-    fn constant(&mut self, e: &Expr) -> usize {
-        if let Expr::Neg(a) = e
-            && let Expr::Neg(a) = &**a
-        {
-            return self.constant(a);
+    /// The node of `e`, a constant, or of minus it, with one sign at most.
+    fn constant(&mut self, e: &flat::Expr, minus: bool) -> usize {
+        let (size, negative) = e.part().past_signs();
+        let mut e = size.to_expr();
+        if negative != minus {
+            e = flat::Expr::minus(e);
         }
-        let v = IntervalFn::new(e.clone(), self.opts).enclose(0.0, 0.0);
-        self.node(Op::Const(e.clone(), v))
+        let v = IntervalFn::new(e.part().tree(), self.opts).enclose(0.0, 0.0);
+        self.node(Op::Const(e, v))
     }
 
     fn neg(&mut self, a: usize) -> usize {
@@ -1158,32 +1172,22 @@ impl Builder<'_> {
         self.node(Op::Div(a, b))
     }
 
-    /// `e` as one operation on its operands with x or y in them, two at
-    /// most.
-    fn other(&mut self, e: &Expr) -> usize {
-        let mut operands = Vec::new();
-        let mut operand = |a: &Expr| {
-            if is_constant(a) {
-                return a.clone();
-            }
-            operands.push(self.lower(a));
-            match operands.len() {
-                1 => Expr::X,
-                2 => Expr::Y,
-                _ => unreachable!("three operands"),
+    /// `what` as one operation on those of its operands with x or y in them,
+    /// two at most, whose nodes are `below`.
+    fn other(&mut self, what: What, operands: &[Term<'_>], mut below: Below<'_, usize>) -> usize {
+        let mut names = [What::X, What::Y].into_iter();
+        let operand = |term: &Term<'_>| {
+            if term.is_constant() {
+                term.written()
+            } else {
+                flat::Expr::over(names.next().expect("two operands at most"), [])
             }
         };
-        let e = match e {
-            Expr::Bin(op, a, b) => {
-                let a = operand(a);
-                Expr::bin(*op, a, operand(b))
-            }
-            Expr::Call(f, args) => Expr::Call(*f, args.iter().map(operand).collect()),
-            _ => unreachable!("an operator or a function"),
-        };
-        let f = IntervalFn::new(e, self.opts);
-        let a = self.kept(operands[0], domain(&f));
-        self.node(Op::Other(f, a, operands.get(1).copied()))
+        let f = flat::Expr::over(what, operands.iter().map(operand));
+        let f = IntervalFn::new(f.part().tree(), self.opts);
+        let first = below.next().expect("an operand");
+        let a = self.kept(first, domain(&f));
+        self.node(Op::Other(f, a, below.next()))
     }
 
     /// The node `a` cut at the ends of `domain`.
@@ -1209,9 +1213,9 @@ impl Builder<'_> {
     /// The power or root at the node `n` has a pole where its base is 0, if
     /// its exponent (a constant: one that varies needs a base > 0) may be
     /// below 0. (0⁰ is undefined too.)
-    fn cut_base(&mut self, n: usize, exponent: &Expr) {
-        if is_constant(exponent) {
-            let e = self.constant(exponent);
+    fn cut_base(&mut self, n: usize, exponent: Term<'_>) {
+        if exponent.is_constant() {
+            let e = self.constant(&exponent.written(), false);
             let positive = matches!(&self.nodes[e].op, Op::Const(_, v) if v.gt0());
             if !positive {
                 self.cut_operand(n);
@@ -1231,23 +1235,16 @@ impl Builder<'_> {
     /// above and below. For a product that is where a factor is 0, so the
     /// factors are cut: the cuts of 1/(x·y) are those of 1/x and 1/y.
     fn cut_zero(&mut self, n: usize) {
-        match &self.nodes[n].op {
-            Op::Const(..) => {}
-            Op::Mul(a, b) => {
-                let (a, b) = (*a, *b);
-                self.cut_zero(a);
-                self.cut_zero(b);
-            }
-            Op::Neg(a) | Op::Div(a, _) | Op::Kept(a, ..) => {
-                let a = *a;
-                self.cut_zero(a);
-            }
-            Op::Other(f, a, None) if is_zero_with_operand(f.expr()) => {
-                let a = *a;
-                self.cut_zero(a);
-            }
-            _ => {
-                self.site(n, Lattice::Halves, &[Jumps::ZERO]);
+        let mut todo = vec![n];
+        while let Some(n) = todo.pop() {
+            match &self.nodes[n].op {
+                Op::Const(..) => {}
+                Op::Mul(a, b) => todo.extend([*b, *a]),
+                Op::Neg(a) | Op::Div(a, _) | Op::Kept(a, ..) => todo.push(*a),
+                Op::Other(f, a, None) if is_zero_with_operand(f.part()) => todo.push(*a),
+                _ => {
+                    self.site(n, Lattice::Halves, &[Jumps::ZERO]);
+                }
             }
         }
     }
@@ -1273,27 +1270,113 @@ impl Builder<'_> {
     }
 }
 
-fn is_constant(e: &Expr) -> bool {
+fn is_constant(e: flat::Part<'_>) -> bool {
     !e.contains_x() && !e.contains_y()
+}
+
+/// What a node is made of. No operation is on more than two operands with x
+/// or y in them, so a part of an expression may be opened as another than it
+/// is written as.
+#[derive(Clone, Copy)]
+enum Term<'a> {
+    Of(flat::Part<'a>),
+    /// Its logarithm: `log_b(u)` is `ln(u)/ln(b)`.
+    LnOf(flat::Part<'a>),
+    /// The min or max of these, two or more: that of three is that of two,
+    /// that of the first two and the third.
+    Extreme(Func, FromLast<'a>),
+}
+
+impl<'a> Term<'a> {
+    fn is_constant(self) -> bool {
+        match self {
+            Term::Of(e) | Term::LnOf(e) => is_constant(e),
+            Term::Extreme(_, args) => args.into_iter().all(is_constant),
+        }
+    }
+
+    /// Its outermost operation, and what that is done on.
+    fn opened(self) -> (What, Vec<Term<'a>>) {
+        let extreme = |f, args: FromLast<'a>| {
+            let mut first = args;
+            let last = Term::Of(first.next().expect("an operand"));
+            let operands = match first.count() {
+                0 => vec![last],
+                1 => first.map(Term::Of).chain([last]).collect(),
+                _ => vec![Term::Extreme(f, first), last],
+            };
+            (What::Call(f), operands)
+        };
+        match self {
+            Term::LnOf(e) => (What::Call(Func::Ln), vec![Term::Of(e)]),
+            Term::Extreme(f, args) => extreme(f, args),
+            Term::Of(e) => match e.view() {
+                View::Call(f @ (Func::Min | Func::Max), args) => extreme(f, args),
+                // (Of the operands b and u the last one comes first.)
+                View::Call(Func::LogBase, args) => {
+                    (What::Bin(BinOp::Div), args.map(Term::LnOf).collect())
+                }
+                _ => {
+                    let mut operands: Vec<_> = e.children().map(Term::Of).collect();
+                    operands.reverse();
+                    (e.what().clone(), operands)
+                }
+            },
+        }
+    }
+
+    /// The operands nodes are wanted of: all, but of an operation done as
+    /// one ([`Op::Other`]) those with x or y in them alone, and not a
+    /// constant that is taken away, which is added with the other sign.
+    fn asks(self) -> Vec<Term<'a>> {
+        if self.is_constant() {
+            return Vec::new();
+        }
+        let (what, mut operands) = self.opened();
+        let all = match what {
+            What::Bin(BinOp::Pow) => false,
+            What::Bin(BinOp::Sub) => !operands[1].is_constant(),
+            What::Call(f) => f == Func::Mod,
+            _ => true,
+        };
+        if !all {
+            operands.retain(|a| !a.is_constant());
+        }
+        operands
+    }
+
+    fn written(self) -> flat::Expr {
+        match self {
+            Term::Of(e) => e.to_expr(),
+            Term::LnOf(e) => flat::Expr::over(What::Call(Func::Ln), [e.to_expr()]),
+            Term::Extreme(f, args) => {
+                let mut args: Vec<_> = args.map(flat::Part::to_expr).collect();
+                args.reverse();
+                flat::Expr::over(What::Call(f), args)
+            }
+        }
+    }
 }
 
 /// The positions outside of which `f` has no value, whatever its second
 /// operand, as a function of its first. Empty: none is known.
 fn domain(f: &IntervalFn) -> Vec<Span> {
+    use Func::*;
     let from = |lo| Span { lo, ..Span::ALL };
     let to = |hi| Span { hi, ..Span::ALL };
+    let of_x = |a: Option<flat::Part<'_>>| a.is_some_and(|a| a.view() == View::X);
     // (The numbers 1 and −1 are at the positions 4 and −4.)
-    match f.expr() {
-        Expr::Call(Func::Sqrt, _) => vec![from(0)],
+    match f.part().view() {
+        View::Call(Sqrt, _) => vec![from(0)],
         // (It has none at 0 itself.)
-        Expr::Call(Func::Ln, _) => vec![from(1)],
-        Expr::Call(Func::Asin | Func::Acos, _) => vec![Span { lo: -4, hi: 4 }],
-        Expr::Call(Func::Acosh, _) => vec![from(4)],
+        View::Call(Ln, _) => vec![from(1)],
+        View::Call(Asin | Acos, _) => vec![Span { lo: -4, hi: 4 }],
+        View::Call(Acosh, _) => vec![from(4)],
         // (It has none at 0 either.)
-        Expr::Call(Func::Asech, _) => vec![to(4)],
-        Expr::Call(Func::Asec | Func::Acsc, _) => vec![to(-4), from(4)],
-        Expr::Bin(BinOp::Pow, a, _) if **a == Expr::X && !takes_negative(f) => vec![from(0)],
-        Expr::Call(Func::Root, args) if args[0] == Expr::X && !takes_negative(f) => vec![from(0)],
+        View::Call(Asech, _) => vec![to(4)],
+        View::Call(Asec | Acsc, _) => vec![to(-4), from(4)],
+        View::Bin(BinOp::Pow, a, _) if of_x(Some(a)) && !takes_negative(f) => vec![from(0)],
+        View::Call(Root, args) if of_x(args.last()) && !takes_negative(f) => vec![from(0)],
         _ => Vec::new(),
     }
 }
@@ -1308,11 +1391,11 @@ fn takes_negative(f: &IntervalFn) -> bool {
 }
 
 /// Whether the operation `e` on x is 0 exactly where x is.
-fn is_zero_with_operand(e: &Expr) -> bool {
-    match e {
-        Expr::Call(Func::Abs | Func::Sqrt | Func::Cbrt, _) => true,
-        Expr::Bin(BinOp::Pow, a, b) => {
-            **a == Expr::X && matches!(**b, Expr::Num(exponent, _) if exponent > 0.0)
+fn is_zero_with_operand(e: flat::Part<'_>) -> bool {
+    match e.view() {
+        View::Call(Func::Abs | Func::Sqrt | Func::Cbrt, _) => true,
+        View::Bin(BinOp::Pow, a, b) => {
+            a.view() == View::X && matches!(b.view(), View::Num(exponent, _) if exponent > 0.0)
         }
         _ => false,
     }
@@ -1323,7 +1406,7 @@ fn is_zero_with_operand(e: &Expr) -> bool {
 fn same(a: &Op, b: &Op) -> bool {
     match (a, b) {
         (Op::X, Op::X) | (Op::Y, Op::Y) => true,
-        (Op::Const(a, _), Op::Const(b, _)) => same_tree(a, b),
+        (Op::Const(a, _), Op::Const(b, _)) => same_tree(a.part(), b.part()),
         (Op::Neg(a), Op::Neg(b)) | (Op::Sign(a), Op::Sign(b)) => a == b,
         (Op::Cut(f, a, _), Op::Cut(g, b, _)) => f == g && a == b,
         (Op::Kept(a, _, d), Op::Kept(b, _, e)) => a == b && d == e,
@@ -1332,7 +1415,7 @@ fn same(a: &Op, b: &Op) -> bool {
         | (Op::Div(a, b), Op::Div(c, d))
         | (Op::Remainder(a, b, _), Op::Remainder(c, d, _)) => (a, b) == (c, d),
         (Op::Other(f, a, b), Op::Other(g, c, d)) => {
-            (a, b) == (c, d) && same_tree(f.expr(), g.expr())
+            (a, b) == (c, d) && same_tree(f.part(), g.part())
         }
         _ => false,
     }
@@ -1341,11 +1424,11 @@ fn same(a: &Op, b: &Op) -> bool {
 /// Whether two trees are written the same, each number by its exact value.
 /// A number known only to round to its double ([`Lit::Near`]) is the same
 /// as no other.
-fn same_tree(a: &Expr, b: &Expr) -> bool {
-    if let (Expr::Num(v, l), Expr::Num(w, m)) = (a, b) {
-        return l.rat(*v).is_some_and(|q| m.rat(*w) == Some(q));
+fn same_tree(a: flat::Part<'_>, b: flat::Part<'_>) -> bool {
+    if let (View::Num(v, l), View::Num(w, m)) = (a.view(), b.view()) {
+        return l.rat(v).is_some_and(|q| m.rat(w) == Some(q));
     }
-    a == b && !a.any(&|e| matches!(e, Expr::Num(_, Lit::Near)))
+    a == b && !a.any(|e| matches!(e.view(), View::Num(_, Lit::Near)))
 }
 
 #[cfg(test)]

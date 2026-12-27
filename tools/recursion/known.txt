@@ -64,14 +64,6 @@ calls crates/graphing/src/plot/explicit.rs ExplicitSampler::is_dense
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::segment
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::shape
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::structure
-calls crates/graphing/src/plot/relation/cuts.rs Builder::call
-calls crates/graphing/src/plot/relation/cuts.rs Builder::constant
-calls crates/graphing/src/plot/relation/cuts.rs Builder::cut_zero
-calls crates/graphing/src/plot/relation/cuts.rs Builder::lower
-calls crates/graphing/src/plot/relation/cuts.rs Builder::other
-calls crates/graphing/src/plot/relation/cuts.rs Cuts::tree
-calls crates/graphing/src/plot/relation/cuts/tests.rs Random::tree
-calls crates/graphing/src/plot/relation/cuts/tests.rs at
 calls crates/graphing/src/plot/relation/rewrite.rs Rewriter::deeper
 calls crates/graphing/src/plot/relation/rewrite/cancel.rs is_divided
 calls crates/graphing/src/plot/relation/rewrite/domain.rs Rewriter::domain

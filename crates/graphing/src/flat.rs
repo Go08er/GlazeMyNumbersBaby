@@ -211,6 +211,13 @@ impl Expr {
     }
 
     /// `-a`.
+    /// `what` over these operands, the first one first.
+    pub(crate) fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
+        let mut nodes: Vec<Node> = operands.into_iter().flat_map(|a| a.nodes).collect();
+        cover(&mut nodes, what, 0);
+        Expr { nodes }
+    }
+
     pub fn minus(a: Expr) -> Expr {
         let mut nodes = a.nodes;
         cover(&mut nodes, What::Neg, 0);
@@ -232,6 +239,15 @@ pub(crate) enum New<T> {
     As(T),
     /// All of this.
     Ready(Expr),
+}
+
+impl<T> New<T> {
+    /// The outermost node of `e`, over what `f` says of its children.
+    pub(crate) fn over_children<'a>(e: Part<'a>, f: impl Fn(Part<'a>) -> T) -> New<T> {
+        let mut places: Vec<T> = e.children().map(f).collect();
+        places.reverse();
+        New::Node(e.what().clone(), places)
+    }
 }
 
 /// The expression with `root` in its outermost place, written from there
@@ -260,6 +276,37 @@ pub(crate) fn write<T>(root: T, mut f: impl FnMut(T) -> New<T>) -> Expr {
     Expr { nodes }
 }
 
+/// The value of what stands at `root`, from the places below it up: `asks`
+/// says whose values one needs, and `f` makes its own of them, the first
+/// one's first. ([`Part::up_by`] for what isn't written anywhere as it is
+/// worked out.)
+pub(crate) fn work_out<P: Copy, T>(
+    root: P,
+    asks: impl Fn(P) -> Vec<P>,
+    mut f: impl FnMut(P, Below<'_, T>) -> T,
+) -> T {
+    enum Todo<P> {
+        Ask(P),
+        /// The values from this one on are what it asked for.
+        Combine(P, usize),
+    }
+    let mut values = Vec::new();
+    let mut todo = vec![Todo::Ask(root)];
+    while let Some(next) = todo.pop() {
+        match next {
+            Todo::Ask(place) => {
+                todo.push(Todo::Combine(place, values.len()));
+                todo.extend(asks(place).into_iter().rev().map(Todo::Ask));
+            }
+            Todo::Combine(place, from) => {
+                let value = f(place, Below::new(&mut values, from));
+                values.push(value);
+            }
+        }
+    }
+    values.pop().expect("the root has a value")
+}
+
 impl<'a> Part<'a> {
     /// The outermost node and its children.
     pub fn view(self) -> View<'a> {
@@ -281,7 +328,7 @@ impl<'a> Part<'a> {
         }
     }
 
-    fn what(self) -> &'a What {
+    pub(crate) fn what(self) -> &'a What {
         &self.0.last().expect("a part has a node").what
     }
 
@@ -414,11 +461,7 @@ impl<'a> Part<'a> {
                 Place::Ready(e) => return New::Ready(e),
             };
             match f(part) {
-                Put::Node => {
-                    let mut children: Vec<_> = part.children().map(Place::CopyOf).collect();
-                    children.reverse();
-                    New::Node(part.what().clone(), children)
-                }
+                Put::Node => New::over_children(part, Place::CopyOf),
                 Put::Inner(a) => New::As(Place::CopyOf(a)),
                 Put::Minus(a) => New::Node(What::Neg, vec![Place::CopyOf(a)]),
                 Put::Power(a, to) => {
@@ -735,6 +778,22 @@ mod tests {
     }
 
     /// Far deeper than any stack would take.
+    #[test]
+    fn work_out_gives_each_place_what_those_below_came_to() {
+        let below = |n: u32| match n {
+            0 | 1 => vec![],
+            _ => vec![n - 1, n - 2],
+        };
+        let written = work_out(4, below, |n, below| match n {
+            0 | 1 => n.to_string(),
+            _ => {
+                let (a, b) = below.two();
+                format!("[{a} {b}]")
+            }
+        });
+        assert_eq!(written, "[[[1 0] 1] [1 0]]");
+    }
+
     #[test]
     fn depth_costs_no_stack() {
         let mut e = read("x");
