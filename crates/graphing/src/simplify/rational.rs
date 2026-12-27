@@ -10,7 +10,7 @@
 use super::q::Q;
 use crate::ast::{BinOp, Expr};
 use crate::compile::syntactic_rational;
-use crate::flat::{Below, Part, View, all_but_exponents};
+use crate::flat::{Asks, Part, View};
 
 /// The highest degree handled.
 pub const MAX_DEGREE: usize = 64;
@@ -341,10 +341,27 @@ pub fn rational_form(e: &Expr) -> Option<RationalForm> {
     })
 }
 
+/// What [`parts`] takes from a node.
+fn parts_asks(e: Part<'_>) -> Option<Asks<'_, (Poly, Poly)>> {
+    match e.view() {
+        View::X | View::Num(..) | View::Neg(_) | View::Degrees(_) => Some(Asks::Children),
+        View::Bin(BinOp::Pow, base, b) => whole_power(b).map(|_| Asks::Only(base)),
+        View::Bin(..) => Some(Asks::Children),
+        _ => None,
+    }
+}
+
+/// The exponent `b` if it is a whole number, and no polynomial gets too long
+/// by it.
+fn whole_power(b: Part<'_>) -> Option<i32> {
+    let (p, q) = syntactic_rational(b, crate::compile::Reading::Typed)?;
+    (q == 1 && p.unsigned_abs() as usize <= MAX_DEGREE).then_some(p)
+}
+
 /// (numerator, denominator), not yet reduced.
 fn parts(e: Part<'_>) -> Option<(Poly, Poly)> {
     let one = || Poly::constant(Q::ONE);
-    e.up_some_by(all_but_exponents, |e, below: Below<'_, (Poly, Poly)>| {
+    e.up_some_by(parts_asks, |e, below| {
         Some(match e.view() {
             View::X => (Poly::x(), one()),
             View::Num(v, lit) => (Poly::constant(lit.q(v)?), one()),
@@ -355,10 +372,9 @@ fn parts(e: Part<'_>) -> Option<(Poly, Poly)> {
             View::Degrees(_) => below.one(),
             View::Bin(BinOp::Pow, _, b) => {
                 let (n, d) = below.one();
-                let typed = crate::compile::Reading::Typed;
-                let (p, q) = syntactic_rational(b, typed)?;
+                let p = whole_power(b)?;
                 let times = p.unsigned_abs();
-                if q != 1 || times as usize > MAX_DEGREE || (p <= 0 && n.is_zero()) {
+                if p <= 0 && n.is_zero() {
                     return None;
                 }
                 if p >= 0 {

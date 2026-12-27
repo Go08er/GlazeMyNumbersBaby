@@ -91,7 +91,12 @@ pub fn exact_constant(e: &Expr) -> Option<PiQ> {
 }
 
 pub(super) fn constant(e: Part<'_>) -> Option<PiQ> {
-    e.up_some(|e, below: Below<'_, PiQ>| {
+    let asks = |e: Part<'_>| match e.view() {
+        View::Num(..) | View::Const(Constant::Pi) => Some(Asks::Children),
+        View::Neg(_) | View::Degrees(_) | View::Bin(..) => Some(Asks::Children),
+        _ => None,
+    };
+    e.up_some_by(asks, |e, below: Below<'_, PiQ>| {
         Some(match e.view() {
             View::Num(v, lit) => PiQ { q: lit.q(v)?, k: 0 },
             View::Const(Constant::Pi) => PiQ { q: Q::ONE, k: 1 },
@@ -132,27 +137,30 @@ pub fn affine(e: &Expr) -> Option<PiQ> {
 fn slope(e: Part<'_>) -> Option<PiQ> {
     e.up_some_by(
         |e| {
-            Some(if e.contains_x() {
-                Asks::Children
-            } else {
-                Asks::Nothing(PiQ { q: Q::ZERO, k: 0 })
-            })
+            if !e.contains_x() {
+                return Some(Asks::Nothing(PiQ { q: Q::ZERO, k: 0 }));
+            }
+            match e.view() {
+                View::Bin(BinOp::Mul, a, b) if !b.contains_x() => Some(Asks::Only(a)),
+                View::Bin(BinOp::Mul, a, b) if !a.contains_x() => Some(Asks::Only(b)),
+                View::Bin(BinOp::Div, a, b) if !b.contains_x() => Some(Asks::Only(a)),
+                View::Bin(BinOp::Mul | BinOp::Div | BinOp::Pow, ..) | View::Call(..) => None,
+                _ => Some(Asks::Children),
+            }
         },
         |e, below: Below<'_, PiQ>| match e.view() {
             View::X => Some(PiQ { q: Q::ONE, k: 0 }),
             View::Neg(_) => below.one().neg(),
             View::Degrees(_) => Some(below.one()),
-            View::Bin(op, a, b) => {
+            View::Bin(op @ (BinOp::Add | BinOp::Sub), ..) => {
                 let (of_a, of_b) = below.two();
-                match op {
-                    BinOp::Add => of_a.add(of_b),
-                    BinOp::Sub => of_a.add(of_b.neg()?),
-                    BinOp::Mul if !b.contains_x() => of_a.mul(constant(b)?),
-                    BinOp::Mul if !a.contains_x() => constant(a)?.mul(of_b),
-                    BinOp::Div if !b.contains_x() => of_a.div(constant(b)?),
-                    _ => None,
-                }
+                of_a.add(if op == BinOp::Add { of_b } else { of_b.neg()? })
             }
+            View::Bin(BinOp::Mul, a, b) => {
+                let factor = if b.contains_x() { a } else { b };
+                below.one().mul(constant(factor)?)
+            }
+            View::Bin(BinOp::Div, _, b) => below.one().div(constant(b)?),
             _ => None,
         },
     )

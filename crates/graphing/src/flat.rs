@@ -148,15 +148,6 @@ pub enum Asks<'a, T> {
     Nothing(T),
 }
 
-/// For [`Part::up_some_by`]: a power asks for its base alone (its exponent is
-/// read as typed), everything else for all its children.
-pub fn all_but_exponents<'a, T>(e: Part<'a>) -> Option<Asks<'a, T>> {
-    Some(match e.view() {
-        View::Bin(BinOp::Pow, base, _) => Asks::Only(base),
-        _ => Asks::Children,
-    })
-}
-
 /// How a walk down goes on after a node.
 pub enum Down<B> {
     /// Into its children.

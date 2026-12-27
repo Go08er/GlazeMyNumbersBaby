@@ -21,7 +21,7 @@ use std::convert::Infallible;
 use super::cert::{R, To, Toward};
 use super::fun::{Fun, affine};
 use crate::ast::{BinOp, Expr, Func};
-use crate::flat::{Asks, Below, Part, View};
+use crate::flat::{Asks, Below, FromLast, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, series};
 use crate::simplify::q::Q;
@@ -592,15 +592,30 @@ fn at_inf(up: bool, phi: &dyn Fn(&DecInterval) -> DecInterval) -> Asy {
     }
 }
 
-/// The n-th root of a, for a degree n free of x.
-fn root(a: Asy, n: Part<'_>) -> Asy {
-    let n = crate::compile::syntactic_rational(n, crate::compile::Reading::Typed);
-    match n {
-        Some((n, 1)) if n != 0 => match Q::new(1, i128::from(n)) {
-            Some(k) => pow_q(a, k, n % 2 != 0),
-            None => Unknown,
-        },
-        _ => Unknown,
+/// The values a function's node takes, by its arguments (`from_last`):
+/// none where it has no rule ([`Cx::node`]).
+fn call_asks<'e>(func: Func, mut from_last: FromLast<'e>) -> Asks<'e, Asy> {
+    let (last, before) = (from_last.next(), from_last.next());
+    match (func, last, before, from_last.next()) {
+        (_, _, None, _) => Asks::Children,
+        (Func::Root, Some(n), Some(a), None) if degree(n).is_some() => Asks::Only(a),
+        (Func::LogBase, _, Some(base), None) if !base.contains_x() => Asks::Children,
+        (Func::Min | Func::Max, _, _, None) => Asks::Children,
+        _ => Asks::Nothing(Unknown),
+    }
+}
+
+/// The degree of a root, written as a whole number other than 0.
+fn degree(n: Part<'_>) -> Option<i32> {
+    let (n, d) = crate::compile::syntactic_rational(n, crate::compile::Reading::Typed)?;
+    (d == 1 && n != 0).then_some(n)
+}
+
+/// The n-th root of a.
+fn root(a: Asy, n: i32) -> Asy {
+    match Q::new(1, i128::from(n)) {
+        Some(k) => pow_q(a, k, n % 2 != 0),
+        None => Unknown,
     }
 }
 
@@ -764,6 +779,7 @@ impl Cx<'_, '_> {
         }
         match e.view() {
             View::Bin(BinOp::Pow, a, k) if !k.contains_x() => Asks::Only(a),
+            View::Call(func, from_last) => call_asks(func, from_last),
             _ => Asks::Children,
         }
     }
@@ -787,16 +803,16 @@ impl Cx<'_, '_> {
             }
             View::Call(func, mut from_last) => match (from_last.next(), from_last.next()) {
                 (Some(_), None) => self.call(func, below.one()),
-                (Some(second), Some(first)) if from_last.next().is_none() => {
+                (Some(n), _) if func == Func::Root => {
+                    degree(n).map_or(Unknown, |n| root(below.one(), n))
+                }
+                _ => {
                     let (a, b) = below.two();
                     match func {
-                        Func::Root if !second.contains_x() => root(a, second),
-                        Func::LogBase if !first.contains_x() => log(a, b),
-                        Func::Min | Func::Max => extreme(func == Func::Max, a, b),
-                        _ => Unknown,
+                        Func::LogBase => log(a, b),
+                        _ => extreme(func == Func::Max, a, b),
                     }
                 }
-                _ => Unknown,
             },
             _ => Unknown,
         }

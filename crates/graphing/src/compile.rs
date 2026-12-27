@@ -1559,11 +1559,37 @@ fn beyond(l: (f64, f64), var: bool, parity: Parity, neg: bool) -> Fold {
 fn fold(e: Part<'_>, opts: &CompileOptions<'_>) -> Fold {
     // (What is no such computation makes everything it is in none: there
     // the walk ends.)
-    let known = e.up_some(|e, below| match fold_operation(e, below, opts) {
+    let asks = |e| folds(e, opts).then_some(Asks::Children);
+    let known = e.up_some_by(asks, |e, below| match fold_operation(e, below, opts) {
         Fold::No => None,
         known => Some(known),
     });
     known.unwrap_or(Fold::No)
+}
+
+/// Whether [`fold_operation`] has a rule for `e`'s node, whatever its
+/// operands are.
+fn folds(e: Part<'_>, opts: &CompileOptions<'_>) -> bool {
+    use Func::*;
+    match e.view() {
+        View::X | View::Y | View::Const(_) => false,
+        View::Degrees(_) => opts.trig_unit == TrigUnit::Degrees,
+        View::Call(f, _) => matches!(
+            f,
+            Abs | Floor
+                | Ceil
+                | Round
+                | Sign
+                | Mod
+                | Factorial
+                | DoubleFactorial
+                | NCr
+                | NPr
+                | Min
+                | Max
+        ),
+        View::Num(..) | View::Var(_) | View::Neg(_) | View::Bin(..) => true,
+    }
 }
 
 /// [`fold`] of `e` from what its operands fold to, none of them
@@ -1585,7 +1611,7 @@ fn fold_operation(e: Part<'_>, below: Below<'_, Fold>, opts: &CompileOptions<'_>
             let (v, lit) = slider(opts.variables, n);
             lit.rat(v).map_or(No, |r| Value(r, true))
         }
-        View::Degrees(_) if opts.trig_unit == TrigUnit::Degrees => below.one(),
+        View::Degrees(_) => below.one(),
         // (Exact on a value too long to carry too.)
         View::Neg(_) => match below.one() {
             Value(r, v) => Value(r.neg(), v),

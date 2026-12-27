@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::CompileOptions;
-use crate::flat::{self, Below, Down, Part, View, all_but_exponents};
+use crate::flat::{self, Asks, Below, Down, Part, View};
 use crate::interval::{Ctx, DecInterval, Interval, Series, taylor};
 use crate::simplify::q::Q;
 
@@ -51,7 +51,12 @@ pub fn canonical(e: &Expr) -> Expr {
 /// `e` as a·x + b with a, b exact rationals, if it is one (sliders and π
 /// aside).
 pub(crate) fn affine(e: Part<'_>) -> Option<(Q, Q)> {
-    e.up_some(|e, below: Below<'_, (Q, Q)>| {
+    let asks = |e: Part<'_>| match e.view() {
+        View::X | View::Num(..) | View::Neg(_) => Some(Asks::Children),
+        View::Bin(op, ..) if op != BinOp::Pow => Some(Asks::Children),
+        _ => None,
+    };
+    e.up_some_by(asks, |e, below: Below<'_, (Q, Q)>| {
         Some(match e.view() {
             View::X => (Q::ONE, Q::ZERO),
             View::Num(v, lit) => (Q::ZERO, lit.q(v)?),
@@ -80,9 +85,19 @@ fn int_num(q: Q) -> Option<Expr> {
     (q.is_int() && q.signum() >= 0 && q.numer() <= 1 << 53).then(|| Expr::exact(q.numer() as f64))
 }
 
+/// What [`monomial`] takes from a node.
+fn monomial_asks(e: Part<'_>) -> Option<Asks<'_, (Q, u32)>> {
+    match e.view() {
+        View::X | View::Num(..) | View::Neg(_) => Some(Asks::Children),
+        View::Bin(BinOp::Mul | BinOp::Div, ..) => Some(Asks::Children),
+        View::Bin(BinOp::Pow, base, _) => Some(Asks::Only(base)),
+        _ => None,
+    }
+}
+
 /// `e` as c·xᵏ (c exact, k whole ≤ 64) if it is a monomial.
 fn monomial(e: Part<'_>) -> Option<(Q, u32)> {
-    e.up_some_by(all_but_exponents, |e, below: Below<'_, (Q, u32)>| {
+    e.up_some_by(monomial_asks, |e, below| {
         Some(match e.view() {
             View::X => (Q::ONE, 1),
             View::Num(v, lit) => (lit.q(v)?, 0),
