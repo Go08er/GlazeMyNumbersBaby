@@ -158,17 +158,17 @@ and why.
     logarithm, can simply stop, with nothing to mark it and usually no
     key, so an open end there doesn't mean that the curve ends.
     `ln(x+y)=x` stops at about x = −4 in the opening view, though it goes
-    on to the left edge of the graph; `log(x+y)=x`, `ln(x*y)=x`,
-    `ln(x+y)=2*x` and the edges of inequalities such as `ln(x+y)<x` do the
-    same. Zooming in brings back little of it (at 16 times, more than half
-    is still missing), and moving the graph doesn't help. `y^2<tan(x)`
-    loses short pieces of its edge line in the same way, beside the steep
-    branches of `tan` where it jumps to infinity; the key is shown there,
-    but the missing pieces themselves aren't marked, and zoomed in 4 times
-    they're back. The roots and fractions tried there, such as
-    `sqrt(x+y)=e^x` and `1/(x+y)=e^(-x)`, were drawn whole. 0.4.2 has the
-    same fault and usually loses more, though not in every view. 0.5.1 is
-    to show at least that something is missing.
+    on to the edge of the graph; `log(x+y)=x`, `ln(x*y)=x`, `ln(x+y)=2*x`
+    and the edges of inequalities such as `ln(x+y)<x` do the same. Zooming
+    in brings back little of it (at 16 times, more than half is still
+    missing), and moving the graph doesn't help. `y^2<tan(x)` loses short
+    pieces of its edge line in the same way, beside the steep branches of
+    `tan` where it jumps to infinity; the key is shown there, but the
+    missing pieces themselves aren't marked, and zoomed in 4 times they're
+    back. The roots and fractions tried there, such as `sqrt(x+y)=e^x` and
+    `1/(x+y)=e^(-x)`, were drawn whole. 0.4.2 has the same fault and
+    usually loses more, though not in every view. 0.5.1 is to show at
+    least that something is missing.
   - **Unsettled areas without a mark:** an area that neither the proof nor
     the samples settle can stay unmarked where the samples find nothing
     there; the area missing in such cases was a strip up to about 1.25
