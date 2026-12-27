@@ -92,7 +92,6 @@ calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_choice
 calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_sum
 calls crates/graphing/src/plot/relation/shape/arcs.rs Tracer::bend
 calls crates/graphing/src/plot/relation/shape/arcs.rs Tracer::may_touch
-calls crates/graphing/src/plot/relation/shape/tests.rs divide
 calls crates/graphing/tests/certify_mutants.rs visit
 calls crates/graphing/tests/crossfuzz/generate.rs Gen::ordinary
 calls crates/graphing/tests/crossfuzz/generate.rs T::at
