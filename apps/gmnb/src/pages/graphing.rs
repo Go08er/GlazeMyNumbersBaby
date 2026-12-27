@@ -1474,8 +1474,8 @@ impl GraphingPage {
                 "Variable {name}"
             ))]);
             let value = gtk::SpinButton::with_range(
-                -super::variable::LIMIT,
-                super::variable::LIMIT,
+                -appcore::variable::LIMIT,
+                appcore::variable::LIMIT,
                 var.step().max(1e-9),
             );
             // Named as DGMNB's field.

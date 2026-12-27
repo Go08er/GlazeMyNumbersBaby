@@ -121,7 +121,7 @@ pub fn next_color(saved: &[SavedEquation]) -> usize {
 pub fn on_step(v: &Variable, x: f64) -> f64 {
     let (min, max, step) = (v.min(), v.max(), v.step());
     let x = x.clamp(min, max);
-    if step <= 0.0 {
+    if step <= 0.0 || x == min || x == max {
         return x;
     }
     let grid = |n: f64| {
@@ -682,6 +682,9 @@ mod tests {
         for (x, want) in [(7.04, 7.04), (7.03, 7.04), (7.01, 7.0), (-0.25, -0.26)] {
             assert_eq!(on_step(&v, x), want, "{x}");
         }
+        // An end with more digits than the grid is written with.
+        v.set_max(5.1000000000000005);
+        assert_eq!(on_step(&v, v.max()), v.max());
     }
 
     /// An equation in error has no analysis or style; the empty last row

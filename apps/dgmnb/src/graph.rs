@@ -12,6 +12,7 @@ use appcore::input::{self, GraphAction};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{graph as mg, shape, text as txt};
 use appcore::plots::{LeftOut, Pass, Plan, PlotJobs};
+use appcore::variable;
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -132,6 +133,9 @@ pub struct GraphPage {
     line_width: f64,
     canvas: Rect,
     vars: BTreeMap<String, TextEdit>,
+    /// The language's decimal separator, which `vars` are read and shown
+    /// with.
+    language_separator: char,
     /// The equation field the keypad types into.
     last_field: Option<ui::Id>,
     /// Delivers worker results; always set in the app (tests plot inline).
@@ -271,16 +275,26 @@ impl GraphPage {
         }
     }
 
-    pub fn new(saved: Vec<SavedEquation>, proxy: EventLoopProxy<UserEvent>) -> GraphPage {
-        Self::build(saved, Some(proxy))
+    /// `language_separator`: the language's decimal separator
+    /// ([`crate::app::Cx::language_separator`]).
+    pub fn new(
+        saved: Vec<SavedEquation>,
+        proxy: EventLoopProxy<UserEvent>,
+        language_separator: char,
+    ) -> GraphPage {
+        Self::build(saved, Some(proxy), language_separator)
     }
 
     #[cfg(test)]
     pub fn for_test(saved: Vec<SavedEquation>) -> GraphPage {
-        Self::build(saved, None)
+        Self::build(saved, None, '.')
     }
 
-    fn build(saved: Vec<SavedEquation>, proxy: Option<EventLoopProxy<UserEvent>>) -> GraphPage {
+    fn build(
+        saved: Vec<SavedEquation>,
+        proxy: Option<EventLoopProxy<UserEvent>>,
+        language_separator: char,
+    ) -> GraphPage {
         let mut page = GraphPage {
             graph: Graph::new(),
             rows: Vec::new(),
@@ -309,6 +323,7 @@ impl GraphPage {
             line_width: graphing::graph::DEFAULT_LINE_WIDTH,
             canvas: Rect::default(),
             vars: BTreeMap::new(),
+            language_separator,
             last_field: None,
             proxy,
             picture: None,
@@ -367,12 +382,13 @@ impl GraphPage {
 
     fn sync_vars(&mut self) {
         let vars = self.graph.variables().clone();
+        let separator = self.language_separator;
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
             let e = e.or_insert_with(|| TextEdit::new("", 24));
-            if value_in(e) != Some(v.value()) {
-                e.show(v.value(), &format_value(v.value()));
+            if value_in(e, separator) != Some(v.value()) {
+                e.show(v.value(), &format_value(v.value(), separator));
             }
         }
     }
@@ -529,11 +545,12 @@ impl GraphPage {
     fn take_value(&mut self, fid: ui::Id) -> bool {
         let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
         let Some((name, e)) = var else { return false };
+        let separator = self.language_separator;
         let Some(v) = self.graph.variable(name).map(|v| v.value()) else {
             return true;
         };
-        let Some(x) = value_in(e) else {
-            e.show(v, &format_value(v));
+        let Some(x) = value_in(e, separator) else {
+            e.show(v, &format_value(v, separator));
             return true;
         };
         if x == v {
@@ -571,6 +588,10 @@ impl GraphPage {
             return;
         }
         if self.take_value(fid) {
+            // What is typed on is another edit, as in GMNB's field.
+            if let Some(e) = self.field(fid) {
+                e.end_run();
+            }
             return;
         }
         let Some(at) = self.rows.iter().position(|r| eq_field(r.id) == fid) else {
@@ -911,7 +932,7 @@ impl GraphPage {
         let value = session::on_step(&v, to);
         self.graph.set_variable(&name, value);
         if let Some(e) = self.vars.get_mut(&name) {
-            e.show(value, &format_value(value));
+            e.show(value, &format_value(value, self.language_separator));
         }
         self.graph_changed();
         self.analysis_inputs_changed();
@@ -1389,7 +1410,7 @@ impl GraphPage {
                     slider,
                     frac,
                     &format!("Variable {name}"),
-                    &format_value(v.value()),
+                    &format_value(v.value(), self.language_separator),
                     [v.value(), v.min(), v.max(), var_step(&v)],
                 );
                 if let Some(e) = self.vars.get(&name) {
@@ -2296,20 +2317,19 @@ fn release_free_memory() {
 }
 
 /// The value a variable's field has: the one it shows, to its last decimal,
-/// or the number the user typed; none if that is no number.
-fn value_in(e: &TextEdit) -> Option<f64> {
-    let typed = || e.text.replace('−', "-").trim().parse().ok();
-    e.shows().or_else(typed).filter(|x: &f64| x.is_finite())
+/// or the number the user typed; none if the field can't read that.
+fn value_in(e: &TextEdit, language_separator: char) -> Option<f64> {
+    let typed = || variable::parse_variable(&e.text, language_separator);
+    e.shows().filter(|x| x.is_finite()).or_else(typed)
 }
 
-fn format_value(v: f64) -> String {
-    // To 3 decimals, as the field shows; past 10¹⁵ (where v·1000 can
-    // overflow and every double is whole anyway) in e-notation.
+/// `v` as its field shows it, and in e-notation past 10¹⁵ (an earlier
+/// version's session can have it), where every double is whole.
+fn format_value(v: f64, language_separator: char) -> String {
     if !v.is_finite() || v.abs() >= 1e15 {
         return format!("{v:e}");
     }
-    let r = (v * 1000.0).round() / 1000.0;
-    if r == 0.0 { "0".into() } else { format!("{r}") }
+    variable::shown(v, language_separator)
 }
 
 #[cfg(test)]
@@ -2319,10 +2339,10 @@ mod tests {
     /// A variable's value as its field shows it, however big.
     #[test]
     fn variable_values_format_at_any_size() {
-        assert_eq!(format_value(1.23456), "1.235");
-        assert_eq!(format_value(-0.0001), "0");
-        assert_eq!(format_value(1e306), "1e306");
-        assert_eq!(format_value(-2.5e20), "-2.5e20");
+        assert_eq!(format_value(1.23456, '.'), "1.235");
+        assert_eq!(format_value(-0.0001, '.'), "0");
+        assert_eq!(format_value(1e306, '.'), "1e306");
+        assert_eq!(format_value(-2.5e20, '.'), "-2.5e20");
     }
 
     /// Pre-review: a variable's slider works from the keyboard (and says
@@ -2664,6 +2684,44 @@ mod tests {
         assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0));
     }
 
+    /// The value field reads the language's decimal separator, and `.` too,
+    /// and shows its value with it; what is past a billion leaves the value
+    /// as it was ([`appcore::variable`]).
+    #[test]
+    fn a_value_is_read_and_shown_in_the_language() {
+        let mut g = GraphPage::build(session::from_list("y=a*x"), None, ',');
+        let a = var_field("a");
+        for (typed, value, text) in [
+            ("1,5", 1.5, "1,5"),
+            ("2.5", 2.5, "2.5"),
+            ("2e9", 2.5, "2,5"),
+            ("1.234,5", 2.5, "2,5"),
+        ] {
+            g.focus_moved(Some(a));
+            type_value(&mut g, typed);
+            g.focus_moved(None);
+            assert_eq!(g.graph.variable("a").unwrap().value(), value, "{typed}");
+            assert_eq!(g.vars["a"].text, text, "{typed}");
+        }
+        assert!(g.adjust_slider(var_slider("a"), Adjust::To(0.5)));
+        assert_eq!(g.vars["a"].text, "0,5");
+    }
+
+    /// Enter ends a run of typing: undone after typing on, the field has
+    /// the value Enter took.
+    #[test]
+    fn enter_ends_the_run_of_typing() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        let a = var_field("a");
+        g.focus_moved(Some(a));
+        type_value(&mut g, "3");
+        with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+        type_value(&mut g, "5");
+        assert_eq!(g.vars["a"].text, "35");
+        assert!(g.field(a).unwrap().undo());
+        assert_eq!(g.vars["a"].text, "3");
+    }
+
     /// What can be done to `a`'s value in [`play_value`].
     #[derive(Clone, Copy, Debug)]
     enum Act {
@@ -2687,7 +2745,7 @@ mod tests {
         let mut g = GraphPage::for_test(session::from_list("a*x"));
         let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
         let first = value(&g);
-        let (mut texts, mut at) = (vec![(format_value(first), first)], 0);
+        let (mut texts, mut at) = (vec![(format_value(first, '.'), first)], 0);
         for (n, &act) in acts.iter().enumerate() {
             let on_field = matches!(act, Act::Type(_) | Act::Undo | Act::Redo | Act::Enter);
             if on_field {
@@ -2720,7 +2778,7 @@ mod tests {
             // A value the page shows: the text is its own then, and the
             // history goes if that is another one.
             if let Some(x) = shown {
-                let text = format_value(x);
+                let text = format_value(x, '.');
                 if texts[at].0 != text {
                     (texts, at) = (vec![(text.clone(), x)], 0);
                 }

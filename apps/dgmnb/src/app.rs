@@ -567,8 +567,9 @@ impl App {
                 };
                 let proxy = self.proxy.clone();
                 let precision = store.data.borrow().literal_digits;
+                let separator = self.language_separator;
                 self.graph.get_or_insert_with(|| {
-                    let mut page = GraphPage::new(eqs, proxy);
+                    let mut page = GraphPage::new(eqs, proxy, separator);
                     page.set_number_precision(precision);
                     page
                 });

@@ -151,6 +151,11 @@ impl TextEdit {
         &self.text[a..b]
     }
 
+    /// What is typed next begins a new edit for [`TextEdit::undo`].
+    pub fn end_run(&mut self) {
+        self.history.end_run();
+    }
+
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.cursor = self.text.len();
