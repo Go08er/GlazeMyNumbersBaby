@@ -1016,11 +1016,9 @@ fn modulo(e: Part<'_>, (a, b): (Series, Series), ctx: &Ctx<'_>) -> Series {
 
 /// min or max of the arguments, from the first to the last.
 fn least_or_greatest<'a>(f: Func, args: FromLast<'a>, mut below: Below<'_, Series>) -> Found<'a> {
-    let mut args: Vec<Part<'a>> = args.collect();
-    args.reverse();
-    // Those that must be continuous beside the box for the winner so far to
-    // be the winner there.
-    let mut steady = Vec::new();
+    // The arguments that must be continuous beside the box for the winner so
+    // far to be the winner there: all before this one, and these after it.
+    let (mut before, mut after) = (0, Vec::new());
     let mut acc = below.next().expect("an argument");
     let n = acc.len() - 1;
     for (i, b) in (1..).zip(below) {
@@ -1038,19 +1036,25 @@ fn least_or_greatest<'a>(f: Func, args: FromLast<'a>, mut below: Below<'_, Serie
             let (h, unsure) = keep_winner(acc, &b);
             acc = h;
             if unsure {
-                steady.push(args[i]);
+                after.push(i);
             }
         } else if a_below || b_below {
             let (h, unsure) = keep_winner(b, &acc);
             acc = h;
             if unsure {
-                steady = args[..i].to_vec();
+                (before, after) = (i, Vec::new());
             }
         } else {
             let either = if least { elem::min } else { elem::max };
             acc = flat(either(&acc[0], &b[0]), n);
         }
     }
+    if before == 0 && after.is_empty() {
+        return (acc, Holds::Always);
+    }
+    let mut args: Vec<Part<'a>> = args.collect();
+    args.reverse();
+    let steady = (0..before).chain(after).map(|i| args[i]).collect();
     (acc, Holds::IfContinuous(steady))
 }
 
