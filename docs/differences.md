@@ -20,6 +20,9 @@ and why.
   currencies). Both twins fetch central-bank reference rates (158
   currencies) from the keyless [Frankfurter](https://frankfurter.dev) API,
   cache them, and fall back to a bundled snapshot when offline.
+- **A playful value under "About equal to" wider than the whole line**
+  leaves the converter's other values shown, those that fit; Windows keeps
+  the playful one's room even then, and shows the line empty.
 - **Graphing uses a new numeric engine.** The original graphing engine is
   proprietary (open-source builds contain only a mock). This engine was
   written against the design's interfaces and reproduces its features:
@@ -362,19 +365,19 @@ and why.
   (a variable's `0.30` as `0.3`, in German `0,3`): that is part of the
   user's edit, and one Ctrl+Z takes both back; a value from their
   arrows or Page keys, like one from the slider, is the app's text.
-  DGMNB's variable fields also take a typed value on Enter or as the
-  focus leaves them, and keep the text as it was typed; its offsets take
-  a value as it is typed. Undo gives a date's offset the value of the
-  text it puts back at once, in both. A variable gets it at once in GMNB;
-  in DGMNB it gets it as it gets a typed value, on Enter or as the focus
-  leaves the field, which is Windows' way. Date's offsets take digits
-  alone, and refuse a whole insertion with anything else in it, as GTK's
-  numeric spin buttons do (which also let a sign in at the start, and
-  take a negative offset as 0). In GMNB an equation's menu has the
-  design's Undo, off when there is nothing to undo; GMNB's other fields
-  have Undo after the entries of GTK's own menu, which GTK leaves out of
-  the accessibility tree. Of DGMNB's text fields, only an equation has a
-  menu.
+  DGMNB's variable fields also take a typed value on Enter or as the focus
+  leaves them, and then show the value taken (a typed `5.0004` as `5`),
+  and one Ctrl+Z takes both back; its offsets take a value as it is typed.
+  Undo gives a date's offset the value of the text it puts back at once,
+  in both. A variable gets it at once in GMNB; in DGMNB it gets it as it
+  gets a typed value, on Enter or as the focus leaves the field, which is
+  Windows' way. Date's offsets take digits alone, and refuse a whole
+  insertion with anything else in it, as GTK's numeric spin buttons do
+  (which also let a sign in at the start, and take a negative offset as
+  0). In GMNB an equation's menu has the design's Undo, off when there is
+  nothing to undo; GMNB's other fields have Undo after the entries of
+  GTK's own menu, which GTK leaves out of the accessibility tree. Of
+  DGMNB's text fields, only an equation has a menu.
 - **What a screen reader is told** about the display and the parentheses
   follows the design's view model (`SetPrimaryDisplay`,
   `OnBinaryOperatorReceived`, `SetParenthesisCount`,
