@@ -108,6 +108,9 @@ pub(super) fn cross(all: &[Probe], part: &mut Part, picture: &mut Picture) -> Ve
     let mut ends = loose_ends(&picture.grid, &part.arcs, &at_corner, &mut groups, cancel);
     // (Beside a jump no field is continuous: nothing goes on there.)
     ends.retain(|e| e.condition < all.len());
+    if all[0].condition.want == Want::Zero {
+        ends = without_touches(&ends);
+    }
     let mut members: Vec<(u32, u32)> = (0..unknown.len() as u32)
         .map(|k| (groups.of(k), k))
         .collect();
@@ -1087,6 +1090,22 @@ fn loose_ends(
         }));
     }
     out.sort_unstable_by_key(|e| (e.group, e.condition, e.id));
+    out
+}
+
+/// The `ends`, but for those of pieces without length that begin and end in
+/// one group: there a curve goes through the corner of a cell, from the group
+/// back into it. Its lines would be led to that point rather than on. (Where
+/// all are such they stay: it may be all there is.)
+fn without_touches(ends: &[End]) -> Vec<End> {
+    let mut out = Vec::with_capacity(ends.len());
+    for here in ends.chunk_by(|a, b| a.group == b.group) {
+        let is_touch =
+            |e: &&End| e.from == e.at && here.iter().any(|o| o.id == e.other && o.at == e.at);
+        let touches = here.iter().filter(is_touch).count();
+        let all_stay = touches == here.len();
+        out.extend(here.iter().filter(|e| all_stay || !is_touch(e)).copied());
+    }
     out
 }
 
