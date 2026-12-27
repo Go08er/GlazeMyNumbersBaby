@@ -8,10 +8,9 @@
 use crate::ast::{BinOp, Constant, Expr, Func, Lit};
 use crate::big::{Nat, Rat};
 use crate::error::{EquationError, EvaluationErrorCode};
-use crate::flat::{self, Asks, Below, FromLast, Part, View};
+use crate::flat::{self, Asks, Below, FromLast, Part, Put, View};
 use crate::functions::{self as fns, TrigUnit};
 use crate::wide::{self, Wide};
-use std::convert::Infallible;
 
 /// Values for parameter variables used while compiling.
 pub trait VariableValues {
@@ -1966,30 +1965,20 @@ pub(crate) fn fold_literals(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
         _ => None,
     };
     // (Written as a ratio, any size: its parities, not its value.)
-    let is_written = |exponent| written_as(exponent, Reading::Typed).is_some();
-    let Ok::<_, Infallible>(folded) = exact_calls(e.flat(), opts).part().up_by(
-        |e| {
-            if !is_leaf(e)
-                && constant(e)
-                && let Some(n) = as_number(e)
-            {
-                return Ok(Asks::Nothing(n.flat()));
-            }
-            Ok(match e.view() {
-                View::Bin(BinOp::Pow, base, b) if is_written(b) => Asks::Only(base),
-                _ => Asks::Children,
-            })
-        },
-        |e, below| {
-            Ok(match e.view() {
-                View::Bin(BinOp::Pow, _, b) if is_written(b) => {
-                    flat::Expr::bin(BinOp::Pow, below.one(), b)
-                }
-                _ => flat::Expr::with_children(e, below),
-            })
-        },
-    );
-    folded.part().tree()
+    let is_written = |exponent: Part<'_>| written_as(exponent, Reading::Typed).is_some();
+    let put = |e: Part<'_>| {
+        if !is_leaf(e)
+            && constant(e)
+            && let Some(n) = as_number(e)
+        {
+            return Put::Other(n.flat());
+        }
+        match e.view() {
+            View::Bin(BinOp::Pow, _, b) if is_written(b) => Put::PowerOf,
+            _ => Put::Node,
+        }
+    };
+    exact_calls(e.flat(), opts).part().map(put).part().tree()
 }
 
 /// What [`typed_value`] makes of a subtree.
@@ -2364,7 +2353,7 @@ pub(crate) fn exact_calls(mut e: flat::Expr, opts: &CompileOptions<'_>) -> flat:
         _ => None,
     };
     while e.part().any(|e| rewritten(e).is_some()) {
-        e = e.part().map(rewritten);
+        e = e.part().map(|e| rewritten(e).map_or(Put::Node, Put::Other));
     }
     e
 }

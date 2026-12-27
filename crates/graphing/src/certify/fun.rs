@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::CompileOptions;
-use crate::flat::{self, Asks, Below, Down, Part, View};
+use crate::flat::{self, Asks, Below, Down, Part, Put, View};
 use crate::interval::{Ctx, DecInterval, Interval, Series, taylor};
 use crate::simplify::q::Q;
 
@@ -31,21 +31,14 @@ pub const UNIT_WORK: usize = 64;
 /// numbers are the parser's, each with its own exact value: the written 2
 /// is exactly 2, whatever a typed `2.0000000000000001` parsed to.
 pub fn canonical(e: &Expr) -> Expr {
-    let two = Expr::exact(2.0).flat();
-    let Ok(e) = e.flat().part().up(|e, below: Below<'_, flat::Expr>| {
-        Ok::<_, Infallible>(match e.view() {
-            View::Bin(BinOp::Mul, ..) => {
-                let (a, b) = below.two();
-                if a == b {
-                    flat::Expr::bin(BinOp::Pow, a, two.part())
-                } else {
-                    flat::Expr::bin(BinOp::Mul, a, b.part())
-                }
-            }
-            _ => flat::Expr::with_children(e, below),
-        })
-    });
-    e.part().tree()
+    let square = |e: Part<'_>| match e.view() {
+        View::Bin(BinOp::Mul, a, b) if a == b => {
+            let two = Expr::exact(2.0).flat();
+            Some(flat::Expr::bin(BinOp::Pow, a.to_expr(), two.part()))
+        }
+        _ => None,
+    };
+    e.flat().part().map_up(square).part().tree()
 }
 
 /// `e` as a·x + b with a, b exact rationals, if it is one (sliders and π
@@ -215,8 +208,8 @@ fn horner(e: Part<'_>) -> Option<Expr> {
 /// function, so f's evaluated tree may be written so.
 pub fn recentre(e: &Expr) -> Expr {
     let form = |e| about_its_zero(e).or_else(|| horner(e));
-    let e = e.flat().part().map(|e| Some(form(e)?.flat()));
-    e.part().tree()
+    let put = |e| form(e).map_or(Put::Node, |form| Put::Other(form.flat()));
+    e.flat().part().map(put).part().tree()
 }
 
 /// a·x + b as a·(x − c), see [`recentre`].

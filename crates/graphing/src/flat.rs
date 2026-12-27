@@ -148,6 +148,16 @@ pub enum Asks<'a, T> {
     Nothing(T),
 }
 
+/// What a copy has for a part, see [`Part::map`].
+pub enum Put {
+    /// The same node, over copies of its children.
+    Node,
+    /// The same power, over a copy of its base: the exponent as it stands.
+    PowerOf,
+    /// This in its place.
+    Other(Expr),
+}
+
 /// How a walk down goes on after a node.
 pub enum Down<B> {
     /// Into its children.
@@ -167,7 +177,7 @@ impl Expr {
     /// `a op b`. The nodes of `b` are copied behind those of `a`.
     pub fn bin(op: BinOp, a: Expr, b: Part<'_>) -> Expr {
         let mut nodes = a.nodes;
-        nodes.reserve_exact(b.size() + 1);
+        nodes.reserve(b.size() + 1);
         nodes.extend_from_slice(b.0);
         cover(&mut nodes, What::Bin(op), 0);
         Expr { nodes }
@@ -179,22 +189,45 @@ impl Expr {
         cover(&mut nodes, What::Neg, 0);
         Expr { nodes }
     }
-
-    /// The outermost node of `part` with `children` in place of its own.
-    pub fn with_children(part: Part<'_>, children: impl IntoIterator<Item = Expr>) -> Expr {
-        let mut children = children.into_iter();
-        let mut nodes = children.next().map_or(Vec::new(), |first| first.nodes);
-        children.for_each(|e| nodes.extend(e.nodes));
-        let root = part.0.last().expect("a part has a node");
-        cover(&mut nodes, root.what.clone(), 0);
-        Expr { nodes }
-    }
 }
 
 /// Adds the node that covers everything in the list from `start` on.
 pub(crate) fn cover(nodes: &mut Vec<Node>, what: What, start: usize) {
     let size = (nodes.len() - start + 1) as u32;
     nodes.push(Node { what, size });
+}
+
+/// What stands in a place of an expression being written, see [`write`].
+pub(crate) enum New<T> {
+    /// This node, over what stands in these places.
+    Node(What, Vec<T>),
+    /// All of this.
+    Ready(Expr),
+}
+
+/// The expression with `root` in its outermost place, written from there
+/// down: `f` says what stands in each place. It is one list from the
+/// beginning, so a node is written once, however deep it lies.
+pub(crate) fn write<T>(root: T, mut f: impl FnMut(T) -> New<T>) -> Expr {
+    enum Todo<T> {
+        Write(T),
+        Cover(What, usize),
+    }
+    let mut nodes = Vec::new();
+    let mut todo = vec![Todo::Write(root)];
+    while let Some(next) = todo.pop() {
+        match next {
+            Todo::Cover(what, start) => cover(&mut nodes, what, start),
+            Todo::Write(place) => match f(place) {
+                New::Ready(e) => nodes.extend(e.nodes),
+                New::Node(what, places) => {
+                    todo.push(Todo::Cover(what, nodes.len()));
+                    todo.extend(places.into_iter().rev().map(Todo::Write));
+                }
+            },
+        }
+    }
+    Expr { nodes }
 }
 
 impl<'a> Part<'a> {
@@ -216,6 +249,10 @@ impl<'a> Part<'a> {
             }
             What::Call(f) => View::Call(*f, FromLast(below)),
         }
+    }
+
+    fn what(self) -> &'a What {
+        &self.0.last().expect("a part has a node").what
     }
 
     /// The children of the outermost node, from the last to the first.
@@ -341,12 +378,47 @@ impl<'a> Part<'a> {
         self.up_by(|part| asks(part).ok_or(()), f).ok()
     }
 
-    /// A copy with each part that `f` gives another for replaced by that.
+    /// A copy, where `f` says from the root down what stands for each part.
     /// What is replaced isn't looked into.
-    pub fn map(self, mut f: impl FnMut(Part<'a>) -> Option<Expr>) -> Expr {
-        let asks = |part| Ok::<_, Infallible>(f(part).map_or(Asks::Children, Asks::Nothing));
-        let Ok(e) = self.up_by(asks, |part, below| Ok(Expr::with_children(part, below)));
-        e
+    pub fn map(self, mut f: impl FnMut(Part<'a>) -> Put) -> Expr {
+        // (Each part, and whether `f` has a say in it.)
+        write((self, true), |(part, asked)| {
+            let put = if asked {
+                f(part)
+            } else {
+                Put::Other(part.to_expr())
+            };
+            match (put, part.view()) {
+                (Put::Other(e), _) => New::Ready(e),
+                (Put::PowerOf, View::Bin(BinOp::Pow, a, b)) => {
+                    New::Node(part.what().clone(), vec![(a, true), (b, false)])
+                }
+                _ => {
+                    let mut children: Vec<_> = part.children().map(|p| (p, true)).collect();
+                    children.reverse();
+                    New::Node(part.what().clone(), children)
+                }
+            }
+        })
+    }
+
+    /// A copy from the leaves up: `f` gets each part of it with its children
+    /// already done, and may give another for it.
+    pub fn map_up(self, f: impl Fn(Part<'_>) -> Option<Expr>) -> Expr {
+        let mut nodes = Vec::with_capacity(self.size());
+        for part in self.all() {
+            let mut below = FromLast(&nodes);
+            for _ in part.children() {
+                below.next();
+            }
+            let start = below.0.len();
+            cover(&mut nodes, part.what().clone(), start);
+            if let Some(other) = f(Part(&nodes[start..])) {
+                nodes.truncate(start);
+                nodes.extend(other.nodes);
+            }
+        }
+        Expr { nodes }
     }
 
     /// From the root down, each node before its children and the first child
@@ -401,35 +473,20 @@ impl<'a> Part<'a> {
 /// Until everything reads the flat form: its nodes, from the old one.
 impl From<&ast::Expr> for Expr {
     fn from(e: &ast::Expr) -> Expr {
-        enum Todo<'a> {
-            Read(&'a ast::Expr),
-            Cover(What, usize),
-        }
-        let mut nodes = Vec::new();
-        let mut todo = vec![Todo::Read(e)];
-        while let Some(next) = todo.pop() {
-            let e = match next {
-                Todo::Read(e) => e,
-                Todo::Cover(what, start) => {
-                    cover(&mut nodes, what, start);
-                    continue;
-                }
-            };
-            let (what, children): (What, Vec<&ast::Expr>) = match e {
+        write(e, |e| {
+            let (what, children) = match e {
                 ast::Expr::Num(v, lit) => (What::Num(*v, lit.clone()), vec![]),
                 ast::Expr::Const(c) => (What::Const(*c), vec![]),
                 ast::Expr::X => (What::X, vec![]),
                 ast::Expr::Y => (What::Y, vec![]),
                 ast::Expr::Var(name) => (What::Var(name.as_str().into()), vec![]),
-                ast::Expr::Neg(a) => (What::Neg, vec![a]),
-                ast::Expr::Degrees(a) => (What::Degrees, vec![a]),
-                ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![a, b]),
+                ast::Expr::Neg(a) => (What::Neg, vec![&**a]),
+                ast::Expr::Degrees(a) => (What::Degrees, vec![&**a]),
+                ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![&**a, &**b]),
                 ast::Expr::Call(f, args) => (What::Call(*f), args.iter().collect()),
             };
-            todo.push(Todo::Cover(what, nodes.len()));
-            todo.extend(children.into_iter().rev().map(Todo::Read));
-        }
-        Expr { nodes }
+            New::Node(what, children)
+        })
     }
 }
 
@@ -590,6 +647,31 @@ mod tests {
         let all = "[[[[1 2+x] 3] y] 5]".to_string();
         assert_eq!(walk(""), (Some(all), "1 2+x 3 y max(5) 5".into()));
         assert_eq!(walk("3"), (None, "1 2+x 3".into()));
+    }
+
+    #[test]
+    fn copies_with_something_else_in_places() {
+        let e = read("max(x*x,2^(x*x),x)-x^2");
+        let copy = e.part().map(|_| Put::Node);
+        assert_eq!(copy, e);
+        let y = |p: Part<'_>| match p.view() {
+            View::X => Put::Other(read("y+1")),
+            View::Bin(BinOp::Pow, ..) => Put::PowerOf,
+            _ => Put::Node,
+        };
+        let expected = read("max((y+1)*(y+1),2^(x*x),y+1)-(y+1)^2");
+        assert_eq!(e.part().map(y), expected);
+        // From the leaves up, a part is seen with what is in it done.
+        let square = |p: Part<'_>| match p.view() {
+            View::Bin(BinOp::Mul, a, b) if a == b => {
+                Some(Expr::bin(BinOp::Pow, a.to_expr(), read("2").part()))
+            }
+            _ => None,
+        };
+        assert_eq!(
+            read("(x*x)*(x*x)-1").part().map_up(square),
+            read("(x^2)^2-1")
+        );
     }
 
     /// Far deeper than any stack would take.
