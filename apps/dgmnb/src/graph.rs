@@ -175,8 +175,8 @@ fn bound_at_rest(text: &str, mut fits: impl FnMut(&str) -> bool) -> String {
     if fits(text) {
         return text.to_string();
     }
-    let ends = mantissa.char_indices().map(|(at, _)| at).skip(1);
-    ends.rev()
+    let ends = mantissa.char_indices().map(|(at, _)| at).rev();
+    ends.filter(|end| *end > 0)
         .map(|end| mantissa[..end].trim_end_matches(['.', ',']))
         .map(|digits| format!("{digits}…e{exponent}"))
         .find(|shorter| fits(shorter))
