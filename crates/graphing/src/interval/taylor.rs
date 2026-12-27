@@ -15,6 +15,7 @@
 use super::arith::Interval;
 use super::dec::{Dec, DecInterval};
 use super::elem;
+use super::series::Series;
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::compile::{CompileOptions, Ratio, Reading, Written, written_as};
 use crate::flat::{Asks, Below, FromLast, Part, View};
@@ -60,9 +61,6 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// A truncated Taylor series with interval coefficients.
-pub type Series = Vec<DecInterval>;
-
 /// Taylor coefficients `c[0..=n]` of `e` in x over the box `x`.
 pub fn taylor(e: &Expr, x: Interval, n: usize, ctx: &Ctx<'_>) -> Series {
     series(e.flat().part(), x, n, ctx)
@@ -81,7 +79,7 @@ pub(crate) fn series(e: Part<'_>, x: Interval, n: usize, ctx: &Ctx<'_>) -> Serie
 /// `e` as one operation on operands already enclosed: x stands for the
 /// operand `x`, y for [`Ctx::y`], each with its decoration and signs.
 pub(crate) fn apply(e: Part<'_>, x: &DecInterval, ctx: &Ctx<'_>) -> DecInterval {
-    over(e, &vec![*x], ctx)[0]
+    over(e, &konst(*x, 0), ctx)[0]
 }
 
 /// True when the coefficients up to `k` are usable on the box: f defined
@@ -92,24 +90,16 @@ pub(crate) fn apply(e: Part<'_>, x: &DecInterval, ctx: &Ctx<'_>) -> DecInterval 
 /// alone must show that neighbourhood (`steady_beside`).
 pub fn derivs_valid(s: &Series, k: usize) -> bool {
     s[0].dec >= Dec::Dac
-        && s[1..=k.min(s.len() - 1)]
-            .iter()
+        && s.iter()
+            .take(k + 1)
+            .skip(1)
             .all(|c| c.iv.is_bounded() && !c.is_empty() && c.dec >= Dec::Def)
 }
 
 // ------------------------------------------------------------- series
 
-/// The first coefficient of `len`.
-fn start(c0: DecInterval, len: usize) -> Series {
-    let mut s = Vec::with_capacity(len);
-    s.push(c0);
-    s
-}
-
 fn konst(c: DecInterval, n: usize) -> Series {
-    let mut v = start(c, n + 1);
-    v.extend((0..n).map(|_| DecInterval::point(0.0)));
-    v
+    Series::filled(c, DecInterval::point(0.0), n)
 }
 
 /// The series of x itself over a box.
@@ -123,9 +113,7 @@ fn variable(x: Interval, n: usize) -> Series {
 
 /// Value known, derivatives not.
 fn flat(h0: DecInterval, n: usize) -> Series {
-    let mut v = start(h0, n + 1);
-    v.extend((0..n).map(|_| DecInterval::unknown()));
-    v
+    Series::filled(h0, DecInterval::unknown(), n)
 }
 
 fn pt(v: usize) -> DecInterval {
@@ -136,12 +124,16 @@ fn pt(v: usize) -> DecInterval {
 // not written over yet.)
 
 fn add(mut a: Series, b: &Series) -> Series {
-    a.iter_mut().zip(b).for_each(|(x, y)| *x = elem::add(x, y));
+    a.iter_mut()
+        .zip(b.iter())
+        .for_each(|(x, y)| *x = elem::add(x, y));
     a
 }
 
 fn sub(mut a: Series, b: &Series) -> Series {
-    a.iter_mut().zip(b).for_each(|(x, y)| *x = elem::sub(x, y));
+    a.iter_mut()
+        .zip(b.iter())
+        .for_each(|(x, y)| *x = elem::sub(x, y));
     a
 }
 
@@ -207,7 +199,7 @@ fn recip(u: &Series) -> Series {
 /// h with h′ = g·u′: h_k = (1/k) Σ_{j=1..k} j u_j g_{k−j}.
 fn integ(h0: DecInterval, u: &Series, g: &Series) -> Series {
     let n = u.len();
-    let mut h = start(h0, n);
+    let mut h = Series::start(h0, n);
     for k in 1..n {
         let mut s = DecInterval::point(0.0);
         for j in 1..=k {
@@ -220,7 +212,7 @@ fn integ(h0: DecInterval, u: &Series, g: &Series) -> Series {
 
 fn exp(u: &Series) -> Series {
     let n = u.len();
-    let mut h = start(elem::exp(&u[0]), n);
+    let mut h = Series::start(elem::exp(&u[0]), n);
     for k in 1..n {
         let mut s = DecInterval::point(0.0);
         for j in 1..=k {
@@ -233,7 +225,7 @@ fn exp(u: &Series) -> Series {
 
 fn ln(u: &Series) -> Series {
     let n = u.len();
-    let mut h = start(elem::ln(&u[0]), n);
+    let mut h = Series::start(elem::ln(&u[0]), n);
     for k in 1..n {
         let mut s = DecInterval::point(0.0);
         for j in 1..k {
@@ -246,7 +238,7 @@ fn ln(u: &Series) -> Series {
 
 fn sqrt(u: &Series) -> Series {
     let n = u.len();
-    let mut h = start(elem::sqrt(&u[0]), n);
+    let mut h = Series::start(elem::sqrt(&u[0]), n);
     let two_h0 = elem::mul(&h[0], &DecInterval::point(2.0));
     for k in 1..n {
         let mut s = u[k];
@@ -270,10 +262,13 @@ pub(crate) fn unit_scale(unit: TrigUnit) -> DecInterval {
 fn sincos(u: &Series, unit: TrigUnit, hyper: bool) -> (Series, Series) {
     let n = u.len();
     let (mut s, mut c) = if hyper {
-        (start(elem::sinh(&u[0]), n), start(elem::cosh(&u[0]), n))
+        (
+            Series::start(elem::sinh(&u[0]), n),
+            Series::start(elem::cosh(&u[0]), n),
+        )
     } else {
         let (s0, c0) = elem::sin_cos(&u[0], unit);
-        (start(s0, n), start(c0, n))
+        (Series::start(s0, n), Series::start(c0, n))
     };
     let k_rad = if hyper {
         DecInterval::point(1.0)
@@ -303,13 +298,13 @@ fn tan(u: &Series, unit: TrigUnit, hyper: bool) -> Series {
     } else {
         elem::tan(&u[0], unit)
     };
-    let mut h = start(h0, n);
+    let mut h = Series::start(h0, n);
     let k_rad = if hyper {
         DecInterval::point(1.0)
     } else {
         unit_scale(unit)
     };
-    let mut g: Series = Vec::new();
+    let mut g = Vec::new();
     for k in 1..n {
         let m = k - 1;
         let mut s = DecInterval::point(0.0);
@@ -780,7 +775,7 @@ fn settled<'a>(
 /// The box and an ulp more each side: what is so there is so beside it.
 fn ulp_wider(x: &DecInterval) -> Series {
     let w = Interval::new(x.lo().next_down(), x.hi().next_up());
-    vec![DecInterval::new(w)]
+    konst(DecInterval::new(w), 0)
 }
 
 /// If `e` is a sum, its series where x has the series `x`, its value

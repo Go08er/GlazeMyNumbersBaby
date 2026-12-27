@@ -1201,16 +1201,17 @@ fn decided(c: &DecInterval) -> bool {
 fn merge(mut s: Series, t: &Series) -> Series {
     use crate::interval::Dec;
     let valid = |c: &DecInterval| !c.is_empty() && c.dec >= Dec::Def;
-    let Some(t0) = t.first().filter(|c| valid(c)) else {
+    let t0 = &t[0];
+    if !valid(t0) {
         return s;
-    };
+    }
     // The orders the formula's coefficients are good to.
     let upto = if t0.dec >= Dec::Dac {
         t.iter().skip(1).take_while(|c| valid(c)).count()
     } else {
         0
     };
-    let s_cont = s.first().is_some_and(|c| valid(c) && c.dec >= Dec::Dac);
+    let s_cont = valid(&s[0]) && s[0].dec >= Dec::Dac;
     for (j, c) in s.iter_mut().enumerate().take(upto + 1) {
         let tj = t[j];
         // The simplified form's coefficient j stands only with its value
@@ -1711,8 +1712,9 @@ pub fn centres(f: &Fun<'_>) -> Vec<f64> {
 pub fn usable(s: &crate::interval::Series, k: usize) -> bool {
     use crate::interval::Dec;
     s[0].dec >= Dec::Dac
-        && s[1..=k.min(s.len() - 1)]
-            .iter()
+        && s.iter()
+            .take(k + 1)
+            .skip(1)
             .all(|c| !c.is_empty() && c.dec >= Dec::Def)
 }
 

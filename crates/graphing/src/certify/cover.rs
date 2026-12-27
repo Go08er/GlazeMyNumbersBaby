@@ -332,7 +332,10 @@ enum Step {
 }
 
 fn kth(s: &Series, k: usize) -> DecInterval {
-    s.get(k).copied().unwrap_or_else(DecInterval::unknown)
+    s.iter()
+        .nth(k)
+        .copied()
+        .unwrap_or_else(DecInterval::unknown)
 }
 
 /// h's coefficient at a point, if valid there.

@@ -809,7 +809,7 @@ pub fn certify(f: &Fun<'_>, source: &str) -> Analysis {
         eprintln!("gaps {gap_boxes:?}: clear {clear0} {clear1} {clear2}");
         for g in &gap_boxes {
             let iv = crate::interval::Interval::new(g.a.0, g.b.0);
-            eprintln!("  {g:?}: {:?}", f.ser(iv, 2).map(|s| s.to_vec()));
+            eprintln!("  {g:?}: {:?}", f.ser(iv, 2));
         }
     }
     if let Some(p) = period {
