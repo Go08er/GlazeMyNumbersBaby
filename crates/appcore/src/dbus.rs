@@ -15,7 +15,9 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Largest message accepted (header fields + body). Desktop settings and
@@ -614,9 +616,70 @@ pub fn valid_signature(sig: &str) -> bool {
     true
 }
 
-/// Exactly one complete type (variant contents).
-fn single_type(sig: &str) -> bool {
-    valid_signature(sig) && !sig.is_empty() && complete_type(sig.as_bytes(), 0) == Some(sig.len())
+/// A valid signature or a part of it, with where each type in it ends: an
+/// array's type is read again for each element, but measured only once.
+#[derive(Clone)]
+struct Types<'s> {
+    sig: &'s [u8],
+    /// The index after the type that starts at each index of `sig`.
+    ends: Rc<[usize]>,
+    /// The part this is.
+    part: Range<usize>,
+}
+
+impl<'s> Types<'s> {
+    /// All of `sig`, a valid signature.
+    fn of(sig: &'s str) -> Self {
+        let sig = sig.as_bytes();
+        let mut ends: Vec<usize> = (1..=sig.len()).collect();
+        // Backwards, with the ends of the structs and dict entries whose
+        // start is still to come.
+        let mut open = Vec::new();
+        for i in (0..sig.len()).rev() {
+            match sig[i] {
+                b')' | b'}' => open.push(i + 1),
+                b'(' | b'{' => ends[i] = open.pop().unwrap_or(sig.len()),
+                b'a' => ends[i] = ends.get(i + 1).copied().unwrap_or(sig.len()),
+                _ => {}
+            }
+        }
+        let part = 0..sig.len();
+        let ends = ends.into();
+        Types { sig, ends, part }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.part.is_empty()
+    }
+
+    /// The first letter of the first type.
+    fn letter(&self) -> u8 {
+        self.sig[self.part.start]
+    }
+
+    /// Exactly one complete type (variant contents).
+    fn is_single(&self) -> bool {
+        !self.is_empty() && self.ends[self.part.start] == self.part.end
+    }
+
+    /// The first type, and what comes after it.
+    fn split_first(&self) -> (Self, Self) {
+        let Range { start, end } = self.part;
+        let middle = self.ends[start];
+        (self.part(start..middle), self.part(middle..end))
+    }
+
+    /// The types in the array, struct or dict entry this is.
+    fn inside(&self) -> Self {
+        let Range { start, end } = self.part;
+        let closing = usize::from(self.letter() != b'a');
+        self.part(start + 1..end - closing)
+    }
+
+    fn part(&self, part: Range<usize>) -> Self {
+        let (sig, ends) = (self.sig, self.ends.clone());
+        Types { sig, ends, part }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -726,13 +789,13 @@ fn encode_call(
 
 /// What [`Reader::value`] has still to read.
 enum Todo<'s> {
-    /// Values of the types in a signature, one after the other.
-    Values(&'s str, Depth),
+    /// Values of these types, one after the other.
+    Values(Types<'s>, Depth),
     /// An array's elements, as many as there are up to `end`. (The
     /// reading always comes to it: every type takes a byte at least, and
     /// `take` and `align` stop at the array's end.)
     Elements {
-        ty: &'s str,
+        ty: Types<'s>,
         depth: Depth,
         end: usize,
         /// The end of what the array is in.
@@ -813,21 +876,18 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
 
-    /// Read one value of the complete type at the start of `sig` (already
-    /// validated), itself `depth` containers deep; returns it and the rest
-    /// of the signature.
-    fn value<'s>(&mut self, sig: &'s str, depth: Depth) -> io::Result<(Value, &'s str)>
+    /// Read one value of the type `ty`, itself `depth` containers deep.
+    fn value<'s>(&mut self, ty: Types<'s>, depth: Depth) -> io::Result<Value>
     where
         'a: 's,
     {
-        let (ty, rest) = first_type(sig)?;
         let mut items = Vec::new();
         // The next one to read last.
         let mut todo = vec![Todo::Values(ty, depth)];
         while let Some(next) = todo.pop() {
             let (ty, depth) = match next {
-                Todo::Values(sig, depth) => {
-                    let (ty, rest) = first_type(sig)?;
+                Todo::Values(types, depth) => {
+                    let (ty, rest) = types.split_first();
                     if !rest.is_empty() {
                         todo.push(Todo::Values(rest, depth));
                     }
@@ -837,7 +897,8 @@ impl<'a> Reader<'a> {
                     self.end = outer_end;
                     continue;
                 }
-                Todo::Elements { ty, depth, .. } => {
+                Todo::Elements { ref ty, depth, .. } => {
+                    let ty = ty.clone();
                     todo.push(next);
                     (ty, depth)
                 }
@@ -849,10 +910,10 @@ impl<'a> Reader<'a> {
             if self.values > MAX_VALUES {
                 return Err(err("message too complex"));
             }
-            let item = match ty.as_bytes()[0] {
+            let item = match ty.letter() {
                 b'v' => {
-                    let inner = self.signature()?;
-                    if !single_type(inner) {
+                    let inner = Types::of(self.signature()?);
+                    if !inner.is_single() {
                         return Err(err("variant must hold exactly one type"));
                     }
                     todo.push(Todo::Values(inner, depth + 1));
@@ -860,19 +921,18 @@ impl<'a> Reader<'a> {
                 }
                 b'(' | b'{' => {
                     self.align(8)?;
-                    let fields = &ty[1..ty.len() - 1];
-                    todo.push(Todo::Values(fields, depth + 1));
+                    todo.push(Todo::Values(ty.inside(), depth + 1));
                     Item::Struct
                 }
                 b'a' => {
-                    let ty = &ty[1..];
+                    let ty = ty.inside();
                     let len = self.u32()? as usize;
-                    self.align(alignment(ty))?;
+                    self.align(alignment(ty.letter()))?;
                     let end = self.pos.checked_add(len).ok_or_else(|| err("overflow"))?;
                     if end > self.end {
                         return Err(err("array overruns its container"));
                     }
-                    if ty == "y" {
+                    if ty.letter() == b'y' {
                         Item::Bytes(self.take(len)?.to_vec())
                     } else {
                         // Decode strictly within the array's byte range.
@@ -890,7 +950,7 @@ impl<'a> Reader<'a> {
             };
             items.push((depth, item));
         }
-        Ok((Value(items), rest))
+        Ok(Value(items))
     }
 
     /// Read one value of a type that holds no other.
@@ -917,17 +977,12 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The complete type at the start of a valid signature, and the rest of it.
-fn first_type(sig: &str) -> io::Result<(&str, &str)> {
-    let end = complete_type(sig.as_bytes(), 0).ok_or_else(|| err("invalid signature"))?;
-    Ok(sig.split_at(end))
-}
-
-fn alignment(sig: &str) -> usize {
-    match sig.as_bytes().first() {
-        Some(b'n' | b'q') => 2,
-        Some(b'b' | b'i' | b'u' | b'h' | b's' | b'o' | b'a') => 4,
-        Some(b'x' | b't' | b'd' | b'(' | b'{') => 8,
+/// Of a value whose type begins with `letter`.
+fn alignment(letter: u8) -> usize {
+    match letter {
+        b'n' | b'q' => 2,
+        b'b' | b'i' | b'u' | b'h' | b's' | b'o' | b'a' => 4,
+        b'x' | b't' | b'd' | b'(' | b'{' => 8,
         _ => 1,
     }
 }
@@ -988,7 +1043,8 @@ fn decode(data: &[u8]) -> io::Result<Message> {
         r.align(8)?;
         let code = r.take(1)?[0];
         let sig = r.signature()?;
-        if !single_type(sig) {
+        let ty = Types::of(sig);
+        if !ty.is_single() {
             return Err(err("bad header field"));
         }
         // Known fields must have their specified wire type and appear once.
@@ -1007,7 +1063,7 @@ fn decode(data: &[u8]) -> io::Result<Message> {
                 return Err(err("duplicate header field"));
             }
         }
-        let (v, _) = r.value(sig, 1)?;
+        let v = r.value(ty, 1)?;
         match (code, v.0.into_iter().next().map(|(_, item)| item)) {
             (1, Some(Item::Str(s))) => msg.path = Some(s),
             (2, Some(Item::Str(s))) => msg.interface = Some(s),
@@ -1027,11 +1083,11 @@ fn decode(data: &[u8]) -> io::Result<Message> {
     if !valid_signature(&body_sig) {
         return Err(err("invalid body signature"));
     }
-    let mut sig = body_sig.as_str();
-    while !sig.is_empty() {
-        let (v, tail) = br.value(sig, 0)?;
-        msg.body.push(v);
-        sig = tail;
+    let mut types = Types::of(&body_sig);
+    while !types.is_empty() {
+        let (ty, rest) = types.split_first();
+        msg.body.push(br.value(ty, 0)?);
+        types = rest;
     }
     if br.pos != body.len() {
         return Err(err("trailing bytes in body"));
@@ -1618,7 +1674,7 @@ mod tests {
         let ends_inside = |sig: &str, len: u32, words: &[u32]| {
             let mut body = Writer(Vec::new());
             body.u32(len);
-            body.align(alignment(&sig[1..]));
+            body.align(alignment(sig.as_bytes()[1]));
             words.iter().for_each(|word| body.u32(*word));
             let whole = decode(&reply(sig, body.0.clone()));
             assert!(whole.is_err(), "{sig} of {len} bytes: {whole:?}");
@@ -1660,7 +1716,7 @@ mod tests {
         }
         assert!(!valid_signature(&"(".repeat(40)));
         assert!(!valid_signature(&("a".repeat(40) + "y")));
-        assert!(!single_type("ss"));
+        assert!(!Types::of("ss").is_single());
     }
 
     #[test]
