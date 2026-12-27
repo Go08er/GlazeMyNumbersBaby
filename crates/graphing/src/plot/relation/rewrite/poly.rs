@@ -151,6 +151,11 @@ impl Mono {
         (product(1), product(0))
     }
 
+    /// The largest square in it: x⁵y²/z has x⁴y².
+    pub(super) fn square(&self) -> Mono {
+        Mono::of(self.0.iter().map(|&k| (k - k % 2).max(0)))
+    }
+
     /// Its k-th root, where every exponent is a multiple of k.
     pub(super) fn root(&self, k: i32) -> Option<Mono> {
         let whole = self.0.iter().all(|e| e % k == 0);
