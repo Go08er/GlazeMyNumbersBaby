@@ -68,7 +68,6 @@ calls crates/graphing/src/plot/explicit.rs ExplicitSampler::segment
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::shape
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::structure
 calls crates/graphing/src/plot/ifn.rs IntervalFn::exact::ev
-calls crates/graphing/src/plot/mod.rs sort_by
 calls crates/graphing/src/plot/relation/cuts.rs Builder::call
 calls crates/graphing/src/plot/relation/cuts.rs Builder::constant
 calls crates/graphing/src/plot/relation/cuts.rs Builder::cut_zero

@@ -248,16 +248,18 @@ fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
 /// each half again, no part of it does.)
 fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> std::cmp::Ordering, cancel: &Cancel<'_>) {
     const AT_ONCE: usize = 1024;
-    if cancel.is_set() {
-        return;
+    let mut todo = vec![v];
+    while let Some(part) = todo.pop() {
+        if cancel.is_set() {
+            return;
+        }
+        if part.len() <= AT_ONCE {
+            part.sort_unstable_by(order);
+        } else {
+            let (low, _, high) = part.select_nth_unstable_by(part.len() / 2, order);
+            todo.extend([high, low]);
+        }
     }
-    if v.len() <= AT_ONCE {
-        v.sort_unstable_by(order);
-        return;
-    }
-    let (low, _, high) = v.select_nth_unstable_by(v.len() / 2, order);
-    sort_by(low, order, cancel);
-    sort_by(high, order, cancel);
 }
 
 /// Counts the work of the plots that report to it, and stops them once it
@@ -472,5 +474,22 @@ pub(crate) fn axis_point(axis: Axis, t: f64, d: f64) -> Point {
     match axis {
         Axis::X => Point { x: t, y: d },
         Axis::Y => Point { x: d, y: t },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_sort_can_be_stopped() {
+        // (Each number once, in no order.)
+        let mixed = || -> Vec<u64> { (0..10_007).map(|i| i * 5_003 % 10_007).collect() };
+        let mut sorted = mixed();
+        sort_by(&mut sorted, &Ord::cmp, &Cancel(None));
+        assert!(sorted.is_sorted());
+        let mut left = mixed();
+        sort_by(&mut left, &Ord::cmp, &Cancel(Some(&AtomicBool::new(true))));
+        assert_eq!(left, mixed());
     }
 }
