@@ -996,6 +996,8 @@ impl GraphingPage {
         // At rest its text is set as DGMNB's field sets it (fit.rs
         // `rest_line`); the entry's own shows while it has the focus.
         let rest = entry.delegate().and_downcast::<gtk::Text>().map(|text| {
+            // At the left, where the line is.
+            fit::read_left_to_right(&text);
             let rest = fit::rest_line(
                 &entry,
                 &entry,
@@ -1711,12 +1713,13 @@ impl GraphingPage {
             }
             for v in &item.display_items {
                 let l = gtk::Label::new(Some(v));
-                l.add_css_class(if item.is_text {
-                    "wc-kgf-text"
+                if item.is_text {
+                    l.add_css_class("wc-kgf-text");
+                    l.set_xalign(0.0);
                 } else {
-                    "wc-kgf-value"
-                });
-                l.set_xalign(0.0);
+                    l.add_css_class("wc-kgf-value");
+                    l.set_xalign(fit::read_left_to_right(&l));
+                }
                 l.set_wrap(true);
                 l.set_selectable(true);
                 spoken(&l, v);
@@ -1726,6 +1729,7 @@ impl GraphingPage {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                 let a = gtk::Label::new(Some(&g.expression));
                 a.add_css_class("wc-kgf-value");
+                fit::read_left_to_right(&a);
                 spoken(&a, &g.expression);
                 let b = gtk::Label::new(Some(&g.direction));
                 b.add_css_class("wc-kgf-text");
@@ -1757,6 +1761,9 @@ impl GraphingPage {
                 .width_chars(7)
                 .css_classes(["wc-range-entry"])
                 .build();
+            if let Some(text) = e.delegate() {
+                EntryExt::set_alignment(&e, fit::read_left_to_right(&text));
+            }
             e.update_property(&[gtk::accessible::Property::Label(label)]);
             e
         };

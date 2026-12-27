@@ -42,7 +42,7 @@ use gmnb_theme::types::{
 };
 
 use super::animations_enabled;
-use super::fit::{draw_line, pango_font};
+use super::fit::{draw_line, line_layout};
 
 type ViewportFn = Box<dyn Fn(&Viewport)>;
 
@@ -853,11 +853,7 @@ impl GraphView {
 
     /// A label's line in the style's `graph.canvas.label` font.
     fn label_layout(&self, text: &str, font: &Font) -> pango::Layout {
-        let layout = self.create_pango_layout(Some(text));
-        let (fd, attrs) = pango_font(font, font.size);
-        layout.set_font_description(Some(&fd));
-        layout.set_attributes(Some(&attrs));
-        layout
+        line_layout(&self.pango_context(), text, font, font.size, false)
     }
 
     /// The height of `font`'s capitals (what DGMNB centres a line on).

@@ -212,8 +212,21 @@ pub fn unhinted(widget: &impl IsA<gtk::Widget>) -> pango::Context {
     context
 }
 
+/// Has a toolkit label or field read from left to right, as [`line_layout`]
+/// does; the alignment that keeps its text on the side the window's
+/// direction puts it.
+pub fn read_left_to_right(widget: &impl IsA<gtk::Widget>) -> f32 {
+    let mirrored = widget.direction() == gtk::TextDirection::Rtl;
+    widget.set_direction(gtk::TextDirection::Ltr);
+    if mirrored { 1.0 } else { 0.0 }
+}
+
 /// One line of `text` in `font` at `size` pixels. `markup`: `text` is a
 /// key label's ([`parse_markup`]).
+///
+/// A line without a letter (`-12`, `5 - 17 =`, `0001 0010`) would take the
+/// window's direction, and read "12-" in one laid out from right to left:
+/// it reads from left to right in every language, as in Windows Calculator.
 pub fn line_layout(
     context: &pango::Context,
     text: &str,
@@ -221,6 +234,7 @@ pub fn line_layout(
     size: f32,
     markup: bool,
 ) -> pango::Layout {
+    context.set_base_dir(pango::Direction::Ltr);
     let layout = pango::Layout::new(context);
     let (fd, attrs) = pango_font(font, size);
     layout.set_font_description(Some(&fd));

@@ -123,7 +123,17 @@ fn pictured(
         .output()
         .expect("GMNB ran");
     let err = String::from_utf8_lossy(&out.stderr);
-    Pixbuf::from_file(&shot).unwrap_or_else(|e| panic!("no picture ({e}): {err}"))
+    let p = Pixbuf::from_file(&shot).unwrap_or_else(|e| panic!("no picture ({e}): {err}"));
+    // Over its bytes, which `pixel` then reads without a copy of them all.
+    Pixbuf::from_bytes(
+        &p.read_pixel_bytes(),
+        p.colorspace(),
+        p.has_alpha(),
+        p.bits_per_sample(),
+        p.width(),
+        p.height(),
+        p.rowstride(),
+    )
 }
 
 fn pixel(p: &Pixbuf, x: i32, y: i32) -> [u8; 3] {
@@ -150,6 +160,127 @@ fn ink(p: &Pixbuf, bg: [u8; 3], (x0, y0, x1, y1): (i32, i32, i32, i32)) -> (i32,
         }
     }
     found
+}
+
+/// Whether two shapes are the same, but for the fraction of a pixel each
+/// begins at.
+fn alike(a: &[Vec<bool>], b: &[Vec<bool>]) -> bool {
+    let pixels = || a.iter().flatten().zip(b.iter().flatten());
+    let differing = pixels().filter(|(a, b)| a != b).count();
+    let inked = pixels().filter(|(a, _)| **a).count();
+    a.len() == b.len() && a[0].len() == b[0].len() && differing * 3 < inked
+}
+
+/// The shape of what stands on the plain ground of `area`, wherever in it
+/// that is.
+fn shape(p: &Pixbuf, area: (i32, i32, i32, i32)) -> Vec<Vec<bool>> {
+    let ground = pixel(p, area.0, area.1);
+    let (x0, y0, x1, y1) = ink(p, ground, area);
+    let inked = |x, y| {
+        let c = pixel(p, x, y);
+        (0..3).any(|i| c[i].abs_diff(ground[i]) > 60)
+    };
+    (y0..=y1)
+        .map(|y| (x0..=x1).map(|x| inked(x, y)).collect())
+        .collect()
+}
+
+/// A number and a calculation read from left to right in every language, as
+/// in Windows Calculator (`FlowDirection="LeftToRight"`): -12 isn't "12-",
+/// 0001 0010 1100 not 1100 0010 0001. The window is still laid out from
+/// right to left.
+#[test]
+fn numbers_read_from_left_to_right_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let memory = ("GMNB_STEPS", "showtab:memory");
+    let typed = ("GMNB_STEPS", "focus:wc-eq-entry;focuskeys:-12");
+    // Each place: what it is, from where to where across the window left to
+    // right and right to left, and from where to where down it.
+    type Place = (&'static str, [(i32, i32); 2], (i32, i32));
+    let standard: &[Place] = &[
+        ("the expression", [(310, 596), (610, 896)], (56, 76)),
+        ("the display", [(310, 596), (610, 896)], (90, 150)),
+        ("history's expression", [(700, 860), (60, 290)], (100, 117)),
+        ("history's result", [(700, 884), (60, 290)], (122, 146)),
+    ];
+    let memorized: &[Place] = &[("the memory", [(700, 884), (60, 290)], (104, 126))];
+    let value = [(60, 590), (312, 840)];
+    let programmer: &[Place] = &[
+        ("the display", [(60, 596), (360, 896)], (80, 136)),
+        ("HEX", value, (139, 155)),
+        ("DEC", value, (165, 181)),
+        ("OCT", value, (191, 207)),
+        ("BIN", value, (217, 233)),
+    ];
+    let converter: &[Place] = &[("the value", [(8, 300), (322, 614)], (60, 104))];
+    let graph: &[Place] = &[
+        ("the axis across", [(470, 510), (122, 162)], (345, 358)),
+        ("the axis up", [(627, 660), (279, 312)], (470, 485)),
+    ];
+    let equation: &[Place] = &[("the equation typed", [(48, 240), (658, 850)], (65, 84))];
+    for (mode, keys, more, places) in [
+        ("standard", "5-17=", &[][..], standard),
+        ("standard", "5-17={ctrl+m}", &[memory], memorized),
+        ("programmer", "305419896{f5}", &[], programmer),
+        ("programmer", "300{f8}", &[], &programmer[..1]),
+        ("programmer", "305419896{f9}", &[], programmer),
+        ("temperature", "12{f9}", &[], converter),
+        ("graphing", "", &[], graph),
+        ("graphing", "", &[typed], equation),
+    ] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more = [
+                more,
+                &[
+                    ("LC_ALL", language),
+                    ("GMNB_STEPS_AFTER_MS", "300"),
+                    ("GMNB_STEPS_GAP_MS", "100"),
+                ],
+            ]
+            .concat();
+            pictured(&display, "numbers", mode, keys, "900x640", &more)
+        });
+        for (place, [there, here], (top, bottom)) in places {
+            assert!(
+                alike(
+                    &shape(&left, (there.0, *top, there.1, *bottom)),
+                    &shape(&right, (here.0, *top, here.1, *bottom)),
+                ),
+                "{mode}: {place} isn't what it is left to right"
+            );
+        }
+    }
+}
+
+/// What is copied there is the number, and pasted back it is the same one.
+#[test]
+fn a_negative_number_is_copied_and_pasted_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let said = stepped(
+        &display,
+        "copied",
+        "keys:5-17={ctrl+c}{esc};value;keys:{ctrl+v};wait:500;value;keys:+2=;value",
+        &[("LC_ALL", "ar_EG.UTF-8"), ("GMNB_MODE", "standard")],
+    );
+    let values: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: value "))
+        .collect();
+    assert_eq!(values, ["0", "-12", "-10"]);
 }
 
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,
