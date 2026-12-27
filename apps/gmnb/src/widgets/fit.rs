@@ -574,6 +574,14 @@ impl FitLabel {
         }
     }
 
+    /// Sets the line at its reading direction's start: at the right in a
+    /// language read from there ([`Align`]'s ends are the screen's).
+    pub fn align_as_read(&self) {
+        if self.direction() == gtk::TextDirection::Rtl {
+            self.set_align(Align::End);
+        }
+    }
+
     /// Shadows round the text: what `text-shadow` is for a label (the
     /// window's halo on a see-through window).
     pub fn set_halo(&self, halo: &[gmnb_theme::types::Shadow]) {

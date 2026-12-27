@@ -385,6 +385,7 @@ impl ConverterPage {
         let texts = Texts::default();
         let supp_header = FitLabel::new();
         supp_header.add_css_class("wc-conv-caption");
+        supp_header.align_as_read();
         supp_header.set_size_request(-1, mc::CAPTION_H as i32);
         texts.add(&supp_header, "converter.caption", 1.0);
         supp_header.set_margin_bottom((mc::CAPTION_STEP - mc::CAPTION_H) as i32);
@@ -394,6 +395,7 @@ impl ConverterPage {
         let line = |class: &str, height: f32, path: &'static str, min: f32| {
             let l = FitLabel::new();
             l.add_css_class(class);
+            l.align_as_read();
             l.set_size_request(-1, height as i32);
             texts.add(&l, path, min);
             l
@@ -409,7 +411,8 @@ impl ConverterPage {
         status.set_hexpand(true);
         status.set_margin_bottom((mc::STATUS_STEP - mc::STATUS_H) as i32);
         // "Update rates", set as DGMNB sets it: centred in its button,
-        // which starts the gap after the time's text (to the fraction).
+        // which starts the gap after the time's text (to the fraction), on
+        // its other side in a language read from right to left.
         let refresh_text = FitLabel::drawn();
         refresh_text.set_text("Update rates");
         refresh_text.set_align(Align::Center);
@@ -425,12 +428,17 @@ impl ConverterPage {
                 let Some(after) = after.upgrade() else {
                     return (0.0, 0.0);
                 };
-                let end = gtk::graphene::Point::new(after.text_width(), 0.0);
-                let Some(end) = after.compute_point(l, &end) else {
+                let away = mc::REFRESH_GAP + mc::REFRESH_W / 2.0;
+                let middle = if l.direction() == gtk::TextDirection::Rtl {
+                    after.width() as f32 - after.text_width() - away
+                } else {
+                    after.text_width() + away
+                };
+                let middle = gtk::graphene::Point::new(middle, 0.0);
+                let Some(middle) = after.compute_point(l, &middle) else {
                     return (0.0, 0.0);
                 };
-                let middle = end.x() + mc::REFRESH_GAP + mc::REFRESH_W / 2.0;
-                (middle - l.width() as f32 / 2.0, 0.0)
+                (middle.x() - l.width() as f32 / 2.0, 0.0)
             });
         }
         let refresh = gtk::Button::builder()

@@ -832,11 +832,8 @@ impl Window {
         start.append(&back);
         let title = FitLabel::new();
         title.add_css_class("wc-title");
-        // Beside the menu button, which is on the right in a language read
-        // that way (the label's own ends are the screen's).
-        if title.direction() == gtk::TextDirection::Rtl {
-            title.set_align(crate::widgets::fit::Align::End);
-        }
+        // Beside the menu button.
+        title.align_as_read();
         let min = appcore::metrics::text::TITLE_MIN_SIZE;
         crate::widgets::fit::follow(&title, "header.title", min, None);
         let gap = wm::HEADER_BUTTON_STEP - ctl::ICON_BUTTON + wm::HEADER_TITLE_GAP;

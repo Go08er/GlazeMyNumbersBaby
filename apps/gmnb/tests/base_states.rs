@@ -301,6 +301,41 @@ fn the_values_are_at_the_right_in_a_language_read_that_way() {
     }
 }
 
+/// So are the lines under them there: "About equal to", the rate, and the
+/// time with "Update rates" on its other side. The keys' labels alone are as
+/// they are otherwise: "+/−" read "−/+".
+#[test]
+fn the_lines_under_the_values_are_at_the_right_in_a_language_read_that_way() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let arabic = [("LC_ALL", "ar_EG.UTF-8")];
+    let picture = |mode, more| pictured(&display, "rtl-lines", mode, "12.5", "360x600", more);
+    let (first, second) = ((300, 316), (324, 340));
+    for (mode, lines) in [("volume", &[first][..]), ("currency", &[first, second])] {
+        let [left, right] = [&[][..], &arabic].map(|more| picture(mode, more));
+        for &(top, bottom) in lines {
+            let [was, now] = [&left, &right].map(|p| {
+                let (l, _, r, _) = ink(p, pixel(p, 4, 321), (0, top, 360, bottom));
+                (l, r)
+            });
+            let case = format!("{mode}, the line at {top}: {was:?}, then {now:?}");
+            assert!((359 - now.1 - was.0).abs() <= 2, "{case}");
+            assert!((359 - now.0 - was.1).abs() <= 2, "{case}");
+        }
+        let key = |p| -> Vec<[u8; 3]> {
+            let across = |y| (20..115).map(move |x| pixel(p, x, y));
+            (555..590).flat_map(across).collect()
+        };
+        assert!(key(&left) == key(&right), "{mode}: +/− is another");
+    }
+}
+
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,
 /// is far wider than the History row. DGMNB sets it at 8 px high (ink);
 /// at its full 22 px (17 high) it could only be shown cut at its start.
