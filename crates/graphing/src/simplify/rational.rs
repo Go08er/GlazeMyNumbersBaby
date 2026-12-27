@@ -10,7 +10,6 @@
 use super::q::Q;
 use crate::ast::{BinOp, Expr};
 use crate::compile::syntactic_rational;
-use crate::flat::{Below, Part, View, all_but_exponents};
 
 /// The highest degree handled.
 pub const MAX_DEGREE: usize = 64;
@@ -333,7 +332,7 @@ impl Rational {
 /// `e` as a rational function of x with exact coefficients, if it is one
 /// (x, exact constants, + − × ÷ and integer powers).
 pub fn rational_form(e: &Expr) -> Option<RationalForm> {
-    let (n, d) = parts(e.flat().part())?;
+    let (n, d) = parts(e)?;
     let (reduced, g) = Rational::new(n, d)?;
     Some(RationalForm {
         reduced,
@@ -342,43 +341,53 @@ pub fn rational_form(e: &Expr) -> Option<RationalForm> {
 }
 
 /// (numerator, denominator), not yet reduced.
-fn parts(e: Part<'_>) -> Option<(Poly, Poly)> {
+fn parts(e: &Expr) -> Option<(Poly, Poly)> {
     let one = || Poly::constant(Q::ONE);
-    e.up_some_by(all_but_exponents, |e, below: Below<'_, (Poly, Poly)>| {
-        Some(match e.view() {
-            View::X => (Poly::x(), one()),
-            View::Num(v, lit) => (Poly::constant(lit.q(v)?), one()),
-            View::Neg(_) => {
-                let (n, d) = below.one();
-                (n.neg()?, d)
-            }
-            View::Degrees(_) => below.one(),
-            View::Bin(BinOp::Pow, _, b) => {
-                let (n, d) = below.one();
-                let typed = crate::compile::Reading::Typed;
-                let (p, q) = syntactic_rational(&b.tree(), typed)?;
-                let times = p.unsigned_abs();
-                if q != 1 || times as usize > MAX_DEGREE || (p <= 0 && n.is_zero()) {
+    Some(match e {
+        Expr::X => (Poly::x(), one()),
+        Expr::Num(v, lit) => (Poly::constant(lit.q(*v)?), one()),
+        Expr::Neg(a) => {
+            let (n, d) = parts(a)?;
+            (n.neg()?, d)
+        }
+        Expr::Degrees(a) => parts(a)?,
+        Expr::Bin(op, a, b) => match op {
+            BinOp::Pow => {
+                let (p, q) = syntactic_rational(b, crate::compile::Reading::Typed)?;
+                if q != 1 || p.unsigned_abs() as usize > MAX_DEGREE {
                     return None;
                 }
+                let (n, d) = parts(a)?;
                 if p >= 0 {
-                    (n.pow(times)?, d.pow(times)?)
+                    if p == 0 && n.is_zero() {
+                        return None;
+                    }
+                    (n.pow(p as u32)?, d.pow(p as u32)?)
                 } else {
-                    (d.pow(times)?, n.pow(times)?)
+                    if n.is_zero() {
+                        return None;
+                    }
+                    (d.pow(p.unsigned_abs())?, n.pow(p.unsigned_abs())?)
                 }
             }
-            View::Bin(op, ..) => {
-                let ((an, ad), (bn, bd)) = below.two();
+            _ => {
+                let (an, ad) = parts(a)?;
+                let (bn, bd) = parts(b)?;
                 match op {
                     BinOp::Add => (an.mul(&bd)?.add(&bn.mul(&ad)?)?, ad.mul(&bd)?),
                     BinOp::Sub => (an.mul(&bd)?.sub(&bn.mul(&ad)?)?, ad.mul(&bd)?),
                     BinOp::Mul => (an.mul(&bn)?, ad.mul(&bd)?),
-                    BinOp::Div if !bn.is_zero() => (an.mul(&bd)?, ad.mul(&bn)?),
-                    _ => return None,
+                    BinOp::Div => {
+                        if bn.is_zero() {
+                            return None;
+                        }
+                        (an.mul(&bd)?, ad.mul(&bn)?)
+                    }
+                    BinOp::Pow => unreachable!(),
                 }
             }
-            _ => return None,
-        })
+        },
+        _ => return None,
     })
 }
 

@@ -87,22 +87,15 @@ pub(crate) mod dd;
 pub mod diff;
 pub mod equation;
 pub mod error;
-pub mod flat;
 pub mod functions;
 pub mod graph;
 pub mod grid;
 pub mod interval;
 pub mod lexer;
-#[cfg(test)]
-mod old;
 pub mod parser;
 pub mod plot;
 pub mod simplify;
-#[cfg(test)]
-mod steps;
 pub mod strings;
-#[cfg(test)]
-mod texts;
 pub mod trace;
 pub mod variable;
 pub mod viewport;

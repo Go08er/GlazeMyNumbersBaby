@@ -12,10 +12,8 @@
 
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::compile::{Written, written};
-use crate::flat::{Asks, Below, FromLast, Part, View};
 use crate::functions::TrigUnit;
 use crate::simplify::{add, call, div, int, is_num, mul, neg, num, pow, pow_rat, sub};
-use std::cell::Cell;
 
 /// Node budget of [`derivative`]: generous for anything typed by hand,
 /// small enough that a pathological input fails fast instead of exhausting
@@ -35,27 +33,33 @@ pub fn derivative(e: &Expr, unit: TrigUnit) -> Option<Expr> {
 /// cost about `max_nodes` nodes. The count is an over-estimate, so the
 /// returned tree never has more than `max_nodes` nodes.
 pub fn derivative_bounded(e: &Expr, unit: TrigUnit, max_nodes: usize) -> Option<Expr> {
-    Cx::new(unit, max_nodes).derivative(e)
-}
-
-/// [`derivative_bounded`], and what is left of the budget, spent or not.
-#[cfg(test)]
-pub(crate) fn derivative_counted(
-    e: &Expr,
-    unit: TrigUnit,
-    max_nodes: usize,
-) -> (Option<Expr>, usize) {
-    let cx = Cx::new(unit, max_nodes);
-    (cx.derivative(e), cx.left.get())
+    let mut cx = Cx {
+        k: unit.to_radians_factor(),
+        left: max_nodes,
+    };
+    d(e, &mut cx)
 }
 
 /// Differentiation context: the angle-unit factor and the remaining budget.
 struct Cx {
     k: f64,
-    left: Cell<usize>,
+    left: usize,
 }
 
-fn free(e: Part<'_>) -> bool {
+impl Cx {
+    /// Pays for `n` new nodes; `None` once the budget is spent.
+    fn charge(&mut self, n: usize) -> Option<()> {
+        self.left = self.left.checked_sub(n)?;
+        Some(())
+    }
+
+    /// Pays for copying `e` (and building around it) `times` times.
+    fn charge_copies(&mut self, e: &Expr, times: usize) -> Option<()> {
+        self.charge(times.saturating_mul(e.depth_and_size().1))
+    }
+}
+
+fn free(e: &Expr) -> bool {
     !e.contains_x()
 }
 
@@ -68,125 +72,117 @@ fn sq(e: Expr) -> Expr {
     pow_rat(e, 2, 1)
 }
 
-impl Cx {
-    fn new(unit: TrigUnit, max_nodes: usize) -> Cx {
-        Cx {
-            k: unit.to_radians_factor(),
-            left: Cell::new(max_nodes),
-        }
+fn d(e: &Expr, cx: &mut Cx) -> Option<Expr> {
+    cx.charge(1)?;
+    if free(e) {
+        return Some(num(0.0));
     }
-
-    /// Pays for `n` new nodes; `None` once the budget is spent.
-    fn charge(&self, n: usize) -> Option<()> {
-        self.left.set(self.left.get().checked_sub(n)?);
-        Some(())
-    }
-
-    /// Pays for copying `e` (and building around it) `times` times.
-    fn charge_copies(&self, e: Part<'_>, times: usize) -> Option<()> {
-        self.charge(times.saturating_mul(e.size()))
-    }
-
-    fn derivative(&self, e: &Expr) -> Option<Expr> {
-        e.flat()
-            .part()
-            .up_some_by(|e| self.asks(e), |e, below| self.combine(e, below))
-    }
-
-    /// The parts whose derivatives that of `e` is made from. Of two factors
-    /// or arguments, one free of x is left out.
-    fn asks<'e>(&self, e: Part<'e>) -> Option<Asks<'e, Expr>> {
-        self.charge(1)?;
-        if e.view() == View::X {
-            return Some(Asks::Nothing(num(1.0)));
-        }
-        if free(e) {
-            return Some(Asks::Nothing(num(0.0)));
-        }
-        let varying = |a, b| match (free(a), free(b)) {
-            (true, _) => Asks::Only(b),
-            (_, true) => Asks::Only(a),
-            _ => Asks::Children,
-        };
-        Some(match e.view() {
-            View::Bin(op, a, b) => {
-                // Each rule copies a, b and e at most twice in total.
-                self.charge_copies(e, 2)?;
-                match op {
-                    BinOp::Add | BinOp::Sub => Asks::Children,
-                    BinOp::Mul | BinOp::Div | BinOp::Pow => varying(a, b),
-                }
-            }
-            View::Call(f, args) => match (f, two(args)) {
-                (Func::LogBase, Some((b, u))) => varying(b, u),
-                (Func::Mod, Some((u, v))) if free(v) => Asks::Only(u),
-                (Func::Root, Some((u, n))) if free(n) => Asks::Only(u),
-                (Func::Mod | Func::Min | Func::Max, _) | (_, None) => Asks::Children,
-                _ => return None,
-            },
-            _ => Asks::Children,
-        })
-    }
-
-    /// The derivative of `e` from those it asks for.
-    fn combine(&self, e: Part<'_>, below: Below<'_, Expr>) -> Option<Expr> {
-        Some(match e.view() {
-            View::Neg(_) => neg(below.one()),
-            View::Bin(op @ (BinOp::Add | BinOp::Sub), ..) => {
-                let (da, db) = below.two();
-                if op == BinOp::Add {
-                    add(da, db)
-                } else {
-                    sub(da, db)
-                }
-            }
-            View::Bin(op, a, b) => {
-                let (da, db) = of_two(a, b, below);
-                match op {
-                    BinOp::Mul => product(a, da, b, db),
-                    BinOp::Div => quotient(a, da, b, db),
-                    _ => return power(e, a, da, b, db),
-                }
-            }
-            View::Call(f, args) => match (f, two(args)) {
-                (Func::Min | Func::Max, Some(_)) => return self.extreme(f, e, below),
-                (Func::LogBase, Some((b, u))) => {
-                    let (db, du) = of_two(b, u, below);
-                    return self.log(b, db, u, du);
-                }
-                (Func::Mod, Some((u, v))) => {
-                    // u − v·floor(u/v)
-                    if free(v) {
-                        return Some(below.one());
+    Some(match e {
+        Expr::X => num(1.0),
+        Expr::Num(..) | Expr::Const(_) | Expr::Y | Expr::Var(_) => num(0.0),
+        Expr::Neg(a) => neg(d(a, cx)?),
+        Expr::Degrees(a) => d(a, cx)?,
+        Expr::Bin(op, a, b) => {
+            let (a, b) = (&**a, &**b);
+            // Each rule copies a, b and e at most twice in total.
+            cx.charge_copies(e, 2)?;
+            match op {
+                BinOp::Add => add(d(a, cx)?, d(b, cx)?),
+                BinOp::Sub => sub(d(a, cx)?, d(b, cx)?),
+                BinOp::Mul => {
+                    if free(a) {
+                        mul(a.clone(), d(b, cx)?)
+                    } else if free(b) {
+                        mul(d(a, cx)?, b.clone())
+                    } else {
+                        add(mul(d(a, cx)?, b.clone()), mul(a.clone(), d(b, cx)?))
                     }
-                    let (du, dv) = below.two();
-                    self.charge_copies(u, 1)?;
-                    self.charge_copies(v, 1)?;
-                    sub(du, mul(dv, call(Func::Floor, div(u.tree(), v.tree()))))
                 }
-                (Func::Root, Some((u, n))) => {
-                    // root(u, n)' = root(u, n) / (n·u) · u'
-                    self.charge_copies(u, 2)?;
-                    self.charge_copies(n, 2)?;
-                    mul(div(e.tree(), mul(n.tree(), u.tree())), below.one())
+                BinOp::Div => {
+                    if free(b) {
+                        div(d(a, cx)?, b.clone())
+                    } else if free(a) {
+                        // (c/b)' = -c·b'/b²
+                        neg(div(mul(a.clone(), d(b, cx)?), sq(b.clone())))
+                    } else {
+                        div(
+                            sub(mul(d(a, cx)?, b.clone()), mul(a.clone(), d(b, cx)?)),
+                            sq(b.clone()),
+                        )
+                    }
                 }
-                (_, None) => return self.single(f, e.children().next()?, below.one()),
-                _ => return None,
-            },
-            _ => below.one(),
-        })
-    }
+                BinOp::Pow => {
+                    if free(b) {
+                        let da = d(a, cx)?;
+                        // (Exponents as typed: a typed p = 2.0000000000000001
+                        // is no integer, and takes the general rule below,
+                        // its own number copied.)
+                        // Written as a ratio of integers, any size: its own
+                        // rule (review 15, R15-M-01: past 10⁶ it took the
+                        // general rule, b·a^(b−1), whose exponent b − 1 is
+                        // no written ratio, so the positive-base rule's).
+                        // Past what an i128 holds, or too long to carry, no
+                        // derivative.
+                        let written = match written(b, crate::compile::Reading::Typed) {
+                            Some(Written::Ratio(r)) => Some(r.parts()?),
+                            Some(Written::Long) => return None,
+                            None => None,
+                        };
+                        if let Some((0, _)) = written {
+                            // g⁰ is 1 only where g ≠ 0 (0⁰ is undefined, as
+                            // on the TI-84 Plus CE): so is its derivative 0,
+                            // 0/g keeping g's zeros out of its domain.
+                            return Some(Expr::bin(BinOp::Div, num(0.0), a.clone()));
+                        }
+                        if let Some((p, q)) = written {
+                            // (p/q)·a^((p-q)/q)·a'
+                            let coef = if q == 1 { int(p) } else { div(int(p), int(q)) };
+                            let (np, nq) = reduce(p.checked_sub(q)?, q);
+                            mul(mul(coef, pow_rat(a.clone(), np, nq)), da)
+                        } else {
+                            // b·a^(b-1)·a'
+                            mul(mul(b.clone(), pow(a.clone(), sub(b.clone(), num(1.0)))), da)
+                        }
+                    } else if free(a) {
+                        // a^b·ln(a)·b'
+                        let lna = if matches!(a, Expr::Const(Constant::E)) {
+                            num(1.0)
+                        } else {
+                            call(Func::Ln, a.clone())
+                        };
+                        mul(mul(e.clone(), lna), d(b, cx)?)
+                    } else {
+                        // a^b·(b'·ln a + b·a'/a)
+                        let t1 = mul(d(b, cx)?, call(Func::Ln, a.clone()));
+                        let t2 = div(mul(b.clone(), d(a, cx)?), a.clone());
+                        mul(e.clone(), add(t1, t2))
+                    }
+                }
+            }
+        }
+        Expr::Call(f, args) => return d_call(*f, args, cx),
+    })
+}
 
-    /// f(u)' for a function of one argument.
-    fn single(&self, f: Func, u: Part<'_>, du: Expr) -> Option<Expr> {
-        use Func::*;
-        let k = self.k;
+fn reduce(p: i128, q: i128) -> (i128, i128) {
+    fn gcd(a: i128, b: i128) -> i128 {
+        if b == 0 { a.abs() } else { gcd(b, a % b) }
+    }
+    let g = gcd(p, q).max(1);
+    (p / g, q / g)
+}
+
+fn d_call(f: Func, args: &[Expr], cx: &mut Cx) -> Option<Expr> {
+    use Func::*;
+    let k = cx.k;
+    if args.len() == 1 {
+        let u = &args[0];
+        let du = d(u, cx)?;
         if is_num(&du, 0.0) {
             return Some(num(0.0));
         }
         // Every rule below copies u at most three times.
-        self.charge_copies(u, 3)?;
-        let u = u.tree();
+        cx.charge_copies(u, 3)?;
         let c = |f: Func| call(f, u.clone());
         let one = || num(1.0);
         let inner = match f {
@@ -237,167 +233,79 @@ impl Cx {
             Abs => c(Sign),
             Floor | Ceil | Round | Sign => return Some(num(0.0)),
             Min | Max => one(),
-            Factorial | DoubleFactorial | Root | LogBase | Mod | NCr | NPr => return None,
+            Factorial | DoubleFactorial => return None,
+            Root | LogBase | Mod | NCr | NPr => unreachable!("binary"),
         };
-        Some(mul(inner, du))
+        return Some(mul(inner, du));
     }
-
-    /// log(b, u)' = (ln u/ln b)', paid for like that quotient.
-    fn log(&self, b: Part<'_>, db: Option<Expr>, u: Part<'_>, du: Option<Expr>) -> Option<Expr> {
-        self.charge_copies(u, 1)?;
-        self.charge_copies(b, 1)?;
-        let q = div(call(Func::Ln, u.tree()), call(Func::Ln, b.tree())).flat();
-        self.charge(1)?;
-        self.charge_copies(q.part(), 2)?;
-        let ln = |u, du: Option<Expr>| match du {
-            Some(du) => {
-                self.charge(1)?;
-                self.single(Func::Ln, u, du).map(Some)
+    match f {
+        Root if args.len() == 2 => {
+            let (u, n) = (&args[0], &args[1]);
+            if !free(n) {
+                return None;
             }
-            None => Some(None),
-        };
-        let (dln_u, dln_b) = (ln(u, du)?, ln(b, db)?);
-        let View::Bin(BinOp::Div, ln_u, ln_b) = q.part().view() else {
-            unreachable!("two logarithms, divided");
-        };
-        Some(quotient(ln_u, dln_u, ln_b, dln_b))
-    }
-
-    /// Pairwise: max(a, b)' = (a'+b')/2 + sign(a−b)·(a'−b')/2,
-    /// min(a, b)' = (a'+b')/2 − sign(a−b)·(a'−b')/2.
-    fn extreme(&self, f: Func, e: Part<'_>, mut below: Below<'_, Expr>) -> Option<Expr> {
-        let mut args: Vec<Part<'_>> = e.children().collect();
-        let first = args.pop()?;
-        self.charge_copies(first, 1)?;
-        let mut acc = first.tree();
-        let mut dacc = below.next()?;
-        for (b, db) in args.into_iter().rev().zip(below) {
-            // The accumulated derivative is copied every step: without this
-            // charge the result doubles per argument.
-            for copied in [&dacc, &db, &acc] {
-                self.charge(copied.depth_and_size().1)?;
+            // root(u, n)' = root(u, n) / (n·u) · u'
+            let du = d(u, cx)?;
+            cx.charge_copies(u, 2)?;
+            cx.charge_copies(n, 2)?;
+            Some(mul(
+                div(Expr::Call(Root, args.to_vec()), mul(n.clone(), u.clone())),
+                du,
+            ))
+        }
+        LogBase if args.len() == 2 => {
+            let (b, u) = (&args[0], &args[1]);
+            // ln(u)/ln(b)
+            cx.charge_copies(u, 1)?;
+            cx.charge_copies(b, 1)?;
+            let q = div(call(Func::Ln, u.clone()), call(Func::Ln, b.clone()));
+            d(&q, cx)
+        }
+        Mod if args.len() == 2 => {
+            let (u, v) = (&args[0], &args[1]);
+            // u − v·floor(u/v)
+            let du = d(u, cx)?;
+            if free(v) {
+                return Some(du);
             }
-            self.charge_copies(b, 2)?;
-            let half_sum = div(add(dacc.clone(), db.clone()), num(2.0));
-            let half_diff = div(
-                mul(call(Func::Sign, sub(acc.clone(), b.tree())), sub(dacc, db)),
-                num(2.0),
-            );
-            dacc = if f == Func::Max {
-                add(half_sum, half_diff)
-            } else {
-                sub(half_sum, half_diff)
-            };
-            acc = Expr::Call(f, vec![acc, b.tree()]);
+            let dv = d(v, cx)?;
+            cx.charge_copies(u, 1)?;
+            cx.charge_copies(v, 1)?;
+            Some(sub(
+                du,
+                mul(dv, call(Func::Floor, div(u.clone(), v.clone()))),
+            ))
         }
-        Some(dacc)
-    }
-}
-
-/// The first two arguments of a function that has two or more.
-fn two<'e>(args: FromLast<'e>) -> Option<(Part<'e>, Part<'e>)> {
-    let args: Vec<Part<'e>> = args.collect();
-    let [.., b, a] = args[..] else { return None };
-    Some((a, b))
-}
-
-/// The derivatives of a and b, of which one free of x wasn't asked for.
-fn of_two(a: Part<'_>, b: Part<'_>, below: Below<'_, Expr>) -> (Option<Expr>, Option<Expr>) {
-    match (free(a), free(b)) {
-        (true, _) => (None, Some(below.one())),
-        (_, true) => (Some(below.one()), None),
-        _ => {
-            let (da, db) = below.two();
-            (Some(da), Some(db))
+        Min | Max => {
+            // Fold pairwise: max(a,b)' = (a'+b')/2 + sign(a−b)·(a'−b')/2,
+            // min(a,b)' = (a'+b')/2 − sign(a−b)·(a'−b')/2.
+            cx.charge_copies(&args[0], 1)?;
+            let mut acc = args[0].clone();
+            let mut dacc = d(&args[0], cx)?;
+            for b in &args[1..] {
+                let db = d(b, cx)?;
+                // The accumulated derivative is copied every step: without
+                // this charge the result doubles per argument.
+                cx.charge_copies(&dacc, 1)?;
+                cx.charge_copies(&db, 1)?;
+                cx.charge_copies(&acc, 1)?;
+                cx.charge_copies(b, 2)?;
+                let half_sum = div(add(dacc.clone(), db.clone()), num(2.0));
+                let half_diff = div(
+                    mul(call(Func::Sign, sub(acc.clone(), b.clone())), sub(dacc, db)),
+                    num(2.0),
+                );
+                dacc = if f == Max {
+                    add(half_sum, half_diff)
+                } else {
+                    sub(half_sum, half_diff)
+                };
+                acc = Expr::Call(f, vec![acc, b.clone()]);
+            }
+            Some(dacc)
         }
+        _ => None,
     }
-}
-
-// The rules for two operands: the derivative of one free of x is `None`.
-
-fn product(a: Part<'_>, da: Option<Expr>, b: Part<'_>, db: Option<Expr>) -> Expr {
-    let left = da.map(|da| mul(da, b.tree()));
-    let right = db.map(|db| mul(a.tree(), db));
-    match (left, right) {
-        (Some(left), Some(right)) => add(left, right),
-        (one, other) => one.or(other).expect("one has x in it"),
-    }
-}
-
-fn quotient(a: Part<'_>, da: Option<Expr>, b: Part<'_>, db: Option<Expr>) -> Expr {
-    match (da, db) {
-        (Some(da), None) => div(da, b.tree()),
-        // (c/b)' = -c·b'/b²
-        (None, Some(db)) => neg(div(mul(a.tree(), db), sq(b.tree()))),
-        (Some(da), Some(db)) => div(sub(mul(da, b.tree()), mul(a.tree(), db)), sq(b.tree())),
-        (None, None) => unreachable!("one has x in it"),
-    }
-}
-
-/// The derivative of `e` = a^b.
-fn power(
-    e: Part<'_>,
-    a: Part<'_>,
-    da: Option<Expr>,
-    b: Part<'_>,
-    db: Option<Expr>,
-) -> Option<Expr> {
-    let Some(db) = db else {
-        return fixed_power(&a.tree(), da?, &b.tree());
-    };
-    let Some(da) = da else {
-        // a^b·ln(a)·b'
-        let lna = if a.view() == View::Const(Constant::E) {
-            num(1.0)
-        } else {
-            call(Func::Ln, a.tree())
-        };
-        return Some(mul(mul(e.tree(), lna), db));
-    };
-    // a^b·(b'·ln a + b·a'/a)
-    let t1 = mul(db, call(Func::Ln, a.tree()));
-    let t2 = div(mul(b.tree(), da), a.tree());
-    Some(mul(e.tree(), add(t1, t2)))
-}
-
-/// (a^b)' for a b free of x.
-fn fixed_power(a: &Expr, da: Expr, b: &Expr) -> Option<Expr> {
-    // (Exponents as typed: a typed p = 2.0000000000000001 is no integer, and
-    // takes the general rule below, its own number copied.)
-    // Written as a ratio of integers, any size: its own rule (review 15,
-    // R15-M-01: past 10⁶ it took the general rule, b·a^(b−1), whose exponent
-    // b − 1 is no written ratio, so the positive-base rule's). Past what an
-    // i128 holds, or too long to carry, no derivative.
-    let written = match written(b, crate::compile::Reading::Typed) {
-        Some(Written::Ratio(r)) => Some(r.parts()?),
-        Some(Written::Long) => return None,
-        None => None,
-    };
-    if let Some((0, _)) = written {
-        // g⁰ is 1 only where g ≠ 0 (0⁰ is undefined, as on the TI-84 Plus
-        // CE): so is its derivative 0, 0/g keeping g's zeros out of its
-        // domain.
-        return Some(Expr::bin(BinOp::Div, num(0.0), a.clone()));
-    }
-    if let Some((p, q)) = written {
-        // (p/q)·a^((p-q)/q)·a'
-        let coef = if q == 1 { int(p) } else { div(int(p), int(q)) };
-        let (np, nq) = reduce(p.checked_sub(q)?, q);
-        return Some(mul(mul(coef, pow_rat(a.clone(), np, nq)), da));
-    }
-    // b·a^(b-1)·a'
-    let power = pow(a.clone(), sub(b.clone(), num(1.0)));
-    Some(mul(mul(b.clone(), power), da))
-}
-
-fn reduce(p: i128, q: i128) -> (i128, i128) {
-    // Their greatest common divisor.
-    let (mut a, mut b) = (p, q);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    let g = a.abs().max(1);
-    (p / g, q / g)
 }
 
 #[cfg(test)]

@@ -14,7 +14,6 @@
 
 use crate::ast::{BinOp, Expr, Func};
 use crate::compile::syntactic_rational;
-use crate::flat::{Part, View};
 
 /// Which trig function's zeros a condition excludes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,13 +108,10 @@ pub enum Jump {
     Mod(Expr, Expr),
 }
 
-/// The domain conditions of `e`, those of an operand before those of what
-/// it is in, without duplicates.
+/// The domain conditions of `e`, outermost first, without duplicates.
 pub fn side_conditions(e: &Expr) -> Vec<Cond> {
     let mut out = Vec::new();
-    for part in e.flat().part().all() {
-        own_conditions(part, &mut out);
-    }
+    collect(e, &mut out);
     let mut uniq: Vec<Cond> = Vec::with_capacity(out.len());
     for c in out {
         if !uniq.contains(&c) {
@@ -144,60 +140,67 @@ pub fn jumps(e: &Expr) -> Vec<Jump> {
     out
 }
 
-/// The conditions of `e`'s outermost operation.
-fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
+fn depends_on_x(e: &Expr) -> bool {
+    e.contains_x()
+}
+
+fn collect(e: &Expr, out: &mut Vec<Cond>) {
     // Conditions on x-free subexpressions are constants the evaluator
     // folds (a literal 1/0 is an error before analysis); keep them only
     // when they involve x or a slider.
-    fn varies(e: Part<'_>) -> bool {
-        e.any(|n| matches!(n.view(), View::X | View::Var(_)))
+    fn varies(e: &Expr) -> bool {
+        depends_on_x(e) || e.any(&|n| matches!(n, Expr::Var(_)))
     }
-    fn push(out: &mut Vec<Cond>, c: Cond, on: Part<'_>) {
+    fn push(out: &mut Vec<Cond>, c: Cond, on: &Expr) {
         if varies(on) {
             out.push(c);
         }
     }
-    match e.view() {
-        View::Bin(op, a, b) => {
+    match e {
+        Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => {}
+        Expr::Neg(a) | Expr::Degrees(a) => collect(a, out),
+        Expr::Bin(op, a, b) => {
+            collect(a, out);
+            collect(b, out);
             match op {
-                BinOp::Div => push(out, Cond::NonZero(b.tree()), b),
+                BinOp::Div => push(out, Cond::NonZero((**b).clone()), b),
                 BinOp::Pow => {
                     // Written as a ratio of integers, any size (review 15,
                     // R15-M-01: x^(1000001/3) took the positive-base
                     // condition).
-                    let written =
-                        crate::compile::written(&b.tree(), crate::compile::Reading::Typed);
+                    let written = crate::compile::written(b, crate::compile::Reading::Typed);
                     if let Some(crate::compile::Written::Ratio(r)) = &written {
                         if r.is_negative() || r.is_zero() {
-                            push(out, Cond::NonZero(a.tree()), a);
+                            push(out, Cond::NonZero((**a).clone()), a);
                         }
                         if !r.odd_q() {
-                            push(out, Cond::NonNegative(a.tree()), a);
+                            push(out, Cond::NonNegative((**a).clone()), a);
                         }
                     } else if written.is_some() {
                         // Too long to carry: its parities aren't known.
                         if varies(a) {
-                            out.push(Cond::Opaque(e.tree()));
+                            out.push(Cond::Opaque(e.clone()));
                         }
                     } else if b.contains_x() {
                         out.push(Cond::PowVar {
-                            base: a.tree(),
-                            exponent: b.tree(),
+                            base: (**a).clone(),
+                            exponent: (**b).clone(),
                         });
                     } else if varies(a) || varies(b) {
                         out.push(Cond::PowConst {
-                            base: a.tree(),
-                            exponent: b.tree(),
+                            base: (**a).clone(),
+                            exponent: (**b).clone(),
                         });
                     }
                 }
                 _ => {}
             }
         }
-        View::Call(f, from_last) => {
-            let mut args: Vec<Part<'_>> = from_last.collect();
-            args.reverse();
-            let a = args[0];
+        Expr::Call(f, args) => {
+            for a in args {
+                collect(a, out);
+            }
+            let a = &args[0];
             let r = |v: f64, closed: bool| Some(End { value: v, closed });
             use Func::*;
             match f {
@@ -205,7 +208,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                     out,
                     Cond::TrigNonZero {
                         f: Trig::Cos,
-                        arg: a.tree(),
+                        arg: a.clone(),
                     },
                     a,
                 ),
@@ -213,14 +216,14 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                     out,
                     Cond::TrigNonZero {
                         f: Trig::Sin,
-                        arg: a.tree(),
+                        arg: a.clone(),
                     },
                     a,
                 ),
                 Asin | Acos => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.clone(),
                         lo: r(-1.0, true),
                         hi: r(1.0, true),
                     },
@@ -229,7 +232,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Asec | Acsc => push(
                     out,
                     Cond::Outside {
-                        e: a.tree(),
+                        e: a.clone(),
                         closed: true,
                     },
                     a,
@@ -237,7 +240,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Acosh => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.clone(),
                         lo: r(1.0, true),
                         hi: None,
                     },
@@ -246,7 +249,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Atanh => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.clone(),
                         lo: r(-1.0, false),
                         hi: r(1.0, false),
                     },
@@ -255,56 +258,55 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Asech => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.clone(),
                         lo: r(0.0, false),
                         hi: r(1.0, true),
                     },
                     a,
                 ),
-                Acsch | Csch | Coth => push(out, Cond::NonZero(a.tree()), a),
+                Acsch | Csch | Coth => push(out, Cond::NonZero(a.clone()), a),
                 Acoth => push(
                     out,
                     Cond::Outside {
-                        e: a.tree(),
+                        e: a.clone(),
                         closed: false,
                     },
                     a,
                 ),
-                Sqrt => push(out, Cond::NonNegative(a.tree()), a),
-                Ln | Log => push(out, Cond::Positive(a.tree()), a),
+                Sqrt => push(out, Cond::NonNegative(a.clone()), a),
+                Ln | Log => push(out, Cond::Positive(a.clone()), a),
                 LogBase => {
                     // log(b, x): b > 0, b ≠ 1, x > 0.
-                    let (b, x) = (args[0], args[1]);
-                    push(out, Cond::Positive(b.tree()), b);
+                    let (b, x) = (&args[0], &args[1]);
+                    push(out, Cond::Positive(b.clone()), b);
                     push(
                         out,
-                        Cond::NonZero(Expr::bin(BinOp::Sub, b.tree(), Expr::num(1.0))),
+                        Cond::NonZero(Expr::bin(BinOp::Sub, b.clone(), Expr::num(1.0))),
                         b,
                     );
-                    push(out, Cond::Positive(x.tree()), x);
+                    push(out, Cond::Positive(x.clone()), x);
                 }
-                Mod => push(out, Cond::NonZero(args[1].tree()), args[1]),
+                Mod => push(out, Cond::NonZero(args[1].clone()), &args[1]),
                 Root => {
-                    let n = args[1];
-                    match syntactic_rational(&n.tree(), crate::compile::Reading::Typed) {
+                    let n = &args[1];
+                    match syntactic_rational(n, crate::compile::Reading::Typed) {
                         Some((k, 1)) if k % 2 != 0 && k > 0 => {}
-                        Some((k, 1)) if k % 2 != 0 => push(out, Cond::NonZero(a.tree()), a),
-                        Some((k, 1)) if k > 0 => push(out, Cond::NonNegative(a.tree()), a),
-                        Some((k, 1)) if k < 0 => push(out, Cond::Positive(a.tree()), a),
+                        Some((k, 1)) if k % 2 != 0 => push(out, Cond::NonZero(a.clone()), a),
+                        Some((k, 1)) if k > 0 => push(out, Cond::NonNegative(a.clone()), a),
+                        Some((k, 1)) if k < 0 => push(out, Cond::Positive(a.clone()), a),
                         _ => {
                             if varies(a) || varies(n) {
-                                out.push(Cond::Opaque(e.tree()));
+                                out.push(Cond::Opaque(e.clone()));
                             }
                         }
                     }
                 }
-                Factorial | DoubleFactorial | NCr | NPr if args.iter().any(|a| varies(*a)) => {
-                    out.push(Cond::Opaque(e.tree()));
+                Factorial | DoubleFactorial | NCr | NPr if args.iter().any(varies) => {
+                    out.push(Cond::Opaque(e.clone()));
                 }
                 _ => {}
             }
         }
-        _ => {}
     }
 }
 

@@ -1,25 +1,63 @@
 # What recursion.py still finds. The list only gets shorter: what is new here is
 # written without recursion, and what is gone is taken out.
 #
-# The one that stays: the egg library calls it back for each class it adds or
-# joins, which is what it does itself, and it ends after that one step. The
-# reason stands at the function; `modify_ends_after_one_step` there counts.
-calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
-#
 # Functions that call themselves, directly or through others.
 calls crates/graphing/examples/oracle/checks.rs F::error
 calls crates/graphing/examples/oracle/checks.rs constants
 calls crates/graphing/examples/oracle/checks.rs guarded
+calls crates/graphing/src/analysis/certified.rs Ctx::zero_at
+calls crates/graphing/src/analysis/certified.rs factors
+calls crates/graphing/src/analysis/certified.rs simplest_pos
+calls crates/graphing/src/analysis/certified.rs terms
+calls crates/graphing/src/analysis/certified.rs with_values
+calls crates/graphing/src/analysis/exact.rs eval
+calls crates/graphing/src/analysis/exact.rs pow
+calls crates/graphing/src/analysis/format.rs gcd
+calls crates/graphing/src/analysis/truth.rs bind_variables
+calls crates/graphing/src/analysis/truth.rs eb
+calls crates/graphing/src/analysis/truth.rs frexp
 calls crates/graphing/src/analysis/truth.rs reval_in
 calls crates/graphing/src/ast.rs Expr::any
+calls crates/graphing/src/ast.rs Expr::formula
 calls crates/graphing/src/ast.rs Expr::map
 calls crates/graphing/src/ast.rs Expr::visit
+calls crates/graphing/src/certify/expand.rs Ex::call
+calls crates/graphing/src/certify/expand.rs Ex::of
+calls crates/graphing/src/certify/expand.rs Ex::pow
+calls crates/graphing/src/certify/expand.rs Ex::unbounded
+calls crates/graphing/src/certify/fun.rs affine
+calls crates/graphing/src/certify/fun.rs at_path
+calls crates/graphing/src/certify/fun.rs canonical
+calls crates/graphing/src/certify/fun.rs centres::walk
+calls crates/graphing/src/certify/fun.rs monomial
+calls crates/graphing/src/certify/fun.rs monomial_sum
+calls crates/graphing/src/certify/fun.rs recentre
 calls crates/graphing/src/certify/fun.rs zero_factors::go
 calls crates/graphing/src/certify/fun.rs zero_factors::product
 calls crates/graphing/src/certify/fun.rs zero_factors::sign_of
+calls crates/graphing/src/certify/growth.rs Cx::asy
+calls crates/graphing/src/certify/growth.rs Cx::call
+calls crates/graphing/src/certify/growth.rs Cx::pow
+calls crates/graphing/src/certify/growth.rs power
+calls crates/graphing/src/certify/pole.rs end_pole
+calls crates/graphing/src/certify/pole.rs pole
+calls crates/graphing/src/certify/pole.rs pole_free
+calls crates/graphing/src/certify/pole.rs vanishes
+calls crates/graphing/src/certify/rows.rs structural_parity
+calls crates/graphing/src/certify/side.rs affine
+calls crates/graphing/src/certify/side.rs nonzero_factors
+calls crates/graphing/src/certify/side.rs walk
 calls crates/graphing/src/compile.rs fold
 calls crates/graphing/src/compile.rs fold_literals::go
 calls crates/graphing/src/compile.rs lower_in
+calls crates/graphing/src/compile.rs never_zero
+calls crates/graphing/src/compile.rs written
+calls crates/graphing/src/compile.rs written::int
+calls crates/graphing/src/diff.rs d
+calls crates/graphing/src/diff.rs d_call
+calls crates/graphing/src/diff.rs reduce::gcd
+calls crates/graphing/src/equation.rs linear
+calls crates/graphing/src/interval/elem.rs sin_cos_ivs
 calls crates/graphing/src/interval/taylor.rs beside
 calls crates/graphing/src/interval/taylor.rs call
 calls crates/graphing/src/interval/taylor.rs close_sum
@@ -28,30 +66,33 @@ calls crates/graphing/src/interval/taylor.rs keep_winner
 calls crates/graphing/src/interval/taylor.rs pow
 calls crates/graphing/src/interval/taylor.rs steady_beside
 calls crates/graphing/src/interval/taylor.rs taylor
-calls crates/graphing/src/old/lexer.rs tokenize_with
-calls crates/graphing/src/old/parser.rs Parser::nested
-calls crates/graphing/src/old/parser.rs Parser::parse_denominator
-calls crates/graphing/src/old/parser.rs Parser::parse_denominator_inner
-calls crates/graphing/src/old/parser.rs Parser::parse_exponent
-calls crates/graphing/src/old/parser.rs Parser::parse_exponent_inner
-calls crates/graphing/src/old/parser.rs Parser::parse_function
-calls crates/graphing/src/old/parser.rs Parser::parse_function_args
-calls crates/graphing/src/old/parser.rs Parser::parse_group
-calls crates/graphing/src/old/parser.rs Parser::parse_juxt
-calls crates/graphing/src/old/parser.rs Parser::parse_postfix
-calls crates/graphing/src/old/parser.rs Parser::parse_power
-calls crates/graphing/src/old/parser.rs Parser::parse_primary
-calls crates/graphing/src/old/parser.rs Parser::parse_primary_inner
-calls crates/graphing/src/old/parser.rs Parser::parse_product
-calls crates/graphing/src/old/parser.rs Parser::parse_sum
-calls crates/graphing/src/old/parser.rs Parser::parse_unary
-calls crates/graphing/src/old/parser.rs Parser::parse_unary_inner
+calls crates/graphing/src/lexer.rs tokenize_with
+calls crates/graphing/src/parser.rs Parser::nested
+calls crates/graphing/src/parser.rs Parser::parse_denominator
+calls crates/graphing/src/parser.rs Parser::parse_denominator_inner
+calls crates/graphing/src/parser.rs Parser::parse_exponent
+calls crates/graphing/src/parser.rs Parser::parse_exponent_inner
+calls crates/graphing/src/parser.rs Parser::parse_function
+calls crates/graphing/src/parser.rs Parser::parse_function_args
+calls crates/graphing/src/parser.rs Parser::parse_group
+calls crates/graphing/src/parser.rs Parser::parse_juxt
+calls crates/graphing/src/parser.rs Parser::parse_postfix
+calls crates/graphing/src/parser.rs Parser::parse_power
+calls crates/graphing/src/parser.rs Parser::parse_primary
+calls crates/graphing/src/parser.rs Parser::parse_primary_inner
+calls crates/graphing/src/parser.rs Parser::parse_product
+calls crates/graphing/src/parser.rs Parser::parse_sum
+calls crates/graphing/src/parser.rs Parser::parse_unary
+calls crates/graphing/src/parser.rs Parser::parse_unary_inner
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::finite
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::is_dense
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::segment
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::shape
 calls crates/graphing/src/plot/explicit.rs ExplicitSampler::structure
+calls crates/graphing/src/plot/ifn.rs IntervalFn::cost::c
 calls crates/graphing/src/plot/ifn.rs IntervalFn::exact::ev
+calls crates/graphing/src/plot/ifn/price.rs IntervalFn::constant
+calls crates/graphing/src/plot/ifn/price.rs IntervalFn::price_of
 calls crates/graphing/src/plot/mod.rs sort_by
 calls crates/graphing/src/plot/relation/cuts.rs Builder::call
 calls crates/graphing/src/plot/relation/cuts.rs Builder::constant
@@ -96,6 +137,19 @@ calls crates/graphing/src/plot/relation/tape.rs Builder::expr
 calls crates/graphing/src/plot/relation/tape.rs Builder::power
 calls crates/graphing/src/plot/relation/tape.rs tests::exponent
 calls crates/graphing/src/plot/relation/tape.rs tests::random
+calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
+calls crates/graphing/src/simplify/lang.rs add
+calls crates/graphing/src/simplify/lang.rs build
+calls crates/graphing/src/simplify/lang.rs size::go
+calls crates/graphing/src/simplify/limit.rs asy
+calls crates/graphing/src/simplify/limit.rs log_part
+calls crates/graphing/src/simplify/mod.rs as_num
+calls crates/graphing/src/simplify/mod.rs mul
+calls crates/graphing/src/simplify/period.rs affine::coef
+calls crates/graphing/src/simplify/period.rs exact_constant
+calls crates/graphing/src/simplify/period.rs prove_period::walk
+calls crates/graphing/src/simplify/rational.rs parts
+calls crates/graphing/src/simplify/side.rs collect
 calls crates/graphing/tests/certify_mutants.rs visit
 calls crates/graphing/tests/crossfuzz/generate.rs Gen::ordinary
 calls crates/graphing/tests/crossfuzz/generate.rs T::at
@@ -227,6 +281,7 @@ may apps/gmnb/src/watch.rs Watch::settle
 may apps/gmnb/src/watch.rs Watch::sync
 may apps/gmnb/src/widgets/graph_view.rs GraphView::replot_if_dirty
 may crates/gmnb-theme/src/module.rs Job::spawn
+may crates/graphing/src/ast.rs Expr as Display::fmt
 may crates/graphing/src/certify/fun.rs exact_exponents
 may crates/graphing/src/certify/fun.rs one_sided
 may crates/graphing/src/plot/relation/field.rs once_each

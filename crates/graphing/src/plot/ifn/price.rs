@@ -20,9 +20,7 @@ impl IntervalFn {
     /// The work of [`IntervalFn::enclose`], and of [`IntervalFn::series`] up
     /// to the second derivative, but for [`IntervalFn::factors`].
     pub(crate) fn price(&self) -> Price {
-        let mut all = START;
-        self.expr.visit(&mut |e| all = plus(all, self.price_of(e)));
-        all
+        plus(START, self.price_of(&self.expr))
     }
 
     /// The rest of that work: nCr and nPr with a constant r multiply its
@@ -45,30 +43,37 @@ impl IntervalFn {
         all
     }
 
-    /// The price of `e`'s own operation, without its operands'.
     fn price_of(&self, e: &Expr) -> Price {
-        match e {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => [20, 90],
-            Expr::Neg(_) | Expr::Degrees(_) => [60, 100],
-            Expr::Bin(op, _, b) => match op {
-                BinOp::Add | BinOp::Sub => [100, 320],
-                BinOp::Mul => [120, 340],
-                BinOp::Div => [180, 860],
-                BinOp::Pow => power(self.constant(b)),
-            },
-            Expr::Call(f, _) => function(*f),
-        }
+        let (own, operands): (Price, &[&Expr]) = match e {
+            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => ([20, 90], &[]),
+            Expr::Neg(a) | Expr::Degrees(a) => ([60, 100], &[a]),
+            Expr::Bin(op, a, b) => {
+                let own = match op {
+                    BinOp::Add | BinOp::Sub => [100, 320],
+                    BinOp::Mul => [120, 340],
+                    BinOp::Div => [180, 860],
+                    BinOp::Pow => power(self.constant(b)),
+                };
+                (own, &[a, b])
+            }
+            Expr::Call(f, args) => {
+                return args
+                    .iter()
+                    .map(|a| self.price_of(a))
+                    .fold(function(*f), plus);
+            }
+        };
+        operands.iter().map(|a| self.price_of(a)).fold(own, plus)
     }
 
     /// The value of a number or a slider.
     fn constant(&self, e: &Expr) -> Option<f64> {
-        let (e, negative) = e.past_signs();
-        let v = match e {
-            Expr::Num(v, _) => *v,
-            Expr::Var(name) => self.vars.0.get(name)?.0,
-            _ => return None,
-        };
-        Some(if negative { -v } else { v })
+        match e {
+            Expr::Num(v, _) => Some(*v),
+            Expr::Var(name) => self.vars.0.get(name).map(|(v, _)| *v),
+            Expr::Neg(a) => self.constant(a).map(|v| -v),
+            _ => None,
+        }
     }
 }
 

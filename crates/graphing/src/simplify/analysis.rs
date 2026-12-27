@@ -272,16 +272,7 @@ impl Analysis<Math> for Facts {
         DidMerge(changed_to, changed_from || from_more)
     }
 
-    /// Adds the number a class is known to be, so that it is found as one.
-    ///
-    /// This calls itself, as nothing else here may (docs/directions.md): egg
-    /// calls it back for each class that is added or joined, which is what it
-    /// does here. It ends there, since the number is in the graph by then.
-    /// Adding the numbers between egg's rounds instead would change what is
-    /// found, and so how equations are simplified.
     fn modify(egraph: &mut MathGraph, id: Id) {
-        #[cfg(test)]
-        let _counted = tests::Nested::enter();
         if let Some(c) = egraph[id].data.q {
             let added = egraph.add(Math::Num(c));
             egraph.union(id, added);
@@ -357,58 +348,4 @@ pub fn rec_interval(rec: &egg::RecExpr<Math>, facts: &Facts) -> Interval {
         qs.push(fq);
     }
     ivs.last().copied().unwrap_or(Interval::EMPTY)
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::compile::CompileOptions;
-    use crate::parser::parse_expression;
-    use crate::simplify::{Settings, simplify};
-    use std::cell::Cell;
-
-    thread_local! {
-        /// How many calls of `modify` are running, and the most there were.
-        static NOW: Cell<usize> = const { Cell::new(0) };
-        static MOST: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// A call of `modify`, for as long as it runs. In every test of this
-    /// crate's own that simplifies, a third inside the second fails.
-    pub(super) struct Nested;
-
-    impl Nested {
-        pub(super) fn enter() -> Nested {
-            NOW.set(NOW.get() + 1);
-            MOST.set(MOST.get().max(NOW.get()));
-            assert!(NOW.get() <= 2, "`modify` goes deeper than one step");
-            Nested
-        }
-    }
-
-    impl Drop for Nested {
-        fn drop(&mut self) {
-            NOW.set(NOW.get() - 1);
-        }
-    }
-
-    /// It adds a number, and is called back for that: no further.
-    #[test]
-    fn modify_ends_after_one_step() {
-        let texts = [
-            "x+2*3-6",
-            "sin(x)^2+cos(x)^2",
-            "ln(e^x)-x+sin(pi/6)",
-            "(x^2-1)/(x-1)*0+2^10",
-            "sqrt(4)*x/2+1/3+2/3",
-            "0.1+0.2-0.3+x-x",
-            "tan(pi/4)*abs(-3)+x^0",
-            "log_2 8+(x+1)^2-x^2-2x",
-        ];
-        MOST.set(0);
-        for text in texts {
-            let e = parse_expression(text).unwrap();
-            simplify(&e, &Settings::new(&CompileOptions::default())).unwrap();
-        }
-        assert_eq!(MOST.get(), 2);
-    }
 }

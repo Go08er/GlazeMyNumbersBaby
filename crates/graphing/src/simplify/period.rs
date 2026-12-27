@@ -16,7 +16,6 @@
 use super::q::Q;
 use crate::ast::{BinOp, Constant, Expr, Func};
 use crate::compile::syntactic_rational;
-use crate::flat::{Asks, Below, Down, Part, View};
 use crate::functions::TrigUnit;
 
 /// q·πᵏ, exactly.
@@ -57,13 +56,6 @@ impl PiQ {
         })
     }
 
-    fn neg(self) -> Option<PiQ> {
-        Some(PiQ {
-            q: self.q.neg()?,
-            k: self.k,
-        })
-    }
-
     /// The value as a double.
     pub fn to_f64(self) -> f64 {
         self.q.to_f64() * std::f64::consts::PI.powi(self.k)
@@ -87,75 +79,82 @@ impl Period {
 
 /// The exact value of an x-free expression, if it is q·πᵏ.
 pub fn exact_constant(e: &Expr) -> Option<PiQ> {
-    constant(e.flat().part())
-}
-
-fn constant(e: Part<'_>) -> Option<PiQ> {
-    e.up_some(|e, below: Below<'_, PiQ>| {
-        Some(match e.view() {
-            View::Num(v, lit) => PiQ { q: lit.q(v)?, k: 0 },
-            View::Const(Constant::Pi) => PiQ { q: Q::ONE, k: 1 },
-            View::Neg(_) => below.one().neg()?,
-            View::Degrees(_) => below.one(),
-            View::Bin(op, _, b) => {
-                let (x, y) = below.two();
-                match op {
-                    BinOp::Add => x.add(y)?,
-                    BinOp::Sub => x.add(y.neg()?)?,
-                    BinOp::Mul => x.mul(y)?,
-                    BinOp::Div => x.div(y)?,
-                    BinOp::Pow => {
-                        let typed = crate::compile::Reading::Typed;
-                        let (p, q) = syntactic_rational(&b.tree(), typed)?;
-                        if q != 1 || p.unsigned_abs() > 64 {
-                            return None;
-                        }
-                        PiQ {
-                            q: x.q.powi(p as i64)?,
-                            k: x.k.checked_mul(p)?,
-                        }
+    Some(match e {
+        Expr::Num(v, lit) => PiQ {
+            q: lit.q(*v)?,
+            k: 0,
+        },
+        Expr::Const(Constant::Pi) => PiQ { q: Q::ONE, k: 1 },
+        Expr::Neg(a) => {
+            let a = exact_constant(a)?;
+            PiQ {
+                q: a.q.neg()?,
+                k: a.k,
+            }
+        }
+        Expr::Degrees(a) => exact_constant(a)?,
+        Expr::Bin(op, a, b) => {
+            let (x, y) = (exact_constant(a)?, exact_constant(b)?);
+            match op {
+                BinOp::Add => x.add(y)?,
+                BinOp::Sub => x.add(PiQ {
+                    q: y.q.neg()?,
+                    k: y.k,
+                })?,
+                BinOp::Mul => x.mul(y)?,
+                BinOp::Div => x.div(y)?,
+                BinOp::Pow => {
+                    let (p, q) = syntactic_rational(b, crate::compile::Reading::Typed)?;
+                    if q != 1 || p.unsigned_abs() > 64 {
+                        return None;
+                    }
+                    PiQ {
+                        q: x.q.powi(p as i64)?,
+                        k: x.k.checked_mul(p)?,
                     }
                 }
             }
-            _ => return None,
-        })
+        }
+        _ => return None,
     })
 }
 
 /// `e` as a·x + b with a exact (`None` if it isn't, or a = 0).
 pub fn affine(e: &Expr) -> Option<PiQ> {
-    let slope = slope(e.flat().part())?;
-    (!slope.q.is_zero()).then_some(slope)
-}
-
-/// The coefficient of x, if `e` is a·x + b with a exact.
-fn slope(e: Part<'_>) -> Option<PiQ> {
-    e.up_some_by(
-        |e| {
-            Some(if e.contains_x() {
-                Asks::Children
-            } else {
-                Asks::Nothing(PiQ { q: Q::ZERO, k: 0 })
-            })
-        },
-        |e, below: Below<'_, PiQ>| match e.view() {
-            View::X => Some(PiQ { q: Q::ONE, k: 0 }),
-            View::Neg(_) => below.one().neg(),
-            View::Degrees(_) => Some(below.one()),
-            View::Bin(op, a, b) => {
-                let (of_a, of_b) = below.two();
-                match op {
-                    BinOp::Add => of_a.add(of_b),
-                    BinOp::Sub => of_a.add(of_b.neg()?),
-                    BinOp::Mul if !b.contains_x() => of_a.mul(constant(b)?),
-                    BinOp::Mul if !a.contains_x() => constant(a)?.mul(of_b),
-                    BinOp::Div if !b.contains_x() => of_a.div(constant(b)?),
-                    _ => None,
-                }
+    fn coef(e: &Expr) -> Option<PiQ> {
+        // The coefficient of x, for an expression known to be affine.
+        if !e.contains_x() {
+            return Some(PiQ { q: Q::ZERO, k: 0 });
+        }
+        match e {
+            Expr::X => Some(PiQ { q: Q::ONE, k: 0 }),
+            Expr::Neg(a) => {
+                let c = coef(a)?;
+                Some(PiQ {
+                    q: c.q.neg()?,
+                    k: c.k,
+                })
             }
+            Expr::Degrees(a) => coef(a),
+            Expr::Bin(BinOp::Add, a, b) => coef(a)?.add(coef(b)?),
+            Expr::Bin(BinOp::Sub, a, b) => {
+                let c = coef(b)?;
+                coef(a)?.add(PiQ {
+                    q: c.q.neg()?,
+                    k: c.k,
+                })
+            }
+            Expr::Bin(BinOp::Mul, a, b) => match (a.contains_x(), b.contains_x()) {
+                (true, false) => coef(a)?.mul(exact_constant(b)?),
+                (false, true) => exact_constant(a)?.mul(coef(b)?),
+                _ => None,
+            },
+            Expr::Bin(BinOp::Div, a, b) if !b.contains_x() => coef(a)?.div(exact_constant(b)?),
             _ => None,
-        },
-    )
+        }
+    }
+    let c = coef(e)?;
+    (!c.q.is_zero()).then_some(c)
 }
 
 /// Proves a period of `e`: a common multiple of the periods of the trig
@@ -190,43 +189,47 @@ pub fn prove_period(e: &Expr, unit: TrigUnit) -> Option<Period> {
             },
         ),
     };
-    let period = |f: Func, arg: Part<'_>| {
-        let a = slope(arg).filter(|a| !a.q.is_zero())?;
-        let turn = if matches!(f, Func::Tan | Func::Cot) {
-            half
-        } else {
-            full
-        };
-        turn.div(PiQ {
-            q: a.q.abs()?,
-            k: a.k,
-        })
-    };
     let mut periods: Vec<PiQ> = Vec::new();
     // Every x must be inside a periodic application with an affine
     // argument.
-    use Func::{Cos, Cot, Csc, Sec, Sin, Tan};
-    let outside = e.flat().part().down(|e| {
+    fn walk(e: &Expr, full: PiQ, half: PiQ, out: &mut Vec<PiQ>) -> Option<()> {
         if !e.contains_x() {
-            return Down::Past;
+            return Some(());
         }
-        match e.view() {
-            View::X => Down::Stop(()),
-            View::Call(f @ (Sin | Cos | Sec | Csc | Tan | Cot), mut args) => {
-                match args.next().and_then(|arg| period(f, arg)) {
-                    Some(p) => {
-                        periods.push(p);
-                        Down::Past
-                    }
-                    None => Down::Stop(()),
-                }
+        match e {
+            Expr::X => None,
+            Expr::Call(
+                f @ (Func::Sin | Func::Cos | Func::Sec | Func::Csc | Func::Tan | Func::Cot),
+                args,
+            ) => {
+                let a = affine(&args[0])?;
+                let turn = if matches!(f, Func::Tan | Func::Cot) {
+                    half
+                } else {
+                    full
+                };
+                let abs = PiQ {
+                    q: a.q.abs()?,
+                    k: a.k,
+                };
+                out.push(turn.div(abs)?);
+                Some(())
             }
-            _ => Down::Into,
+            Expr::Neg(a) | Expr::Degrees(a) => walk(a, full, half, out),
+            Expr::Bin(_, a, b) => {
+                walk(a, full, half, out)?;
+                walk(b, full, half, out)
+            }
+            Expr::Call(_, args) => {
+                for a in args {
+                    walk(a, full, half, out)?;
+                }
+                Some(())
+            }
+            _ => Some(()),
         }
-    });
-    if outside.is_some() {
-        return None;
     }
+    walk(e, full, half, &mut periods)?;
     let first = *periods.first()?;
     let mut p = first;
     for t in &periods[1..] {

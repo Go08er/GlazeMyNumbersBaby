@@ -880,35 +880,17 @@ fn sin_cos_ivs(iv: Interval, unit: TrigUnit) -> (Interval, Interval, Option<EndS
     if iv.width() >= turn {
         return (full, full, None);
     }
-    if !half_turn_or_more(iv, unit) {
-        return sin_cos_under_half_a_turn(iv, unit);
-    }
-    // In pieces under half a turn.
-    let (mut sin, mut cos) = (Interval::EMPTY, Interval::EMPTY);
-    let mut todo = vec![iv];
-    while let Some(piece) = todo.pop() {
-        if !half_turn_or_more(piece, unit) {
-            let (s, c, _) = sin_cos_under_half_a_turn(piece, unit);
-            (sin, cos) = (sin.hull(s), cos.hull(c));
-            continue;
-        }
-        let m = piece.mid();
+    if half_turn_or_more(iv, unit) {
+        let m = iv.mid();
         // Two adjacent doubles a half turn or more apart (beyond 2⁵³ or
         // so): no double between to split at.
-        if !(piece.lo() < m && m < piece.hi()) {
+        if !(iv.lo() < m && m < iv.hi()) {
             return (full, full, None);
         }
-        todo.extend([Interval::new(m, piece.hi()), Interval::new(piece.lo(), m)]);
+        let (sa, ca, _) = sin_cos_ivs(Interval::new(iv.lo(), m), unit);
+        let (sb, cb, _) = sin_cos_ivs(Interval::new(m, iv.hi()), unit);
+        return (sa.hull(sb), ca.hull(cb), None);
     }
-    (sin, cos, None)
-}
-
-/// [`sin_cos_ivs`] of a bounded box under half a turn.
-fn sin_cos_under_half_a_turn(
-    iv: Interval,
-    unit: TrigUnit,
-) -> (Interval, Interval, Option<EndSigns>) {
-    let full = Interval::new(-1.0, 1.0);
     let el = endpoint(iv.lo(), unit);
     let eh = if iv.is_point() {
         el

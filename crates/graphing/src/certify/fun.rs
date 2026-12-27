@@ -2,12 +2,10 @@
 //! angle unit, and a budget of interval evaluations.
 
 use std::cell::Cell;
-use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast::{BinOp, Expr, Func, Lit};
 use crate::compile::CompileOptions;
-use crate::flat::{self, Below, Down, Part, View, all_but_exponents};
 use crate::interval::{Ctx, DecInterval, Interval, Series, taylor};
 use crate::simplify::q::Q;
 
@@ -31,47 +29,57 @@ pub const UNIT_WORK: usize = 64;
 /// numbers are the parser's, each with its own exact value: the written 2
 /// is exactly 2, whatever a typed `2.0000000000000001` parsed to.
 pub fn canonical(e: &Expr) -> Expr {
-    let two = Expr::exact(2.0).flat();
-    let Ok(e) = e.flat().part().up(|e, below: Below<'_, flat::Expr>| {
-        Ok::<_, Infallible>(match e.view() {
-            View::Bin(BinOp::Mul, ..) => {
-                let (a, b) = below.two();
-                if a == b {
-                    flat::Expr::bin(BinOp::Pow, a, two.part())
-                } else {
-                    flat::Expr::bin(BinOp::Mul, a, b.part())
-                }
+    let go = canonical;
+    match e {
+        Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => e.clone(),
+        Expr::Neg(a) => Expr::Neg(Box::new(go(a))),
+        Expr::Degrees(a) => Expr::Degrees(Box::new(go(a))),
+        Expr::Bin(op, a, b) => {
+            let (a, b) = (go(a), go(b));
+            if *op == BinOp::Mul && a == b {
+                Expr::bin(BinOp::Pow, a, Expr::exact(2.0))
+            } else {
+                Expr::bin(*op, a, b)
             }
-            _ => flat::Expr::with_children(e, below),
-        })
-    });
-    e.part().tree()
+        }
+        Expr::Call(f, args) => Expr::Call(*f, args.iter().map(go).collect()),
+    }
 }
 
 /// `e` as a·x + b with a, b exact rationals, if it is one (sliders and π
 /// aside).
-pub(crate) fn affine(e: Part<'_>) -> Option<(Q, Q)> {
-    e.up_some(|e, below: Below<'_, (Q, Q)>| {
-        Some(match e.view() {
-            View::X => (Q::ONE, Q::ZERO),
-            View::Num(v, lit) => (Q::ZERO, lit.q(v)?),
-            View::Neg(_) => {
-                let (a, b) = below.one();
-                (a.neg()?, b.neg()?)
+pub(crate) fn affine(e: &Expr) -> Option<(Q, Q)> {
+    Some(match e {
+        Expr::X => (Q::ONE, Q::ZERO),
+        Expr::Num(v, lit) => (Q::ZERO, lit.q(*v)?),
+        Expr::Neg(a) => {
+            let (a, b) = affine(a)?;
+            (a.neg()?, b.neg()?)
+        }
+        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), l, r) => {
+            let ((a, b), (c, d)) = (affine(l)?, affine(r)?);
+            if *op == BinOp::Add {
+                (a.add(c)?, b.add(d)?)
+            } else {
+                (a.sub(c)?, b.sub(d)?)
             }
-            View::Bin(op, ..) => {
-                let ((a, b), (c, d)) = below.two();
-                match op {
-                    BinOp::Add => (a.add(c)?, b.add(d)?),
-                    BinOp::Sub => (a.sub(c)?, b.sub(d)?),
-                    BinOp::Mul if a.is_zero() => (c.mul(b)?, d.mul(b)?),
-                    BinOp::Mul if c.is_zero() => (a.mul(d)?, b.mul(d)?),
-                    BinOp::Div if c.is_zero() && !d.is_zero() => (a.div(d)?, b.div(d)?),
-                    _ => return None,
-                }
+        }
+        Expr::Bin(BinOp::Mul, l, r) => {
+            let ((a, b), (c, d)) = (affine(l)?, affine(r)?);
+            match (a.is_zero(), c.is_zero()) {
+                (true, _) => (c.mul(b)?, d.mul(b)?),
+                (_, true) => (a.mul(d)?, b.mul(d)?),
+                _ => return None,
             }
-            _ => return None,
-        })
+        }
+        Expr::Bin(BinOp::Div, l, r) => {
+            let ((a, b), (c, d)) = (affine(l)?, affine(r)?);
+            if !c.is_zero() || d.is_zero() {
+                return None;
+            }
+            (a.div(d)?, b.div(d)?)
+        }
+        _ => return None,
     })
 }
 
@@ -81,58 +89,55 @@ fn int_num(q: Q) -> Option<Expr> {
 }
 
 /// `e` as c·xᵏ (c exact, k whole ≤ 64) if it is a monomial.
-fn monomial(e: Part<'_>) -> Option<(Q, u32)> {
-    e.up_some_by(all_but_exponents, |e, below: Below<'_, (Q, u32)>| {
-        Some(match e.view() {
-            View::X => (Q::ONE, 1),
-            View::Num(v, lit) => (lit.q(v)?, 0),
-            View::Neg(_) => {
-                let (c, k) = below.one();
-                (c.neg()?, k)
-            }
-            View::Bin(BinOp::Mul, ..) => {
-                let ((c, k), (d, j)) = below.two();
-                (c.mul(d)?, k + j)
-            }
-            View::Bin(BinOp::Div, ..) => {
-                let ((c, k), (d, 0)) = below.two() else {
-                    return None;
-                };
-                (c.div(d)?, k)
-            }
-            View::Bin(BinOp::Pow, _, b) => {
-                let (c, k) = below.one();
-                let typed = crate::compile::Reading::Typed;
-                let n = crate::compile::syntactic_rational(&b.tree(), typed)
-                    .filter(|&(_, q)| q == 1)
-                    .map(|(p, _)| p)
-                    .filter(|&p| (0..=64).contains(&p))?;
-                (c.powi(n.into())?, k * u32::try_from(n).ok()?)
-            }
-            _ => return None,
-        })
-        .filter(|&(_, k)| k <= 64)
+fn monomial(e: &Expr) -> Option<(Q, u32)> {
+    Some(match e {
+        Expr::X => (Q::ONE, 1),
+        Expr::Num(v, lit) => (lit.q(*v)?, 0),
+        Expr::Neg(a) => {
+            let (c, k) = monomial(a)?;
+            (c.neg()?, k)
+        }
+        Expr::Bin(BinOp::Mul, a, b) => {
+            let ((c, k), (d, j)) = (monomial(a)?, monomial(b)?);
+            (c.mul(d)?, k + j)
+        }
+        Expr::Bin(BinOp::Div, a, b) => {
+            let ((c, k), (d, 0)) = (monomial(a)?, monomial(b)?) else {
+                return None;
+            };
+            (c.div(d)?, k)
+        }
+        Expr::Bin(BinOp::Pow, a, b) => {
+            let (c, k) = monomial(a)?;
+            let n = crate::compile::syntactic_rational(b, crate::compile::Reading::Typed)
+                .filter(|&(_, q)| q == 1)
+                .map(|(p, _)| p)
+                .filter(|&p| (0..=64).contains(&p))?;
+            (c.powi(n.into())?, k * u32::try_from(n).ok()?)
+        }
+        _ => return None,
     })
+    .filter(|&(_, k)| k <= 64)
 }
 
 /// The terms of a sum of monomials (± each), as coefficients by power.
-fn monomial_sum(e: Part<'_>) -> Option<Vec<Q>> {
-    let mut out = Vec::new();
-    let mut todo = vec![(e, true)];
-    while let Some((e, added)) = todo.pop() {
-        if let View::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) = e.view() {
-            todo.extend([(b, added == (op == BinOp::Add)), (a, added)]);
-            continue;
+fn monomial_sum(e: &Expr, sign: bool, out: &mut Vec<Q>) -> Option<()> {
+    match e {
+        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+            monomial_sum(a, sign, out)?;
+            monomial_sum(b, sign == (*op == BinOp::Add), out)
         }
-        let (c, k) = monomial(e)?;
-        let c = if added { c } else { c.neg()? };
-        let k = k as usize;
-        if out.len() <= k {
-            out.resize(k + 1, Q::ZERO);
+        _ => {
+            let (c, k) = monomial(e)?;
+            let c = if sign { c } else { c.neg()? };
+            let k = k as usize;
+            if out.len() <= k {
+                out.resize(k + 1, Q::ZERO);
+            }
+            out[k] = out[k].add(c)?;
+            Some(())
         }
-        out[k] = out[k].add(c)?;
     }
-    Some(out)
 }
 
 /// An exact rational as an expression `Num` reads back exactly.
@@ -158,11 +163,12 @@ fn q_num(q: Q) -> Option<Expr> {
 /// parts come expanded) in Horner's form, ((aₙx + aₙ₋₁)x + …)x + a₀: on a
 /// tail every product there has its factors of one sign, where the sum
 /// as written is ∞ − ∞ (x² + x on (−∞, −M]).
-fn horner(e: Part<'_>) -> Option<Expr> {
-    if !matches!(e.view(), View::Bin(BinOp::Add | BinOp::Sub, ..)) {
+fn horner(e: &Expr) -> Option<Expr> {
+    if !matches!(e, Expr::Bin(BinOp::Add | BinOp::Sub, ..)) {
         return None;
     }
-    let mut cs = monomial_sum(e)?;
+    let mut cs: Vec<Q> = Vec::new();
+    monomial_sum(e, true, &mut cs)?;
     while cs.last().is_some_and(|c| c.is_zero()) {
         cs.pop();
     }
@@ -199,54 +205,62 @@ fn horner(e: Part<'_>) -> Option<Expr> {
 /// monomials of degree ≥ 2 in Horner's form ([`horner`]). The same real
 /// function, so f's evaluated tree may be written so.
 pub fn recentre(e: &Expr) -> Expr {
-    let form = |e| about_its_zero(e).or_else(|| horner(e));
-    let e = e.flat().part().map(|e| Some(form(e)?.flat()));
-    e.part().tree()
-}
-
-/// a·x + b as a·(x − c), see [`recentre`].
-fn about_its_zero(e: Part<'_>) -> Option<Expr> {
-    if e.view() == View::X {
-        return None;
+    if !matches!(e, Expr::X)
+        && let Some((a, b)) = affine(e)
+        && !a.is_zero()
+        && let Some(form) = (|| {
+            let c = b.neg()?.div(a)?;
+            let shifted = match c.signum() {
+                0 => Expr::X,
+                1 => Expr::bin(BinOp::Sub, Expr::X, int_num(c)?),
+                _ => Expr::bin(BinOp::Add, Expr::X, int_num(c.neg()?)?),
+            };
+            let m = a.abs()?;
+            let scaled = if m == Q::ONE {
+                shifted
+            } else if m.is_int() {
+                Expr::bin(BinOp::Mul, int_num(m)?, shifted)
+            } else if m.numer() == 1 {
+                Expr::bin(BinOp::Div, shifted, int_num(Q::int(m.denom()))?)
+            } else {
+                let num = int_num(Q::int(m.numer()))?;
+                let den = int_num(Q::int(m.denom()))?;
+                Expr::bin(BinOp::Mul, Expr::bin(BinOp::Div, num, den), shifted)
+            };
+            Some(if a.signum() < 0 {
+                Expr::Neg(Box::new(scaled))
+            } else {
+                scaled
+            })
+        })()
+    {
+        return form;
     }
-    let (a, b) = affine(e)?;
-    if a.is_zero() {
-        return None;
+    if let Some(h) = horner(e) {
+        return h;
     }
-    let c = b.neg()?.div(a)?;
-    let shifted = match c.signum() {
-        0 => Expr::X,
-        1 => Expr::bin(BinOp::Sub, Expr::X, int_num(c)?),
-        _ => Expr::bin(BinOp::Add, Expr::X, int_num(c.neg()?)?),
-    };
-    let m = a.abs()?;
-    let scaled = if m == Q::ONE {
-        shifted
-    } else if m.is_int() {
-        Expr::bin(BinOp::Mul, int_num(m)?, shifted)
-    } else if m.numer() == 1 {
-        Expr::bin(BinOp::Div, shifted, int_num(Q::int(m.denom()))?)
-    } else {
-        let num = int_num(Q::int(m.numer()))?;
-        let den = int_num(Q::int(m.denom()))?;
-        Expr::bin(BinOp::Mul, Expr::bin(BinOp::Div, num, den), shifted)
-    };
-    Some(if a.signum() < 0 {
-        Expr::Neg(Box::new(scaled))
-    } else {
-        scaled
-    })
+    match e {
+        Expr::Neg(a) => Expr::Neg(Box::new(recentre(a))),
+        Expr::Degrees(a) => Expr::Degrees(Box::new(recentre(a))),
+        Expr::Bin(op, a, b) => Expr::bin(*op, recentre(a), recentre(b)),
+        Expr::Call(f, args) => Expr::Call(*f, args.iter().map(recentre).collect()),
+        _ => e.clone(),
+    }
 }
 
 /// The sub-expression at `path` (see [`super::cert`]).
 pub fn at_path<'e>(e: &'e Expr, path: &[u8]) -> Option<&'e Expr> {
-    path.iter().try_fold(e, |e, &i| match e {
-        Expr::Neg(a) | Expr::Degrees(a) if i == 0 => Some(&**a),
-        Expr::Bin(_, a, _) if i == 0 => Some(&**a),
-        Expr::Bin(_, _, b) if i == 1 => Some(&**b),
-        Expr::Call(_, args) => args.get(usize::from(i)),
-        _ => None,
-    })
+    let Some((&i, rest)) = path.split_first() else {
+        return Some(e);
+    };
+    let child = match e {
+        Expr::Neg(a) | Expr::Degrees(a) if i == 0 => a,
+        Expr::Bin(_, a, _) if i == 0 => a,
+        Expr::Bin(_, _, b) if i == 1 => b,
+        Expr::Call(_, args) => args.get(i as usize)?,
+        _ => return None,
+    };
+    at_path(child, rest)
 }
 
 /// The function, its options and its budget.
@@ -1670,18 +1684,34 @@ pub fn zero_factors(e: &Expr) -> Vec<Expr> {
 /// tend to sit (the centre of `(x − c)²`, the scale of `x/s`).
 pub fn centres(f: &Fun<'_>) -> Vec<f64> {
     let mut out = Vec::new();
-    f.expr.flat().part().down(|e| {
-        if e.contains_x() || e.contains_y() {
-            return Down::<Infallible>::Into;
-        }
-        if let Ok(v) = f.ser_of(&e.tree(), Interval::point(0.0), 0) {
-            let m = v[0].iv;
-            if !m.is_empty() && m.is_bounded() && m.mid().is_finite() {
-                out.push(m.mid());
+    fn walk(e: &Expr, f: &Fun<'_>, out: &mut Vec<f64>) {
+        if !e.contains_x() && !e.contains_y() {
+            if let Ok(v) = f.ser_of(e, Interval::point(0.0), 0) {
+                let m = v[0].iv;
+                if !m.is_empty() && m.is_bounded() {
+                    let c = m.mid();
+                    if c.is_finite() {
+                        out.push(c);
+                    }
+                }
             }
+            return;
         }
-        Down::Past
-    });
+        match e {
+            Expr::Neg(a) | Expr::Degrees(a) => walk(a, f, out),
+            Expr::Bin(_, a, b) => {
+                walk(a, f, out);
+                walk(b, f, out);
+            }
+            Expr::Call(_, args) => {
+                for a in args {
+                    walk(a, f, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(&f.expr, f, &mut out);
     out
 }
 

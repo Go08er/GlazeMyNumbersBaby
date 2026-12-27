@@ -1,11 +1,13 @@
 //! The truth about a function, for checking what analysis says about it
 //! (the oracle example, `examples/oracle.rs`, and the tests).
 //!
-//! A reference evaluator over the parsed tree ([`reval`]): the compiled
-//! program's operations, rounding and all, while every operand is a double;
-//! an intermediate that underflows or overflows a double stays a nonzero,
-//! finite number ([`Xf`], a double with an unbounded exponent), so e^(−800)
-//! is not 0 and 1/e^(−800) is defined.
+//! * A reference evaluator over the parsed tree ([`reval`]): the compiled
+//!   program's operations, rounding and all, while every operand is a
+//!   double; an intermediate that underflows or overflows a double stays a
+//!   nonzero, finite number ([`Xf`], a double with an unbounded exponent),
+//!   so e^(−800) is not 0 and 1/e^(−800) is defined.
+//! * A first-order bound on the rounding of each operation at a point,
+//!   propagated through the tree ([`eb`]).
 //!
 //! Nothing here depends on what the analysis engine estimates (its scales,
 //! noise levels or tolerances): a claim is judged by the function alone.
@@ -21,15 +23,22 @@ use crate::functions::{self as fns, TrigUnit};
 
 /// `e` with every slider variable replaced by its value in `opts`.
 pub fn bind_variables(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
-    e.map(&|e| match e {
+    let b = |a: &Expr| Box::new(bind_variables(a, opts));
+    match e {
         // (A slider's value is its double, or under a digit limit the
         // decimal it was rounded to: `compile::Sliders`.)
         Expr::Var(n) => {
             let (v, lit) = crate::compile::slider(opts.variables, n);
-            Some(Expr::Num(v, lit))
+            Expr::Num(v, lit)
         }
-        _ => None,
-    })
+        Expr::Neg(a) => Expr::Neg(b(a)),
+        Expr::Degrees(a) => Expr::Degrees(b(a)),
+        Expr::Bin(op, x, y) => Expr::Bin(*op, b(x), b(y)),
+        Expr::Call(f, args) => {
+            Expr::Call(*f, args.iter().map(|a| bind_variables(a, opts)).collect())
+        }
+        other => other.clone(),
+    }
 }
 
 // Floats.
@@ -55,6 +64,20 @@ pub fn nudge(x: f64, k: i64) -> f64 {
     }
     let y = from_ord(to_ord(x).saturating_add(k));
     if y.is_finite() { y } else { x }
+}
+
+/// The spacing of the floats at x.
+pub fn ulp(x: f64) -> f64 {
+    let a = x.abs();
+    if !a.is_finite() {
+        return f64::INFINITY;
+    }
+    let n = f64::from_bits(a.to_bits() + 1);
+    if n.is_finite() {
+        n - a
+    } else {
+        a - f64::from_bits(a.to_bits() - 1)
+    }
 }
 
 /// Floats strictly between a and b, roughly (saturating).
@@ -90,17 +113,15 @@ pub fn frexp(v: f64) -> (f64, i64) {
     if v == 0.0 || !v.is_finite() {
         return (v, 0);
     }
-    // (A subnormal's own bits don't hold its exponent.)
-    let (v, scaled) = if v.is_subnormal() {
-        (v * 18446744073709551616.0, 64)
-    } else {
-        (v, 0)
-    };
     let bits = v.to_bits();
     let ex = ((bits >> 52) & 0x7ff) as i64;
+    if ex == 0 {
+        let (m, e) = frexp(v * 18446744073709551616.0);
+        return (m, e - 64);
+    }
     (
         f64::from_bits((bits & !(0x7ffu64 << 52)) | (1022u64 << 52)),
-        ex - 1022 - scaled,
+        ex - 1022,
     )
 }
 
@@ -338,6 +359,14 @@ fn lost_bin(op: BinOp, a: Xf, b: Xf) -> R {
             }
         }
     }
+}
+
+/// An exponent written as an integer or a ratio of integers, as the
+/// compiler reads it at face value (`syntactic_rational`): real-root
+/// semantics apply. Its parts of any size, reduced; `(p, q)` when both are
+/// below 10⁶ (a larger ratio is `compile::face_pow_kind`'s).
+pub fn rational(e: &Expr) -> Option<(i32, i32)> {
+    crate::compile::syntactic_rational(e, crate::compile::Reading::FaceValue)
 }
 
 /// A count (n!, n!!, nCr, nPr) of doubles whose double is `r`, as the
@@ -1125,6 +1154,369 @@ pub fn call(f: Func, v: &[Xf], u: TrigUnit) -> R {
                 }
             }
             R::V(best)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rounding bound.
+
+/// The exact rounding error of the double sum s = a ⊕ b (Knuth's TwoSum).
+pub fn two_sum_err(a: f64, b: f64, s: f64) -> f64 {
+    let bv = s - a;
+    let av = s - bv;
+    ((a - av) + (b - bv)).abs()
+}
+
+/// g's change when its argument a moves by up to ea. a ± ea can round
+/// back to a when ea is below a's own spacing (x − 1000 is off by
+/// 5·10⁻¹⁴ but x ± that is x): then step a few floats and scale, which is
+/// g′·ea for a smooth g. A jump (floor) is taken whole if within reach.
+pub fn change(g: &dyn Fn(f64) -> f64, a: f64, ea: f64, r: f64, jumps: bool) -> f64 {
+    if ea == 0.0 {
+        return 0.0;
+    }
+    let h = ea.max(2.0 * ulp(a));
+    let mut d = 0.0f64;
+    for t in [a - h, a + h] {
+        let v = g(t);
+        if !v.is_finite() {
+            return f64::INFINITY;
+        }
+        d = d.max((v - r).abs());
+    }
+    if jumps {
+        return d;
+    }
+    // (An uncertain argument never makes a smooth result certain: the
+    // change can underflow, (x − 1) + 1 squared beside 0, but is not 0.)
+    let s = d * (ea / h);
+    if s == 0.0 && (d > 0.0 || r == 0.0) {
+        f64::from_bits(1)
+    } else {
+        s
+    }
+}
+
+/// g(a) where a is known to within ea, and how far the double result can
+/// be from g at the exact a: g's change across [a − ea, a + ea] plus the
+/// rounding of g itself (k units in the last place, none if `exact`).
+pub fn unary_err(
+    g: &dyn Fn(f64) -> f64,
+    a: f64,
+    ea: f64,
+    k: f64,
+    exact: bool,
+    jumps: bool,
+) -> (f64, f64) {
+    let r = g(a);
+    if !r.is_finite() || !ea.is_finite() {
+        return (r, f64::INFINITY);
+    }
+    // (Never rounded away: half the least subnormal is 0.)
+    let round = if exact {
+        0.0
+    } else {
+        (k * ulp(r)).max(f64::from_bits(1))
+    };
+    (r, change(g, a, ea, r, jumps) + round)
+}
+
+pub fn binary_err(
+    g: &dyn Fn(f64, f64) -> f64,
+    (a, ea): (f64, f64),
+    (b, eb): (f64, f64),
+    k: f64,
+) -> (f64, f64) {
+    let r = g(a, b);
+    if !r.is_finite() || !ea.is_finite() || !eb.is_finite() {
+        return (r, f64::INFINITY);
+    }
+    let d = change(&|s| g(s, b), a, ea, r, false) + change(&|t| g(a, t), b, eb, r, false);
+    (
+        r,
+        d + (k * ulp(r)).max(if k > 0.0 { f64::from_bits(1) } else { 0.0 }),
+    )
+}
+
+/// The compiled program's unary function (`compile::Fn1::apply`).
+pub fn fn1(f: Func, u: TrigUnit) -> impl Fn(f64) -> f64 {
+    use Func::*;
+    move |x: f64| match f {
+        Sin => fns::sin_u(x, u),
+        Cos => fns::cos_u(x, u),
+        Tan => fns::tan_u(x, u),
+        Sec => fns::sec_u(x, u),
+        Csc => fns::csc_u(x, u),
+        Cot => fns::cot_u(x, u),
+        Asin => fns::asin_u(x, u),
+        Acos => fns::acos_u(x, u),
+        Atan => fns::atan_u(x, u),
+        Asec => fns::asec_u(x, u),
+        Acsc => fns::acsc_u(x, u),
+        Acot => fns::acot_u(x, u),
+        Sinh => fns::sinh(x),
+        Cosh => fns::cosh(x),
+        Tanh => fns::tanh(x),
+        Sech => fns::sech(x),
+        Csch => fns::csch(x),
+        Coth => fns::coth(x),
+        Asinh => fns::asinh(x),
+        Acosh => fns::acosh(x),
+        Atanh => fns::atanh(x),
+        Asech => fns::asech(x),
+        Acsch => fns::acsch(x),
+        Acoth => fns::acoth(x),
+        Sqrt => x.sqrt(),
+        Cbrt => fns::cbrt(x),
+        Log => fns::log10(x),
+        Ln => fns::ln(x),
+        Exp => fns::exp(x),
+        Abs => x.abs(),
+        Floor => x.floor(),
+        Ceil => x.ceil(),
+        Round => fns::round(x),
+        Sign => fns::sign(x),
+        Factorial => fns::factorial(x),
+        DoubleFactorial => fns::double_factorial(x),
+        _ => f64::NAN,
+    }
+}
+
+pub fn fn2(f: Func) -> impl Fn(f64, f64) -> f64 {
+    move |a: f64, b: f64| match f {
+        Func::Root => fns::root(a, b),
+        Func::LogBase => fns::log_base(a, b),
+        Func::Mod => fns::modulo(a, b),
+        Func::NCr => fns::ncr(a, b),
+        Func::NPr => fns::npr(a, b),
+        Func::Min if !a.is_nan() && !b.is_nan() => a.min(b),
+        Func::Max if !a.is_nan() && !b.is_nan() => a.max(b),
+        _ => f64::NAN,
+    }
+}
+
+/// The least magnitude from which a product's FMA residual is itself a
+/// double (2⁻⁹⁶⁹ = 2^(emin + p), as the interval core has it).
+const RESIDUAL_EXACT: f64 = 2.004168360008973e-292;
+
+/// Is the library result exact here (no rounding at all)? Special values
+/// the functions return exactly (sin 0, cos 0, ln 1, quarter turns in
+/// degrees and grads) and the functions that never round.
+pub fn exact_at(f: Func, a: f64, r: f64, u: TrigUnit) -> bool {
+    use Func::*;
+    match f {
+        Abs | Floor | Ceil | Round | Sign => true,
+        // r² or r³ is a exactly: by the integer significands (an FMA
+        // residual below the least subnormal rounds to 0, and two
+        // roundings can meet a; review 20).
+        Sqrt => crate::simplify::exact_mul(r, r) == Some(a),
+        Cbrt => {
+            crate::simplify::exact_mul(r, r).and_then(|s| crate::simplify::exact_mul(s, r))
+                == Some(a)
+        }
+        Sin | Tan | Cos | Sec | Csc | Cot if u != TrigUnit::Radians => {
+            a.rem_euclid(u.full_turn() / 4.0) == 0.0
+        }
+        Sin | Tan | Asin | Atan | Sinh | Tanh | Asinh | Atanh => a == 0.0 && r == 0.0,
+        Cos | Cosh | Exp => a == 0.0 && r == 1.0,
+        Ln | Log => a == 1.0 && r == 0.0,
+        Acos => a == 1.0 && r == 0.0,
+        _ => false,
+    }
+}
+
+/// f's value at the float x as the compiled program computes it, and a
+/// bound on how far that is from the expression's exact value at x: each
+/// operation's rounding, propagated to first order through the tree. This
+/// is what the rounding of f's terms can do at x (the expanded (x − 1)⁴ is
+/// ±4·10⁻¹⁶ beside its zero though neighbouring floats all agree).
+pub fn eb(e: &Expr, x: f64, u: TrigUnit) -> (f64, f64) {
+    pub const INF: f64 = f64::INFINITY;
+    match e {
+        // (A typed decimal is within half an ulp of its double, even one
+        // that is a whole number: 1.0000000000000001.)
+        Expr::Num(v, lit) => (
+            *v,
+            if v.fract() == 0.0 && lit.is_exact() {
+                0.0
+            } else {
+                0.5 * ulp(*v)
+            },
+        ),
+        Expr::Const(c) => (c.value(), 0.5 * ulp(c.value())),
+        Expr::X => (x, 0.0),
+        Expr::Y => (f64::NAN, INF),
+        Expr::Var(_) => (DEFAULT_VARIABLE_VALUE, 0.0),
+        Expr::Degrees(a) => eb(a, x, u),
+        Expr::Neg(a) => {
+            let (v, err) = eb(a, x, u);
+            (-v, err)
+        }
+        Expr::Bin(BinOp::Pow, a, b) if rational(b).is_some() => {
+            let Some((p, q)) = rational(b) else {
+                unreachable!()
+            };
+            let (va, ea) = eb(a, x, u);
+            let g = move |t: f64| {
+                if q == 1 {
+                    fns::pow_int(t, p)
+                } else {
+                    fns::pow_rational(t, p, q)
+                }
+            };
+            let r = g(va);
+            // (An underflowed square is not exact, whatever fma says; nor is
+            // one whose residual vanished below the least subnormal: by the
+            // integer significands, review 20.)
+            let exact = q == 1
+                && (p == 0 || p == 1 || (p == 2 && crate::simplify::exact_mul(va, va) == Some(r)));
+            let k = if q == 1 && p.abs() <= 2 {
+                0.5
+            } else {
+                p.unsigned_abs().max(2) as f64
+            };
+            let (r, err) = unary_err(&g, va, ea, k, exact, false);
+            // b^(p/q) for q > 1 raises to the rounded p/q: |r·ln b| times
+            // that rounding (5 ulps of x^(2/3) at 3·10¹²).
+            let expo = if q == 1 || va == 0.0 {
+                0.0
+            } else {
+                (r * va.abs().ln()).abs() * ulp(p as f64 / q as f64)
+            };
+            (r, err + expo)
+        }
+        // A written ratio past (p, q) of machine integers: its power in
+        // double-double, within an ulp or two (review 15, R15-M-01).
+        Expr::Bin(BinOp::Pow, a, b)
+            if matches!(
+                crate::compile::face_pow_kind(b),
+                crate::compile::PowKind::Ratio(..)
+            ) =>
+        {
+            let crate::compile::PowKind::Ratio(rp) = crate::compile::face_pow_kind(b) else {
+                unreachable!()
+            };
+            let (va, ea) = eb(a, x, u);
+            let g = move |t: f64| fns::pow_ratio(t, &rp);
+            unary_err(&g, va, ea, 2.0, false, false)
+        }
+        Expr::Bin(op, a, b) => {
+            let ((va, ea), (vb, ebb)) = (eb(a, x, u), eb(b, x, u));
+            if *op == BinOp::Pow {
+                if varies(b) {
+                    return binary_err(&|s, t| fns::pow_var(s, t), (va, ea), (vb, ebb), 2.0);
+                }
+                return binary_err(&|s, t| fns::pow(s, t), (va, ea), (vb, ebb), 2.0);
+            }
+            let r = match op {
+                BinOp::Add => va + vb,
+                BinOp::Sub => va - vb,
+                BinOp::Mul => va * vb,
+                _ => fns::div(va, vb),
+            };
+            if !r.is_finite() || !ea.is_finite() || !ebb.is_finite() {
+                return (r, INF);
+            }
+            let err = match op {
+                BinOp::Add => ea + ebb + two_sum_err(va, vb, r),
+                BinOp::Sub => ea + ebb + two_sum_err(va, -vb, r),
+                BinOp::Mul => {
+                    let under = if r == 0.0 && va != 0.0 && vb != 0.0 {
+                        f64::from_bits(1)
+                    } else {
+                        0.0
+                    };
+                    // |va·vb − r|: the FMA residual, itself a double for a
+                    // product from 2⁻⁹⁶⁹ on; below, it can have rounded too
+                    // (to 0 for a product that isn't exact: review 20), so
+                    // the least subnormal more unless it is proven exact.
+                    let res = va.mul_add(vb, -r).abs();
+                    let res = if r.abs() < RESIDUAL_EXACT
+                        && crate::simplify::exact_mul(va, vb) != Some(r)
+                    {
+                        res + f64::from_bits(1)
+                    } else {
+                        res
+                    };
+                    let e = va.abs() * ebb + vb.abs() * ea + ea * ebb + res + under;
+                    // (Nor does the bound itself: 10⁻⁶ times an underflowed
+                    // e⁻¹⁰⁰⁰'s error is no reason to call the product exact.)
+                    if e == 0.0 && ((ea > 0.0 && vb != 0.0) || (ebb > 0.0 && va != 0.0)) {
+                        f64::from_bits(1)
+                    } else {
+                        e
+                    }
+                }
+                _ => {
+                    if ebb >= vb.abs() {
+                        return (r, INF);
+                    }
+                    let under = if r == 0.0 && va != 0.0 {
+                        f64::from_bits(1)
+                    } else {
+                        0.0
+                    };
+                    // (va − r·vb as the product's residual is: a double
+                    // where r and va are from 2⁻⁹⁶⁹ on, else the least
+                    // subnormal more unless r·vb is va exactly.)
+                    let res = ((-r).mul_add(vb, va) / vb).abs();
+                    let res = if (r.abs() < RESIDUAL_EXACT || va.abs() < RESIDUAL_EXACT)
+                        && crate::simplify::exact_mul(r, vb) != Some(va)
+                    {
+                        res + f64::from_bits(1)
+                    } else {
+                        res
+                    };
+                    let e = (va.abs() * ebb + vb.abs() * ea) / (vb.abs() * (vb.abs() - ebb))
+                        + res
+                        + under;
+                    if e == 0.0 && (ea > 0.0 || (ebb > 0.0 && va != 0.0)) {
+                        f64::from_bits(1)
+                    } else {
+                        e
+                    }
+                }
+            };
+            (r, err)
+        }
+        Expr::Call(f, args) => {
+            let vs: Vec<(f64, f64)> = args.iter().map(|a| eb(a, x, u)).collect();
+            match f {
+                Func::Root
+                | Func::LogBase
+                | Func::Mod
+                | Func::NCr
+                | Func::NPr
+                | Func::Min
+                | Func::Max => {
+                    let k = if matches!(f, Func::Min | Func::Max) {
+                        0.0
+                    } else if matches!(f, Func::NCr | Func::NPr) {
+                        64.0
+                    } else {
+                        2.0
+                    };
+                    let g = fn2(*f);
+                    let mut acc = vs[0];
+                    for &next in &vs[1..] {
+                        acc = binary_err(&g, acc, next, k);
+                    }
+                    acc
+                }
+                _ => {
+                    let (a, ea) = vs[0];
+                    let g = fn1(*f, u);
+                    let r = g(a);
+                    let k = if matches!(f, Func::Factorial | Func::DoubleFactorial) {
+                        64.0
+                    } else {
+                        1.0
+                    };
+                    let jumps = matches!(f, Func::Floor | Func::Ceil | Func::Round | Func::Sign);
+                    unary_err(&g, a, ea, k, exact_at(*f, a, r, u), jumps)
+                }
+            }
         }
     }
 }

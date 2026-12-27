@@ -16,12 +16,10 @@ use super::lang::to_rec;
 use super::period::{PiQ, affine, exact_constant};
 use super::q::Q;
 use super::rational::{Dir, RationalLimit, rational_form};
-use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::ast::{BinOp, Expr, Func};
 use crate::compile::{Written, written};
-use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{DecInterval, Interval, elem};
-use std::convert::Infallible;
 
 /// A limit at ±∞.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -567,7 +565,7 @@ fn exp_of(a: Asy) -> Asy {
 }
 
 /// e^(c·ln x + R) = x^c·e^R for a rational c ≠ 0, where `rest` is R
-/// ([`Known::log`]): the factor e^R needs R's limit, not just R's scale
+/// ([`log_part`]): the factor e^R needs R's limit, not just R's scale
 /// against ln x (review 13, R13-L-01: e^(ln x + 1)/x was 1, not e). R → L
 /// gives e^L (1 for L = 0); R → ±∞ more slowly than ln x a factor beyond
 /// or below every power of ln x ([`Asy::Slow`]); R with no limit, or of
@@ -615,84 +613,73 @@ fn exp_log(c: Q, rest: Asy) -> Asy {
     }
 }
 
-/// What is known of a part as x → +∞.
-#[derive(Clone, Copy)]
-struct Known {
-    class: Asy,
-    /// The part as c·ln x + R, c rational, with R's class: the logarithms of
-    /// x taken out exactly where it is a sum of multiples of ln(u) with
-    /// u ~ a·x^p (ln(u) = p·ln x + ln a + o(1)); anything else is all R
-    /// (c = 0), so a logarithm hidden in it (ln(x)·(1 + 1/x), log x) leaves
-    /// R of ln x's own scale.
-    log: (Q, Asy),
-    /// Its value, if it is a rational constant.
-    value: Option<Q>,
-}
-
-impl Known {
-    /// Something with x in it, and its logarithms if they are taken out.
-    fn new(class: Asy, log: Option<(Q, Asy)>) -> Known {
-        Known {
-            class,
-            log: log.unwrap_or((Q::ZERO, class)),
-            value: None,
+/// `e` as c·ln x + R, c rational, with R's asymptotic class: the
+/// logarithms of x taken out exactly where `e` is a sum of multiples of
+/// ln(u) with u ~ a·x^p (ln(u) = p·ln x + ln a + o(1)); anything else is
+/// all R (c = 0), so a logarithm hidden in it (ln(x)·(1 + 1/x), log x)
+/// leaves R of ln x's own scale.
+fn log_part(e: &Expr, cx: &Cx<'_>) -> (Q, Asy) {
+    let generic = || (Q::ZERO, asy(e, cx));
+    if !e.contains_x() {
+        return (Q::ZERO, cx.constant(e));
+    }
+    // A rational constant factor (the coefficient of c·ln x).
+    let rational = |k: &Expr| -> Option<Q> {
+        if k.contains_x() {
+            return None;
         }
-    }
-
-    fn neg(self) -> Known {
-        let (c, r) = self.log;
-        Known::new(neg(self.class), c.neg().map(|c| (c, neg(r))))
-    }
-
-    fn add(self, o: Known) -> Known {
-        let ((c1, r1), (c2, r2)) = (self.log, o.log);
-        let log = c1.add(c2).map(|c| (c, add(r1, r2)));
-        Known::new(add(self.class, o.class), log)
-    }
-
-    fn sub(self, o: Known) -> Known {
-        let ((c1, r1), (c2, r2)) = (self.log, o.log);
-        let c = c2.neg().and_then(|c2| c1.add(c2));
-        let log = c.map(|c| (c, add(r1, neg(r2))));
-        Known::new(add(self.class, neg(o.class)), log)
-    }
-
-    fn mul(self, o: Known) -> Known {
-        let log = match (self.value, o.value) {
-            (Some(k), _) => o.log_times(k),
-            (_, Some(k)) => self.log_times(k),
-            _ => None,
-        };
-        Known::new(mul(self.class, o.class), log)
-    }
-
-    fn div(self, o: Known) -> Known {
-        let class = match o.class {
-            Asy::Zero | Asy::Small | Asy::Bounded(_) | Asy::Unknown => Asy::Unknown,
-            d => mul(self.class, recip(d)),
-        };
-        let k = o.value.filter(|k| !k.is_zero()).and_then(|k| k.recip());
-        Known::new(class, k.and_then(|k| self.log_times(k)))
-    }
-
-    /// `log` of k times the part.
-    fn log_times(self, k: Q) -> Option<(Q, Asy)> {
-        let (c, r) = self.log;
+        exact_constant(k).filter(|v| v.k == 0).map(|v| v.q)
+    };
+    let scaled = |(c, r): (Q, Asy), k: Q| -> Option<(Q, Asy)> {
         let c = c.mul(k)?;
-        // 0·R is 0 only where R is defined: an unknown R (ln(−x) at +∞,
-        // defined nowhere there) stays unknown (review 14, R14-L-01:
-        // e^(0·ln(−x)) had the limit 1 at +∞).
-        let k = if k.is_zero() {
-            Asy::Zero
+        let r = if k.is_zero() {
+            // 0·R is 0 only where R is defined: an unknown R (ln(−x) at
+            // +∞, defined nowhere there) stays unknown (review 14,
+            // R14-L-01: e^(0·ln(−x)) had the limit 1 at +∞).
+            mul(r, Asy::Zero)
         } else {
-            Asy::Term(Term::constant(Coef::Exact(PiQ { q: k, k: 0 })))
+            mul(
+                r,
+                Asy::Term(Term::constant(Coef::Exact(PiQ { q: k, k: 0 }))),
+            )
         };
-        Some((c, mul(r, k)))
-    }
-
-    /// ln of the part.
-    fn ln(self) -> Known {
-        let log = match self.class {
+        Some((c, r))
+    };
+    match e {
+        Expr::Neg(a) => {
+            let (c, r) = log_part(a, cx);
+            match c.neg() {
+                Some(c) => (c, neg(r)),
+                None => generic(),
+            }
+        }
+        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+            let (c1, r1) = log_part(a, cx);
+            let (c2, r2) = log_part(b, cx);
+            let (c, r2) = if *op == BinOp::Add {
+                (c1.add(c2), r2)
+            } else {
+                (c2.neg().and_then(|c2| c1.add(c2)), neg(r2))
+            };
+            match c {
+                Some(c) => (c, add(r1, r2)),
+                None => generic(),
+            }
+        }
+        Expr::Bin(BinOp::Mul, a, b) => {
+            let split = match (rational(a), rational(b)) {
+                (Some(k), _) => scaled(log_part(b, cx), k),
+                (_, Some(k)) => scaled(log_part(a, cx), k),
+                _ => None,
+            };
+            split.unwrap_or_else(generic)
+        }
+        Expr::Bin(BinOp::Div, a, b) => rational(b)
+            .filter(|k| !k.is_zero())
+            .and_then(|k| k.recip())
+            .and_then(|k| scaled(log_part(a, cx), k))
+            .unwrap_or_else(generic),
+        Expr::Call(Func::Ln, args) => match asy(&args[0], cx) {
             // ln(a·x^p·(1 + o(1))) = p·ln x + ln a + o(1).
             Asy::Term(t)
                 if t.c.sign() == Some(1) && t.k.is_zero() && t.m.is_zero() && !t.p.is_zero() =>
@@ -704,11 +691,11 @@ impl Known {
                         Coef::approx(i).map_or(Asy::Unknown, |c| Asy::Term(Term::constant(c)))
                     }
                 };
-                Some((t.p, ln_a))
+                (t.p, ln_a)
             }
-            _ => None,
-        };
-        Known::new(ln(self.class), log)
+            _ => generic(),
+        },
+        _ => generic(),
     }
 }
 
@@ -766,7 +753,7 @@ fn exp_of_growing(t: Term) -> Asy {
     if t.k.is_zero() && t.p.is_zero() && t.m == one {
         // e^(c·ln x + R) is x^c only when R → 0, which a leading term
         // doesn't say (e^(ln x + 1) is e·x, e^(ln 2x) is 2x): only the
-        // exponent's logarithms taken out exactly do (`Known::log`,
+        // exponent's logarithms taken out exactly do (`log_part`,
         // `exp_log`).
         return Asy::Unknown;
     }
@@ -782,269 +769,222 @@ fn exp_of_growing(t: Term) -> Asy {
     Asy::Unknown
 }
 
-/// ln A.
-fn ln(a: Asy) -> Asy {
-    let Asy::Term(t) = a else {
-        return Asy::Unknown;
-    };
-    if t.c.sign() != Some(1) {
-        return Asy::Unknown;
+fn asy(e: &Expr, cx: &Cx<'_>) -> Asy {
+    if !e.contains_x() {
+        return cx.constant(e);
     }
-    let exact = |q: Q| Coef::Exact(PiQ { q, k: 0 });
-    if t.k.signum() != 0 {
-        Asy::Term(Term {
-            c: exact(t.k),
+    match e {
+        Expr::X => Asy::Term(Term {
+            c: Coef::Exact(PiQ { q: Q::ONE, k: 0 }),
             k: Q::ZERO,
             p: Q::ONE,
             m: Q::ZERO,
-        })
-    } else if t.p.signum() != 0 {
-        Asy::Term(Term {
-            c: exact(t.p),
-            k: Q::ZERO,
-            p: Q::ZERO,
-            m: Q::ONE,
-        })
-    } else if t.m.signum() != 0 {
-        Asy::Unknown
-    } else {
-        let i = elem::ln(&DecInterval::new(t.c.interval())).iv;
-        if i.lo() == 0.0 && i.hi() == 0.0 {
-            // ln(1 + o(1)) → 0, but is not 0: x·ln(1 + 1/x) → 1, not 0.
-            Asy::Small
-        } else {
-            Coef::approx(i).map_or(Asy::Unknown, |c| Asy::Term(Term::constant(c)))
-        }
-    }
-}
-
-impl Cx<'_> {
-    fn asy(&self, e: &Expr) -> Asy {
-        let Ok(known) = e.flat().part().up_by(
-            |e| Ok::<_, Infallible>(self.asks(e)),
-            |e, below| Ok(self.combine(e, below)),
-        );
-        known.class
-    }
-
-    fn asks<'e>(&self, e: Part<'e>) -> Asks<'e, Known> {
-        if !e.contains_x() {
-            return Asks::Nothing(self.fixed(&e.tree()));
-        }
-        match e.view() {
-            View::Bin(BinOp::Pow, a, b) if !b.contains_x() => Asks::Only(a),
-            View::Bin(BinOp::Pow, a, b) if !a.contains_x() => Asks::Only(b),
-            _ => Asks::Children,
-        }
-    }
-
-    /// An x-free part.
-    fn fixed(&self, e: &Expr) -> Known {
-        let class = self.constant(e);
-        Known {
-            class,
-            log: (Q::ZERO, class),
-            value: exact_constant(e).filter(|v| v.k == 0).map(|v| v.q),
-        }
-    }
-
-    /// What is known of `e`, which has x in it, from what it asks for.
-    fn combine(&self, e: Part<'_>, mut below: Below<'_, Known>) -> Known {
-        let class = match e.view() {
-            View::X => Asy::Term(Term {
-                c: Coef::Exact(PiQ { q: Q::ONE, k: 0 }),
-                k: Q::ZERO,
-                p: Q::ONE,
-                m: Q::ZERO,
-            }),
-            View::Neg(_) => return below.one().neg(),
-            View::Degrees(_) => below.one().class,
-            View::Bin(BinOp::Pow, _, b) if !b.contains_x() => {
-                self.fixed_power(below.one().class, &b.tree())
-            }
-            View::Bin(BinOp::Pow, a, b) => self.power(a, b, below),
-            View::Bin(op, ..) => {
-                let (a, b) = below.two();
-                return match op {
-                    BinOp::Add => a.add(b),
-                    BinOp::Sub => a.sub(b),
-                    BinOp::Mul => a.mul(b),
-                    _ => a.div(b),
-                };
-            }
-            View::Call(f, args) => {
-                let (Some(u), Some(a)) = (args.last(), below.next()) else {
-                    unreachable!("a function has an argument");
-                };
-                match f {
-                    Func::Ln => return a.ln(),
-                    Func::Exp => self.exp(&u.tree(), a),
-                    Func::Sinh | Func::Cosh => self.half_sum(f, u.tree(), a),
-                    _ => self.call(f, a.class),
+        }),
+        Expr::Neg(a) => neg(asy(a, cx)),
+        Expr::Degrees(a) => asy(a, cx),
+        Expr::Bin(op, a, b) => match op {
+            BinOp::Add => add(asy(a, cx), asy(b, cx)),
+            BinOp::Sub => add(asy(a, cx), neg(asy(b, cx))),
+            BinOp::Mul => mul(asy(a, cx), asy(b, cx)),
+            BinOp::Div => {
+                let d = asy(b, cx);
+                match d {
+                    Asy::Zero | Asy::Small | Asy::Bounded(_) | Asy::Unknown => Asy::Unknown,
+                    d => mul(asy(a, cx), recip(d)),
                 }
             }
-            _ => Asy::Unknown,
-        };
-        Known::new(class, None)
-    }
-
-    /// Aᵇ for a b free of x.
-    fn fixed_power(&self, base: Asy, b: &Expr) -> Asy {
-        // Written as a ratio of integers, any size: its real root (review
-        // 15, R15-M-01), or unknown past what a `Q` holds (never the
-        // positive-base rule below).
-        match written(b, crate::compile::Reading::Typed) {
-            Some(Written::Ratio(r)) => {
-                return match r.parts().and_then(|(p, q)| Q::new(p, q)) {
-                    Some(r) => pow(base, r),
-                    None => Asy::Unknown,
-                };
-            }
-            Some(Written::Long) => return Asy::Unknown,
-            None => {}
-        }
-        // functions::pow: a non-integer exponent needs a base ≥ 0.
-        let Some(r) = exact_constant(b).filter(|v| v.k == 0) else {
-            return Asy::Unknown;
-        };
-        let positive = match base {
-            Asy::Term(t) | Asy::Slow(t, _) => t.c.sign() == Some(1),
-            Asy::Huge(s) | Asy::Mid(s, _) => s > 0,
-            _ => false,
-        };
-        if r.q.is_int() || positive {
-            pow(base, r.q)
-        } else {
-            Asy::Unknown
-        }
-    }
-
-    /// a^b for a b with x in it: e^b is exp(b); a^b = e^(b·ln a) where
-    /// defined (the TI rule: a > 0).
-    fn power(&self, a: Part<'_>, b: Part<'_>, below: Below<'_, Known>) -> Asy {
-        let b = b.tree();
-        if a.view() == View::Const(Constant::E) {
-            return self.exp(&b, below.one());
-        }
-        let ln_a = Expr::Call(Func::Ln, vec![a.tree()]);
-        let exponent = if a.contains_x() {
-            let (base, exponent) = below.two();
-            exponent.mul(base.ln())
-        } else {
-            below.one().mul(self.fixed(&ln_a))
-        };
-        self.exp(&Expr::bin(BinOp::Mul, b, ln_a), exponent)
-    }
-
-    /// e^u, `known` of u.
-    fn exp(&self, u: &Expr, known: Known) -> Asy {
-        // An exactly affine exponent gives the term e^d·e^{sx}.
-        if let Some(s) = affine(u)
-            && s.k == 0
-        {
-            let at0 = u.map(&|n| matches!(n, Expr::X).then_some(Expr::num(0.0)));
-            let c = match self.constant(&at0) {
-                Asy::Zero => Some(Coef::Exact(PiQ { q: Q::ONE, k: 0 })),
-                Asy::Term(t) => Coef::approx(elem::exp(&DecInterval::new(t.c.interval())).iv),
-                _ => None,
-            };
-            return match c {
-                Some(c) => Asy::Term(Term {
-                    c,
-                    k: s.q,
-                    p: Q::ZERO,
-                    m: Q::ZERO,
-                }),
-                None => Asy::Unknown,
-            };
-        }
-        // e^(c·ln x + R) = x^c·e^R, the logarithms taken out exactly: R's
-        // own limit decides the factor.
-        match known.log {
-            (c, rest) if !c.is_zero() => exp_log(c, rest),
-            (_, rest) => exp_of(rest),
-        }
-    }
-
-    /// sinh u = (e^u − e^−u)/2, cosh u = (e^u + e^−u)/2, `known` of u.
-    fn half_sum(&self, f: Func, u: Expr, known: Known) -> Asy {
-        let grows = Known::new(self.exp(&u, known), None);
-        let falls = Known::new(self.exp(&Expr::Neg(Box::new(u)), known.neg()), None);
-        let sum = if f == Func::Sinh {
-            grows.sub(falls)
-        } else {
-            grows.add(falls)
-        };
-        sum.div(self.fixed(&Expr::num(2.0))).class
-    }
-
-    /// f(u) for the other functions of one argument, u of class `a`.
-    fn call(&self, f: Func, a: Asy) -> Asy {
-        use Func::*;
-        match f {
-            Log => {
-                let ln10 = elem::ln(&DecInterval::new(Interval::point(10.0))).iv;
-                let k = Coef::approx(ln10).expect("ln 10 > 0");
-                mul(ln(a), recip(Asy::Term(Term::constant(k))))
-            }
-            Sqrt => pow(a, Q::new(1, 2).expect("½")),
-            Cbrt => pow(a, Q::new(1, 3).expect("⅓")),
-            Atan | Tanh | Acot => match a {
-                Asy::Term(t) if t.growth() > 0 => match t.c.sign() {
-                    Some(s) => self.levels_off(f, s),
-                    None => Asy::Unknown,
-                },
-                Asy::Huge(s) | Asy::Mid(s, _) => self.levels_off(f, s),
-                Asy::Zero | Asy::Small if f != Acot => Asy::Small,
-                _ => Asy::Unknown,
-            },
-            Sin | Cos => match a {
-                Asy::Term(t) if t.growth() > 0 => Asy::Bounded(Interval::new(-1.0, 1.0)),
-                Asy::Huge(_) | Asy::Mid(..) => Asy::Bounded(Interval::new(-1.0, 1.0)),
-                Asy::Zero | Asy::Small if f == Sin => Asy::Small,
-                Asy::Zero | Asy::Small => {
-                    Asy::Term(Term::constant(Coef::Exact(PiQ { q: Q::ONE, k: 0 })))
+            BinOp::Pow => {
+                // Written as a ratio of integers, any size: its real root
+                // (review 15, R15-M-01), or unknown past what a `Q` holds
+                // (never the positive-base rule below).
+                match written(b, crate::compile::Reading::Typed) {
+                    Some(Written::Ratio(r)) => {
+                        return match r.parts().and_then(|(p, q)| Q::new(p, q)) {
+                            Some(r) => pow(asy(a, cx), r),
+                            None => Asy::Unknown,
+                        };
+                    }
+                    Some(Written::Long) => return Asy::Unknown,
+                    None => {}
                 }
-                _ => Asy::Unknown,
-            },
-            Abs => match a {
-                Asy::Term(t) => match t.c.sign() {
-                    Some(-1) => neg(a),
-                    Some(_) => a,
-                    None => Asy::Unknown,
+                if !b.contains_x() {
+                    // functions::pow: a non-integer exponent needs a base ≥ 0.
+                    let Some(r) = exact_constant(b).filter(|v| v.k == 0) else {
+                        return Asy::Unknown;
+                    };
+                    let base = asy(a, cx);
+                    let positive = match base {
+                        Asy::Term(t) | Asy::Slow(t, _) => t.c.sign() == Some(1),
+                        Asy::Huge(s) | Asy::Mid(s, _) => s > 0,
+                        _ => false,
+                    };
+                    return if r.q.is_int() || positive {
+                        pow(base, r.q)
+                    } else {
+                        Asy::Unknown
+                    };
+                }
+                // e^b is exp(b); a^b = e^(b·ln a) where defined (the TI
+                // rule: a > 0).
+                if matches!(**a, Expr::Const(crate::ast::Constant::E)) {
+                    return asy(&Expr::Call(Func::Exp, vec![(**b).clone()]), cx);
+                }
+                let ln = Expr::Call(Func::Ln, vec![(**a).clone()]);
+                let arg = Expr::bin(BinOp::Mul, (**b).clone(), ln);
+                asy(&Expr::Call(Func::Exp, vec![arg]), cx)
+            }
+        },
+        Expr::Call(f, args) => {
+            let a = &args[0];
+            use Func::*;
+            match f {
+                Exp => {
+                    // An exactly affine exponent gives the term e^d·e^{sx}.
+                    if let Some(s) = affine(a)
+                        && s.k == 0
+                    {
+                        let at0 = a.map(&|n| matches!(n, Expr::X).then_some(Expr::num(0.0)));
+                        let d = cx.constant(&at0);
+                        let c = match d {
+                            Asy::Zero => Some(Coef::Exact(PiQ { q: Q::ONE, k: 0 })),
+                            Asy::Term(t) => {
+                                Coef::approx(elem::exp(&DecInterval::new(t.c.interval())).iv)
+                            }
+                            _ => None,
+                        };
+                        return match c {
+                            Some(c) => Asy::Term(Term {
+                                c,
+                                k: s.q,
+                                p: Q::ZERO,
+                                m: Q::ZERO,
+                            }),
+                            None => Asy::Unknown,
+                        };
+                    }
+                    // e^(c·ln x + R) = x^c·e^R, the logarithms taken out
+                    // exactly: R's own limit decides the factor.
+                    match log_part(a, cx) {
+                        (c, rest) if !c.is_zero() => exp_log(c, rest),
+                        (_, rest) => exp_of(rest),
+                    }
+                }
+                Ln | Log => {
+                    let r = match asy(a, cx) {
+                        Asy::Term(t) if t.c.sign() == Some(1) => {
+                            if t.k.signum() != 0 {
+                                Asy::Term(Term {
+                                    c: Coef::Exact(PiQ { q: t.k, k: 0 }),
+                                    k: Q::ZERO,
+                                    p: Q::ONE,
+                                    m: Q::ZERO,
+                                })
+                            } else if t.p.signum() != 0 {
+                                Asy::Term(Term {
+                                    c: Coef::Exact(PiQ { q: t.p, k: 0 }),
+                                    k: Q::ZERO,
+                                    p: Q::ZERO,
+                                    m: Q::ONE,
+                                })
+                            } else if t.m.signum() != 0 {
+                                Asy::Unknown
+                            } else {
+                                let i = elem::ln(&DecInterval::new(t.c.interval())).iv;
+                                if i.lo() == 0.0 && i.hi() == 0.0 {
+                                    // ln(1 + o(1)) → 0, but is not 0: x·ln(1 + 1/x)
+                                    // → 1, not 0.
+                                    Asy::Small
+                                } else {
+                                    Coef::approx(i)
+                                        .map_or(Asy::Unknown, |c| Asy::Term(Term::constant(c)))
+                                }
+                            }
+                        }
+                        _ => Asy::Unknown,
+                    };
+                    if *f == Log {
+                        let ln10 = elem::ln(&DecInterval::new(Interval::point(10.0))).iv;
+                        let k = Coef::approx(ln10).expect("ln 10 > 0");
+                        mul(r, recip(Asy::Term(Term::constant(k))))
+                    } else {
+                        r
+                    }
+                }
+                Sqrt => pow(asy(a, cx), Q::new(1, 2).expect("½")),
+                Cbrt => pow(asy(a, cx), Q::new(1, 3).expect("⅓")),
+                Atan | Tanh | Acot => {
+                    let inner = asy(a, cx);
+                    let to = |s: i32| -> Asy {
+                        let v = if *f == Tanh {
+                            PiQ {
+                                q: Q::int(s as i128),
+                                k: 0,
+                            }
+                        } else if *f == Acot {
+                            if s > 0 {
+                                return Asy::Small;
+                            }
+                            let q = cx.quarter();
+                            PiQ {
+                                q: q.q.mul(Q::int(2)).expect("2·quarter"),
+                                k: q.k,
+                            }
+                        } else {
+                            let q = cx.quarter();
+                            PiQ {
+                                q: q.q.mul(Q::int(s as i128)).expect("±quarter"),
+                                k: q.k,
+                            }
+                        };
+                        Asy::Term(Term::constant(Coef::Exact(v)))
+                    };
+                    match inner {
+                        Asy::Term(t) if t.growth() > 0 => match t.c.sign() {
+                            Some(s) => to(s),
+                            None => Asy::Unknown,
+                        },
+                        Asy::Huge(s) | Asy::Mid(s, _) => to(s),
+                        Asy::Zero | Asy::Small if *f != Acot => Asy::Small,
+                        _ => Asy::Unknown,
+                    }
+                }
+                Sinh | Cosh => {
+                    let e1 = Expr::Call(Exp, vec![a.clone()]);
+                    let e2 = Expr::Call(Exp, vec![Expr::Neg(Box::new(a.clone()))]);
+                    let op = if *f == Sinh { BinOp::Sub } else { BinOp::Add };
+                    let sum = Expr::bin(op, e1, e2);
+                    asy(&Expr::bin(BinOp::Div, sum, Expr::num(2.0)), cx)
+                }
+                Sin | Cos => match asy(a, cx) {
+                    Asy::Term(t) if t.growth() > 0 => Asy::Bounded(Interval::new(-1.0, 1.0)),
+                    Asy::Huge(_) | Asy::Mid(..) => Asy::Bounded(Interval::new(-1.0, 1.0)),
+                    Asy::Zero | Asy::Small if *f == Sin => Asy::Small,
+                    Asy::Zero | Asy::Small => {
+                        Asy::Term(Term::constant(Coef::Exact(PiQ { q: Q::ONE, k: 0 })))
+                    }
+                    _ => Asy::Unknown,
                 },
-                Asy::Huge(_) => Asy::Huge(1),
-                Asy::Mid(_, g) => Asy::Mid(1, g),
-                Asy::Zero | Asy::Small => a,
+                Abs => match asy(a, cx) {
+                    Asy::Term(t) => match t.c.sign() {
+                        Some(-1) => neg(Asy::Term(t)),
+                        Some(_) => Asy::Term(t),
+                        None => Asy::Unknown,
+                    },
+                    Asy::Huge(_) => Asy::Huge(1),
+                    Asy::Mid(_, g) => Asy::Mid(1, g),
+                    other @ (Asy::Zero | Asy::Small) => other,
+                    _ => Asy::Unknown,
+                },
+                Floor | Ceil | Round => match asy(a, cx) {
+                    // ⌊A⌋ = A + O(1): the leading term of a growing A.
+                    Asy::Term(t) if t.growth() > 0 => Asy::Term(t),
+                    h @ (Asy::Huge(_) | Asy::Mid(..)) => h,
+                    _ => Asy::Unknown,
+                },
                 _ => Asy::Unknown,
-            },
-            Floor | Ceil | Round => match a {
-                // ⌊A⌋ = A + O(1): the leading term of a growing A.
-                Asy::Term(t) if t.growth() > 0 => a,
-                Asy::Huge(_) | Asy::Mid(..) => a,
-                _ => Asy::Unknown,
-            },
-            _ => Asy::Unknown,
+            }
         }
-    }
-
-    /// Where atan, tanh and acot of something tending to ±∞ (the sign `s`)
-    /// go.
-    fn levels_off(&self, f: Func, s: i32) -> Asy {
-        let times = |v: PiQ, n: i32| PiQ {
-            q: v.q.mul(Q::int(n.into())).expect("a few quarter turns"),
-            k: v.k,
-        };
-        let v = match f {
-            Func::Tanh => PiQ {
-                q: Q::int(s.into()),
-                k: 0,
-            },
-            Func::Acot if s > 0 => return Asy::Small,
-            Func::Acot => times(self.quarter(), 2),
-            _ => times(self.quarter(), s),
-        };
-        Asy::Term(Term::constant(Coef::Exact(v)))
+        _ => Asy::Unknown,
     }
 }
 
@@ -1102,7 +1042,7 @@ pub fn limit(
         vars,
     };
     let cx = Cx { unit, facts, opts };
-    let first = read_limit(cx.asy(&e));
+    let first = read_limit(asy(&e, &cx));
     if first != Limit::Unknown {
         return first;
     }
@@ -1112,7 +1052,7 @@ pub fn limit(
     for c in centres(&e) {
         let shifted =
             e.map(&|n| matches!(n, Expr::X).then(|| Expr::bin(BinOp::Add, Expr::X, Expr::num(c))));
-        let l = read_limit(cx.asy(&shifted));
+        let l = read_limit(asy(&shifted, &cx));
         if l != Limit::Unknown {
             return l;
         }
