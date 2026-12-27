@@ -91,8 +91,8 @@ pub(crate) fn apply(e: Part<'_>, x: &DecInterval, ctx: &Ctx<'_>) -> DecInterval 
 pub fn derivs_valid(s: &Series, k: usize) -> bool {
     s[0].dec >= Dec::Dac
         && s.iter()
-            .take(k + 1)
             .skip(1)
+            .take(k)
             .all(|c| c.iv.is_bounded() && !c.is_empty() && c.dec >= Dec::Def)
 }
 

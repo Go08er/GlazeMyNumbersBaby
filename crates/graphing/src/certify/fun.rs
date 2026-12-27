@@ -1753,8 +1753,8 @@ pub fn usable(s: &crate::interval::Series, k: usize) -> bool {
     use crate::interval::Dec;
     s[0].dec >= Dec::Dac
         && s.iter()
-            .take(k + 1)
             .skip(1)
+            .take(k)
             .all(|c| !c.is_empty() && c.dec >= Dec::Def)
 }
 
@@ -1823,6 +1823,16 @@ mod tests {
     fn read(text: &str) -> Expr {
         let eq = crate::Equation::parse(text).unwrap();
         eq.explicit().unwrap().1.clone()
+    }
+
+    #[test]
+    fn no_order_is_too_high_to_ask_for() {
+        let opts = CompileOptions::default();
+        let at_0 = taylor(&read("|x|"), Interval::point(0.0), 1, &Ctx::new(opts));
+        for k in [1, 2, usize::MAX] {
+            assert!(!usable(&at_0, k));
+            assert!(!crate::interval::derivs_valid(&at_0, k));
+        }
     }
 
     #[test]
