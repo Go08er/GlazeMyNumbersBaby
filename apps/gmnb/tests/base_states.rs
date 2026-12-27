@@ -82,6 +82,20 @@ fn pictured(
     size: &str,
     more: &[(&str, &str)],
 ) -> Pixbuf {
+    pictured_saying(display, name, mode, keys, size, more, "")
+}
+
+/// [`pictured`], of a window that says `says` as its `GMNB_STEPS` are done:
+/// after a step that found nothing, two pictures can still be the same.
+fn pictured_saying(
+    display: &Path,
+    name: &str,
+    mode: &str,
+    keys: &str,
+    size: &str,
+    more: &[(&str, &str)],
+    says: &str,
+) -> Pixbuf {
     let profile = Profile::new(name);
     let shot = profile.path("shot.png");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gmnb"));
@@ -126,6 +140,7 @@ fn pictured(
         .output()
         .expect("GMNB ran");
     let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(says), "not said: {says}: {err}");
     let p = Pixbuf::from_file(&shot).unwrap_or_else(|e| panic!("no picture ({e}): {err}"));
     // Over its bytes, which `pixel` then reads without a copy of them all.
     Pixbuf::from_bytes(
@@ -415,8 +430,11 @@ fn numbers_read_from_left_to_right_in_every_language() {
         eprintln!("skipped: no ar_EG.UTF-8");
         return;
     }
-    let memory = ("GMNB_STEPS", "landed;showtab:memory");
-    let typed = ("GMNB_STEPS", "landed;focus:wc-eq-entry;focuskeys:-12");
+    let memory = ("GMNB_STEPS", "landed;showtab:memory;paneltab");
+    let typed = (
+        "GMNB_STEPS",
+        "landed;focus:wc-eq-entry;focuskeys:-12;fieldtext",
+    );
     // Each place: what it is, from where to where across the window left to
     // right and right to left, and from where to where down it.
     type Place = (&'static str, [(i32, i32); 2], (i32, i32));
@@ -442,21 +460,34 @@ fn numbers_read_from_left_to_right_in_every_language() {
     ];
     let equation: &[Place] = &[("the equation typed", [(48, 240), (658, 850)], (65, 84))];
     let constant = ("GMNB_EQUATIONS", "2 - 5");
-    let analyzed = ("GMNB_STEPS", "landed;clicktip:Analyze function");
+    let analyzed = ("GMNB_STEPS", "landed;clicktip:Analyze function;state");
     let analysis: &[Place] = &[
         ("the equation analyzed", [(8, 340), (560, 892)], (97, 118)),
         ("a value found", [(16, 340), (560, 884)], (343, 360)),
     ];
-    for (mode, keys, more, places) in [
-        ("standard", "5-17=", &[][..], standard),
-        ("standard", "5-17={ctrl+m}", &[memory], memorized),
-        ("programmer", "305419896{f5}", &[], programmer),
-        ("programmer", "300{f8}", &[], &programmer[..1]),
-        ("programmer", "305419896{f9}", &[], programmer),
-        ("temperature", "12{f9}", &[], converter),
-        ("graphing", "", &[], graph),
-        ("graphing", "", &[typed], equation),
-        ("graphing", "", &[constant, analyzed], analysis),
+    // What is typed and done, what the window then says, and the places.
+    for (mode, keys, more, says, places) in [
+        ("standard", "5-17=", &[][..], "", standard),
+        (
+            "standard",
+            "5-17={ctrl+m}",
+            &[memory],
+            "paneltab memory",
+            memorized,
+        ),
+        ("programmer", "305419896{f5}", &[], "", programmer),
+        ("programmer", "300{f8}", &[], "", &programmer[..1]),
+        ("programmer", "305419896{f9}", &[], "", programmer),
+        ("temperature", "12{f9}", &[], "", converter),
+        ("graphing", "", &[], "", graph),
+        ("graphing", "", &[typed], "fieldtext -12 |", equation),
+        (
+            "graphing",
+            "",
+            &[constant, analyzed],
+            "equations 0",
+            analysis,
+        ),
     ] {
         let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
             let more = [
@@ -468,7 +499,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
                 ],
             ]
             .concat();
-            pictured(&display, "numbers", mode, keys, "900x640", &more)
+            pictured_saying(&display, "numbers", mode, keys, "900x640", &more, says)
         });
         for (place, [there, here], (top, bottom)) in places {
             assert!(
@@ -489,7 +520,7 @@ fn the_four_values_stand_beside_their_names_in_every_language() {
     keys_stay(
         "programmer",
         "305419896",
-        "wait:0",
+        ("", ""),
         (8, 308),
         584,
         (134, 238),
@@ -541,8 +572,8 @@ fn every_offset_shows_its_number_in_every_language() {
     }
     // 12 in Years; the others are 0.
     for steps in [
-        "landed;focus:wc-spin;focuskeys:12",
-        "landed;focus:wc-spin;focuskeys:12;unfocus",
+        "landed;focus:wc-spin;focuskeys:12;fieldtext",
+        "landed;focus:wc-spin;focuskeys:12;fieldtext;unfocus",
     ] {
         let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
             let more = [
@@ -552,7 +583,8 @@ fn every_offset_shows_its_number_in_every_language() {
                 ("GMNB_STEPS_AFTER_MS", "300"),
                 ("GMNB_STEPS_GAP_MS", "100"),
             ];
-            pictured(&display, "offsets", "date", "", "900x640", &more)
+            let says = "fieldtext 12 |";
+            pictured_saying(&display, "offsets", "date", "", "900x640", &more, says)
         });
         // Where each field begins, left to right and right to left; the
         // numbers stand a fraction of a pixel apart in them.
@@ -575,7 +607,14 @@ fn every_offset_shows_its_number_in_every_language() {
 /// The keys from `from.0` across the window left to right and `from.1` right
 /// to left, `wide` and from `rows.0` to `rows.1` down it, are the same ones in
 /// the same places, as every keypad of Windows Calculator is.
-fn keys_stay(mode: &str, keys: &str, steps: &str, from: (i32, i32), wide: i32, rows: (i32, i32)) {
+fn keys_stay(
+    mode: &str,
+    keys: &str,
+    (steps, says): (&str, &str),
+    from: (i32, i32),
+    wide: i32,
+    rows: (i32, i32),
+) {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
@@ -585,8 +624,13 @@ fn keys_stay(mode: &str, keys: &str, steps: &str, from: (i32, i32), wide: i32, r
         return;
     }
     let picture = |language| {
-        let more = [("LC_ALL", language), ("GMNB_STEPS", steps)];
-        pictured(&display, "keys", mode, keys, "900x640", &more)
+        let more = [
+            ("LC_ALL", language),
+            ("GMNB_STEPS", steps),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            ("GMNB_STEPS_GAP_MS", "100"),
+        ];
+        pictured_saying(&display, "keys", mode, keys, "900x640", &more, says)
     };
     let (left, right) = (picture("C.UTF-8"), picture("ar_EG.UTF-8"));
     for y in rows.0..rows.1 {
@@ -602,13 +646,13 @@ fn keys_stay(mode: &str, keys: &str, steps: &str, from: (i32, i32), wide: i32, r
 /// left, and backspace lay on the 7.
 #[test]
 fn graphings_keys_stay_in_their_places_in_every_language() {
-    keys_stay("graphing", "", "wait:0", (8, 552), 340, (424, 632));
+    keys_stay("graphing", "", ("", ""), (8, 552), 340, (424, 632));
 }
 
 /// So does Programmer's bit panel: 63 stands under bit 63, not bit 60.
 #[test]
 fn the_bits_stay_in_their_places_in_every_language() {
-    let panel = "landed;clicktip:Bit toggling keypad";
+    let panel = ("landed;clicktip:Bit toggling keypad;bits", "bits bits");
     let keys = "305419896";
     keys_stay("programmer", keys, panel, (8, 308), 584, (290, 632));
 }
