@@ -322,6 +322,12 @@ impl Trace {
     }
 }
 
+/// Two places on a line, as bits, and whether F rises into the cell there.
+type Stretch = (u64, u64, bool);
+
+/// The zeros between them, and whether F touches 0 there.
+type Zeros = (Box<[f64]>, bool);
+
 /// Finds the arcs of one condition.
 pub(super) struct Tracer<'a> {
     /// The condition's number.
@@ -332,8 +338,8 @@ pub(super) struct Tracer<'a> {
     want: Want,
     /// Whether its arcs are drawn.
     line: bool,
-    /// What [`Tracer::flat_zero`] found between two places.
-    flat: HashMap<(u64, u64), Option<f64>>,
+    /// What [`Tracer::zeros_between`] found of a field of one variable alone.
+    alone: HashMap<Stretch, Zeros>,
     scale: Scale,
     grid: &'a mut Grid,
     fill: &'a mut Outline,
@@ -373,7 +379,7 @@ impl<'a> Tracer<'a> {
             line: probe.condition.line,
             scale: picture.scale,
             sides,
-            flat: HashMap::new(),
+            alone: HashMap::new(),
             looks: 0,
             keep,
             // (Two zeros and what tells of them, on the halves of an edge.)
@@ -622,14 +628,51 @@ impl<'a> Tracer<'a> {
         let first = self.grid.end();
         let low = line.at == extent(&arc.rect, other(arc.along)).lo();
         let rises_inward = arc.rises == low;
-        if self
-            .zeros_between(line, a, b, e.slope, rises_inward)
-            .is_none()
-        {
-            return false;
+        // (F of one variable alone is the same on every line between the two.)
+        let alone = !one_sign(e.slope) && self.is_alone(line);
+        let stretch = (a.t.to_bits(), b.t.to_bits(), rises_inward);
+        if !(alone && self.zeros_again(line, stretch)) {
+            if self
+                .zeros_between(line, a, b, e.slope, rises_inward)
+                .is_none()
+            {
+                return false;
+            }
+            if alone {
+                let place = |id| coordinate(self.grid.at(id), line.runs);
+                let zeros = (first..self.grid.end()).map(place).collect();
+                self.alone.insert(stretch, (zeros, self.touched));
+            }
         }
         e.zeros = first..self.grid.end();
         e.touched = self.touched;
+        true
+    }
+
+    /// Whether the relation is a region, and F of the variable alone that
+    /// changes on `line`.
+    fn is_alone(&self, line: Line) -> bool {
+        self.want != Want::Zero && self.probe.condition.field.alone() == Some(line.runs)
+    }
+
+    /// Adds the zeros found on another line between the same two places. The
+    /// other conditions may differ here, so they have to hold at each.
+    fn zeros_again(&mut self, line: Line, stretch: Stretch) -> bool {
+        let Some((zeros, touched)) = self.alone.get(&stretch) else {
+            return false;
+        };
+        let near = self.place(line);
+        let hold = |&t: &f64| {
+            let r = line.rect(Interval::new(t - near, t + near));
+            self.others_hold(&r)
+        };
+        if !zeros.iter().all(hold) {
+            return false;
+        }
+        self.touched = *touched;
+        for &t in zeros {
+            self.grid.add(line.point(t));
+        }
         true
     }
 
@@ -721,9 +764,7 @@ impl<'a> Tracer<'a> {
         slope: Interval,
         rises_inward: bool,
     ) -> Option<()> {
-        let alone = self.want != Want::Zero
-            && self.probe.condition.field.alone() == Some(line.runs)
-            && a.side.inside != b.side.inside;
+        let alone = self.is_alone(line) && a.side.inside != b.side.inside;
         if alone
             && !one_sign(slope)
             && let Some(t) = self.flat_zero(line, a, b)
@@ -818,22 +859,7 @@ impl<'a> Tracer<'a> {
 
     /// The one place where F, of one variable alone, crosses 0 between `a` and
     /// `b`, however flat it is there. Another zero is nearer to it than is seen.
-    /// (It is the same on every line between the two, and asked for but once.)
-    fn flat_zero(&mut self, line: Line, a: Mark, b: Mark) -> Option<f64> {
-        let ends = (a.t.to_bits(), b.t.to_bits());
-        let t = match self.flat.get(&ends) {
-            Some(&t) => t,
-            None => {
-                let t = self.find_flat_zero(line, a, b);
-                self.flat.insert(ends, t);
-                t
-            }
-        }?;
-        let p = line.point(t);
-        self.others_hold(&Rect::point(p.x, p.y)).then_some(t)
-    }
-
-    fn find_flat_zero(&self, line: Line, a: Mark, b: Mark) -> Option<f64> {
+    fn flat_zero(&self, line: Line, a: Mark, b: Mark) -> Option<f64> {
         let Probe {
             condition,
             budget,
@@ -845,8 +871,11 @@ impl<'a> Tracer<'a> {
         budget.spend(costs.series);
         let t = self.guess(line, a.t, b.t);
         let near = self.tolerance(NARROW, line.runs);
-        let is_alone = condition.field.vanishes_only_near([a.t, b.t], t, near);
-        is_alone.then_some(t)
+        if !condition.field.vanishes_only_near([a.t, b.t], t, near) {
+            return None;
+        }
+        let p = line.point(t);
+        self.others_hold(&Rect::point(p.x, p.y)).then_some(t)
     }
 
     /// Whether F may be 0 between `a` and `b`, where its enclosure has a 0 in it.
