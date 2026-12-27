@@ -12,7 +12,8 @@ use crate::flat::{self, Asks, Below, FromLast, Part, Put, View};
 use crate::functions::{self as fns, TrigUnit};
 use crate::wide::{self, Wide};
 
-/// Values for parameter variables used while compiling.
+/// Values for parameter variables used while compiling. A name has the same
+/// value throughout one call: it may be asked for more than once.
 pub trait VariableValues {
     /// Value of the named variable, or `None` if unknown.
     fn value(&self, name: &str) -> Option<f64>;
@@ -2349,6 +2350,11 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
 /// that it was done before. (A slider in the call is still in what is
 /// written, unless that is undefined, which no operation makes a 0 of: so a
 /// 0 that a slider makes is not taken for a typed one.)
+///
+/// It ends: a count becomes factorials and a logarithm to a base natural
+/// ones; a factorial, a logarithm and an inverse function become calls away
+/// from what they turn on; and an angle becomes what it rounds off by, at
+/// most 2⁻⁵³ of it.
 pub(crate) fn exact_calls(mut e: flat::Expr, opts: &CompileOptions<'_>) -> flat::Expr {
     let rewritten = |e: Part<'_>| match e.view() {
         View::Call(f, args) => Some(exact_call(f, args, opts)?.flat()),
