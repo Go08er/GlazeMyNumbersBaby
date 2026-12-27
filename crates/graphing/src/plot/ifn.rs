@@ -125,7 +125,8 @@ impl IntervalFn {
         IntervalFn {
             f: expr.flat(),
             expr,
-            ..self.clone()
+            unit: self.unit,
+            vars: self.vars.clone(),
         }
     }
 
@@ -268,5 +269,23 @@ mod tests {
             turned.swapped().series(2.0, 2.0, 3),
             cube.series(2.0, 2.0, 3)
         );
+    }
+
+    #[test]
+    fn a_deep_curve_is_swapped_on_a_small_stack() {
+        let mut deep = Expr::X;
+        for _ in 0..50_000 {
+            deep = Expr::Neg(Box::new(deep));
+        }
+        let small = std::thread::Builder::new().stack_size(1 << 21);
+        let swapping = small.spawn(|| {
+            let curve = IntervalFn::new(deep, &CompileOptions::default());
+            let turned = curve.swapped();
+            let nodes = turned.part().size();
+            // (Dropping the old form goes down it by calls.)
+            std::mem::forget((curve, turned));
+            nodes
+        });
+        assert_eq!(swapping.unwrap().join().unwrap(), 50_001);
     }
 }
