@@ -105,3 +105,25 @@ fn the_rest_of_a_sum_keeps_its_common_factor() {
     let wrong = dearer(&cases, true);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The same beside a quotient: x³/y − x² is x² times x/y − 1.
+#[test]
+fn a_common_square_is_taken_out_beside_a_quotient() {
+    let certain = [
+        ("x^3/y<=x^2", 15.0),
+        ("x^4/y<=x^2", 17.0),
+        ("y^3/(x+1)<=y^2", 21.0),
+    ];
+    let mut wrong = dearer(&certain, true);
+    let guessed = [
+        ("x^2/y<=x^3", 33.0),
+        ("x^2/y<=x^2*y", 30.0),
+        ("x^3/y>=x^2*y", 22.0),
+        ("y^2/x^2>=y^3", 29.0),
+        ("y^2/(x^2-4)>=y^3", 43.0),
+        ("x^2*y/(x-1)>=x^2", 14.0),
+        ("x^2*y^2/(x+y)<=x^2", 15.0),
+    ];
+    wrong.extend(dearer(&guessed, false));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
