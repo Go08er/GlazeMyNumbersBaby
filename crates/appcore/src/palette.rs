@@ -92,14 +92,7 @@ impl Palette {
             hex(0x101014)
         };
         let fill = with_contrast(fill, on_accent, TEXT_CONTRAST);
-        let [r, g, b, _] = rail(dark, rgb(bg), rgb(fill));
-        let accent_text = [
-            (bg, TEXT_CONTRAST),
-            (surface, TEXT_CONTRAST),
-            ([r, g, b], RAIL_CONTRAST),
-        ]
-        .into_iter()
-        .fold(accent, |c, (under, least)| with_contrast(c, under, least));
+        let rail = rail(dark, rgb(bg), rgb(fill));
         let series = [0.0, 180.0, 60.0, 240.0, 120.0, 300.0].map(|dh| {
             let c = from_hsl(h + dh, 0.7, if dark { 0.66 } else { 0.45 });
             rgb(with_contrast(
@@ -119,7 +112,7 @@ impl Palette {
             fg_faint: alpha(fg, if dark { 0.40 } else { 0.41 }),
             accent: rgb(fill),
             on_accent: rgb(on_accent),
-            accent_text: rgb(accent_text),
+            accent_text: accent_text(rgb(accent), rgb(bg), rgb(surface), rail),
             hover: alpha(fg, if dark { 0.07 } else { 0.05 }),
             press: alpha(fg, if dark { 0.13 } else { 0.10 }),
             danger: rgb(if dark { hex(0xff7b72) } else { hex(0xc62828) }),
@@ -184,6 +177,20 @@ const RAIL_CONTRAST: f32 = 5.0;
 pub fn rail(dark: bool, bg: Rgba, accent: Rgba) -> Rgba {
     let a = if dark { 0.20 } else { 0.14 };
     color::over([accent[0], accent[1], accent[2], a], bg)
+}
+
+/// `accent` as text, solid: its lightness moved until it reads on `bg`, on
+/// `surface` and on the operators' `rail`.
+pub fn accent_text(accent: Rgba, bg: Rgba, surface: Rgba, rail: Rgba) -> Rgba {
+    let solid = |c: Rgba| [c[0], c[1], c[2]];
+    let under = [
+        (bg, TEXT_CONTRAST),
+        (surface, TEXT_CONTRAST),
+        (rail, RAIL_CONTRAST),
+    ];
+    rgb(under.into_iter().fold(solid(accent), |c, (under, least)| {
+        with_contrast(c, solid(under), least)
+    }))
 }
 
 /// What the base look puts under text on a see-through window: `bg` at the
