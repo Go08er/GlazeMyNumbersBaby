@@ -1406,6 +1406,8 @@ pub fn one_sided(e: &Expr, sides: &[(Expr, bool, bool)], left: bool) -> Expr {
             .find(|(v, ..)| v == u)
             .map(|(_, l, r)| if left { *l } else { *r })
     };
+    // Whether a − b > 0, where it is known.
+    let is_bigger = |a: Part<'_>, b: Part<'_>| sign_of(&difference(&a.tree(), &b.tree()));
     let copy = e.flat().part().map(|n| {
         let View::Call(f, args) = n.view() else {
             return Put::Node;
@@ -1418,13 +1420,22 @@ pub fn one_sided(e: &Expr, sides: &[(Expr, bool, bool)], left: bool) -> Expr {
                 Some(false) => Put::Minus(args[0]),
                 None => Put::Node,
             },
-            // The argument that every difference it is in puts first (each
-            // of them known on this side, or it stays).
-            Func::Min | Func::Max if args.len() > 1 => {
+            // Without x it has no kink, however deep the constants nest.
+            Func::Min | Func::Max if args.len() == 2 && !args.iter().any(|a| a.contains_x()) => {
+                Put::Node
+            }
+            Func::Min | Func::Max if args.len() == 2 => match is_bigger(args[0], args[1]) {
+                Some(bigger) if bigger == (f == Func::Max) => Put::Inner(args[0]),
+                Some(_) => Put::Inner(args[1]),
+                None => Put::Node,
+            },
+            // Of three or more: the argument that every difference it is in
+            // puts first (each of them known on this side, or it stays).
+            Func::Min | Func::Max if args.len() > 2 => {
                 let before = |k: usize, j: usize| {
                     let (i, j, k_first) = if k < j { (k, j, true) } else { (j, k, false) };
                     // a_i − a_j > 0: max puts a_i first, min a_j.
-                    sign_of(&difference(&args[i].tree(), &args[j].tree()))
+                    is_bigger(args[i], args[j])
                         .is_some_and(|i_bigger| (i_bigger == (f == Func::Max)) == k_first)
                 };
                 let is_first = |&k: &usize| (0..args.len()).all(|j| j == k || before(k, j));
@@ -1868,6 +1879,10 @@ mod tests {
         ];
         assert_eq!(one_sided(&e, &kinks, true), read("-(x-1)+|2|"));
         assert_eq!(one_sided(&e, &kinks, false), read("x-1+|x|"));
+        // (Of constants alone there is no kink to take a side of.)
+        let constant = read("min(1,2)");
+        let known = [(read("1-2"), false, false)];
+        assert_eq!(one_sided(&constant, &known, true), constant);
     }
 
     #[test]
