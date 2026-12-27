@@ -20,7 +20,7 @@ Windows Calculator's keyboard shortcuts. The arithmetic is the
 original's: its arbitrary-precision engine (`Ratpack` and `CalcManager`)
 was ported function for function and is checked against the real C++
 engine. Graphing draws what interval arithmetic proves as certain and
-marks the rest as a guess, apart from narrow exceptions
+marks the rest as a guess, apart from a few exceptions
 ([differences.md](docs/differences.md)).
 
 > Not affiliated with or endorsed by Microsoft. Based on

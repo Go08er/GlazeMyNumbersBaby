@@ -119,8 +119,7 @@ and why.
     proof and not marked, where the formula touches 0 there and no point
     outside the region is found in it (`x^3-x^2<=0` at x = 0,
     `x+1/x>=2` at x = 1, `e^x>=x+1`). A real gap narrower than that can
-    be missed, and shows when zoomed in. With `<`, the same strip
-    between two empty sides is left empty. Curves (`=`) have no such
+    be missed, and shows when zoomed in. Curves (`=`) have no such
     exception.
   - **Thin pieces at an edge:** where the edge of an inequality's region
     crosses the same pixel more than once, a piece of the region less than
@@ -142,6 +141,22 @@ and why.
     lines of `ceil(x)-floor(x)<=y` at whole x). Written otherwise, the
     point is often there (`1+y^2=1/(1+sqrt(1-x))` is drawn), so an empty
     graph doesn't prove that there is no solution.
+  - **Bands left empty with `<` and `>`:** a strict inequality with
+    several squared factors (absolute values too: `x*abs((x-1)*(x-2))>0`),
+    zoomed out until the places where those factors are 0 lie less than
+    about a pixel apart, can leave the band they lie in empty, though
+    nearly all of it belongs to the solution. Usually nothing marks it,
+    and there is no key. The band is up to about 5 pixels wide in graphs
+    one might type (`(4-x^2)*(x^2-1)^2*x^2>0` loses 3 pixels from about 28
+    times zoomed out), and wider in formulas built for it. Zoomed in until
+    those places lie more than about a pixel apart, it is drawn correctly.
+    With `<=` and `>=` none has been found. 0.5.1 is to repair it.
+  - **Unsettled areas without a mark:** an area that neither the proof nor
+    the samples settle can stay unmarked where the samples find nothing
+    there; what was missing in such cases was less than a pixel wide
+    (`sin(x)/x<1` at x = 0). 0.5.1 is to repair this too.
+
+  To be sure of an inequality zoomed far out, zoom in.
 - **What the plotter knows it hasn't proven is shown as such.** Windows'
   engine reports missing data too (`hasSomeMissingDataOut`,
   `IGraphRenderer.h:25`), but its app ignores it both when drawing
