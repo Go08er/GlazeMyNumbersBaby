@@ -294,6 +294,13 @@ pub enum KeyLook {
     Toggle(bool),
 }
 
+/// What a text field shows while it hasn't the focus.
+pub struct AtRest<'a> {
+    pub text: &'a str,
+    /// In place of an empty text.
+    pub placeholder: &'a str,
+}
+
 pub struct Frame<'a, 'p> {
     pub cv: Canvas<'p>,
     pub text: &'a mut Text,
@@ -1090,6 +1097,20 @@ impl<'a, 'p> Frame<'a, 'p> {
         error: bool,
         name: &str,
     ) {
+        let text = &e.text;
+        self.text_field_at_rest(id, r, e, AtRest { text, placeholder }, error, name);
+    }
+
+    /// A text field that shows `rest` while it hasn't the focus.
+    pub fn text_field_at_rest(
+        &mut self,
+        id: Id,
+        r: Rect,
+        e: &TextEdit,
+        rest: AtRest,
+        error: bool,
+        name: &str,
+    ) {
         let t = self.t;
         let focused = self.focused(id);
         self.cv.rounded(r, shape::FIELD_RADIUS, t.surface);
@@ -1113,7 +1134,9 @@ impl<'a, 'p> Frame<'a, 'p> {
         let preedit = composing
             .filter(|c| focused && c.field == id)
             .map_or("", |c| &c.text);
-        let shown = if preedit.is_empty() {
+        let shown = if !focused {
+            rest.text.to_string()
+        } else if preedit.is_empty() {
             e.text.clone()
         } else {
             let mut s = e.text.clone();
@@ -1140,7 +1163,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             );
         }
         if shown.is_empty() {
-            self.label(inner, placeholder, BODY, t.fg_faint, Align::Start);
+            self.label(inner, rest.placeholder, BODY, t.fg_faint, Align::Start);
         } else {
             self.text.draw(&mut self.cv, &line, x0, base, t.fg);
         }

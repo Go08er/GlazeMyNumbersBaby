@@ -10,7 +10,7 @@ use appcore::KeyPress;
 use appcore::graph::{self as session, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
-use appcore::metrics::{graph as mg, shape, text as txt};
+use appcore::metrics::{controls as ctl, graph as mg, shape, text as txt};
 use appcore::plots::{LeftOut, Pass, Plan, PlotJobs};
 use appcore::variable;
 use graphing::analysis::KeyGraphFeatures;
@@ -26,7 +26,7 @@ use crate::app::{Cx, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::{Canvas, Color, Rect};
 use crate::menu::Item;
-use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
+use crate::ui::{self, Align, AtRest, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
 
 pub const WIDE: f32 = mg::WIDE;
 const SIDE_W: f32 = mg::SIDE_W;
@@ -164,6 +164,23 @@ fn eq_field(eq: EquationId) -> ui::Id {
 
 fn range_field(i: usize) -> ui::Id {
     id(("range", i))
+}
+
+/// A bound's text with its exponent in sight in a field too short for all of
+/// it: digits at the end of its mantissa give way (`-1.23…e-8`).
+fn bound_at_rest(text: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
+        return text.to_string();
+    };
+    if fits(text) {
+        return text.to_string();
+    }
+    let ends = mantissa.char_indices().map(|(at, _)| at).skip(1);
+    ends.rev()
+        .map(|end| mantissa[..end].trim_end_matches(['.', ',']))
+        .map(|digits| format!("{digits}…e{exponent}"))
+        .find(|shorter| fits(shorter))
+        .unwrap_or_else(|| text.to_string())
 }
 
 fn var_field(name: &str) -> ui::Id {
@@ -2231,14 +2248,14 @@ impl GraphPage {
                     );
                     let (l, e) = c.take_left(48.0);
                     f.label(l, label, SMALL, t.fg, Align::Start);
-                    f.text_field(
-                        range_field(i),
-                        e,
-                        &self.ranges[i],
-                        "",
-                        self.range_error,
-                        label,
-                    );
+                    let edit = &self.ranges[i];
+                    let room = e.w - 2.0 * ctl::FIELD_PAD_X;
+                    let text = &bound_at_rest(&edit.text, |t| f.text.layout(t, BODY).width <= room);
+                    let rest = AtRest {
+                        text,
+                        placeholder: "",
+                    };
+                    f.text_field_at_rest(range_field(i), e, edit, rest, self.range_error, label);
                 }
                 f.button(
                     id("ranges-apply"),
@@ -2330,6 +2347,7 @@ fn release_free_memory() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::Ink;
 
     /// Pre-review: a variable's slider works from the keyboard (and says
     /// its number).
@@ -3879,11 +3897,9 @@ mod tests {
         assert!(key.contains(new), "the first picture has its own key");
     }
 
-    /// The graph's options show each bound from its start, the minus of
-    /// one too long for its field included (Y-Min in a window of 900x700).
-    #[test]
-    fn a_long_bound_shows_its_minus() {
-        let mut g = GraphPage::for_test(session::from_list("x"));
+    /// The graph's options in a window of 900x700: each bound's field, with
+    /// what is drawn in it.
+    fn bounds_drawn(g: &mut GraphPage, range: Option<(f64, f64)>) -> Vec<(Rect, String, Ink)> {
         let mut pm = tiny_skia::Pixmap::new(900, 700).unwrap();
         let (mut text, mut icons, input) = (
             crate::text::Text::new(),
@@ -3902,16 +3918,53 @@ mod tests {
         );
         let page = Rect::new(0.0, 46.0, 900.0, 654.0);
         g.view(&mut f, page);
+        if let (Some((least, most)), Some(vp)) = (range, &mut g.vp) {
+            vp.set_display_ranges(least, most, least, most).unwrap();
+        }
         g.popup = Some(Popup::Settings);
         g.fill_ranges();
         f.text.record_boxes(true);
         g.overlay(&mut f, page);
         let drawn = f.text.take_boxes();
-        for (i, e) in g.ranges.iter().enumerate() {
-            let field = f.hits.iter().find(|h| h.id == range_field(i)).unwrap();
-            let text = drawn.iter().find(|b| b.text == e.text).unwrap();
-            let from = field.rect.x + appcore::metrics::controls::FIELD_PAD_X;
-            assert!(text.x as f32 >= from, "{}", e.text);
+        let bounds = g.ranges.iter().enumerate().map(|(i, e)| {
+            let field = f.hits.iter().find(|h| h.id == range_field(i)).unwrap().rect;
+            let (x, y) = (field.x as i32, field.y as i32);
+            let within = |b: &&Ink| {
+                (x..x + field.w as i32).contains(&b.x) && (y..y + field.h as i32).contains(&b.y)
+            };
+            let text = drawn.iter().find(within).unwrap();
+            (field, e.text.clone(), text.clone())
+        });
+        bounds.collect()
+    }
+
+    /// The graph's options show each bound from its start, the minus of
+    /// one too long for its field included.
+    #[test]
+    fn a_long_bound_shows_its_minus() {
+        let mut g = GraphPage::for_test(session::from_list("x"));
+        for (field, bound, drawn) in bounds_drawn(&mut g, None) {
+            assert_eq!(drawn.text, bound);
+            let from = field.x + ctl::FIELD_PAD_X;
+            assert!(drawn.x as f32 >= from, "{bound}");
         }
+    }
+
+    /// One with an exponent shows that too, its number cut at the end and
+    /// marked: -1.2345678e-8 looked like -1.23456.
+    #[test]
+    fn a_long_bound_shows_its_exponent() {
+        let mut g = GraphPage::for_test(session::from_list("x"));
+        let bounds = bounds_drawn(&mut g, Some((-1.2345678e-8, 1.2345678e-8)));
+        for (field, bound, drawn) in bounds {
+            assert!(bound.ends_with("1.2345678e-8"), "{bound}");
+            assert!(drawn.text.ends_with("…e-8"), "{}", drawn.text);
+            let start = drawn.text.split('…').next().unwrap();
+            assert!(bound.starts_with(start) && start.len() > 3, "{start}");
+            let end = field.right() - ctl::FIELD_PAD_X;
+            assert!((drawn.x + drawn.w) as f32 <= end + 1.0, "{}", drawn.text);
+        }
+        assert_eq!(bound_at_rest("1.5e-7", |_| true), "1.5e-7");
+        assert_eq!(bound_at_rest("-9.411764705", |_| false), "-9.411764705");
     }
 }
