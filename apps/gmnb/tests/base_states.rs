@@ -259,6 +259,38 @@ fn numbers_read_from_left_to_right_in_every_language() {
     }
 }
 
+/// The keys from `from.0` across the window left to right and `from.1` right
+/// to left, `wide` and from `rows.0` to `rows.1` down it, are the same ones in
+/// the same places, as every keypad of Windows Calculator is.
+fn keys_stay(mode: &str, keys: &str, steps: &str, from: (i32, i32), wide: i32, rows: (i32, i32)) {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let picture = |language| {
+        let more = [("LC_ALL", language), ("GMNB_STEPS", steps)];
+        pictured(&display, "keys", mode, keys, "900x640", &more)
+    };
+    let (left, right) = (picture("C.UTF-8"), picture("ar_EG.UTF-8"));
+    for y in rows.0..rows.1 {
+        for x in 0..wide {
+            let there = pixel(&left, from.0 + x, y);
+            assert_eq!(pixel(&right, from.1 + x, y), there, "{x} across, {y} down");
+        }
+    }
+}
+
+/// The labels of Programmer's keys are the same in every language: the key
+/// for ( showed ), the one for ≪ showed ≫, and +/− read −/+.
+#[test]
+fn programmers_keys_show_what_they_do_in_every_language() {
+    keys_stay("programmer", "", "wait:0", (8, 308), 584, (282, 632));
+}
+
 /// What is copied there is the number, and pasted back it is the same one.
 #[test]
 fn a_negative_number_is_copied_and_pasted_in_every_language() {

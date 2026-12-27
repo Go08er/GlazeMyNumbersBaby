@@ -739,6 +739,9 @@ impl Keypad {
                 // Drawn only: the key is named below.
                 let label = FitLabel::drawn();
                 label.set_markup(&key.label);
+                // Its signs are in one order, and its brackets open one
+                // way, in every language, as the keys are.
+                label.set_direction(gtk::TextDirection::Ltr);
                 label.set_align(Align::Center);
                 label.set_loose(true);
                 let inset = (appcore::metrics::controls::KEY_LABEL_MARGIN / 2.0) as i32;

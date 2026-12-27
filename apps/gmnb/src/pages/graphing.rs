@@ -775,6 +775,8 @@ impl GraphingPage {
                 } else {
                     let text = FitLabel::drawn();
                     text.set_text(label);
+                    // As the calculator's keys: "(" isn't mirrored.
+                    text.set_direction(gtk::TextDirection::Ltr);
                     text.set_align(Align::Center);
                     // As the calculator's keys: a key may be smaller than
                     // its label (the least window is 300 × 400).
