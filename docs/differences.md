@@ -153,13 +153,30 @@ and why.
     in until those places lie more than about a pixel apart, it is drawn
     correctly. With `<=` and `>=` none has been found. 0.5.1 is to repair
     it.
+  - **Lines along the edge of where a function is defined:** a line that
+    runs closer than about half a pixel to such an edge, mostly that of a
+    logarithm, can simply stop, with nothing to mark it and usually no
+    key, so an open end there doesn't mean that the curve ends.
+    `ln(x+y)=x` stops at about x = −4 in the opening view, though it goes
+    on to the left edge of the graph; `log(x+y)=x`, `ln(x*y)=x`,
+    `ln(x+y)=2*x` and the edges of inequalities such as `ln(x+y)<x` do the
+    same. Zooming in brings back little of it (at 16 times, more than half
+    is still missing), and moving the graph doesn't help. `y^2<tan(x)`
+    loses short pieces of its edge line in the same way, beside the steep
+    branches of `tan` where it jumps to infinity; the key is shown there,
+    but the missing pieces themselves aren't marked, and zoomed in 4 times
+    they're back. Roots and fractions (`sqrt(x+y)=e^x`, `1/(x+y)=e^(-x)`)
+    are drawn whole. 0.4.2 has the same fault and usually loses more,
+    though not in every view. 0.5.1 is to show at least that something is
+    missing.
   - **Unsettled areas without a mark:** an area that neither the proof nor
     the samples settle can stay unmarked where the samples find nothing
-    there; what was missing in such cases was less than a pixel wide in
+    there; the area missing in such cases was less than a pixel wide in
     ordinary graphs (`sin(x)/x<1` at x = 0), and up to 3 pixels with
     squared factors as above. 0.5.1 is to repair this too.
 
-  To be sure of an inequality zoomed far out, zoom in.
+  To be sure of an inequality zoomed far out, zoom in; along the edge of a
+  logarithm (above) that brings back little.
 - **What the plotter knows it hasn't proven is shown as such.** Windows'
   engine reports missing data too (`hasSomeMissingDataOut`,
   `IGraphRenderer.h:25`), but its app ignores it both when drawing
