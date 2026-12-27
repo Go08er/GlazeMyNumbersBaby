@@ -50,3 +50,15 @@ fn roses_with_four_and_eight_leaves_are_whole() {
     ]);
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// At a cusp the two sides of a curve part so slowly that no cell of the
+/// first search tells them apart for some pixels.
+#[test]
+fn curves_with_cusps_are_whole() {
+    let found = not_whole(&[
+        "(x^2+y^2)^2+8*x*(3*y^2-x^2)+18*(x^2+y^2)=27",
+        "(x^2+y^2)^2+18*(x^2+y^2)-27=8*(x^3-3*x*y^2)",
+        "(x^2-y)^2=x*y^2",
+    ]);
+    assert!(found.is_empty(), "{found:#?}");
+}
