@@ -549,6 +549,7 @@ pub(crate) struct Plotting<'a> {
     opts: &'a PlotOptions,
     cancel: Cancel<'a>,
     stage: Stage<'a>,
+    pub(crate) limited: bool,
     /// What it has taken, but for what the stage says itself.
     spent: usize,
     out: Plot,
@@ -576,6 +577,7 @@ impl<'a> Plotting<'a> {
             opts,
             cancel: *cancel,
             stage: Stage::Search(search::Searches::new(&r.any, vp, opts, cancel)),
+            limited: false,
             spent: 0,
             out: Plot {
                 boundary_dashed: strict,
@@ -588,6 +590,7 @@ impl<'a> Plotting<'a> {
     pub(crate) fn go_on(&mut self, budget: usize) {
         if let Stage::Search(s) = &mut self.stage {
             s.go_on(budget);
+            self.limited |= s.limited();
             if s.is_done() {
                 self.draw();
             }

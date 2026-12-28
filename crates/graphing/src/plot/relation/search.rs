@@ -264,6 +264,8 @@ struct Search<'a> {
     level: Vec<Cell>,
     /// Those not done with.
     tiles: Vec<Tile>,
+    /// A share ran out, even if the next round let the tile finish.
+    limited: bool,
     /// The unknown cells of the smallest size, and whether a point is proven
     /// to be in each or in the cells it touches. (The small groups of them
     /// are still to be divided further.)
@@ -378,6 +380,10 @@ impl<'a> Searches<'a> {
         self.0.iter().all(Search::is_done)
     }
 
+    pub(crate) fn limited(&self) -> bool {
+        self.0.iter().any(|s| s.limited)
+    }
+
     /// Goes on until it has used `budget`, what it used before included,
     /// shared by the alternatives ([`in_shares`]).
     pub(crate) fn go_on(&mut self, budget: usize) {
@@ -419,6 +425,7 @@ impl<'a> Search<'a> {
             parts: Vec::new(),
             level,
             tiles: Vec::new(),
+            limited: false,
             smallest: Vec::new(),
             aside: Vec::new(),
             having: HashSet::new(),
@@ -477,6 +484,7 @@ impl<'a> Search<'a> {
         while self.level.first().is_some_and(|&c| !within(c, self.arc)) {
             let each = cost(self.all) + self.dearest_cuts + JOIN;
             if self.used() + self.level.len() * each > most || self.cancel.is_set() {
+                self.limited = true;
                 return;
             }
             let mut next = Vec::new();
@@ -609,6 +617,7 @@ impl<'a> Search<'a> {
             tiles.retain_mut(|t| {
                 if t.order <= last {
                     moved |= self.go_on_in(t, share);
+                    self.limited |= !t.is_done();
                 }
                 !t.is_done()
             });
@@ -1551,6 +1560,7 @@ impl<'a> Search<'a> {
             }
             if cells.is_empty() {
                 if self.cancel.is_set() || self.used() + cost(self.all) > most {
+                    self.limited = true;
                     if let Some(before) = &mut self.before {
                         before.is_short = true;
                     }

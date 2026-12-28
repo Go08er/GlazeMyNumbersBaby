@@ -58,6 +58,7 @@ struct Job {
     texts: Texts,
     vp: Viewport,
     second: bool,
+    quick: bool,
 }
 
 /// What a worker job plots.
@@ -103,6 +104,17 @@ pub enum Plan {
 }
 
 impl PlotJobs {
+    /// A picture from the other mode would get the wrong colours and key.
+    /// Keep the job number so even a late reply can't bring it back.
+    pub fn set_verification(&mut self, graph: &mut Graph, verify: bool) {
+        graph.set_quick_plot(!verify);
+        self.graph_changed();
+        self.plots.clear();
+        self.texts.clear();
+        self.unfinished = false;
+        self.key_due = true;
+    }
+
     /// The equations, a slider or a setting changed: what the graph took
     /// to plot says nothing of what it takes now, and what is being plotted
     /// is an older graph.
@@ -178,7 +190,11 @@ impl PlotJobs {
             self.cancel();
         }
         if !self.too_long {
-            if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
+            // A short search can run out even within the inline allowance.
+            // Only a worker's first picture can ask for the second.
+            if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK)
+                && !(graph.quick_plot() && plots.iter().any(|p| p.relation_limited))
+            {
                 self.again = false;
                 self.plots = plots;
                 self.texts = texts(graph);
@@ -195,7 +211,7 @@ impl PlotJobs {
             return Plan::Wait;
         }
         let pass = if here {
-            Pass::Second(self.worth_more(vp))
+            Pass::Second(self.worth_more(vp, graph.quick_plot()))
         } else {
             Pass::First
         };
@@ -207,6 +223,7 @@ impl PlotJobs {
             texts: texts(graph),
             vp: *vp,
             second: here,
+            quick: graph.quick_plot(),
         });
         Plan::Worker(self.latest, cancel, pass)
     }
@@ -230,20 +247,26 @@ impl PlotJobs {
         } else if !job.cancel.load(Ordering::Relaxed)
             && let Some(plots) = plots
         {
-            self.too_long = !is_quick(&plots);
             self.plots = plots;
             self.texts = job.texts;
             self.of = Some(job.vp);
-            self.unfinished = !self.worth_more(&job.vp).is_empty();
+            self.unfinished = !self.worth_more(&job.vp, job.quick).is_empty();
+            // The short note describes the picture now on screen, including
+            // a first picture while the view is moving.
+            self.key_due |= job.quick;
+            self.too_long = (job.quick && self.unfinished) || !is_quick(&self.plots);
             self.again |= self.unfinished;
         }
         std::mem::take(&mut self.again)
     }
 
-    /// Relations that ran out of work with some but not nearly all of the
-    /// view open. Samples can miss every isolated point in an open area.
-    fn worth_more(&self, view: &Viewport) -> Vec<EquationId> {
+    /// After a short search even a fully open view can be resolved by
+    /// the next pass. Samples can miss every isolated point there.
+    fn worth_more(&self, view: &Viewport, quick: bool) -> Vec<EquationId> {
         let ran_out = self.plots.iter().filter(|p| {
+            if quick {
+                return p.relation_limited;
+            }
             // (Unknown areas are a relation's alone.)
             let open = &p.plot.unknown;
             p.plot.has_missing_data && has_area(open, view) && share_in(open, view) <= WORTH_MORE
@@ -336,6 +359,10 @@ impl Left {
 }
 
 impl LeftOut {
+    pub fn quick_note(&self) -> &'static str {
+        if self.is_empty() { "" } else { "Approximate" }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -743,6 +770,88 @@ mod tests {
         assert_eq!(jobs.key_update(&vp, &key), None);
         first_picture(&mut jobs, &graph);
         assert_eq!(jobs.key_update(&vp, &key), Some(jobs.left_out(&vp)));
+    }
+
+    #[test]
+    fn switching_verification_drops_both_kinds_of_late_picture() {
+        let vp = view();
+        let (mut graph, mut plots, _) = circles();
+        let mut jobs = PlotJobs::default();
+        let (old, cancel) = worker(jobs.request(&graph, &vp));
+        jobs.set_verification(&mut graph, false);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
+        assert!(jobs.finish(old, Some(plots.clone())));
+        assert!(jobs.plots.is_empty());
+
+        let (first, _) = worker(jobs.request(&graph, &vp));
+        ran_out(&mut plots[0].plot, 1.0);
+        plots[0].relation_limited = true;
+        assert!(jobs.finish(first, Some(plots.clone())));
+        let key = jobs.key_update(&vp, &LeftOut::default()).unwrap();
+        assert_eq!(key.quick_note(), "Approximate");
+        let (old, cancel, _) = second(jobs.request(&graph, &vp));
+        jobs.set_verification(&mut graph, true);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(jobs.plots.is_empty());
+        let (new, _) = worker(jobs.request(&graph, &vp));
+        let verified = graph.plot(&vp);
+        assert!(!jobs.finish(new, Some(verified.clone())));
+        assert!(!jobs.finish(old, Some(plots)));
+        assert_eq!(geometry(&jobs.plots), geometry(&verified));
+        assert!(jobs.key_update(&vp, &key).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_quick_plot_retries_even_a_fully_open_relation() {
+        let vp = view();
+        let (mut graph, mut first, [id, ..]) = circles();
+        graph.set_quick_plot(true);
+        let mut jobs = PlotJobs::default();
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        ran_out(&mut first[0].plot, 1.0);
+        first[0].relation_limited = true;
+        assert!(jobs.finish(job, Some(first)));
+        let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+        assert_eq!(ids, [id]);
+        assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+        assert!(jobs.is_settled());
+    }
+
+    #[test]
+    fn a_quick_plot_retries_a_spent_share_even_without_an_open_polygon() {
+        let vp = Viewport::default_for_size(320.0, 200.0);
+        for text in ["(x^2+y^2)^7=(x^2*y)^2", "(x^2+y^2)^5=(x^4)^2"] {
+            let mut graph = Graph::new();
+            graph.add_equation(text);
+            let normal = graph.plot(&vp);
+            graph.set_quick_plot(true);
+            let mut jobs = PlotJobs::default();
+            let (job, cancel) = worker(jobs.request(&graph, &vp));
+            let first = graph.plot_parallel_cancellable(&vp, &cancel).unwrap();
+            assert!(first[0].plot.unknown.is_empty(), "{text}");
+            assert!(jobs.finish(job, Some(first)), "{text}");
+            let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+            assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+            assert_eq!(geometry(&jobs.plots), geometry(&normal));
+        }
+    }
+
+    #[test]
+    fn a_quick_plot_at_rest_keeps_the_isolated_point_and_the_normal_shares() {
+        let vp = Viewport::new(-0.23, 0.73, 0.18, 0.82, 240.0, 160.0);
+        let mut graph = Graph::new();
+        graph.add_equation("((x-0.25)^2+(y-0.5)^2)^7=((x-0.25)^2+2*(y-0.5)^2)^8");
+        graph.add_equation("x^2+y^2=0.25");
+        let normal = graph.plot(&vp);
+        assert!(normal[0].plot.curves.iter().any(|l| l.len() == 1));
+        graph.set_quick_plot(true);
+        let mut jobs = PlotJobs::default();
+        let (job, cancel) = worker(jobs.request(&graph, &vp));
+        assert!(jobs.finish(job, graph.plot_parallel_cancellable(&vp, &cancel)));
+        let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+        assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+        assert_eq!(geometry(&jobs.plots), geometry(&normal));
     }
 
     /// A relation that ran out of work is plotted once more, alone, and its
