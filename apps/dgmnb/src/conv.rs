@@ -1103,7 +1103,7 @@ mod tests {
     fn as_many_values_are_shown_as_in_gmnb() {
         let mut page = ConvPage::new(None);
         page.vm.set_current_mode(ConverterMode::Volume);
-        converter::paste(&mut page.vm, "12.5");
+        converter::paste(&mut page.vm, "12.5", '.');
         let shown = [401, 402].map(|w| seen(&mut page, w, 600).2.len());
         assert_eq!(shown, [3, 4]);
     }
@@ -1123,7 +1123,7 @@ mod tests {
                 let sizes = [(360, 600), (380, 640), (360, 1200)];
                 page.vm.set_current_mode(mode);
                 let before = sizes.map(|(w, h)| seen(&mut page, w, h).1);
-                converter::paste(&mut page.vm, number);
+                converter::paste(&mut page.vm, number, '.');
                 for ((w, h), pad) in sizes.into_iter().zip(before) {
                     let on = format!("{number} in {mode:?} at {w}x{h}");
                     let (hidden, now, values) = seen(&mut page, w, h);
