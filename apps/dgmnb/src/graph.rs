@@ -2002,7 +2002,13 @@ impl GraphPage {
             f.cv.circle(sx, sy, rad + mg::TRACE_HALO_GROW, t.surface);
             f.cv.circle(sx, sy, rad, color);
             let text = tp.text();
-            let line = f.cut_line(&text, SMALL, SMALL.size, r.w, appcore::cut::Keep::Point);
+            let line = f.cut_line(
+                &text,
+                SMALL,
+                SMALL.size,
+                r.w - mg::BUBBLE_PAD,
+                appcore::cut::Keep::Point,
+            );
             let [bx, by, bw, bh] = session::trace_bubble(sx - r.x, sy - r.y, r.w, r.h, line.width);
             let bubble = Rect::new(r.x + bx, r.y + by, bw, bh);
             f.surface(bubble, shape::BUBBLE_RADIUS);

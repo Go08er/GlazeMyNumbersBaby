@@ -827,8 +827,7 @@ impl Display {
                     let cap = fit::cap_height(&context, &p.font, p.font.size);
                     prefix = Some((layout, lead, h / 2.0 + cap / 2.0, rgba(p.color)));
                 }
-                let size =
-                    fit::fitted_size(&context, &text, &line.font, w - lead, line.min_size, false);
+                let size = fit::readout_size(&context, &text, &line.font, w - lead, line.min_size);
                 let font = Font {
                     size,
                     ..line.font.clone()
@@ -942,7 +941,7 @@ impl Display {
         let context = text_context(self);
         let avail = (self.width() as f32 - look.pad_x * 2.0).max(10.0);
         let mut font = look.expression.clone();
-        font.size = fit::fitted_size(&context, &expr, &font, avail, look.expression_min, false);
+        font.size = fit::readout_size(&context, &expr, &font, avail, look.expression_min);
         let layout = replay::layout(&context, &expr, &font);
         fit::cut_line(&layout, avail, appcore::cut::Keep::End);
         layout.set_width(((avail * pango::SCALE as f32) as i32).max(layout.extents().1.width()));

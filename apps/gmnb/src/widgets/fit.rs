@@ -280,6 +280,22 @@ pub fn fitted_size(
     }
 }
 
+/// A value or calculation: fit it again before deciding it needs an ellipsis.
+pub fn readout_size(
+    context: &pango::Context,
+    text: &str,
+    font: &Font,
+    width: f32,
+    min: f32,
+) -> f32 {
+    cut::fit(font.size, min, width, |size| {
+        px(line_layout(context, text, font, size, false)
+            .extents()
+            .1
+            .width())
+    })
+}
+
 /// The height of `font`'s capitals at `size`: the ink of an `H`. DGMNB
 /// centres a line on it.
 pub fn cap_height(context: &pango::Context, font: &Font, size: f32) -> f32 {
@@ -734,7 +750,7 @@ impl FitLabel {
             size: font.size.min(height * text::HALVES_SIZE),
             ..font.clone()
         };
-        let size = fitted_size(&context, second, &most, width, min, false);
+        let size = readout_size(&context, second, &most, width, min);
         Some((size, [first.to_string(), second.to_string()]))
     }
 
@@ -790,6 +806,15 @@ impl FitLabel {
         };
         if imp.field.get().is_some() {
             return font.size;
+        }
+        if imp.keep.get().is_some() {
+            return readout_size(
+                &unhinted(self),
+                &imp.text.borrow(),
+                font,
+                width,
+                imp.min_size.get(),
+            );
         }
         fitted_size(
             &unhinted(self),
@@ -1195,7 +1220,24 @@ mod tests {
     fn marks_every_cut_in_readouts() {
         use super::{Keep, cut_line, px};
         use pango::prelude::*;
-        let context = pangocairo::FontMap::default().create_context();
+        let map = pangocairo::FontMap::default();
+        map.add_font_file("../dgmnb/assets/fonts/Inter.ttf")
+            .unwrap();
+        let context = map.create_context();
+        super::set_unhinted(&context);
+        let font = super::Font::new(&[gmnb_theme::types::INTER.into()], 28.0, 400.0);
+        for s in [
+            "Tuesday, December 28, 2027",
+            "199 years, 10 months, 4 weeks, 2 days",
+        ] {
+            for width in [328.0, 268.0] {
+                let size = super::readout_size(&context, s, &font, width, 14.0);
+                let layout = super::line_layout(&context, s, &font, size, false);
+                cut_line(&layout, width, Keep::Start);
+                assert_eq!(layout.text().as_str(), s);
+                assert!(px(layout.extents().1.width()) <= width + appcore::cut::ROUNDING);
+            }
+        }
         let paint = |s: &str, keep, width| {
             let layout = pango::Layout::new(&context);
             layout.set_text(s);

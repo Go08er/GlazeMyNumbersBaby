@@ -34,6 +34,24 @@ pub fn glyphs<T: Copy>(
     })
 }
 
+/// Recheck a line after shrinking it. Inter's letters can be relatively
+/// wider at the smaller optical size. Stop once it fits or reaches `min`.
+pub fn fit(mut size: f32, min: f32, room: f32, mut measure: impl FnMut(f32) -> f32) -> f32 {
+    let mut width = measure(size);
+    while width > room && width > 0.0 && size > min {
+        let next = (size * room / width).max(min);
+        if next >= size {
+            break;
+        }
+        size = next;
+        width = measure(size);
+        if width <= room + ROUNDING {
+            break;
+        }
+    }
+    size
+}
+
 /// The part of a line to keep. A point keeps the start of each coordinate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Keep {

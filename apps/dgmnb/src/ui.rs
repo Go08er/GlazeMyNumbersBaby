@@ -765,11 +765,14 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// A calculation or value must say where it was cut. Other labels
     /// still use [`label_fit`](Self::label_fit).
     pub fn cut_line(&mut self, s: &str, st: Style, min: f32, room: f32, keep: Keep) -> Line {
-        let line = self.layout_fit(s, st, min, room);
+        let mut line = Line::default();
+        let size = cut::fit(st.size, min, room, |size| {
+            line = self.layout(s, Style { size, ..st });
+            line.width
+        });
         if line.width <= room + cut::ROUNDING {
             return line;
         }
-        let size = line.glyphs.first().map_or(min, |g| g.size);
         let st = Style { size, ..st };
         let mark = self.text.width("…", st);
         self.layout(&cut::text(s, &line.carets, room, mark, keep), st)
@@ -802,8 +805,9 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         // The second is the longer one: both are set at its size.
         let most = st.size.min(r.h * txt::HALVES_SIZE);
-        let wide = self.text.width(second, Style { size: most, ..st });
-        let size = (most * (r.w / wide).min(1.0)).max(min);
+        let size = cut::fit(most, min, r.w, |size| {
+            self.text.width(second, Style { size, ..st })
+        });
         let (upper, lower) = r.take_top(r.h / 2.0);
         for (row, half) in [(upper, first), (lower, second)] {
             let line = self.cut_line(half, Style { size, ..st }, size, row.w, Keep::Start);
@@ -1489,6 +1493,16 @@ mod tests {
             &mut scrolls,
             false,
         );
+        for s in [
+            "Tuesday, December 28, 2027",
+            "199 years, 10 months, 4 weeks, 2 days",
+        ] {
+            for width in [328.0, 268.0] {
+                let line = frame.cut_line(s, style(txt::DATE_RESULT), 14.0, width, Keep::Start);
+                assert_eq!(line.text, s);
+                assert!(line.width <= width + cut::ROUNDING, "{}", line.width);
+            }
+        }
         let mut paint = |s: &str, keep, width| {
             let line = frame.cut_line(s, BODY, BODY.size, width, keep);
             assert!(line.width <= width + cut::ROUNDING, "{}", line.text);

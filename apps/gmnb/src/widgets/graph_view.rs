@@ -1012,7 +1012,7 @@ impl GraphView {
             let bubble = &look.bubble;
             let text = tp.text();
             let layout = self.label_layout(&text, &bubble.font);
-            super::fit::cut_line(&layout, w, appcore::cut::Keep::Point);
+            super::fit::cut_line(&layout, w - mg::BUBBLE_PAD, appcore::cut::Keep::Point);
             let tw = layout_width(&layout);
             let [bx, by, bw, bh] = appcore::graph::trace_bubble(sx, sy, w, h, tw);
             bubble.draw(s, &graphene::Rect::new(bx, by, bw, bh));
