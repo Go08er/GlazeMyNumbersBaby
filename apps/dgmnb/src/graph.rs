@@ -1640,6 +1640,8 @@ impl GraphPage {
     fn keypad(&mut self, f: &mut Frame, r: Rect) {
         let rows = GRAPH_PAD.len();
         let cols = GRAPH_PAD[0].len();
+        // Its keys type into an equation, and an analysis shows none.
+        let on = matches!(self.side, Side::Equations);
         f.group(id("graph-pad"), accesskit::Role::Group, "Keypad", r);
         f.plates(r, (rows, cols), mg::PAD_GAP, &GRAPH_PAD_PLATES);
         for (ri, row) in GRAPH_PAD.iter().enumerate() {
@@ -1660,7 +1662,7 @@ impl GraphPage {
                     look,
                     appcore::keys::graph_pad_name(label),
                     msg(Msg::Pad(insert)),
-                    true,
+                    on,
                 );
                 // Upstream's GraphingNumPad keys are CalculatorButtons,
                 // which ignore Enter (graphing has none of its own here)
@@ -3491,6 +3493,11 @@ mod tests {
             .find(|n| n.id == sid)
             .unwrap();
         assert!(node.focusable && node.scrollable);
+
+        // The keypad has no equation to type into.
+        let mut nodes = f.nodes.as_ref().unwrap().iter();
+        let key = nodes.find(|n| n.id == id(("gpad", 0usize, 0usize)));
+        assert!(key.expect("keypad drawn").disabled);
 
         // R8-M-05: the results reach Linux assistive technology, as labels
         // inside each card, monotonicity rows included.

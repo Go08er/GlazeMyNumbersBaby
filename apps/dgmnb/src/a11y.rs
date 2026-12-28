@@ -1835,9 +1835,10 @@ mod tests {
 
     /// The header's window controls can't take the focus, by Tab or by a
     /// click, as GMNB's: with the focus where it was, Enter after maximizing
-    /// doesn't restore, and is "=" after clicking a key. Every other control in the header is, as GMNB's header bar
-    /// buttons. Each layout the header has: normal, maximized, compact,
-    /// Settings; each page's own buttons.
+    /// doesn't restore, and is "=" after clicking a key. Every other control
+    /// in the header takes it by both, as GMNB's header bar buttons do. Each
+    /// layout the header has: normal, maximized, compact, Settings; each
+    /// page's own buttons.
     #[test]
     fn window_controls_leave_the_focus_where_it_is() {
         use crate::ui::id;

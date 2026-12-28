@@ -1626,6 +1626,8 @@ impl GraphingPage {
     fn show_analysis(self: &Rc<Self>, id: EquationId) {
         self.show_pending(id);
         self.side_stack.set_visible_child_name("analysis");
+        // Its keys type into an equation, and none is shown.
+        self.pad.set_sensitive(false);
         if !self.wide.get() {
             self.mode_toggle.set_active_name(Some("equations"));
         }
@@ -1692,6 +1694,7 @@ impl GraphingPage {
         self.cancel_analysis();
         let row = self.analysis_id.take().and_then(|id| self.row(id));
         self.analysis_seq.set(self.analysis_seq.get() + 1);
+        self.pad.set_sensitive(true);
         // Before the stack, which gives the focus back itself, the whole
         // text selected.
         if let Some(row) = row {
