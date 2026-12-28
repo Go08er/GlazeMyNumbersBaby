@@ -42,8 +42,8 @@ pub fn paste(vm: &mut UnitConverterViewModel, text: &str, language_separator: ch
 }
 
 /// What a unit's list is described as (upstream's InputUnit_Name and
-/// OutputUnit_Name):
-/// `active`, that of the amount typed into, whichever of the two it is.
+/// OutputUnit_Name): `active`, that of the amount typed into, whichever of
+/// the two it is.
 pub fn unit_role(active: bool) -> &'static str {
     if active { "Input unit" } else { "Output unit" }
 }

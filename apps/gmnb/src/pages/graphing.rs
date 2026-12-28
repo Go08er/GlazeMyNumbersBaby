@@ -1885,9 +1885,12 @@ impl GraphingPage {
                 for ((e, undo), t) in entries.iter().zip(&undo).zip(texts) {
                     // The one being edited (its GtkText has the focus) keeps
                     // what is typed.
-                    let text = e.upgrade().and_then(|e| e.delegate());
+                    let Some(e) = e.upgrade() else { continue };
+                    let text = e.delegate();
                     if text.is_some_and(|text| !text.is_focus() || !undo.can_undo()) {
                         undo.write(&bound_shown(&t, separator));
+                        // The range that was refused is gone.
+                        e.remove_css_class("error");
                     }
                 }
             }
