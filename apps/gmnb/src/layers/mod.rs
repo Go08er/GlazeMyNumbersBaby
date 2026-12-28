@@ -1401,6 +1401,10 @@ fn painted(
         return;
     };
     let pango = widget.pango_context();
+    // Lines kept from an earlier frame are set in this context too, and the
+    // toolkit gives it the window's direction again with another font or
+    // scale (`fit::line_layout`).
+    pango.set_base_dir(gtk::pango::Direction::Ltr);
     // The surface's own scale (fractional where the screen is).
     let scale = widget
         .native()
