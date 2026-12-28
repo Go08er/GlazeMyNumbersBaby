@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn switching_verification_drops_both_kinds_of_late_picture() {
         let vp = view();
-        let (mut graph, mut plots, _) = circles();
+        let (mut graph, mut plots, [circle, ..]) = circles();
         let mut jobs = PlotJobs::default();
         let (old, cancel) = worker(jobs.request(&graph, &vp));
         jobs.set_verification(&mut graph, false);
@@ -802,7 +802,11 @@ mod tests {
         assert!(!jobs.finish(new, Some(verified.clone())));
         assert!(!jobs.finish(old, Some(plots)));
         assert_eq!(geometry(&jobs.plots), geometry(&verified));
-        assert!(jobs.key_update(&vp, &key).unwrap().is_empty());
+        // The third equation can have a guess of its own. The circle's
+        // simulated guess must be gone with its picture.
+        let changed = jobs.key_update(&vp, &key).unwrap();
+        assert!(changed.0.iter().all(|left| left.equation.0 != circle));
+        assert_eq!(changed, jobs.left_out(&vp));
     }
 
     #[test]
@@ -839,7 +843,11 @@ mod tests {
             let (job, cancel, ids) = second(jobs.request(&graph, &vp));
             assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
             assert_eq!(geometry(&jobs.plots), geometry(&normal));
-            assert_eq!(jobs.key_update(&vp, &note).unwrap().quick_note(), "", "{text}");
+            assert_eq!(
+                jobs.key_update(&vp, &note).unwrap().quick_note(),
+                "",
+                "{text}"
+            );
         }
     }
 
