@@ -903,6 +903,12 @@ local function style(ctx: Ctx): Style
 		table.insert(series, legible(c, surface, 4))
 	end
 	local track = legible(seam, surface, 3)
+	-- The graph is bare clay under a tenth of a wash, the same at every opacity.
+	-- Its grid is scored in glaze, so that on a solid window it is still a tile
+	-- of this wall and not a hole in it. `thin`: how much its ink needs help;
+	-- the desktop takes most of the contrast before half opacity.
+	local thin = 1 - ctx.opacity ^ 2
+	local scored = if dark then gmnb.color(g.rim) else mix(g.deep, g.slip, 0.5)
 
 	return {
 		colors = {
@@ -1049,9 +1055,18 @@ local function style(ctx: Ctx): Style
 			toolbar = { background = alpha(second, 0.95), shadow = slab, radius = 12 },
 			analysis = { card = { background = surface, border = false, shadow = slab, radius = 12 } },
 			canvas = {
-				background = surface,
+				background = alpha(if dark then black else white, 0.10),
 				radius = 14,
 				border = line(seam),
+				-- (Where the desktop is as pale or as dark as the grid, it would vanish.)
+				grid_minor = alpha(scored, 0.07 + 0.03 * thin),
+				grid_major = alpha(scored, 0.15 + 0.07 * thin),
+				axis = { color = alpha(slip, 0.68 + 0.26 * thin), width = 1.65 },
+				label = { color = mix(dim, slip, 0.25 + 0.75 * thin) },
+				-- No stronger than the curves need it over a white desktop at
+				-- night and a black one by day; on solid clay there is none.
+				outline = line(alpha(clay, (if dark then 0.55 else 0.80) * thin), 1.75),
+				fill_opacity = 0.18 + 0.10 * see,
 				trace = { halo = { grow = 5, color = "series", opacity = 0.28 }, bubble = { background = second, border = line(seam), radius = 9, shadow = raised } },
 			},
 		},
@@ -1208,7 +1223,7 @@ return {
 	name = "Glaze",
 	description = "Your numbers in wet ceramic glaze, thick as syrup. It gathers along the lip, draws a thread and lets it go, a little sooner while you type.",
 	author = "GMNB",
-	version = "4.2",
+	version = "4.3",
 	fonts = { "fonts/ZenMaruGothic-Medium.ttf", "fonts/ZenMaruGothic-Bold.ttf" },
 	credits = { { title = "Zen Maru Gothic typeface", file = "fonts/OFL-ZenMaruGothic.txt" } },
 	options = options,
