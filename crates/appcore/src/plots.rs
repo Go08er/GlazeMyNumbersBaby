@@ -46,7 +46,8 @@ pub struct PlotJobs {
     of: Option<Viewport>,
     /// They are a first picture that a second would tell more than.
     unfinished: bool,
-    /// The next picture after an edit needs its own key.
+    /// The next picture after an edit needs its own key (with verification
+    /// on: without it, all wait for the picture at rest).
     key_due: bool,
 }
 
@@ -184,6 +185,9 @@ impl PlotJobs {
 
     /// A new request: `graph` as `vp` shows it.
     pub fn request(&mut self, graph: &Graph, vp: &Viewport) -> Plan {
+        // Without verification the note names no equation, so after an edit
+        // too it can wait for the picture at rest.
+        self.key_due &= !graph.quick_plot();
         let here = self.of == Some(*vp);
         if self.running.as_ref().is_some_and(|job| job.second) {
             if here {
@@ -905,6 +909,43 @@ mod tests {
                 note = jobs.key_update(&vp, &note).unwrap_or(note);
                 assert_eq!(!note.is_empty(), lasts, "{text}, at rest");
             }
+        }
+    }
+
+    /// An edit's first picture doesn't bring the note either. What is certain
+    /// at once, or no equation at all, takes it away without delay.
+    #[test]
+    fn without_verification_the_note_waits_after_an_edit_too() {
+        let vp = Viewport::default_for_size(320.0, 200.0);
+        let dense = "sin(1000(x+y)) < 0";
+        let mut graph = Graph::new();
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        let id = graph.add_equation("y=x");
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        let mut note = LeftOut::default();
+        for (text, lasts) in [
+            ("(x^2+y^2)^7=(x^2*y)^2", false),
+            (dense, true),
+            ("y=x", false),
+            (dense, true),
+            ("", false),
+        ] {
+            if text.is_empty() {
+                graph.remove_equation(id);
+            } else {
+                graph.set_equation_text(id, text);
+            }
+            jobs.graph_changed();
+            if let Plan::Worker(job, cancel, pass) = jobs.request(&graph, &vp) {
+                assert!(jobs.finish(job, pass.plot(&graph, &vp, &cancel)), "{text}");
+                assert!(!jobs.left_out(&vp).is_empty(), "{text}");
+                assert_eq!(jobs.key_update(&vp, &note), None, "{text}, first");
+                let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+                assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+            }
+            note = jobs.key_update(&vp, &note).unwrap_or(note);
+            assert_eq!(!note.is_empty(), lasts, "{text}, at rest");
         }
     }
 
