@@ -126,15 +126,22 @@ fn ordered(s: &str, carets: &[(usize, f32)], view: f32, mark: f32, keep: Keep) -
     };
     if keep == Keep::Field
         && let Some(at) = s.rfind(['e', 'E'])
-        && s[..at].ends_with(|c: char| c.is_ascii_digit())
+        && s[..at]
+            .trim_end_matches(['.', ',', '٫'])
+            .ends_with(|c: char| c.is_ascii_digit())
         && let Some(i) = carets.iter().position(|&(b, _)| b == at)
     {
-        let tail = &s[at + 1..];
+        // Bounds accept a point just before the exponent and white
+        // space after it. Give the exponent the space, even on paste.
+        let number = s.trim_end();
+        let tail = &number[at + 1..];
         let digits = tail.strip_prefix(['+', '-', '−']).unwrap_or(tail);
         if !digits.is_empty() && digits.bytes().all(|d| d.is_ascii_digit()) {
+            let end = carets.partition_point(|&(b, _)| b < number.len());
+            let carets = &carets[..=end];
             let room = view - width(&carets[i..]);
             if room >= mark {
-                return piece(&carets[..=i], room, false) + &s[at..];
+                return piece(&carets[..=i], room, false) + &number[at..];
             }
             // Even the exponent can overflow, e.g. e-0000000000300.
             let j = i + 1 + usize::from(tail != digits);
@@ -175,7 +182,13 @@ pub fn original_byte(full: &str, shown: &str, byte: usize) -> usize {
         // The exponent itself is also cut, leaving its sign between marks.
         return at + byte - '…'.len_utf8();
     }
-    full.len() - (shown.len() - byte)
+    // A visible exponent ends at the last digit, before trailing space.
+    let end = if shown.ends_with('…') {
+        full.len()
+    } else {
+        full.trim_end().len()
+    };
+    end - (shown.len() - byte)
 }
 
 #[cfg(test)]

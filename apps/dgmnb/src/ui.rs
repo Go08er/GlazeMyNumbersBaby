@@ -1600,14 +1600,23 @@ mod tests {
 
     #[test]
     fn a_first_click_on_the_exponent_reaches_the_original_digit() {
-        let full = "-1.234567890123456e-108";
-        let (line, shown) = field_line(&mut Text::new(), full, 66.0);
-        assert!(shown.contains("…e-108"), "{shown}");
-        let x = line.caret_x(shown.len() - 2);
-        assert_eq!(
-            cut::original_byte(full, &shown, line.offset_at(x)),
-            full.len() - 2
-        );
+        let mut text = Text::new();
+        for full in [
+            "-1.234567890123456e-108",
+            "-1.234567890123456e-7 ",
+            "-123456789012345.e-14",
+            "-1.234567890123456e-7\u{a0}",
+            "-123456789012345,e-14",
+        ] {
+            let (line, shown) = field_line(&mut text, full, 66.0);
+            let at = full.find('e').unwrap();
+            assert!(
+                shown.ends_with(&format!("…{}", full[at..].trim_end())),
+                "{shown}"
+            );
+            let x = line.caret_x(shown.find('e').unwrap() + 2);
+            assert_eq!(cut::original_byte(full, &shown, line.offset_at(x)), at + 2);
+        }
     }
 
     /// One that just fits stands whole.

@@ -6337,8 +6337,12 @@ window.gmnb .wc-eq-rest.wc-error > fitlabel {
 window.gmnb .wc-eq-rest > fitlabel.wc-placeholder {
   color: var(--gmnb-graph-entry-placeholder);
 }
-window.gmnb .wc-spin-rest > fitlabel {
+window.gmnb .wc-spin-rest > fitlabel,
+window.gmnb .wc-value-rest > fitlabel {
   color: var(--gmnb-field-color);
+}
+window.gmnb .wc-value-rest > entry.error + fitlabel {
+  color: var(--gmnb-field-error-color);
 }
 window.gmnb .wc-spin-rest > fitlabel.wc-placeholder {
   color: var(--gmnb-field-placeholder);

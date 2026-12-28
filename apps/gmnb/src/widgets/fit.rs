@@ -909,6 +909,10 @@ pub fn rest_line(
                 let at = area.compute_point(o, &gtk::graphene::Point::new(0.0, 0.0))?;
                 let width = area.width();
                 let native = area.create_pango_layout(Some(&line.text()));
+                // GtkText adds the CSS spacing and features to its layout.
+                if let Some(font) = line.imp().font.borrow().as_ref() {
+                    native.set_attributes(Some(&pango_font(font, font.size).1));
+                }
                 let cut = px(native.extents().1.width()) > width as f32 + cut::ROUNDING;
                 if cut {
                     o.add_css_class("wc-rest");
@@ -974,6 +978,14 @@ fn first_click(text: &gtk::Text, line: &FitLabel) {
         if n != 1 || text.has_focus() || line.opacity() == 0.0 || text.text().is_empty() {
             return;
         }
+        // A theme can leave fields to GTK. CSS then hides the resting
+        // line without changing the widget's own opacity.
+        if !text
+            .root()
+            .is_some_and(|root| root.has_css_class("own-field"))
+        {
+            return;
+        }
         let Some(at) = text.compute_point(&line, &gtk::graphene::Point::new(x as f32, 0.0)) else {
             return;
         };
@@ -991,9 +1003,17 @@ fn first_click(text: &gtk::Text, line: &FitLabel) {
             .as_ref()
             .map_or(0.0, |shift| shift(&line).0);
         let pos = field_position(&layout, &full, line.imp().align.get(), width, at.x() - dx);
+        let anchor = if click
+            .current_event_state()
+            .contains(gtk::gdk::ModifierType::SHIFT_MASK)
+        {
+            text.selection_bound()
+        } else {
+            pos
+        };
         glib::idle_add_local_full(glib::Priority::HIGH, move || {
             if text.has_focus() && text.text() == full {
-                text.set_position(pos);
+                text.select_region(anchor, pos);
             }
             glib::ControlFlow::Break
         });
@@ -1304,21 +1324,32 @@ mod tests {
     fn a_first_click_reaches_the_exponent_on_either_side() {
         use super::{Align, Keep, cut_line, field_position, px};
         use pango::prelude::*;
-        let full = "−1.23456789012345678e-7";
         let context = pangocairo::FontMap::default().create_context();
         let layout = pango::Layout::new(&context);
-        layout.set_text(full);
         let width = 114.0;
-        cut_line(&layout, width, Keep::Field);
-        let shown = layout.text();
-        assert!(shown.ends_with("…e-7"));
-        let x = px(layout.index_to_pos(shown.len() as i32 - 1).x());
-        let gap = width - px(layout.extents().1.width());
-        for (align, x) in [(Align::Start, x), (Align::End, x + gap)] {
-            assert_eq!(
-                field_position(&layout, full, align, width, x),
-                full.chars().count() as i32 - 1
+        for full in [
+            "−1.23456789012345678e-7",
+            "-1.234567890123456e-7 ",
+            "-123456789012345.e-14",
+            "-1.234567890123456e-7\u{a0}",
+            "-123456789012345,e-14",
+        ] {
+            layout.set_text(full);
+            cut_line(&layout, width, Keep::Field);
+            let shown = layout.text();
+            let at = full.find('e').unwrap();
+            assert!(
+                shown.ends_with(&format!("…{}", full[at..].trim_end())),
+                "{shown}"
             );
+            let x = px(layout.index_to_pos(shown.find('e').unwrap() as i32 + 2).x());
+            let gap = width - px(layout.extents().1.width());
+            for (align, x) in [(Align::Start, x), (Align::End, x + gap)] {
+                assert_eq!(
+                    field_position(&layout, full, align, width, x),
+                    full[..at + 2].chars().count() as i32
+                );
+            }
         }
     }
 
