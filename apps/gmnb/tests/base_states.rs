@@ -509,6 +509,8 @@ fn numbers_read_from_left_to_right_in_every_language() {
     ];
     let equation: &[Place] = &[("the equation", [(48, 240), (658, 850)], (65, 84))];
     let hint = ("GMNB_STEPS", "landed;focus:wc-eq-entry;fieldtext");
+    // As wide as the hint: it stood whole at the field's other end.
+    let hinted: &[Place] = &[("the hint", [(48, 196), (658, 806)], (65, 84))];
     let constant = ("GMNB_EQUATIONS", "2 - 5");
     let analyzed = ("GMNB_STEPS", "landed;clicktip:Analyze function;state");
     let analysis: &[Place] = &[
@@ -531,7 +533,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("temperature", "12{f9}", &[], &[], converter),
         ("graphing", "", &[], &[], graph),
         ("graphing", "", &[typed], &["fieldtext -12 |"], equation),
-        ("graphing", "", &[hint], &["fieldtext  |"], equation),
+        ("graphing", "", &[hint], &["fieldtext  |"], hinted),
         (
             "graphing",
             "",
