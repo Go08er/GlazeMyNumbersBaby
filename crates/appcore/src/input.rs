@@ -131,9 +131,14 @@ impl KeyPress {
     /// alone, is a VirtualKey (Resources.resw), which Windows gives the
     /// keys so: a layout with Latin letters has its own (French's A is
     /// where a US layout's Q is), and one without has the US layout's.
+    ///
+    /// The Greek layout types `;` and `:` on Q, and is told by the two: no
+    /// shortcut is on either. (Programmer Dvorak has them there too. The
+    /// Hebrew layout's `/` on Q stays Divide.)
     pub fn lower(&self) -> Option<char> {
         let typed = self.text()?;
-        let place = self.letter.filter(|_| other_script(typed));
+        let greek_q = self.letter == Some('q') && matches!(typed, ';' | ':');
+        let place = self.letter.filter(|_| greek_q || other_script(typed));
         Some(place.unwrap_or(typed.to_ascii_lowercase()))
     }
 
@@ -1772,6 +1777,13 @@ mod tests {
         // Dvorak's s, on the US semicolon's key, and its comma on W's.
         assert_eq!(sc(Scientific, KeyPress::new(Key::Char('s'))), press(B::Sin));
         assert_eq!(sc(Scientific, on(',', 'w')), None);
+        // The Greek layout's Q types ; (and : with Shift); a US layout's ;
+        // is on no letter's key.
+        assert_eq!(sc(Standard, on(';', 'q')), press(B::XPower2));
+        assert_eq!(sc(Standard, on(';', 'q').ctrl()), press(B::MemorySubtract));
+        assert_eq!(on(':', 'q').lower(), Some('q'));
+        assert_eq!(on(';', 'q').text(), Some(';'));
+        assert_eq!(sc(Standard, KeyPress::new(Key::Char(';'))), None);
         // A character stays the one typed: the Hebrew layout's / on Q.
         assert_eq!(sc(Standard, on('/', 'q')), press(B::Divide));
     }
