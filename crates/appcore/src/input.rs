@@ -600,35 +600,6 @@ pub fn scrolled_with_overlap(from: f32, view: f32, content: f32, right: bool, ov
     (from + if right { step } else { -step }).clamp(0.0, (content - view).max(0.0))
 }
 
-/// A fitted line can run half a logical pixel over after rounding.
-pub const RESULT_ROUNDING: f32 = 0.5;
-
-/// Keep whole characters in a scrolled result. At either cut the last
-/// character left out makes way for an ellipsis. Positions are measured
-/// from the start of the whole result, before scrolling.
-pub fn result_glyphs<T: Copy>(
-    offset: f32,
-    view: f32,
-    hidden: f32,
-    mark: f32,
-    ellipsis: T,
-) -> Option<impl Fn(T, f32, f32) -> Option<(T, f32)>> {
-    let offset = offset.min(hidden);
-    let left = offset > RESULT_ROUNDING;
-    let right = hidden - offset > RESULT_ROUNDING;
-    let from = offset + mark;
-    let to = offset + view - mark;
-    (left || right).then_some(move |ch, start: f32, end: f32| {
-        if left && start < from {
-            (end >= from).then_some((ellipsis, (end - mark).min(to)))
-        } else if right && end > to {
-            (start <= to).then_some((ellipsis, start.max(offset)))
-        } else {
-            Some((ch, start))
-        }
-    })
-}
-
 /// The arrows, Home/End and Page Up/Down.
 fn is_navigation(key: Named) -> bool {
     matches!(
@@ -994,27 +965,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_scrolled_result_marks_only_the_ends_that_are_missing() {
-        let shown = |offset| {
-            let glyph = result_glyphs(offset, 6.0, 4.0, 1.5, '…').unwrap();
-            "1234567890"
-                .chars()
-                .enumerate()
-                .filter_map(|(i, ch)| glyph(ch, i as f32, i as f32 + 1.0).map(|g| g.0))
-                .collect::<String>()
-        };
-        assert_eq!(shown(0.0), "1234…");
-        assert_eq!(shown(2.0), "…56…");
-        assert_eq!(shown(4.0), "…7890");
-    }
-
     /// At 48 px in a 300 px window a 70 % step skips the 7 both ways.
     #[test]
     fn every_digit_of_a_large_result_can_be_seen_from_either_end() {
         let (view, content, mark, digit) = (268.0, 453.75, 30.47, 30.93);
         let end = content - view;
-        let glyph = |at| result_glyphs(at, view, end, mark, '…').unwrap();
+        let glyph = |at| crate::cut::glyphs(at, view, end, mark, '…').unwrap();
         assert_eq!(glyph(0.0)('7', 211.41, 242.34), Some(('…', 211.41)));
         assert_eq!(glyph(end)('7', 211.41, 242.34), Some(('…', 242.34 - mark)));
         for (mut at, right) in [(0.0, true), (end, false)] {
@@ -1030,17 +986,6 @@ mod tests {
                 at = scrolled_with_overlap(at, view, content, right, 2.0 * mark + digit);
             }
             assert!(seen.into_iter().all(|shown| shown));
-        }
-    }
-
-    #[test]
-    fn half_a_pixel_of_rounding_does_not_cost_a_digit() {
-        for offset in [0.0, f32::INFINITY] {
-            let cut = |hidden| result_glyphs(offset, 300.0, hidden, 16.0, '…').is_some();
-            assert!(!cut(0.0));
-            assert!(!cut(0.49));
-            assert!(!cut(0.5));
-            assert!(cut(0.51));
         }
     }
 

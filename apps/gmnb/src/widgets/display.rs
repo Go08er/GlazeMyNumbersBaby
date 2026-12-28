@@ -874,14 +874,14 @@ impl Display {
         let room = w - pad * 2.0;
         let too_wide = || {
             let min = fit::line_layout(&context, &text, &font, look.min_size, false);
-            px(min.extents().1.width()) > room + appcore::input::RESULT_ROUNDING
+            px(min.extents().1.width()) > room + appcore::cut::ROUNDING
         };
         let mut mark = 0.0;
         let visible =
             if imp.line.borrow().is_none() && hidden > 0.0 && (size == look.min_size || too_wide())
             {
                 mark = px(replay::layout(&context, "…", &font).extents().1.width());
-                appcore::input::result_glyphs(imp.scrolled.get(), room, hidden, mark, "…")
+                appcore::cut::glyphs(imp.scrolled.get(), room, hidden, mark, "…")
             } else {
                 None
             };

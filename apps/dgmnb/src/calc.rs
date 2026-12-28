@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use appcore::KeyPress;
+use appcore::cut;
 use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND, Key, KeyKind};
 use appcore::metrics::calc::Docked;
@@ -1095,13 +1096,12 @@ impl CalcPage {
             let size = line.glyphs.first().map_or(min, |g| g.size);
             // Optical sizing can leave a fitted line a little wide.
             if size == min
-                || f.text.width(&shown, Style { size: min, ..st })
-                    > value.w + input::RESULT_ROUNDING
+                || f.text.width(&shown, Style { size: min, ..st }) > value.w + cut::ROUNDING
             {
                 let mark = f.layout("…", Style { size, ..st });
                 if let Some(&dots) = mark.glyphs.first()
                     && let Some(show) =
-                        input::result_glyphs(self.scrolled, value.w, hidden, mark.width, dots)
+                        cut::glyphs(self.scrolled, value.w, hidden, mark.width, dots)
                 {
                     let glyphs = std::mem::take(&mut line.glyphs);
                     for (i, g) in glyphs.iter().enumerate() {
