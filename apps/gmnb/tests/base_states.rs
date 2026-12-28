@@ -481,17 +481,9 @@ fn a_negative_number_is_copied_and_pasted_in_every_language() {
         eprintln!("skipped: no ar_EG.UTF-8");
         return;
     }
-    let said = stepped(
-        &display,
-        "copied",
-        "keys:5-17={ctrl+c}{esc};value;keys:{ctrl+v};wait:500;value;keys:+2=;value",
-        &[("LC_ALL", "ar_EG.UTF-8"), ("GMNB_MODE", "standard")],
-    );
-    let values: Vec<&str> = said
-        .lines()
-        .filter_map(|l| l.strip_prefix("GMNB_STEPS: value "))
-        .collect();
-    assert_eq!(values, ["0", "-12", "-10"]);
+    let steps = "keys:5-17={ctrl+c}{esc};value;keys:{ctrl+v};PASTED;value;keys:+2=;value";
+    let more = [("LC_ALL", "ar_EG.UTF-8"), ("GMNB_MODE", "standard")];
+    shown_after_pastes(&display, "copied", steps, &more, &["0", "-12", "-10"]);
 }
 
 /// The first readout's values (`value`) in `steps` are `want`. A paste is
