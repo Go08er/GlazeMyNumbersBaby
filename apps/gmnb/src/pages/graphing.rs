@@ -1329,9 +1329,6 @@ impl GraphingPage {
         for (_, name, label) in session::STYLES {
             styles.add(adw::Toggle::builder().name(name).label(label).build());
         }
-        styles.set_active_name(Some(session::style_key(
-            self.graph.borrow().line_style(row.id),
-        )));
         let (weak, id) = (Rc::downgrade(self), row.id);
         styles.connect_active_name_notify(move |t| {
             if let Some(p) = weak.upgrade() {
@@ -1364,6 +1361,14 @@ impl GraphingPage {
             .build();
         crate::window::own_keys(&pop);
         self.ctx.switch_keys(&pop);
+        // As it opens: a saved equation is given its line after its row.
+        let weak = Rc::downgrade(self);
+        pop.connect_show(move |_| {
+            if let Some(p) = weak.upgrade() {
+                let style = p.graph.borrow().line_style(id);
+                styles.set_active_name(Some(session::style_key(style)));
+            }
+        });
         // Closed, it leaves the focus with its equation.
         let entry = row.entry.downgrade();
         pop.connect_closed(move |_| {
