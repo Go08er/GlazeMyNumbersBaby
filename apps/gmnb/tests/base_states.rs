@@ -656,6 +656,69 @@ fn every_offset_shows_its_number_in_every_language() {
     }
 }
 
+/// At GMNB's default size each field of "Add or subtract days" has its whole
+/// + beside it, and three digits are readable in it, with the focus and
+/// without: Days' + stood past the window's edge, and "65" isn't 365.
+#[test]
+fn every_offset_fits_the_default_window() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // Where the three cells begin. A cell is a button, the field and a
+    // button; Years, which gets the number, is the first in reading order.
+    let cells = [16, 129, 241];
+    let typed = "landed;focus:wc-spin;focuskeys:365;fieldtext";
+    let left = format!("{typed};unfocus;focused");
+    for (steps, answers) in [
+        (typed, &["fieldtext 365 |"][..]),
+        (&left, &["fieldtext 365 |", "focus none"]),
+    ] {
+        for (language, years, plus) in [("C.UTF-8", 16, 76), ("ar_EG.UTF-8", 241, 4)] {
+            let number = (years + 35, 256, years + 68, 284);
+            let pluses = cells.map(|x| (x + plus, 258, x + plus + 23, 282));
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_SIZE", "360x600"),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS", steps),
+                ("GMNB_STEPS_AFTER_MS", "300"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            let areas = [&[number][..], &pluses].concat();
+            let p = pictured_saying(
+                &display,
+                "narrow-offsets",
+                "date",
+                "",
+                &more,
+                answers,
+                &areas,
+            );
+            let size = |area: (i32, i32, i32, i32)| {
+                let (l, t, r, b) = ink(&p, pixel(&p, area.0, area.1), area);
+                (r - l + 1, b - t + 1)
+            };
+            let case = format!("{language}, {steps}");
+            // Two digits are 19 px wide at most; the caret stands 1 px past
+            // the last one.
+            let wide = size(number).0;
+            assert!(
+                (24..=31).contains(&wide),
+                "{case}: the number is {wide} wide"
+            );
+            for (x, area) in cells.into_iter().zip(pluses) {
+                let (w, h) = size(area);
+                assert!(w >= 8 && (w - h).abs() <= 1, "{case}: + at {x} is {w}x{h}");
+            }
+        }
+    }
+}
+
 /// The keys from `from.0` across the window left to right and `from.1` right
 /// to left, `wide` and from `rows.0` to `rows.1` down it, are the same ones in
 /// the same places, as every keypad of Windows Calculator is.

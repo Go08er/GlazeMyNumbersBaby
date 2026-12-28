@@ -12,7 +12,7 @@ use appcore::graph::{AngleUnit, NumberPrecision};
 use appcore::history;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
 use appcore::metrics::{
-    controls as ctl, nav as mnav, shape, text as txt, toast as mtoast, window as wm,
+    controls as ctl, date as md, nav as mnav, shape, text as txt, toast as mtoast, window as wm,
 };
 use appcore::modes::{Group, PageKind, ViewMode};
 use appcore::settings::{HasPages, PageStates};
@@ -1510,9 +1510,13 @@ impl App {
             return;
         };
         let line = self.text.layout(&text, BODY);
-        let inner_x = rect.x + 10.0;
+        let pad = match self.mode.page() {
+            PageKind::Date => md::offset_pad_x(rect.w),
+            _ => ctl::FIELD_PAD_X,
+        };
+        let inner_x = rect.x + pad;
         let cursor = self.field(id).map_or(0, |e| e.cursor);
-        let scroll = (line.caret_x(cursor) - (rect.w - 20.0) + 2.0).max(0.0);
+        let scroll = (line.caret_x(cursor) - (rect.w - 2.0 * pad) + ctl::CARET_MARGIN).max(0.0);
         let off = line.offset_at(x - inner_x + scroll);
         if let Some(e) = self.field(id) {
             if double {

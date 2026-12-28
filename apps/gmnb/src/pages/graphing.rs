@@ -1026,7 +1026,7 @@ impl GraphingPage {
                 &entry,
                 &text,
                 "Enter an expression",
-                appcore::metrics::controls::FIELD_PAD_X,
+                || appcore::metrics::controls::FIELD_PAD_X,
                 "wc-eq-rest",
             );
             fit::follow(&rest.line, "graph.entry", 1.0, None);

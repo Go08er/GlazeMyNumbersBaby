@@ -301,6 +301,8 @@ pub struct AtRest<'a> {
     pub placeholder: &'a str,
     /// Shown from its start and shrunk to the field, down to this size.
     pub min_size: Option<f32>,
+    /// The field's left and right padding, with the focus too.
+    pub pad_x: f32,
 }
 
 pub struct Frame<'a, 'p> {
@@ -1127,6 +1129,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             text: &e.text,
             placeholder,
             min_size: None,
+            pad_x: ctl::FIELD_PAD_X,
         };
         self.text_field_at_rest(id, r, e, rest, error, name);
     }
@@ -1158,7 +1161,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         self.cv
             .rounded_border(r, shape::FIELD_RADIUS, border, border_w);
-        let inner = r.inset_xy(ctl::FIELD_PAD_X, 0.0);
+        let inner = r.inset_xy(rest.pad_x, 0.0);
         self.push_clip(inner);
         let composing = self.input.composing.as_ref();
         let preedit = composing

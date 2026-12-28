@@ -2268,6 +2268,7 @@ impl GraphPage {
                         text: short.as_deref().unwrap_or(&edit.text),
                         placeholder: "",
                         min_size: short.is_some().then_some(txt::BOUND_MIN_SIZE),
+                        pad_x: ctl::FIELD_PAD_X,
                     };
                     f.text_field_at_rest(range_field(i), e, edit, rest, self.range_error, label);
                 }

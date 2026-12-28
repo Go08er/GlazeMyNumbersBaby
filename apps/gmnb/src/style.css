@@ -4331,6 +4331,12 @@ window.gmnb.own-field spinbutton.wc-spin > text {
   min-height: 0;
   outline: none;
 }
+/* Three digits in a narrow window (appcore's OFFSET_NARROW_PAD_X). */
+window.gmnb .wc-narrow-offsets spinbutton.wc-spin > text,
+window.gmnb.own-field .wc-narrow-offsets spinbutton.wc-spin > text {
+  padding-left: 4px;
+  padding-right: 4px;
+}
 
 /* control icon_button spinbutton.wc-spin>button scope=window.gmnb */
 window.gmnb spinbutton.wc-spin>button {

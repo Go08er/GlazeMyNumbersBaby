@@ -4,7 +4,7 @@
 //! left, at most `layout.date.max_width` wide, every part at the height
 //! and the distance `appcore::metrics::date` gives it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -19,7 +19,7 @@ use gtk::glib;
 use super::{Ctx, Page};
 use crate::widgets::day_grid::DayGrid;
 use crate::widgets::display::{Change, Display};
-use crate::widgets::fit::{Align, FitLabel, MaxWidth, Texts, rest_line};
+use crate::widgets::fit::{Align, FitLabel, MaxWidth, SizeBin, Texts, rest_line};
 use crate::widgets::icon::PathIcon;
 use appcore::modes::ViewMode;
 
@@ -225,6 +225,7 @@ fn step_button(button: &gtk::Widget, icon: &str) -> Option<PathIcon> {
 fn spin(
     label: &str,
     texts: &Texts,
+    pad: &Rc<Cell<f32>>,
 ) -> (gtk::Box, gtk::SpinButton, Vec<PathIcon>, Option<FitLabel>) {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let caption = section_label(label, texts);
@@ -269,7 +270,8 @@ fn spin(
     // `rest_line`); the box's own shows while it has the focus.
     let line = match text.and_downcast::<gtk::Text>() {
         Some(text) => {
-            let rest = rest_line(&spin, &text, &text, "", ctl::FIELD_PAD_X, "wc-spin-rest");
+            let pad = pad.clone();
+            let rest = rest_line(&spin, &text, &text, "", move || pad.get(), "wc-spin-rest");
             texts.add(&rest.line, "field", 1.0);
             b.append(&rest.overlay);
             Some(rest.line)
@@ -411,9 +413,11 @@ impl DatePage {
         op.set_size_request(-1, md::OP_SWITCH_H as i32);
         let op_bin = MaxWidth::new(&op, md::OP_SWITCH_W as i32);
         below(&op_bin, md::STEP_OP_OFFSETS - md::OP_SWITCH_H);
-        let (yb, years, yi, yl) = spin(S::YEARS_LABEL, &texts);
-        let (mb, months, mi, ml) = spin(S::MONTHS_LABEL, &texts);
-        let (db, days, di, dl) = spin(S::DAYS_LABEL, &texts);
+        // The boxes' left and right padding, less in a narrow window.
+        let pad = Rc::new(Cell::new(ctl::FIELD_PAD_X));
+        let (yb, years, yi, yl) = spin(S::YEARS_LABEL, &texts, &pad);
+        let (mb, months, mi, ml) = spin(S::MONTHS_LABEL, &texts, &pad);
+        let (db, days, di, dl) = spin(S::DAYS_LABEL, &texts, &pad);
         let spins = gtk::Box::new(gtk::Orientation::Horizontal, md::OFFSETS_GAP as i32);
         spins.set_homogeneous(true);
         spins.append(&yb);
@@ -427,6 +431,7 @@ impl DatePage {
             let (Some(line), row) = (line, spins.downgrade()) else {
                 continue;
             };
+            let pad = pad.clone();
             line.set_shift(move |l| {
                 let Some(row) = row.upgrade() else {
                     return (0.0, 0.0);
@@ -438,15 +443,15 @@ impl DatePage {
                 let want = from_left as f32 * (cell + gap)
                     + md::OFFSET_STEP_W
                     + md::OFFSET_FIELD_INSET
-                    + ctl::FIELD_PAD_X;
+                    + pad.get();
                 let at = gtk::graphene::Point::new(0.0, 0.0);
                 let have = l.compute_point(&row, &at).map_or(want, |p| p.x());
                 (want - have, 0.0)
             });
         }
         // The toolkit's boxes need room for their largest value: in a
-        // window narrower than that they are cut at the right rather than
-        // widen the page.
+        // window narrower than that, their narrow padding included, they are
+        // cut at the end of the row rather than widen the page.
         let spins_bin = gtk::ScrolledWindow::builder()
             .child(&spins)
             .hscrollbar_policy(gtk::PolicyType::External)
@@ -454,6 +459,21 @@ impl DatePage {
             .propagate_natural_width(true)
             .propagate_natural_height(true)
             .build();
+        let spins_bin = SizeBin::new(&spins_bin);
+        {
+            let spins = spins.downgrade();
+            spins_bin.connect_size(move |width, _| {
+                let Some(spins) = spins.upgrade() else {
+                    return;
+                };
+                pad.set(md::offset_pad_x(md::offset_field_w(width as f32)));
+                if pad.get() < ctl::FIELD_PAD_X {
+                    spins.add_css_class("wc-narrow-offsets");
+                } else {
+                    spins.remove_css_class("wc-narrow-offsets");
+                }
+            });
+        }
         below(
             &spins_bin,
             md::STEP_OFFSETS_LABEL - md::OFFSET_LINE_TOP - md::OFFSET_LINE_H,

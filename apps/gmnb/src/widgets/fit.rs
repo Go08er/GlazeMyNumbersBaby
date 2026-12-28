@@ -825,7 +825,7 @@ pub fn rest_line(
     area: &impl IsA<gtk::Widget>,
     text: &gtk::Text,
     placeholder: &'static str,
-    pad: f32,
+    pad: impl Fn() -> f32 + 'static,
     class: &str,
 ) -> RestLine {
     let overlay = gtk::Overlay::new();
@@ -848,6 +848,7 @@ pub fn rest_line(
                 return None;
             }
             let b = area.compute_bounds(o)?;
+            let pad = pad();
             Some(gtk::gdk::Rectangle::new(
                 (b.x() + pad).round() as i32,
                 b.y().round() as i32,

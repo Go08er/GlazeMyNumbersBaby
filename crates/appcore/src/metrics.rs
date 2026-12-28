@@ -607,6 +607,27 @@ pub mod date {
     pub const OFFSET_STEP_W: f32 = 30.0;
     pub const OFFSET_STEP_INSET: f32 = 1.0;
     pub const OFFSET_FIELD_INSET: f32 = 2.0;
+    /// A box's padding in a row too narrow for `controls::FIELD_PAD_X`, and
+    /// the room three digits and the caret need between the paddings.
+    pub const OFFSET_NARROW_PAD_X: f32 = 4.0;
+    pub const OFFSET_NUMBER_W: f32 = 30.0;
+
+    /// The width of each box in a row `row` wide.
+    pub fn offset_field_w(row: f32) -> f32 {
+        (row - 2.0 * OFFSETS_GAP) / 3.0 - 2.0 * (OFFSET_STEP_W + OFFSET_FIELD_INSET)
+    }
+
+    /// The left and right padding of a box `field` wide: "365" cut to "65"
+    /// would read as another number.
+    pub fn offset_pad_x(field: f32) -> f32 {
+        let usual = super::controls::FIELD_PAD_X;
+        if field - 2.0 * usual < OFFSET_NUMBER_W {
+            OFFSET_NARROW_PAD_X
+        } else {
+            usual
+        }
+    }
+
     /// The calendar popover: size, distance from its button, padding.
     pub const CALENDAR: (f32, f32) = (300.0, 316.0);
     pub const CALENDAR_GAP: f32 = 4.0;
@@ -882,6 +903,17 @@ pub mod graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 360, the default width, a box of "Add or subtract days" has room
+    /// for three digits; from 394 on its padding is every field's.
+    #[test]
+    fn an_offset_has_room_for_three_digits() {
+        for (window, pad) in [(360.0, 4.0), (393.0, 4.0), (394.0, 10.0), (900.0, 10.0)] {
+            let field = date::offset_field_w(window - 2.0 * date::MARGIN_X);
+            assert_eq!(date::offset_pad_x(field), pad, "{window}");
+            assert!(field - 2.0 * pad >= date::OFFSET_NUMBER_W, "{window}");
+        }
+    }
 
     /// Calculator.xaml:489-523's sizes, with our own least width.
     #[test]

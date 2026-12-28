@@ -9,7 +9,7 @@ use datecalc::{DateCalculatorState, strings as S};
 use crate::app::{Cx, Msg as AppMsg};
 use crate::edit::TextEdit;
 use crate::gfx::Rect;
-use crate::ui::{Align, BODY, CAPTION, Frame, SMALL, STRONG, id, style};
+use crate::ui::{Align, AtRest, BODY, CAPTION, Frame, SMALL, STRONG, id, style};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
@@ -452,14 +452,14 @@ impl DatePage {
                     self.offset(i) > 0,
                     None,
                 );
-                f.text_field(
-                    offset_id(i),
-                    field.inset_xy(md::OFFSET_FIELD_INSET, 0.0),
-                    &self.offsets[i],
-                    "0",
-                    false,
-                    label,
-                );
+                let field = field.inset_xy(md::OFFSET_FIELD_INSET, 0.0);
+                let rest = AtRest {
+                    text: &self.offsets[i].text,
+                    placeholder: "0",
+                    min_size: None,
+                    pad_x: md::offset_pad_x(field.w),
+                };
+                f.text_field_at_rest(offset_id(i), field, &self.offsets[i], rest, false, label);
                 f.icon_button(
                     id(("date-plus", i)),
                     plus.inset(md::OFFSET_STEP_INSET),
