@@ -152,3 +152,31 @@ pub(super) fn answers(read: [Result<ParsedInput<Expr>, EquationError>; 4]) -> St
         a
     }
 }
+
+/// For a deliberate change, keep the inputs and replace only the answers:
+/// `GRAPHING_UPDATE_PARSER=1 cargo test -p graphing --lib parser_cases::recorded`.
+/// Check the changed lines with `git diff -- crates/graphing/parser.tsv`.
+#[test]
+fn recorded() {
+    const FILE: &str = "parser.tsv";
+    let cases = std::fs::read_to_string(FILE).unwrap();
+    assert!(!cases.is_empty());
+    let update = std::env::var("GRAPHING_UPDATE_PARSER").as_deref() == Ok("1");
+    let mut out = String::new();
+    let mut previous = None;
+    for (i, line) in cases.lines().enumerate() {
+        let (source, expected) = line.split_once('\t').unwrap();
+        let text = expand(source);
+        assert!(previous.as_ref().is_none_or(|p| p < &text), "{source}");
+        let actual = answers(WAYS.map(|w| crate::parser::parse_flat(&text, w)));
+        if update {
+            writeln!(out, "{source}\t{actual}").unwrap();
+        } else {
+            assert_eq!(actual, expected, "{FILE}:{} {source}", i + 1);
+        }
+        previous = Some(text);
+    }
+    if update {
+        std::fs::write(FILE, out).unwrap();
+    }
+}
