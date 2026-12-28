@@ -174,10 +174,18 @@ local function shade(draw: Draw, frame: Frame): Again
 		again = if gust > 0.02 or leaves > 0 or math.abs(over) > 0.02 then WINDY else QUIET
 	end
 
-	local scale = math.min(0.5, math.sqrt(200000 / (w * h)))
+	-- Give the nearer leaves a finer edge as they come into view.
+	local room = math.clamp(math.max(math.min(w - 620, h - 750), w - 1060) / 180, 0, 1)
+	local scale = math.min(0.5, math.sqrt((200000 + 260000 * room) / (w * h)))
 	-- (Rounded up: a window's last pixels, right and below, are in the shade too.)
 	local pw, ph = math.ceil(w * scale), math.ceil(h * scale)
 	local shadow = gmnb.color(here.shade)
+	if room > 0 and not ctx.dark and ctx.opacity < 1 then
+		-- Give back the light a black desktop takes away before the
+		-- new tips reach a function key. Below 70% opacity the key
+		-- has a patch of its own.
+		shadow = mix(shadow, white, math.min(1 - ctx.opacity, 0.30, 3 * room))
+	end
 	local dark = (if ctx.dark then 0.95 else 0.62) * strength
 	-- (Where it stands still, it stands as the wind left it: at first, unmoved.)
 	local blown = push or 0

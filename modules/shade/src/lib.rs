@@ -12,7 +12,7 @@
 use core::arch::wasm32::*;
 use core::cell::UnsafeCell;
 
-const MAX: usize = 1 << 18;
+const MAX: usize = 1 << 19;
 const FALLING: usize = 4;
 const PI: f32 = core::f32::consts::PI;
 
@@ -659,8 +659,9 @@ pub extern "C" fn shade(
         scale: scale * 0.25,
     };
     let (ww, wh) = (w as f32 / scale, h as f32 / scale);
-    // The same tree at every size of window, only more of it in a wide one.
-    let k = (wh / 600.0).max(0.72).min(1.25);
+    // Beyond the first 750 pixels of height, let the leaves grow as
+    // long as there is room across the wall for them too.
+    let k = (wh / 600.0).max(0.72).min(1.25_f32.max(ww / 800.0));
     let flower = tree == 3;
 
     // Foliage further off: large, blurred, faint.
@@ -697,6 +698,9 @@ pub extern "C" fn shade(
         [44.0, 0.56, 2.42, -0.30, 215.0, 6.5, 0.40],
         [-290.0, -0.06, 1.86, 0.35, 170.0, 7.5, 0.36],
     ];
+    let size = (if tree == 1 { 40.0 } else { 46.0 }) * k;
+    // As the wall grows, bring each new twig in tip first.
+    let outside = |room: f32| (1.0 - room / 180.0).max(0.0) * 440.0 * k;
     for copy in 0..if ww > 620.0 { 2 } else { 1 } {
         for (i, b) in near.iter().enumerate() {
             if copy == 1 && b[0] > 0.0 {
@@ -707,17 +711,68 @@ pub extern "C" fn shade(
                 tree,
                 Bough {
                     x: ww + b[0] * k - copy as f32 * 330.0,
-                    y: b[1] * wh,
+                    y: b[1] * wh - copy as f32 * outside(ww - 620.0),
                     angle: b[2],
                     bend: b[3],
                     long: b[4] * k,
                     soft: b[5],
                     dark: b[6],
-                    size: (if tree == 1 { 40.0 } else { 46.0 }) * k,
+                    size,
                     id: i as u32 + 1 + 10 * copy,
                 },
                 phase,
                 push,
+            );
+        }
+    }
+    // A tall wall has room for a low spray at the left. Further across
+    // a wide one, leave gaps between the tips coming in from either edge.
+    let mut spray = |id, x, y, angle, bend, long: f32| {
+        bough(
+            &mut wall,
+            tree,
+            Bough {
+                x,
+                y,
+                angle,
+                bend,
+                long: long * k,
+                soft: 1.9 + 2.0 * chance(id, 59),
+                dark: 0.4 + 0.09 * chance(id, 57),
+                size,
+                id,
+            },
+            phase,
+            push,
+        );
+    };
+    if ww > 620.0 && wh > 750.0 {
+        let left = -30.0 * k - outside((ww - 620.0).min(wh - 750.0));
+        spray(26, left, wh * 0.61, 0.42, 0.52, 302.0);
+    }
+    if ww >= 1060.0 {
+        let spacing = 360.0 * k;
+        let gap = (ww / 3.0).min(spacing);
+        for i in 1..=(ww / spacing) as u32 {
+            let x = gap * i as f32;
+            let edge = 30.0 * k + outside((ww - 1060.0).min(ww - x));
+            let reach = 242.0 + 60.0 * chance(i, 63);
+            spray(
+                60 + i,
+                x - gap * 0.5,
+                -edge,
+                0.82 + 1.75 * chance(i, 61),
+                0.25,
+                reach,
+            );
+            spray(
+                80 + i,
+                x + gap * 0.4,
+                wh + edge,
+                -1.48 - 1.05 * chance(i, 62),
+                -0.34,
+                // Reach above the equals key.
+                reach * (0.68 + 0.30 * chance(i, 64)) + if i == 2 { 112.0 } else { 0.0 },
             );
         }
     }
