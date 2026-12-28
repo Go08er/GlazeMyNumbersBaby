@@ -297,6 +297,21 @@ fn load_from_web_failure() {
     assert!(!loader.try_load_data_from_web(Err(CurrencyError::NoData)));
 }
 
+/// While there are no rates at all, no amount can lose its currency: any are
+/// taken, also without one for the pair the language presets.
+#[test]
+fn the_first_rates_are_taken_without_the_preset_pair() {
+    let mut loader = CurrencyDataLoader::new(CurrencyDataLoaderConfig {
+        response_language: "ar-EG".into(),
+        clock: Some(clock_after_fixture(TimeDelta::zero())),
+        ..Default::default()
+    });
+    assert!(fixture_snapshot().rate("EGP").is_none());
+    assert!(loader.try_load_data_from_web(Ok(fixture_snapshot())));
+    assert!(loader.loaded_from_web());
+    assert_eq!(loader.last_used_currencies(), Some(("USD", "EUR")));
+}
+
 #[test]
 fn load_success_loaded_from_cache() {
     // A cache written moments ago is still fresh, so the loader uses it and never goes out.

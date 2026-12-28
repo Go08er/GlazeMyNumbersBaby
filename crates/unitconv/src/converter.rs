@@ -934,33 +934,48 @@ impl UnitConverter {
         self.category_to_units.clear();
         self.ratio_map.clear();
         let mut ready_category_found = false;
-        for category in &self.categories {
-            // The data loader is different depending on the category, e.g. the
-            // currency data loader is different from the static data loader.
-            let active_data_loader: &dyn ConverterDataLoader = match &self.currency_data_loader {
-                Some(currency) if currency.supports_category(category) => currency.as_ref(),
-                _ => self.data_loader.as_ref(),
-            };
-
-            let units = active_data_loader.get_ordered_units(category);
-
+        for category in self.categories.clone() {
             // Just because the units are empty, doesn't mean the user can't select this category,
             // we just want to make sure we don't let an unready category be the default.
-            if !units.is_empty() {
-                for u in &units {
-                    self.ratio_map
-                        .insert(u.id, active_data_loader.load_ordered_ratios(u));
-                }
-
-                if !ready_category_found {
-                    self.current_category = category.clone();
-                    ready_category_found = true;
-                }
+            if self.load_units(&category) && !ready_category_found {
+                self.current_category = category;
+                ready_category_found = true;
             }
-            self.category_to_units.insert(category.id, units);
         }
 
         self.initialize_selected_units();
+    }
+
+    /// Takes a category's units and ratios from its data loader. Whether it
+    /// has any.
+    fn load_units(&mut self, category: &Category) -> bool {
+        // The data loader is different depending on the category, e.g. the
+        // currency data loader is different from the static data loader.
+        let active_data_loader: &dyn ConverterDataLoader = match &self.currency_data_loader {
+            Some(currency) if currency.supports_category(category) => currency.as_ref(),
+            _ => self.data_loader.as_ref(),
+        };
+
+        let units = active_data_loader.get_ordered_units(category);
+        for u in &units {
+            self.ratio_map
+                .insert(u.id, active_data_loader.load_ordered_ratios(u));
+        }
+        let has_units = !units.is_empty();
+        self.category_to_units.insert(category.id, units);
+        has_units
+    }
+
+    /// Takes the current category's new ratios over and calculates the result
+    /// anew. The amount stays, and so does whether the next digit begins a
+    /// new one. (`from` and `to` are the same two units as before; their ids
+    /// may be new.)
+    pub fn update_ratios(&mut self, from: &Unit, to: &Unit) {
+        self.load_units(&self.current_category.clone());
+        self.from_type = from.clone();
+        self.to_type = to.clone();
+        self.calculate();
+        self.update_currency_symbols();
     }
 
     /// Sets the initial values for the from/to units, falling back to

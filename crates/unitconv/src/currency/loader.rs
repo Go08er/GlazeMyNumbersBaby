@@ -550,16 +550,10 @@ impl CurrencyDataLoader {
         let (mut from_currency, mut to_currency) = self.get_default_from_to_currency();
 
         let mut seen = HashSet::new();
-        let mut static_data: Vec<(CurrencyStaticData, f64)> = snapshot
-            .currencies
-            .iter()
+        let mut static_data: Vec<(CurrencyStaticData, f64)> = usable_rates(&snapshot)
             // The first usable row for each code: an unusable one listed
             // earlier doesn't shadow it.
-            .filter(|c| {
-                super::snapshot::plausible_rate(c.rate)
-                    && !is_excluded(&c.code)
-                    && seen.insert(c.code.clone())
-            })
+            .filter(|c| seen.insert(c.code.clone()))
             .map(|c| (static_data_for(c), c.rate))
             .collect();
         static_data.sort_by(|(a, _), (b, _)| {
@@ -834,6 +828,9 @@ impl CurrencyDataLoader {
             Ok(snapshot) if snapshot.validate().is_ok() => snapshot,
             _ => return false,
         };
+        if self.loses_a_chosen_currency(&snapshot) {
+            return false;
+        }
 
         self.cache_timestamp = Some(snapshot.fetched_at);
 
@@ -847,6 +844,25 @@ impl CurrencyDataLoader {
         self.finalize_units(snapshot);
         true
     }
+
+    /// Whether a currency of the chosen pair has a rate now and none in
+    /// `snapshot`. The amount would then stand there in another currency, so
+    /// such rates are not taken, nor saved for the next start.
+    fn loses_a_chosen_currency(&self, snapshot: &CurrencySnapshot) -> bool {
+        let Some((first, second)) = self.last_used_currencies() else {
+            return false;
+        };
+        [first, second].into_iter().any(|code| {
+            self.currency_unit_by_code(code).is_some()
+                && !usable_rates(snapshot).any(|c| c.code == code)
+        })
+    }
+}
+
+/// The currencies of `snapshot` that can be offered.
+fn usable_rates(snapshot: &CurrencySnapshot) -> impl Iterator<Item = &super::CurrencyRate> {
+    let rates = snapshot.currencies.iter();
+    rates.filter(|c| super::snapshot::plausible_rate(c.rate) && !is_excluded(&c.code))
 }
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {

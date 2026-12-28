@@ -1002,14 +1002,13 @@ impl UnitConverterViewModel {
             Some(FetchKind::Manual) => {
                 let (did_load, _timestamp) = self.model.refresh_currency_ratios(result);
                 self.process_events();
-                self.on_currency_data_load_finished(did_load);
+                self.on_currency_fetch_finished(did_load, did_load);
             }
             Some(FetchKind::Automatic) | None => {
-                self.currency_loader_mut().finish_web_load(result);
+                let did_load = self.currency_loader_mut().finish_web_load(result);
                 self.process_events();
-                if let Some(did_load) = self.finished_load() {
-                    self.on_currency_data_load_finished(did_load);
-                }
+                let has_rates = self.finished_load().unwrap_or(did_load);
+                self.on_currency_fetch_finished(did_load, has_rates);
             }
         }
     }
@@ -1282,19 +1281,7 @@ impl UnitConverterViewModel {
         self.update_currency_formatter();
 
         if self.is_currency_current_category {
-            let loader = self.currency_loader();
-            let (symbol1, symbol2) = loader.get_currency_symbols_by_id(unit_from.id, unit_to.id);
-            let (ratio, accessible_ratio) =
-                loader.get_currency_ratio_equality_by_id(unit_from.id, unit_to.id);
-            if self.value1_cp == ConversionParameter::Source {
-                self.currency_symbol1 = symbol1;
-                self.currency_symbol2 = symbol2;
-            } else {
-                self.currency_symbol1 = symbol2;
-                self.currency_symbol2 = symbol1;
-            }
-            self.currency_ratio_equality = ratio;
-            self.currency_ratio_equality_automation_name = accessible_ratio;
+            self.show_currency_ratio(&unit_from, &unit_to);
         } else {
             self.currency_symbol1.clear();
             self.currency_symbol2.clear();
@@ -1308,6 +1295,23 @@ impl UnitConverterViewModel {
         self.process_events();
 
         self.save_user_preferences();
+    }
+
+    /// Shows the symbols of the two currencies and the line with their ratio.
+    fn show_currency_ratio(&mut self, unit_from: &UnitInfo, unit_to: &UnitInfo) {
+        let loader = self.currency_loader();
+        let (symbol1, symbol2) = loader.get_currency_symbols_by_id(unit_from.id, unit_to.id);
+        let (ratio, accessible_ratio) =
+            loader.get_currency_ratio_equality_by_id(unit_from.id, unit_to.id);
+        if self.value1_cp == ConversionParameter::Source {
+            self.currency_symbol1 = symbol1;
+            self.currency_symbol2 = symbol2;
+        } else {
+            self.currency_symbol1 = symbol2;
+            self.currency_symbol2 = symbol1;
+        }
+        self.currency_ratio_equality = ratio;
+        self.currency_ratio_equality_automation_name = accessible_ratio;
     }
 
     fn update_currency_formatter(&mut self) {
@@ -1460,6 +1464,31 @@ impl UnitConverterViewModel {
         }
         self.is_currency_loading_visible = false;
         self.currency_data_load_failed = !did_load;
+    }
+
+    /// A fetch ended: `did_load` says whether it brought new rates,
+    /// `has_rates` whether there are any to go on with.
+    fn on_currency_fetch_finished(&mut self, did_load: bool, has_rates: bool) {
+        self.is_currency_data_loaded = true;
+        if did_load && self.is_currency_current_category {
+            self.show_new_rates();
+        }
+        self.is_currency_loading_visible = false;
+        self.currency_data_load_failed = !has_rates;
+    }
+
+    /// New rates while Currency is open: they change the units' ids and the
+    /// result. The amount isn't entered again, which would cut one taken over
+    /// from the other field to its currency's decimals.
+    fn show_new_rates(&mut self) {
+        self.set_selected_currency_units();
+        let (Some(from), Some(to)) = (self.unit_from().cloned(), self.unit_to().cloned()) else {
+            return;
+        };
+        self.model
+            .update_ratios(&from.to_model_unit(), &to.to_model_unit());
+        self.process_events();
+        self.show_currency_ratio(&from, &to);
     }
 
     /// `ConvertToLocalizedString`: formats an unlocalized engine string for
