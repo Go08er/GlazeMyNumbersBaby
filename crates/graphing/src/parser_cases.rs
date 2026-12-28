@@ -1,5 +1,10 @@
-//! Parser answers, one text per line. Keep the file outside src, tests and
-//! examples so it cannot become part of its own input.
+//! Parser answers, one text per line, sorted by the expanded input.
+//! The recorder in the commit that added the file took every text in src,
+//! tests and examples that parsed at least one way.
+//! For the rest it kept the three shortest per error, offending text and
+//! position (start, middle, end, whole). It added 5,000 generated texts
+//! (seed 20261226) and pairs of constructs nested around the depth limit.
+//! Equal inputs share a line. To update the answers see `recorded` below.
 
 use crate::ast::Lit;
 use crate::error::{EquationError, ErrorCode};
@@ -9,7 +14,7 @@ use crate::parser::ParsedInput;
 use std::fmt::Write as _;
 
 /// How the texts are read: as in the apps, and with every option.
-pub(super) const WAYS: [ParseOptions; 4] = [
+const WAYS: [ParseOptions; 4] = [
     ParseOptions {
         decimal_comma: false,
         literal_digits: Some(14),
@@ -30,7 +35,7 @@ pub(super) const WAYS: [ParseOptions; 4] = [
 
 /// A JSON string, or a count followed by the pieces to repeat. Four
 /// pieces surround x in pairs, two alternate the pairs, one has no end.
-pub(super) fn expand(source: &str) -> String {
+fn expand(source: &str) -> String {
     if source.starts_with('"') {
         return serde_json::from_str(source).unwrap();
     }
@@ -142,7 +147,7 @@ fn compact(answer: &str) -> String {
 
 /// One column if all agree, two if only the separator matters, otherwise
 /// all four in WAYS order. Errors give the category, raw code and char span.
-pub(super) fn answers(read: [Result<ParsedInput<Expr>, EquationError>; 4]) -> String {
+fn answers(read: [Result<ParsedInput<Expr>, EquationError>; 4]) -> String {
     let [a, b, c, d] = read.map(answer);
     if a != b || c != d {
         format!("{a}\t{b}\t{c}\t{d}")
