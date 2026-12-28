@@ -345,6 +345,8 @@ pub fn shortcut(
     let b = match ch {
         '0'..='9' => B::DIGITS[ch as usize - '0' as usize],
         '.' if prog => B::Nand,
+        // Upstream has it on the language's decimal key.
+        ',' if prog && language_separator == ',' => B::Nand,
         '/' => B::Divide,
         '*' => B::Multiply,
         '-' => B::Subtract,
@@ -1085,9 +1087,8 @@ mod tests {
     /// Scientific and the converter, as upstream registers its decimal key
     /// under the language's separator; the point shown still does, and
     /// the keypad's decimal key. Where it is the point (US English, C, or
-    /// no locale), the comma types nothing, as before. Programmer, whose
-    /// decimal point is disabled, is unchanged in both: `.` is Nand, `,`
-    /// nothing. No other character is taken for the language's, and
+    /// no locale), the comma types nothing, as before. In Programmer, whose
+    /// decimal point is disabled, both are Nand. No other character is taken for the language's, and
     /// Ctrl, Alt and Shift are as before.
     #[test]
     fn the_languages_comma_types_the_point() {
@@ -1116,9 +1117,11 @@ mod tests {
             assert_eq!(conv(keypad_key), conv_point, "{language}");
             assert_eq!(conv(KeyPress::char(',').alt()), None);
             let prog = |kp: KeyPress| shortcut(Programmer, &kp, ShiftMode::Arithmetic, language);
-            assert_eq!(prog(KeyPress::char(',')), None, "{language}");
-            assert_eq!(prog(keypad_key), None, "{language}");
-            assert_eq!(prog(KeyPress::char('.')), Some(Action::Press(B::Nand)));
+            let nand = Some(Action::Press(B::Nand));
+            let comma = nand.filter(|_| language == ',');
+            assert_eq!(prog(KeyPress::char(',')), comma, "{language}");
+            assert_eq!(prog(keypad_key), comma, "{language}");
+            assert_eq!(prog(KeyPress::char('.')), nand);
         }
         // Only the comma: a language whose separator is another character
         // (Persian's U+066B) gives the main keyboard nothing more.
