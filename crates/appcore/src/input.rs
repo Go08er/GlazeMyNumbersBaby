@@ -582,6 +582,35 @@ pub fn scrolled(offset: f32, view: f32, content: f32, right: bool) -> f32 {
     (offset + step).clamp(0.0, (content - view).max(0.0))
 }
 
+/// A fitted line can run half a logical pixel over after rounding.
+pub const RESULT_ROUNDING: f32 = 0.5;
+
+/// Keep whole characters in a scrolled result. At either cut the last
+/// character left out makes way for an ellipsis. Positions are measured
+/// from the start of the whole result, before scrolling.
+pub fn result_glyphs<T: Copy>(
+    offset: f32,
+    view: f32,
+    hidden: f32,
+    mark: f32,
+    ellipsis: T,
+) -> Option<impl Fn(T, f32, f32) -> Option<(T, f32)>> {
+    let offset = offset.min(hidden);
+    let left = offset > RESULT_ROUNDING;
+    let right = hidden - offset > RESULT_ROUNDING;
+    let from = offset + mark;
+    let to = offset + view - mark;
+    (left || right).then_some(move |ch, start, end| {
+        if left && start < from {
+            (end >= from).then_some((ellipsis, offset))
+        } else if right && end > to {
+            (start <= to).then_some((ellipsis, to))
+        } else {
+            Some((ch, start))
+        }
+    })
+}
+
 /// The arrows, Home/End and Page Up/Down.
 fn is_navigation(key: Named) -> bool {
     matches!(
@@ -944,6 +973,32 @@ mod tests {
         }
         for chord in ["alt+f4", "shift+f4", "left", "x"] {
             assert_eq!(after(chord, 2), None, "{chord}");
+        }
+    }
+
+    #[test]
+    fn a_scrolled_result_marks_only_the_ends_that_are_missing() {
+        let shown = |offset| {
+            let glyph = result_glyphs(offset, 6.0, 4.0, 1.5, '…').unwrap();
+            "1234567890"
+                .chars()
+                .enumerate()
+                .filter_map(|(i, ch)| glyph(ch, i as f32, i as f32 + 1.0).map(|g| g.0))
+                .collect::<String>()
+        };
+        assert_eq!(shown(0.0), "1234…");
+        assert_eq!(shown(2.0), "…56…");
+        assert_eq!(shown(4.0), "…7890");
+    }
+
+    #[test]
+    fn half_a_pixel_of_rounding_does_not_cost_a_digit() {
+        for offset in [0.0, f32::INFINITY] {
+            let cut = |hidden| result_glyphs(offset, 300.0, hidden, 16.0, '…').is_some();
+            assert!(!cut(0.0));
+            assert!(!cut(0.49));
+            assert!(!cut(0.5));
+            assert!(cut(0.51));
         }
     }
 
