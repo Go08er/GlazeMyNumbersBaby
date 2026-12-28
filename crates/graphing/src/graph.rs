@@ -160,7 +160,7 @@ pub struct EquationPlot {
     pub plot: Plot,
     /// The work it took, in the units of [`PlotOptions::max_work`].
     pub work: usize,
-    /// The relation ran out of work, in all or in one of its shares.
+    /// The short search spent at least one share and needs a normal pass.
     pub relation_limited: bool,
 }
 
@@ -778,7 +778,7 @@ impl Graph {
                 let budget = p.used().saturating_add(more);
                 let limited = p.limited;
                 let found = p.finish(budget.min(opts.relation_max_work));
-                let limited = limited || found.has_missing_data;
+                let limited = self.quick_plot && (limited || found.has_missing_data);
                 (
                     with_guess(found, c, vp, opts, &Cancel(Some(meter))),
                     limited,

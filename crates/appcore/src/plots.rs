@@ -193,7 +193,7 @@ impl PlotJobs {
             // A short search can run out even within the inline allowance.
             // Only a worker's first picture can ask for the second.
             if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK)
-                && !(graph.quick_plot() && plots.iter().any(|p| p.relation_limited))
+                && !plots.iter().any(|p| p.relation_limited)
             {
                 self.again = false;
                 self.plots = plots;
@@ -276,12 +276,15 @@ impl PlotJobs {
 
     /// The plots of which `view` shows something that isn't proven.
     pub fn left_out(&self, view: &Viewport) -> LeftOut {
-        let left = |EquationPlot { id, plot, .. }: &EquationPlot| {
+        let left = |p: &EquationPlot| {
+            let EquationPlot { id, plot, .. } = p;
             let guess = &plot.guess;
             let guessed = has_line(&guess.curves, view) || has_area(&guess.fill, view);
             // (A speck says little.)
             let too_fine = plot.leaves_out(view) && has_area(striped(plot), view);
-            if !guessed && !too_fine {
+            // A short search can miss an isolated point without leaving
+            // even a patch to sample. Keep the note until its replacement.
+            if !guessed && !too_fine && !p.relation_limited {
                 return None;
             }
             let (_, text) = self.texts.iter().find(|(of, _)| of == id)?;
@@ -831,9 +834,12 @@ mod tests {
             let first = graph.plot_parallel_cancellable(&vp, &cancel).unwrap();
             assert!(first[0].plot.unknown.is_empty(), "{text}");
             assert!(jobs.finish(job, Some(first)), "{text}");
+            let note = jobs.key_update(&vp, &LeftOut::default()).unwrap();
+            assert_eq!(note.quick_note(), "Approximate", "{text}");
             let (job, cancel, ids) = second(jobs.request(&graph, &vp));
             assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
             assert_eq!(geometry(&jobs.plots), geometry(&normal));
+            assert_eq!(jobs.key_update(&vp, &note).unwrap().quick_note(), "", "{text}");
         }
     }
 
