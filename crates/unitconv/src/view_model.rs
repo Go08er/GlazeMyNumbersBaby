@@ -1477,8 +1477,8 @@ impl UnitConverterViewModel {
         self.currency_data_load_failed = !has_rates;
     }
 
-    /// New rates while Currency is open: they change the units' ids and the
-    /// result. The amount isn't entered again, which would cut one taken over
+    /// New rates while Currency is open: they change the units there are and
+    /// the result. The amount isn't entered again, which would cut one taken over
     /// from the other field to its currency's decimals.
     fn show_new_rates(&mut self) {
         self.set_selected_currency_units();

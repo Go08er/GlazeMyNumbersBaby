@@ -170,6 +170,10 @@ pub struct CurrencyDataLoader {
     clock: Clock,
 
     currency_units: Vec<CurrencyUnit>,
+    /// The id of each currency there was a rate for so far, by its code. It
+    /// keeps it whatever rates arrive: an open list, or an amount being typed,
+    /// would take one given out anew for another currency.
+    ids: HashMap<String, i32>,
     currency_ratio_map: HashMap<i32, HashMap<i32, ConversionData>>,
     snapshot: Option<CurrencySnapshot>,
 
@@ -216,6 +220,7 @@ impl CurrencyDataLoader {
             fallback_snapshot: config.fallback_snapshot,
             clock: config.clock.unwrap_or_else(|| Arc::new(Utc::now)),
             currency_units: Vec::new(),
+            ids: HashMap::new(),
             currency_ratio_map: HashMap::new(),
             snapshot: None,
             vm_callback: None,
@@ -568,10 +573,9 @@ impl CurrencyDataLoader {
         let mut base_ratios: Vec<f64> = Vec::new();
         let mut is_conversion_source_set = false;
         let mut is_conversion_target_set = false;
-        let mut i = 1;
         for (currency_unit, ratio) in static_data {
             if super::snapshot::plausible_rate(ratio) {
-                let id = UNIT_END + i;
+                let id = self.id_of(&currency_unit.currency_code);
 
                 let is_conversion_source = from_currency == currency_unit.currency_code;
                 is_conversion_source_set = is_conversion_source_set || is_conversion_source;
@@ -591,7 +595,6 @@ impl CurrencyDataLoader {
                     symbol: currency_unit.currency_symbol,
                 });
                 base_ratios.push(ratio);
-                i += 1;
             }
         }
 
@@ -620,6 +623,11 @@ impl CurrencyDataLoader {
         self.snapshot = Some(snapshot);
         // SaveSelectedUnitsToLocalSettings
         self.last_used_currencies = Some((from_currency, to_currency));
+    }
+
+    fn id_of(&mut self, code: &str) -> i32 {
+        let next = UNIT_END + 1 + self.ids.len() as i32;
+        *self.ids.entry(code.to_owned()).or_insert(next)
     }
 
     fn guarantee_selected_units(&mut self) {

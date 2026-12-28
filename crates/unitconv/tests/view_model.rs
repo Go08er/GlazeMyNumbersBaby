@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::collections::HashMap;
+
 use chrono::TimeDelta;
 use common::*;
 use unitconv::currency::{
@@ -801,8 +803,8 @@ fn an_update_of_the_rates_keeps_the_chosen_currencies() {
 }
 
 /// New rates that also name a currency before all the others, so that every
-/// unit gets another id.
-fn rates_with_other_ids() -> CurrencySnapshot {
+/// unit has another place in the list.
+fn rates_with_one_more() -> CurrencySnapshot {
     let mut snapshot = snapshot_at(fixture_time() + TimeDelta::days(3));
     for currency in &mut snapshot.currencies {
         if currency.code == "EUR" {
@@ -824,8 +826,8 @@ fn refreshes() -> [(bool, Option<CurrencySnapshot>); 4] {
     [
         (true, None),
         (false, None),
-        (true, Some(rates_with_other_ids())),
-        (false, Some(rates_with_other_ids())),
+        (true, Some(rates_with_one_more())),
+        (false, Some(rates_with_one_more())),
     ]
 }
 
@@ -856,6 +858,27 @@ fn an_update_of_the_rates_leaves_an_amount_taken_over() {
         press(&mut vm, "2");
         assert_eq!(vm.value1(), "2", "{case}");
     }
+}
+
+/// A currency keeps its id whatever rates arrive, and one that is gone leaves
+/// its id to no other: choosing it changes nothing.
+#[test]
+fn a_currency_keeps_its_id() {
+    let mut vm = currency_vm();
+    let ids = |vm: &UnitConverterViewModel| {
+        let units = vm.units().iter();
+        units.map(|u| (u.abbreviation.clone(), u.id)).collect()
+    };
+    let before: HashMap<String, i32> = ids(&vm);
+    refresh(&mut vm, true, Some(rates_with_one_more()));
+    let mut after: HashMap<String, i32> = ids(&vm);
+    let new = after.remove("AFN").unwrap();
+    assert_eq!(after, before);
+    assert!(!before.values().any(|&id| id == new));
+
+    refresh(&mut vm, true, Some(fixture_snapshot()));
+    vm.set_unit1(new);
+    assert_eq!(pair(&vm), ["USD", "EUR"]);
 }
 
 /// An amount being typed goes on after a refresh, in the same currency.

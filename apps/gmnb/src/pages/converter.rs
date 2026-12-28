@@ -132,6 +132,25 @@ fn field() -> Field {
     }
 }
 
+/// Has `list` hold `names`, and leaves those it has already in place: an open
+/// list keeps its focus, its search and what is in view. With a new model it
+/// would lose them, and Enter choose its first unit.
+fn renew(list: &gtk::StringList, names: &[&str]) {
+    for i in (0..list.n_items()).rev() {
+        if !list.string(i).is_some_and(|s| names.contains(&s.as_str())) {
+            list.remove(i);
+        }
+    }
+    for (i, name) in (0..).zip(names) {
+        if list.string(i).as_deref() != Some(*name) {
+            list.splice(i, 0, &[*name]);
+        }
+    }
+    // Any left are of another order.
+    let many = names.len() as u32;
+    list.splice(many, list.n_items() - many, &[]);
+}
+
 /// The drop-down's button as DGMNB's unit button: "Centimeters ▾", set
 /// as DGMNB sets it (a FitLabel in `converter.unit`'s font, centred where
 /// DGMNB's button of the unit's width and `UNIT_ARROW` more has its
@@ -823,13 +842,15 @@ impl ConverterPage {
                 p.vm.borrow_mut().finish_currency_fetch(result);
                 p.spinner.set_visible(false);
                 p.refresh.set_sensitive(true);
-                p.rebuild_units();
+                p.rebuild_units(true);
                 p.sync(Change::Replace, Change::Result);
             }
         });
     }
 
-    fn rebuild_units(&self) {
+    /// Has the drop-downs offer the view model's units. `refreshed`: they are
+    /// the same category's, and its list may be open.
+    fn rebuild_units(&self, refreshed: bool) {
         let vm = self.vm.borrow();
         let units = vm.units();
         let names: Vec<String> = units.iter().map(|u| u.name.clone()).collect();
@@ -843,7 +864,10 @@ impl ConverterPage {
         );
         self.syncing.set(true);
         for f in [&self.f1, &self.f2] {
-            f.dropdown.set_model(Some(&gtk::StringList::new(&refs)));
+            match f.dropdown.model().and_downcast::<gtk::StringList>() {
+                Some(list) if refreshed => renew(&list, &refs),
+                _ => f.dropdown.set_model(Some(&gtk::StringList::new(&refs))),
+            }
         }
         self.syncing.set(false);
     }
@@ -1023,7 +1047,7 @@ impl Page for ConverterHandle {
         };
         p.showing.set(true);
         p.vm.borrow_mut().set_current_mode(cm);
-        p.rebuild_units();
+        p.rebuild_units(false);
         p.sync(Change::Replace, Change::Replace);
         p.lay_out();
         p.keypad.cascade();
@@ -1111,5 +1135,94 @@ fn value_font(style: &Style) -> Option<(Font, f32)> {
 impl ConverterPage {
     pub fn handle(ctx: Rc<Ctx>) -> Rc<dyn Page> {
         Rc::new(ConverterHandle(Self::new(ctx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// New rates while the list of currencies is open and searched, with one
+    /// more above and one fewer below: the search stays, and Enter chooses the
+    /// currency that has the focus. (In a process of its own: GTK in this one
+    /// would keep the main context other tests need.)
+    #[test]
+    fn a_refresh_leaves_an_open_list_in_place() {
+        let Some(display) = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
+            .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"))
+        else {
+            eprintln!("skipped: run on the test compositor");
+            return;
+        };
+        if std::env::var_os("GMNB_OPEN_LIST_CHILD").is_some() {
+            return refresh_an_open_list();
+        }
+        let name = "pages::converter::tests::a_refresh_leaves_an_open_list_in_place";
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("GMNB_OPEN_LIST_CHILD", "1")
+            .env("WAYLAND_DISPLAY", display)
+            .env_remove("WAYLAND_SOCKET")
+            .env("GDK_BACKEND", "wayland")
+            .env("GSK_RENDERER", "cairo")
+            .env("GTK_A11Y", "none")
+            .env("GSETTINGS_BACKEND", "memory")
+            .status()
+            .expect("the test run again");
+        assert!(status.success(), "the open list: {status}");
+    }
+
+    fn within<W: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> W {
+        let mut todo = vec![root.clone().upcast::<gtk::Widget>()];
+        while let Some(w) = todo.pop() {
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                todo.push(c);
+            }
+            if let Ok(found) = w.downcast::<W>() {
+                return found;
+            }
+        }
+        panic!("no {}", W::static_type());
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn refresh_an_open_list() {
+        adw::init().unwrap();
+        let dropdown = field().dropdown;
+        let units = gtk::StringList::new(&["Algeria", "Australia", "Austria", "Brazil"]);
+        dropdown.set_model(Some(&units));
+        let window = gtk::Window::builder().child(&dropdown).build();
+        window.present();
+        gtk::test_widget_wait_for_draw(&window);
+        dropdown.emit_activate();
+        let popover: gtk::Popover = within(&dropdown);
+        let (search, list): (gtk::SearchEntry, gtk::ListView) =
+            (within(&popover), within(&popover));
+        wait_until("open", || list.is_mapped());
+        let shown = || list.model().map_or(0, |m| m.n_items());
+        search.set_text("aus");
+        wait_until("searched", || shown() == 2);
+        let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+        list.scroll_to(1, flags, None);
+        wait_until("Austria has the focus", || list.focus_child().is_some());
+
+        renew(&units, &["Afghanistan", "Algeria", "Australia", "Austria"]);
+        gtk::test_widget_wait_for_draw(&window);
+        assert_eq!(shown(), 2, "the search");
+        assert!(list.focus_child().expect("the focus").activate());
+        let chosen = dropdown.selected_item().and_downcast::<gtk::StringObject>();
+        assert_eq!(chosen.unwrap().string(), "Austria");
     }
 }

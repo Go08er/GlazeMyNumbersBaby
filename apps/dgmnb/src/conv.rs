@@ -921,6 +921,43 @@ mod tests {
         assert_eq!(page.to_show, Some(units.len() - 1));
     }
 
+    /// New rates while the list of currencies is open, one more above the row
+    /// with the focus: the row's currency is chosen all the same. One that has
+    /// no rate any more is not, nor another in its place.
+    #[test]
+    fn new_rates_leave_the_open_list_its_currencies() {
+        let without = |code: &str| {
+            let mut rates = unitconv::CurrencySnapshot::bundled();
+            rates.currencies.retain(|c| c.code != code);
+            rates
+        };
+        for (new, chosen) in [(without("XXX"), "AUD"), (without("AUD"), "USD")] {
+            let mut page = ConvPage::new(None);
+            page.vm = UnitConverterViewModel::new(unitconv::ViewModelConfig {
+                fallback_snapshot: Some(without("AFN")),
+                ..Default::default()
+            });
+            page.vm.set_current_mode(ConverterMode::Currency);
+            typed_at(&mut page, unit_button(1), "f4");
+            page.search.set_text("aud");
+            let australia = page.matches()[0].0;
+            page.search.set_text("");
+            assert!(page.vm.start_currency_refresh());
+            page.currency_fetched(Ok(new));
+
+            let (mut toasts, mut focus) = (Vec::new(), Some(id(("unit", 1u8, australia))));
+            let mut cx = Cx {
+                toasts: &mut toasts,
+                clipboard: None,
+                wide: false,
+                focus: &mut focus,
+                language_separator: '.',
+            };
+            page.update(Msg::Pick(1, australia), &mut cx);
+            assert_eq!(page.vm.unit1().unwrap().abbreviation, chosen);
+        }
+    }
+
     /// Escape's and Delete's Clear leaves the value alone while a unit list
     /// is open; a value's menu selects it.
     #[test]

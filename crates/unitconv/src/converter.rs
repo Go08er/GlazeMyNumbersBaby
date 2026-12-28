@@ -968,8 +968,7 @@ impl UnitConverter {
 
     /// Takes the current category's new ratios over and calculates the result
     /// anew. The amount stays, and so does whether the next digit begins a
-    /// new one. (`from` and `to` are the same two units as before; their ids
-    /// may be new.)
+    /// new one. (`from` and `to` are the same two units as before.)
     pub fn update_ratios(&mut self, from: &Unit, to: &Unit) {
         self.load_units(&self.current_category.clone());
         self.from_type = from.clone();
