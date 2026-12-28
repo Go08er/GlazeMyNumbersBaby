@@ -72,10 +72,11 @@ const MOST_CHARS: usize = 12;
 /// the caret. (An entry's own width is so many average digits, and `%` is
 /// wider than a digit.) The texts are laid out over it, unseen, in the
 /// field's font (style.css, `.wc-number-width`): another theme or text size
-/// makes it as wide as it then needs.
+/// makes it as wide as it then needs. A longer text shows its start and `…`
+/// until the field has the focus, as a graph variable's.
 fn with_room(entry: &gtk::Entry, texts: &[&str]) -> gtk::Widget {
     let place = gtk::Overlay::builder()
-        .child(entry)
+        .child(&super::fit::value_field(entry))
         .valign(gtk::Align::Center)
         .build();
     for text in texts {
