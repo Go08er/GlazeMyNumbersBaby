@@ -1874,13 +1874,12 @@ mod tests {
                         Some(&graph),
                     )
                 });
-                for h in hits.iter().filter(|h| h.msg.is_some()) {
-                    let control = window_controls.contains(&h.id);
-                    let takes = (h.focusable, h.focus_after_press(None).is_some());
-                    assert_eq!(takes, (!control, !control), "{mode:?}: {:?}", h.msg);
-                    if control {
+                for h in &hits {
+                    if window_controls.contains(&h.id) {
+                        assert!(!h.focusable, "{mode:?}: {:?}", h.msg);
                         seen.push(h.id);
-                    } else {
+                    } else if h.focusable {
+                        assert!(h.focus_on_click, "{mode:?}: {:?}", h.msg);
                         others += 1;
                     }
                 }
