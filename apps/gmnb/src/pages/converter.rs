@@ -840,9 +840,11 @@ impl ConverterPage {
         self.vm.borrow_mut().finish_currency_fetch(result);
         self.spinner.set_visible(false);
         self.refresh.set_sensitive(true);
+        // First: a readout shows a change only as its text changes, and the
+        // lists' own `sync` brings the new text without one.
+        self.sync(Change::Replace, Change::Result);
         self.units_due.set(true);
         self.take_new_units();
-        self.sync(Change::Replace, Change::Result);
     }
 
     /// Has the drop-downs offer the currencies of new rates, once neither's
