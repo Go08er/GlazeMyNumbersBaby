@@ -11,7 +11,8 @@
 //!
 //! A key's label is set as DGMNB sets it (a [`FitLabel`]): in its class's
 //! font, superscripts and subscripts at 0.62 of it, shrunk to the key's
-//! width less 8, its capitals centred on the middle of DGMNB's cell.
+//! width less 8, its capitals centred on the middle of DGMNB's cell. Labels
+//! and icons grow with the keys ([`KeyGrowth`]).
 //!
 //! A theme's `keypad` layer is drawn over the keys (docs/theming.md, "The
 //! keypad layer"): its `draw` hook is told every cell of the grid and its
@@ -33,6 +34,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
+use appcore::metrics::controls::{KEY_GROW, KEY_GROW_STEP, KeyGrowth};
 use gmnb_theme::events::{Action, KeyKind as CellKind, Via};
 use gmnb_theme::layer::{KeyCell, Keys, LayerKind};
 use gmnb_theme::types::{Font, Shadow};
@@ -203,6 +205,11 @@ mod imp {
         pub short_below: Cell<f32>,
         pub short_gap: Cell<f32>,
         pub short_icon: Cell<(f32, f32)>,
+        /// The shorter side of its keys, as last laid out, and from the style
+        /// how its labels and icons grow with that (`keys.grow`,
+        /// `keys.grow_step`).
+        pub side: Cell<f32>,
+        pub grow: Cell<(f32, f32)>,
         /// The keypad is short; what its last layout found it to be; and
         /// whether that is to be made so once the layout is done.
         pub short: Cell<bool>,
@@ -257,6 +264,8 @@ mod imp {
                 short_below: Cell::new(0.0),
                 short_gap: Cell::new(appcore::metrics::calc::KEY_GAP),
                 short_icon: Cell::new((appcore::metrics::controls::KEY_ICON, 1.5)),
+                side: Cell::new(0.0),
+                grow: Cell::new((KEY_GROW, KEY_GROW_STEP)),
                 short: Cell::new(false),
                 found_short: Cell::new(false),
                 short_pending: Cell::new(false),
@@ -456,6 +465,8 @@ mod imp {
             let gap = self.gap.get() as f32;
             let cw = (width as f32 - gap * (cols - 1.0)) / cols;
             let ch = (height as f32 - gap * (rows - 1.0)) / rows;
+            self.side.set(cw.min(ch));
+            self.obj().sync_growth();
             let place = |widget: &gtk::Widget, (row, col, rows, cols): (i32, i32, i32, i32)| {
                 if !widget.should_layout() {
                     return;
@@ -570,6 +581,26 @@ impl Keypad {
         }
     }
 
+    /// Its labels and icons as large as its keys have them; a keypad without
+    /// numbers, a flyout's, leaves them at their own size.
+    fn sync_growth(&self) {
+        let imp = self.imp();
+        let (most, step) = imp.grow.get();
+        let texts = imp.texts.borrow();
+        let number = (texts.values().any(|t| t.path == "keys.number"))
+            .then(|| imp.fonts.borrow().get("keys.number").map(|f| f.font.size))
+            .flatten();
+        let growth = number.map_or(KeyGrowth::NONE, |own| {
+            KeyGrowth::new(imp.side.get(), own, most, step)
+        });
+        for text in texts.values() {
+            text.label.set_growth(growth);
+        }
+        for icon in imp.icons.borrow().iter() {
+            icon.set_growth(growth);
+        }
+    }
+
     /// The gap between its keys, in pixels.
     pub fn gap(&self) -> i32 {
         self.imp().gap.get()
@@ -629,6 +660,9 @@ impl Keypad {
             }
         }
         self.sync_icons();
+        imp.grow
+            .set((style.number("keys.grow"), style.number("keys.grow_step")));
+        self.sync_growth();
         self.sync_gap();
         self.queue_draw();
     }
@@ -1004,6 +1038,21 @@ impl Keypad {
             button.activate();
         }
         true
+    }
+
+    /// Dev/test hook (`GMNB_STEPS`): each key's number and the size its label
+    /// or icon is drawn at, in order.
+    pub fn sign_sizes(&self) -> Vec<(u32, f32)> {
+        let mut sizes: Vec<_> = (self.imp().keys.borrow().iter())
+            .filter_map(|(id, key)| {
+                let sign = key.child()?;
+                let label = sign.downcast_ref::<FitLabel>().map(FitLabel::drawn_size);
+                let icon = sign.downcast_ref::<super::icon::PathIcon>();
+                Some((*id, label.or_else(|| icon.map(|i| i.drawn_size()))?))
+            })
+            .collect();
+        sizes.sort_by_key(|(id, _)| *id);
+        sizes
     }
 
     /// The keypad came into view (it was mapped, or its page's mode

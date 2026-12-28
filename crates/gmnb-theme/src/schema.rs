@@ -1058,6 +1058,12 @@ pub static ROWS: &[Row] = &[
     row("keys.icon", Kind::Icon, |s| {
         Value::Icon(s.icon(metrics::controls::KEY_ICON))
     }),
+    row("keys.grow", Kind::Num(1.0, f64::INFINITY), |_| {
+        px(metrics::controls::KEY_GROW)
+    }),
+    row("keys.grow_step", SIZE, |_| {
+        px(metrics::controls::KEY_GROW_STEP)
+    }),
     row("keys.hover", Kind::State, |s| {
         Value::State(State::overlay(s.t.colors.hover))
     }),

@@ -387,6 +387,12 @@ export type KeysStyle = {
 	padding: Spacing?,
 	transition: Transition?,
 	icon: Icon?,
+	-- On large keys labels and icons grow, all in proportion, up to this many
+	-- times their own size (1.6; 1: never).
+	grow: number?,
+	-- A grown label's size is a multiple of this many pixels (1; 0: any), for
+	-- a pixel font that is sharp only at some sizes.
+	grow_step: number?,
 	number: Control?,
 	-- "function" is a Luau keyword, hence the short name.
 	func: Control?,
