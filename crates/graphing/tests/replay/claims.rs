@@ -1749,8 +1749,8 @@ pub fn zero_factors<'e>(e: &'e Expr) -> Vec<Expr> {
     let reads = |e: &'e Expr, _: usize| match e {
         Expr::Num(v, _) if *v != 0.0 => Read::Is(Vec::new()),
         Expr::Const(_) => Read::Is(Vec::new()),
-        Expr::Neg(_) | Expr::Degrees(_) | Expr::Bin(BinOp::Mul, ..) => Read::Of(operands(e)),
-        Expr::Bin(BinOp::Div | BinOp::Pow, a, _) => Read::Of(vec![&**a]),
+        Expr::Neg(_) | Expr::Bin(BinOp::Mul, ..) => Read::Of(factors_of(e)),
+        Expr::Degrees(a) | Expr::Bin(BinOp::Div | BinOp::Pow, a, _) => Read::Of(vec![&**a]),
         Expr::Call(f, args) => match zeros_of_call(*f, args) {
             Some(zeros) => Read::Is(zeros),
             None => Read::Of(vec![&args[0]]),
@@ -1762,6 +1762,7 @@ pub fn zero_factors<'e>(e: &'e Expr) -> Vec<Expr> {
         },
         _ => Read::Is(vec![e.clone()]),
     };
+    let all = |of: Vec<Vec<Expr>>| of.into_iter().flatten().collect();
     let node = |e: &Expr, mut of: Vec<Vec<Expr>>| {
         Some(match e {
             // a + b with a, b ≥ 0: 0 only where both are, so where
@@ -1773,9 +1774,9 @@ pub fn zero_factors<'e>(e: &'e Expr) -> Vec<Expr> {
             // a·c ± b·c = c·(a ± b): the shared factors, then what is left.
             Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
                 of.push(vec![common_factors(*op, a, b).1]);
-                of.concat()
+                all(of)
             }
-            _ => of.concat(),
+            _ => all(of),
         })
     };
     up(e, reads, node).expect("factors of every tree")
