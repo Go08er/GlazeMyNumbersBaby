@@ -89,8 +89,7 @@ fn pictured(
 /// `GMNB_STEPS` (after a step that found nothing, two pictures can still be
 /// the same) and shows something in each of `areas`. On a busy machine the
 /// picture can be due before that, and an analysis is worked out beside the
-/// window: it is taken again then, later. The last one is returned with an
-/// area still empty, for the test to say which.
+/// window: it is taken again then, later.
 fn pictured_saying(
     display: &Path,
     name: &str,
@@ -100,7 +99,7 @@ fn pictured_saying(
     answers: &[&str],
     areas: &[(i32, i32, i32, i32)],
 ) -> Pixbuf {
-    let mut last = None;
+    let mut lacking = String::new();
     for delay in ["1800", "6000", "20000"] {
         let more = [more, &[("GMNB_SCREENSHOT_DELAY_MS", delay)]].concat();
         let (picture, said) = pictured_and_said(display, name, mode, keys, "900x640", &more);
@@ -109,10 +108,10 @@ fn pictured_saying(
         if done && empty.is_none() {
             return picture;
         }
-        eprintln!("{mode}, after {delay} ms: {answers:?} given: {done}, empty: {empty:?}: {said}");
-        last = done.then_some(picture);
+        lacking = format!("{answers:?} given: {done}, empty: {empty:?}: {said}");
+        eprintln!("{mode}, after {delay} ms: {lacking}");
     }
-    last.unwrap_or_else(|| panic!("no answer: {answers:?}"))
+    panic!("{mode}: {lacking}")
 }
 
 /// Whether a window that said `said` has given `answer` yet. Another answer
