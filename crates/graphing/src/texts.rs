@@ -79,7 +79,7 @@ pub fn made(r: &mut Random, texts: &[String]) -> String {
     if way == 1 {
         let n = 2 + r.below(7);
         let pairs = (0..n).map(|_| [*r.pick(OPERANDS), *r.pick(BETWEEN)].concat());
-        return pairs.collect::<String>() + r.pick(OPERANDS);
+        return pairs.collect::<String>() + r.pick::<&str>(OPERANDS);
     }
     // A text from the files, with a few places changed.
     let mut chars: Vec<char> = r.pick(texts).chars().collect();
