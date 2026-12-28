@@ -470,6 +470,7 @@ fn settings_and_a_built_in_theme_from_0_4_are_upgraded_at_start() {
         settings.as_object_mut().unwrap().remove(old);
     }
     settings["angle_unit"] = "radians".into();
+    settings["verify_graph"] = true.into();
     assert_eq!(saved, settings);
     let folder = |sub: &str| std::fs::read_dir(profile.path(sub)).unwrap().count();
     assert_eq!((folder("config/gmnb"), folder("data/gmnb/themes")), (1, 1));

@@ -334,12 +334,14 @@ fn end_slide(row: &gtk::Revealer) {
 impl GraphingPage {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Self> {
         let graph = Rc::new(RefCell::new(Graph::new()));
+        let verified = ctx.store.data.borrow().verify_graph;
+        graph.borrow_mut().set_quick_plot(!verified);
         let graph_view = GraphView::default();
         graph_view.set_graph(graph.clone());
         graph_view.set_hexpand(true);
         graph_view.set_vexpand(true);
 
-        // Graph toolbar overlay: DGMNB's six 34 px buttons, 2 apart.
+        // Graph toolbar overlay: DGMNB's seven 34 px buttons, 2 apart.
         let tool = "wc-tool-button";
         let mut icons: Vec<(PathIcon, &'static str)> = Vec::new();
         let (zoom_in, i) = small_button(paths::ZOOM_IN, "Zoom in (Ctrl+Plus)", tool);
@@ -358,6 +360,22 @@ impl GraphingPage {
         // A click leaves the focus on the graph: taken from it, the focus
         // would end the trace first, and the click start it again.
         trace_btn.set_focus_on_click(false);
+        icons.push((i, "graph.toolbar_button"));
+        let gv = graph_view.clone();
+        let (verify, i) = small_toggle(paths::VERIFY, paths::CHECK_GRAPHS, tool, move || {
+            gv.toggle_verification()
+        });
+        let describe = |button: &gtk::ToggleButton| {
+            button.set_tooltip_text(Some(paths::verification_tip(button.is_active())));
+            button.update_property(&[
+                gtk::accessible::Property::Label(paths::CHECK_GRAPHS),
+                gtk::accessible::Property::Description(paths::VERIFICATION_HELP),
+            ]);
+        };
+        verify.set_active(verified);
+        describe(&verify);
+        verify.connect_toggled(describe);
+        verify.add_css_class("wc-graph-verify");
         icons.push((i, "graph.toolbar_button"));
         let (copy, i) = small_button(paths::COPY, COPY_IMAGE, tool);
         icons.push((i, "graph.toolbar_button"));
@@ -379,6 +397,7 @@ impl GraphingPage {
             zoom_out.upcast_ref(),
             manual.upcast_ref(),
             trace_btn.upcast_ref(),
+            verify.upcast_ref(),
             copy.upcast_ref(),
             settings.upcast_ref(),
         ] {
@@ -2080,7 +2099,11 @@ impl Page for GraphingHandle {
         let p = &self.0;
         p.tell_edits();
         let graph = p.graph.borrow();
-        p.ctx.store.data.borrow_mut().angle_unit = graph.trig_unit().into();
+        {
+            let mut settings = p.ctx.store.data.borrow_mut();
+            settings.angle_unit = graph.trig_unit().into();
+            settings.verify_graph = !graph.quick_plot();
+        }
         let saved: Vec<SavedEquation> = p
             .rows
             .borrow()
