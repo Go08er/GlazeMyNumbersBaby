@@ -457,7 +457,8 @@ impl CurrencyDataLoader {
             && stale
     }
 
-    /// The last used currency pair (`CURRENCY_UNIT_FROM_KEY` / `_TO_KEY`).
+    /// The last used currency pair, the upper one first
+    /// (`CURRENCY_UNIT_FROM_KEY` / `_TO_KEY`).
     pub fn last_used_currencies(&self) -> Option<(&str, &str)> {
         self.last_used_currencies
             .as_ref()

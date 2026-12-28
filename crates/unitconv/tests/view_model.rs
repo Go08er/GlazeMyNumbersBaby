@@ -718,6 +718,70 @@ fn failed_refresh_reports_and_keeps_rates() {
     assert_eq!(vm.value2(), "1.77");
 }
 
+/// The chosen currencies, the upper and the lower.
+fn pair(vm: &UnitConverterViewModel) -> [&str; 2] {
+    [vm.unit1(), vm.unit2()].map(|u| u.unwrap().abbreviation.as_str())
+}
+
+fn choose_pair(vm: &mut UnitConverterViewModel, [first, second]: [&str; 2]) {
+    let (first, second) = (
+        unit_by_abbreviation(vm, first),
+        unit_by_abbreviation(vm, second),
+    );
+    vm.set_unit1(first);
+    vm.set_unit2(second);
+}
+
+/// The pair chosen since the rates were loaded stays when Currency is left
+/// and opened again, and is the one of the next start.
+#[test]
+fn the_chosen_currencies_are_there_again_on_coming_back() {
+    for lower in [false, true] {
+        let mut vm = currency_vm();
+        if lower {
+            vm.activate_value2();
+        }
+        choose_pair(&mut vm, ["JPY", "USD"]);
+        vm.set_current_mode(ConverterMode::Length);
+        vm.set_current_mode(ConverterMode::Currency);
+        assert_eq!(pair(&vm), ["JPY", "USD"], "lower: {lower}");
+
+        let mut next = UnitConverterViewModel::new(ViewModelConfig {
+            fallback_snapshot: Some(fixture_snapshot()),
+            clock: Some(clock_after_fixture(TimeDelta::hours(1))),
+            preferences: vm.preferences().clone(),
+            ..Default::default()
+        });
+        next.set_current_mode(ConverterMode::Currency);
+        assert_eq!(pair(&next), ["JPY", "USD"], "lower: {lower}");
+    }
+}
+
+/// Rates that arrive, or don't, while Currency is open change neither the
+/// pair nor which currency the amount is in.
+#[test]
+fn an_update_of_the_rates_keeps_the_chosen_currencies() {
+    for fails in [true, false] {
+        for lower in [false, true] {
+            let mut vm = currency_vm();
+            assert!(vm.start_automatic_currency_fetch());
+            choose_pair(&mut vm, ["JPY", "USD"]);
+            if lower {
+                vm.activate_value2();
+            }
+            press(&mut vm, "7");
+            vm.finish_currency_fetch(match fails {
+                true => Err(CurrencyError::Http("no route to host".into())),
+                false => Ok(snapshot_at(fixture_time() + TimeDelta::days(3))),
+            });
+            let case = format!("fails: {fails}, lower: {lower}");
+            assert_eq!(pair(&vm), ["JPY", "USD"], "{case}");
+            let typed = if lower { vm.value2() } else { vm.value1() };
+            assert_eq!(typed, "7", "{case}");
+        }
+    }
+}
+
 #[test]
 fn caches_fetched_rates_and_reloads_them() {
     let path = temp_cache_path("vm-cache");

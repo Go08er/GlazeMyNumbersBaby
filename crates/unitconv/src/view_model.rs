@@ -27,7 +27,7 @@ use crate::converter::{
 };
 use crate::currency::{
     CURRENCY_CATEGORY_ID, Clock, CurrencyDataLoader, CurrencyDataLoaderConfig, CurrencyDataSource,
-    CurrencyError, CurrencySnapshot, NetworkAccessBehavior, info,
+    CurrencyError, CurrencySnapshot, CurrencyUnit, NetworkAccessBehavior, info,
 };
 use crate::data_loader::{ConverterMode, UnitConverterDataLoader};
 use crate::number_formatting::group_digits;
@@ -142,10 +142,10 @@ pub struct ConverterPreferences {
     /// category and its units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_converter: Option<String>,
-    /// Last used "from" currency (`CURRENCY_UNIT_FROM_KEY`).
+    /// Last used upper currency (`CURRENCY_UNIT_FROM_KEY`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency_from: Option<String>,
-    /// Last used "to" currency (`CURRENCY_UNIT_TO_KEY`).
+    /// Last used lower currency (`CURRENCY_UNIT_TO_KEY`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency_to: Option<String>,
 }
@@ -1154,19 +1154,25 @@ impl UnitConverterViewModel {
     }
 
     fn set_selected_currency_units(&mut self) {
-        let mut units = Vec::new();
-        let mut from_unit = None;
-        let mut to_unit = None;
-        for currency in self.currency_loader().currency_units() {
-            let unit = UnitInfo::from_unit(&currency.to_unit());
-            if currency.is_conversion_source {
-                from_unit = Some(unit.clone());
-            }
-            if currency.is_conversion_target {
-                to_unit = Some(unit.clone());
-            }
-            units.push(unit);
-        }
+        let loader = self.currency_loader();
+        let currencies = loader.currency_units();
+        // The pair chosen last. The marks are those of the time the rates were
+        // loaded: they are only for a pair that has no rate any more. (The
+        // original goes by them, and loses a pair chosen since.)
+        let chosen = loader.last_used_currencies().and_then(|(first, second)| {
+            let first = loader.currency_unit_by_code(first)?;
+            Some((first, loader.currency_unit_by_code(second)?))
+        });
+        let (first, second) = match chosen {
+            Some((first, second)) => (Some(first), Some(second)),
+            None => (
+                currencies.iter().find(|c| c.is_conversion_source),
+                currencies.iter().find(|c| c.is_conversion_target),
+            ),
+        };
+        let info = |currency: &CurrencyUnit| UnitInfo::from_unit(&currency.to_unit());
+        let (first, second) = (first.map(info), second.map(info));
+        let mut units: Vec<UnitInfo> = currencies.iter().map(info).collect();
 
         if units.is_empty() {
             units.push(UnitInfo::placeholder());
@@ -1174,10 +1180,8 @@ impl UnitConverterViewModel {
 
         // Publish a complete source before selected units.
         self.units = units;
-        let from = from_unit.or_else(|| self.units.first().cloned());
-        let to = to_unit.or_else(|| self.units.get(1).or(self.units.first()).cloned());
-        self.set_unit_from(from);
-        self.set_unit_to(to);
+        self.unit1 = first.or_else(|| self.units.first().cloned());
+        self.unit2 = second.or_else(|| self.units.get(1).or(self.units.first()).cloned());
     }
 
     fn build_unit_list(&mut self, model_units: &[Unit]) {
@@ -1409,14 +1413,13 @@ impl UnitConverterViewModel {
         if !self.is_currency_current_category {
             self.preferences.unit_converter = Some(self.model.save_user_preferences());
         } else {
-            let from = self
-                .unit_from()
-                .map(|u| u.abbreviation.clone())
-                .unwrap_or_default();
-            let to = self
-                .unit_to()
-                .map(|u| u.abbreviation.clone())
-                .unwrap_or_default();
+            // The upper and the lower one, whichever amount is typed into: they
+            // come back in their rows.
+            let code = |unit: &Option<UnitInfo>| {
+                let unit = unit.as_ref();
+                unit.map(|u| u.abbreviation.clone()).unwrap_or_default()
+            };
+            let (from, to) = (code(&self.unit1), code(&self.unit2));
             if !from.is_empty() && !to.is_empty() {
                 self.currency_loader_mut()
                     .set_last_used_currencies(&from, &to);
