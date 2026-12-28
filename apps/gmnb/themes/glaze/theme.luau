@@ -905,7 +905,7 @@ local function style(ctx: Ctx): Style
 	local track = legible(seam, surface, 3)
 	-- Like the tiles, the graph is solid until the window thins. Keep
 	-- enough clay under the lines even at the thinnest glaze.
-	local plane = alpha(surface, math.max(a, if dark then 0.86 else 0.80))
+	local plane = alpha(surface, math.max(a, if dark then 0.86 else 0.89))
 	local axis = alpha(slip, if dark then 0.74 else 0.80)
 
 	return {
@@ -1056,8 +1056,8 @@ local function style(ctx: Ctx): Style
 				background = plane,
 				radius = 14,
 				border = line(seam),
-				axis = { color = axis, width = 1.3 },
-				label = { color = axis },
+				axis = if see > 0 then { color = axis, width = 1.3 } else nil,
+				label = if see > 0 then { color = axis } else nil,
 				trace = { halo = { grow = 5, color = "series", opacity = 0.28 }, bubble = { background = second, border = line(seam), radius = 9, shadow = raised } },
 			},
 		},
