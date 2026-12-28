@@ -78,7 +78,24 @@ pub fn text(
         && carets.windows(2).all(|pair| pair[0].1 < pair[1].1)
         && !s.chars().any(&is_mark)
     {
-        return ordered(s, carets, view, mark, keep);
+        // Letter spacing at the joins with "…" isn't in the width of
+        // the mark alone. Measure the line we will actually draw.
+        let mut room = view;
+        loop {
+            let shown = ordered(s, carets, room, mark, keep);
+            if shown == s || shown == "…" {
+                return shown;
+            }
+            let over = measure(&shown) - view;
+            if over <= ROUNDING {
+                return shown;
+            }
+            let next = room - over;
+            if !(mark < next && next < room) {
+                return "…".into();
+            }
+            room = next;
+        }
     }
 
     // Mixed directions can put the carets in a different order, or

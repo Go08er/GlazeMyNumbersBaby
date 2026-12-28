@@ -1364,6 +1364,34 @@ mod tests {
             .unwrap();
         let context = map.create_context();
         super::set_unhinted(&context);
+        // Letter spacing on either side of the ellipsis used to push
+        // the last digit of the exponent past the edge of the field.
+        let mut spaced = super::Font::new(&[gmnb_theme::types::INTER.into()], 15.0, 400.0);
+        spaced.spacing = 0.2;
+        for (s, keep) in [
+            ("-1.1111111111111111e-3", Keep::Field),
+            ("-1.111111111111111111e-7", Keep::Field),
+            ("12345678901234567890", Keep::Start),
+            ("12345678901234567890", Keep::End),
+            ("(1234567890123, 1234567890123)", Keep::Point),
+        ] {
+            let layout = super::line_layout(&context, s, &spaced, spaced.size, false);
+            cut_line(&layout, 150.0, keep);
+            let shown = layout.text();
+            assert!(
+                px(layout.extents().1.width()) <= 150.0 + appcore::cut::ROUNDING,
+                "{shown}"
+            );
+            match keep {
+                Keep::Field => assert!(
+                    shown.ends_with(&format!("…{}", &s[s.len() - 3..])),
+                    "{shown}"
+                ),
+                Keep::Start => assert!(shown.ends_with('…')),
+                Keep::End => assert!(shown.starts_with('…')),
+                Keep::Point => assert!(shown.contains("…, ") && shown.ends_with("…)")),
+            }
+        }
         let font = super::Font::new(&[gmnb_theme::types::INTER.into()], 28.0, 400.0);
         for s in [
             "Tuesday, December 28, 2027",
