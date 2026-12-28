@@ -699,6 +699,9 @@ pub extern "C" fn shade(
         [-290.0, -0.06, 1.86, 0.35, 170.0, 7.5, 0.36],
     ];
     let size = (if tree == 1 { 40.0 } else { 46.0 }) * k;
+    // As the leaves grow, spread the two sets of twigs apart. Their
+    // tips together can put the division sign in deep shade.
+    let spacing = 330.0_f32.max(180.0 * k);
     // As the wall grows, bring each new twig in tip first.
     let outside = |room: f32| (1.0 - room / 180.0).max(0.0) * 440.0 * k;
     for copy in 0..if ww > 620.0 { 2 } else { 1 } {
@@ -710,7 +713,7 @@ pub extern "C" fn shade(
                 if b[5] < 4.0 { &mut wall } else { &mut softer },
                 tree,
                 Bough {
-                    x: ww + b[0] * k - copy as f32 * 330.0,
+                    x: ww + b[0] * k - copy as f32 * spacing,
                     y: b[1] * wh - copy as f32 * outside(ww - 620.0),
                     angle: b[2],
                     bend: b[3],
