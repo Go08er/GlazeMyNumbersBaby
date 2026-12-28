@@ -20,9 +20,9 @@ use super::cert::{
 };
 use super::cover::{Cover, Leaf, Target, claims};
 use super::fun::{Fun, Stop, at_path, usable};
-use crate::ast::{BinOp, Expr, Func};
-use crate::compile::{Written, written};
-use crate::flat::{Asks, Below, View};
+use crate::ast::{BinOp, Func};
+use crate::compile::{Reading, Written, written_as};
+use crate::flat::{Asks, Below, Expr, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Dec, DecInterval, Interval, elem};
 
@@ -105,20 +105,20 @@ impl SideCond {
 }
 
 pub fn sides(f: &Fun<'_>) -> Result<Vec<SideCond>, String> {
-    let out = conditions(f, &f.expr)?;
+    let out = conditions(f, f.expr.part())?;
     // |v| > 0 is v ≠ 0, |v| ≥ 0 always holds: on v itself, which is
     // smooth where |v| has its corner.
     let mut done = Vec::new();
     for mut c in out {
         if c.via == Via::Itself
             && c.zero_if_exponent.is_none()
-            && let Expr::Call(Func::Abs, args) = &c.g
+            && let View::Call(Func::Abs, mut args) = c.g.part().view()
         {
             if c.allowed.as_slice() == NONNEG {
                 continue;
             }
             if c.allowed.as_slice() == POSITIVE || c.allowed.as_slice() == NONZERO {
-                c.g = args[0].clone();
+                c.g = args.next().expect("an argument").to_expr();
                 c.path.push(0);
                 c.allowed = NONZERO.to_vec();
             }
@@ -128,11 +128,11 @@ pub fn sides(f: &Fun<'_>) -> Result<Vec<SideCond>, String> {
     Ok(done)
 }
 
-fn cond(path: &[u8], g: &Expr, allowed: &[Seg]) -> SideCond {
+fn cond(path: &[u8], g: Part<'_>, allowed: &[Seg]) -> SideCond {
     SideCond {
         path: path.to_vec(),
         via: Via::Itself,
-        g: g.clone(),
+        g: g.to_expr(),
         allowed: allowed.to_vec(),
         zero_if_exponent: None,
     }
@@ -141,8 +141,8 @@ fn cond(path: &[u8], g: &Expr, allowed: &[Seg]) -> SideCond {
 /// The value of an x-free sub-tree: of literals and sliders alone, by its
 /// exact value (off, 1.0000000000000001 − 1 is 10⁻¹⁶, no divisor that may
 /// be 0, though each literal enclosed alone can't show it); else enclosed.
-fn constant(f: &Fun<'_>, e: &Expr) -> Option<DecInterval> {
-    if let Some(v) = crate::compile::typed_enclosure(e.flat().part(), &f.opts) {
+fn constant(f: &Fun<'_>, e: Part<'_>) -> Option<DecInterval> {
+    if let Some(v) = crate::compile::typed_enclosure(e, &f.opts) {
         return Some(v);
     }
     f.ser_of(e, Interval::point(0.0), 0).ok().map(|s| s[0])
@@ -173,8 +173,8 @@ enum Exponent {
 /// The class of the constant exponent `b` (x-free): written as a ratio of
 /// integers, else by its exact value (the literals as typed, never their
 /// doubles), else by an enclosure that is an integer point or holds none.
-fn exponent(f: &Fun<'_>, b: &Expr) -> Exponent {
-    match written(b, crate::compile::Reading::Typed) {
+fn exponent(f: &Fun<'_>, b: Part<'_>) -> Exponent {
+    match written_as(b, Reading::Typed) {
         Some(Written::Ratio(r)) => {
             if let Some((p, q)) = r.small() {
                 return Exponent::Rational(p, q);
@@ -190,7 +190,7 @@ fn exponent(f: &Fun<'_>, b: &Expr) -> Exponent {
         None => {}
     }
     if f.simplifier
-        && let Some(v) = crate::simplify::period::exact_constant(b)
+        && let Some(v) = crate::simplify::period::exact_constant(&b.tree())
     {
         if v.k == 0 {
             if let Some(n) = v.q.as_int().filter(|n| n.unsigned_abs() < 1_000_000) {
@@ -223,18 +223,18 @@ fn exponent(f: &Fun<'_>, b: &Expr) -> Exponent {
 /// condition of its own). A constant factor that is exactly 0 makes g ≡ 0.
 fn nonzero_factors(
     f: &Fun<'_>,
-    e: &Expr,
+    e: Part<'_>,
     path: Vec<u8>,
     out: &mut Vec<SideCond>,
 ) -> Result<(), String> {
     let mut todo = vec![(e, path)];
     while let Some((e, path)) = todo.pop() {
-        match e {
-            Expr::Neg(a) | Expr::Bin(BinOp::Div, a, _) => todo.push((a, child(&path, 0))),
-            Expr::Bin(BinOp::Mul, a, b) => {
-                todo.extend([(&**b, child(&path, 1)), (&**a, child(&path, 0))]);
+        match e.view() {
+            View::Neg(a) | View::Bin(BinOp::Div, a, _) => todo.push((a, child(&path, 0))),
+            View::Bin(BinOp::Mul, a, b) => {
+                todo.extend([(b, child(&path, 1)), (a, child(&path, 0))]);
             }
-            Expr::Bin(BinOp::Pow, a, b)
+            View::Bin(BinOp::Pow, a, b)
                 if !b.contains_x()
                     && !b.contains_y()
                     && match exponent(f, b) {
@@ -247,9 +247,9 @@ fn nonzero_factors(
             {
                 todo.push((a, child(&path, 0)));
             }
-            e if e.contains_x() => out.push(cond(&path, e, NONZERO)),
-            e if e.contains_y() => return Err("involves y".into()),
-            e => match constant(f, e) {
+            _ if e.contains_x() => out.push(cond(&path, e, NONZERO)),
+            _ if e.contains_y() => return Err("involves y".into()),
+            _ => match constant(f, e) {
                 Some(v) if v.ne0() => {}
                 // A divisor that is exactly 0 everywhere.
                 Some(v) if v.lo() == 0.0 && v.hi() == 0.0 => out.push(cond(&path, e, NONZERO)),
@@ -266,11 +266,11 @@ fn child(path: &[u8], i: u8) -> Vec<u8> {
 }
 
 /// The conditions of all of `e`, an operand's before those of what it is in.
-fn conditions(f: &Fun<'_>, e: &Expr) -> Result<Vec<SideCond>, String> {
+fn conditions(f: &Fun<'_>, e: Part<'_>) -> Result<Vec<SideCond>, String> {
     enum Todo<'e> {
         /// What is in this part, then its own condition.
-        All(&'e Expr, Vec<u8>),
-        Own(&'e Expr, Vec<u8>),
+        All(Part<'e>, Vec<u8>),
+        Own(Part<'e>, Vec<u8>),
         /// Around an argument no path can name: nothing in it may have a
         /// condition.
         NoneFromHere,
@@ -298,18 +298,16 @@ fn conditions(f: &Fun<'_>, e: &Expr) -> Result<Vec<SideCond>, String> {
                 continue;
             }
         };
-        let operands: Vec<&Expr> = match e {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Var(_) => vec![],
-            Expr::Y => return Err("involves y".into()),
-            Expr::Degrees(_) if f.opts.trig_unit != TrigUnit::Degrees => {
+        match e.view() {
+            View::Y => return Err("involves y".into()),
+            View::Degrees(_) if f.opts.trig_unit != TrigUnit::Degrees => {
                 return Err("° outside degrees mode".into());
             }
-            Expr::Neg(a) | Expr::Degrees(a) => vec![a],
-            Expr::Bin(_, a, b) => vec![a, b],
-            Expr::Call(_, args) => args.iter().collect(),
-        };
+            _ => {}
+        }
         todo.push(Todo::Own(e, path.clone()));
-        for (i, a) in operands.into_iter().enumerate().rev() {
+        let places = (0..e.children().count()).rev();
+        for (i, a) in places.zip(e.children()) {
             // A path names a child by a byte. A min or max of more
             // than 256 arguments has children it can't name: cast, the
             // 257th's index was the first's, and a condition under it
@@ -333,16 +331,16 @@ fn conditions(f: &Fun<'_>, e: &Expr) -> Result<Vec<SideCond>, String> {
 /// The condition of `e`'s outermost operation, `e` being at `path`.
 fn own_condition(
     f: &Fun<'_>,
-    e: &Expr,
+    e: Part<'_>,
     path: &[u8],
     out: &mut Vec<SideCond>,
 ) -> Result<(), String> {
     let child_path = |i: u8| child(path, i);
-    match e {
-        Expr::Bin(BinOp::Div, _, b) => {
+    match e.view() {
+        View::Bin(BinOp::Div, _, b) => {
             nonzero_factors(f, b, child_path(1), out)?;
         }
-        Expr::Bin(BinOp::Pow, a, b) => {
+        View::Bin(BinOp::Pow, a, b) => {
             let base = child_path(0);
             // As the compiler: written as a ratio of integers, or exactly an
             // integer, then the positive-base rule (an exponent that varies,
@@ -399,9 +397,10 @@ fn own_condition(
                 }
             }
         }
-        Expr::Call(func, args) => {
+        View::Call(func, args) => {
             use Func::*;
-            let arg = |i: u8| (child_path(i), &args[usize::from(i)]);
+            let args = args.in_order();
+            let arg = |i: u8| (child_path(i), args[usize::from(i)]);
             match func {
                 Tan | Sec | Cot | Csc => {
                     let (s, via) = if matches!(func, Tan | Sec) {
@@ -412,7 +411,7 @@ fn own_condition(
                     out.push(SideCond {
                         path: path.to_vec(),
                         via,
-                        g: Expr::call1(s, args[0].clone()),
+                        g: Expr::call(s, args[0]),
                         allowed: NONZERO.to_vec(),
                         zero_if_exponent: None,
                     });
@@ -437,7 +436,7 @@ fn own_condition(
                 }
                 Root => {
                     let (p, a) = arg(0);
-                    let n = &args[1];
+                    let n = args[1];
                     if n.contains_x() {
                         return Err("a root of varying degree".into());
                     }
@@ -506,12 +505,12 @@ fn half_turn(unit: TrigUnit) -> Interval {
 }
 
 /// `u = α·x + β` with α ≠ 0, both enclosed.
-fn affine(f: &Fun<'_>, u: &Expr) -> Option<(Interval, Interval)> {
+fn affine(f: &Fun<'_>, u: Part<'_>) -> Option<(Interval, Interval)> {
     let is_zero = |i: Interval| i.lo() == 0.0 && i.hi() == 0.0;
-    u.flat().part().up_some_by(
+    u.up_some_by(
         |e| {
             if !e.contains_x() && !e.contains_y() {
-                let v = constant(f, &e.tree())?;
+                let v = constant(f, e)?;
                 return (!v.is_empty() && v.iv.is_bounded())
                     .then_some(Asks::Nothing((Interval::point(0.0), v.iv)));
             }
@@ -547,7 +546,7 @@ fn affine(f: &Fun<'_>, u: &Expr) -> Option<(Interval, Interval)> {
 /// `u₀ + k·period_u`.
 fn family_of(
     f: &Fun<'_>,
-    u: &Expr,
+    u: Part<'_>,
     u0: Interval,
     period_u: Interval,
 ) -> Option<(Interval, Interval)> {
@@ -569,37 +568,39 @@ fn family_of(
     Some((x0, period))
 }
 
+/// The argument of a sine, a cosine, a tangent or a cotangent, with which it is.
+fn trig(e: Part<'_>) -> Option<(Func, Part<'_>)> {
+    match e.view() {
+        View::Call(func @ (Func::Sin | Func::Cos | Func::Tan | Func::Cot), mut args) => {
+            Some((func, args.next()?))
+        }
+        _ => None,
+    }
+}
+
 /// If g's zero set is a table family (in x), its representative and
 /// period.
-pub fn table_family(f: &Fun<'_>, g: &Expr) -> Option<(Interval, Interval)> {
+pub(crate) fn table_family(f: &Fun<'_>, g: Part<'_>) -> Option<(Interval, Interval)> {
     let unit = f.opts.trig_unit;
     let h = half_turn(unit);
     let two_h = h * Interval::point(2.0);
     let half_h = h / Interval::point(2.0);
-    let trig = |e: &Expr| -> Option<(Func, Expr)> {
-        match e {
-            Expr::Call(func @ (Func::Sin | Func::Cos | Func::Tan | Func::Cot), args) => {
-                Some((*func, args[0].clone()))
-            }
-            _ => None,
-        }
-    };
     // Exactly 1: typed so, or written by the parser (a typed
     // 1.0000000000000001 is held as the double 1 but is not 1).
-    let is_one = |e: &Expr| e.exact_value() == Some(1.0);
+    let is_one = |e: Part<'_>| e.exact_value() == Some(1.0);
     if let Some((func, u)) = trig(g) {
         let u0 = match func {
             Func::Sin | Func::Tan => Interval::point(0.0),
             _ => half_h,
         };
-        return family_of(f, &u, u0, h);
+        return family_of(f, u, u0, h);
     }
     // 1 ± s(u), s(u) − 1.
-    let (sign, inner) = match g {
-        Expr::Bin(BinOp::Add, a, b) if is_one(a) => (1.0, &**b),
-        Expr::Bin(BinOp::Add, a, b) if is_one(b) => (1.0, &**a),
-        Expr::Bin(BinOp::Sub, a, b) if is_one(a) => (-1.0, &**b),
-        Expr::Bin(BinOp::Sub, a, b) if is_one(b) => (-1.0, &**a),
+    let (sign, inner) = match g.view() {
+        View::Bin(BinOp::Add, a, b) if is_one(a) => (1.0, b),
+        View::Bin(BinOp::Add, a, b) if is_one(b) => (1.0, a),
+        View::Bin(BinOp::Sub, a, b) if is_one(a) => (-1.0, b),
+        View::Bin(BinOp::Sub, a, b) if is_one(b) => (-1.0, a),
         _ => return None,
     };
     let (func, u) = trig(inner)?;
@@ -612,7 +613,7 @@ pub fn table_family(f: &Fun<'_>, g: &Expr) -> Option<(Interval, Interval)> {
         (Func::Sin, false) => -half_h,
         _ => return None,
     };
-    family_of(f, &u, u0, two_h)
+    family_of(f, u, u0, two_h)
 }
 
 // ------------------------------------------------------------- domain
@@ -750,7 +751,7 @@ fn pieces_of(
         if c == 0.0
             && let Some(ep) = &s.zero_if_exponent
         {
-            let Some(e) = at_path(&f.expr, ep) else {
+            let Some(e) = at_path(f.expr.part(), ep) else {
                 return Ok(None);
             };
             let v = f.ser_of(e, x, 0)?[0];
@@ -908,15 +909,15 @@ fn sliver(
     // holds 0 (its values are below the doubles), has none.
     if s.allowed_nonzero() {
         let mut off = true;
-        for h in super::fun::zero_factors(&s.g) {
-            let v = f.ser_of(&h, span, 0)?[0];
+        for h in super::fun::zero_factors(s.g.part()) {
+            let v = f.ser_of(h.part(), span, 0)?[0];
             off &= !v.is_empty() && v.ne0();
         }
         if off {
             return Ok(Some(Some(true)));
         }
     }
-    let ser = f.ser_of(&s.g, span, 1)?;
+    let ser = f.ser_of(s.g.part(), span, 1)?;
     let g = ser[0];
     if !g.is_empty() {
         if all_in(g.lo(), g.hi()) {
@@ -930,7 +931,7 @@ fn sliver(
     // an enclosure, the threshold g crossed there to make it (and every
     // crossing placed in that enclosure g's, at v).
     let v = if x.is_point() {
-        let at = f.ser_of(&s.g, Interval::point(x.lo.0), 0)?[0];
+        let at = f.ser_of(s.g.part(), Interval::point(x.lo.0), 0)?[0];
         (!at.is_empty() && at.dec >= Dec::Def && at.lo() == at.hi() && at.lo().is_finite())
             .then(|| at.lo())
     } else {
@@ -1112,7 +1113,7 @@ pub fn domain(f: &Fun<'_>) -> Domain {
     for s in &conds {
         let subject = s.subject();
         if s.allowed.as_slice() == NONZERO
-            && let Some((x0, period)) = table_family(f, &s.g)
+            && let Some((x0, period)) = table_family(f, s.g.part())
         {
             cl.push(Claim::Family {
                 of: subject.clone(),
@@ -1138,7 +1139,7 @@ pub fn domain(f: &Fun<'_>) -> Domain {
         cs.sort_by(f64::total_cmp);
         cs.dedup();
         let target = Target {
-            expr: &s.g,
+            expr: s.g.part(),
             k: 0,
             in_domain: false,
         };
@@ -1189,7 +1190,7 @@ pub fn domain(f: &Fun<'_>) -> Domain {
                                 && !x.is_point()
                                 && b == own
                             {
-                                let v = f.ser_of(&s.g, Interval::new(x.lo.0, x.hi.0), 0);
+                                let v = f.ser_of(s.g.part(), Interval::new(x.lo.0, x.hi.0), 0);
                                 let ok = match v {
                                     Ok(v) => {
                                         let v = v[0];
@@ -1212,7 +1213,7 @@ pub fn domain(f: &Fun<'_>) -> Domain {
                 }
                 Ok(None) => {
                     return unknown(
-                        format!("where {} is allowed is not decided", s.g.formula()),
+                        format!("where {} is allowed is not decided", s.g.part().formula()),
                         families,
                     );
                 }
@@ -1385,7 +1386,7 @@ pub fn defined_boxes(f: &Fun<'_>, w: f64) -> (Vec<IBox>, Vec<Claim>) {
                 break 'halving;
             }
             evals += 1;
-            let Ok(s) = f.ser_of(&f.expr, Interval::new(a, b), 0) else {
+            let Ok(s) = f.ser_of(f.expr.part(), Interval::new(a, b), 0) else {
                 break 'halving;
             };
             let v = s[0];

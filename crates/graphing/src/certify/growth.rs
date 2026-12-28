@@ -20,8 +20,8 @@ use std::convert::Infallible;
 
 use super::cert::{R, To, Toward};
 use super::fun::{Fun, affine};
-use crate::ast::{BinOp, Expr, Func};
-use crate::flat::{Asks, Below, FromLast, Part, View};
+use crate::ast::{BinOp, Func};
+use crate::flat::{Asks, Below, Expr, FromLast, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, series};
 use crate::simplify::q::Q;
@@ -997,7 +997,7 @@ impl Cx<'_, '_> {
 /// `None` when the rules don't decide it.
 pub fn limit(f: &Fun<'_>, at: Toward, over_x: bool) -> Option<To> {
     let e = if over_x {
-        Expr::bin(BinOp::Div, f.expr.clone(), Expr::X)
+        Expr::bin(BinOp::Div, f.expr.clone(), Expr::x().part())
     } else {
         f.expr.clone()
     };
@@ -1006,7 +1006,7 @@ pub fn limit(f: &Fun<'_>, at: Toward, over_x: bool) -> Option<To> {
         at,
         ctx: Ctx::new(f.opts),
     };
-    let a = cx.asy(e.flat().part());
+    let a = cx.asy(e.part());
     match a {
         Zero => Some(To::In {
             lo: R(0.0),

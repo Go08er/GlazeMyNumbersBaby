@@ -26,7 +26,7 @@ use std::collections::BinaryHeap;
 
 use super::cert::{Claim, R, Subject, Tail, XBox};
 use super::fun::{Fun, REACH, Stop, atomic, split, usable};
-use crate::ast::Expr;
+use crate::flat::{Expr, Part};
 use crate::interval::{Dec, DecInterval, Interval, Series};
 
 /// Boxes within this of 0 are not split (see `step`).
@@ -43,7 +43,7 @@ const TINY: f64 = 1e-290;
 #[derive(Clone)]
 pub struct Target<'e> {
     /// The expression: f's tree or one of its sub-trees.
-    pub expr: &'e Expr,
+    pub(crate) expr: Part<'e>,
     /// The derivative order: 0 for the value, 1 for f′, 2 for f″.
     pub k: usize,
     /// The boxes lie in f's proven domain, where f's side conditions hold
@@ -451,7 +451,7 @@ fn step(
                 super::fun::zero_factors(t.expr)
             }
         });
-        if fs.len() != 1 || fs[0] != *t.expr {
+        if fs.len() != 1 || fs[0].part() != t.expr {
             let ends: Vec<f64> = exacts
                 .iter()
                 .filter(|e| e.1 == j && finite && (e.0 == a || e.0 == b))
@@ -549,7 +549,7 @@ fn by_factors(
     let iv = Interval::new(a, b);
     let mut at: Option<f64> = None;
     for h in fs {
-        let s = fun.ser_of(h, iv, 1)?;
+        let s = fun.ser_of(h.part(), iv, 1)?;
         if !s[0].is_empty() && s[0].ne0() {
             continue;
         }
@@ -558,7 +558,7 @@ fn by_factors(
         }
         let mut hit = None;
         for &p in ends {
-            let v = fun.ser_of(h, Interval::point(p), 0)?[0];
+            let v = fun.ser_of(h.part(), Interval::point(p), 0)?[0];
             if v.lo() == 0.0 && v.hi() == 0.0 {
                 hit = Some(p);
             }

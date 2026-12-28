@@ -1,9 +1,8 @@
 //! Expression tree produced by the parser.
 
-use crate::flat::{self, New, View};
+use crate::flat::{self, New};
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 
@@ -682,27 +681,7 @@ impl Expr {
     /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`. Handy for tests,
     /// in the spirit of the original engine's `Formula` format.
     pub fn formula(&self) -> String {
-        let Ok(text) = self.flat().part().up(|e, below| {
-            let below = below.collect::<Vec<String>>().join(",");
-            let name = match e.view() {
-                View::Num(v, lit) => return Ok::<_, Infallible>(fmt_lit(v, lit)),
-                View::Const(Constant::Pi) => return Ok("pi".into()),
-                View::Const(Constant::E) => return Ok("e".into()),
-                View::X => return Ok("x".into()),
-                View::Y => return Ok("y".into()),
-                View::Var(n) => return Ok(n.into()),
-                View::Neg(_) => "Neg",
-                View::Degrees(_) => "Deg",
-                View::Bin(BinOp::Add, ..) => "Add",
-                View::Bin(BinOp::Sub, ..) => "Sub",
-                View::Bin(BinOp::Mul, ..) => "Mul",
-                View::Bin(BinOp::Div, ..) => "Div",
-                View::Bin(BinOp::Pow, ..) => "Pow",
-                View::Call(func, _) => func.name(),
-            };
-            Ok(format!("{name}({below})"))
-        });
-        text
+        self.flat().part().formula()
     }
 
     fn precedence(&self) -> u8 {
@@ -731,7 +710,7 @@ fn fmt_num(v: f64) -> String {
 /// double in the shortest digits that are exactly it (`0.5`), else in all
 /// of its digits; a number not known exactly as its double's shortest
 /// digits.
-fn fmt_lit(v: f64, lit: &Lit) -> String {
+pub(crate) fn fmt_lit(v: f64, lit: &Lit) -> String {
     match lit {
         Lit::Decimal(d) => d.to_string(),
         Lit::Exact if v.is_finite() => {

@@ -74,6 +74,15 @@ fn boxes() -> [Interval; 8] {
     .map(|(a, b)| Interval::new(a, b))
 }
 
+/// As the old form is printed.
+fn old(e: crate::flat::Expr) -> Expr {
+    e.part().tree()
+}
+
+fn all_old(all: Vec<crate::flat::Expr>) -> Vec<Expr> {
+    all.into_iter().map(old).collect()
+}
+
 /// Writes one more result.
 fn put(out: &mut String, result: impl std::fmt::Debug) {
     writeln!(out, "{result:?}").unwrap();
@@ -194,7 +203,10 @@ fn exactly(e: &Expr, opts: CompileOptions<'_>) -> String {
     let half = simplify::Q::new(-1, 2).unwrap();
     let points = [exact::Ex::int(0), exact::Ex::int(1), exact::Ex::int(3)];
     for x in points.into_iter().chain([exact::Ex::q(half)]) {
-        put(&mut out, exact::eval(e, x, opts.trig_unit, opts.variables));
+        put(
+            &mut out,
+            exact::eval(e.flat().part(), x, opts.trig_unit, opts.variables),
+        );
     }
     out
 }
@@ -274,20 +286,30 @@ fn proofs(e: &Expr, opts: CompileOptions<'_>) -> String {
 fn forms(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let f = Fun::new(e, opts, 1000, None);
-    put(&mut out, (&f.expr, fun::recentre(&f.expr)));
     put(
         &mut out,
-        (fun::affine(f.expr.flat().part()), fun::centres(&f)),
+        (f.expr.part().tree(), old(fun::recentre(f.expr.part()))),
     );
-    put(&mut out, fun::zero_factors(&f.expr));
-    put(&mut out, f.factors(&f.expr));
-    put(&mut out, fun::rational_derivs(&f.expr));
-    put(&mut out, fun::rational_numerators(&f.expr));
-    put(&mut out, (f.singular_args(), f.kink_args()));
+    put(&mut out, (fun::affine(f.expr.part()), fun::centres(&f)));
+    put(&mut out, all_old(fun::zero_factors(f.expr.part())));
+    put(&mut out, all_old(f.factors(f.expr.part())));
+    put(
+        &mut out,
+        fun::rational_derivs(f.expr.part()).map(|d| d.map(old)),
+    );
+    put(
+        &mut out,
+        fun::rational_numerators(f.expr.part()).map(|d| d.map(old)),
+    );
+    let singular = f.singular_args().into_iter().map(|(u, r)| (old(u), r));
+    put(
+        &mut out,
+        (singular.collect::<Vec<_>>(), all_old(f.kink_args())),
+    );
     let kinks = f.kink_args().into_iter().map(|a| (a, true, false));
     let kinks: Vec<_> = kinks.collect();
     for left in [true, false] {
-        put(&mut out, fun::one_sided(&f.expr, &kinks, left));
+        put(&mut out, old(fun::one_sided(f.expr.part(), &kinks, left)));
     }
     put(&mut out, f.evals());
     out
@@ -300,11 +322,14 @@ fn poles(e: &Expr, opts: CompileOptions<'_>) -> String {
     for x in &boxes()[..6] {
         for budget in [0, 1, 2, 3, 4, 6, 9, 1000] {
             let f = Fun::new(e, opts, budget, None);
-            put(&mut out, (pole::pole(&f, &f.expr, *x), f.evals()));
+            put(&mut out, (pole::pole(&f, f.expr.part(), *x), f.evals()));
             let f = Fun::new(e, opts, budget, None);
-            put(&mut out, (pole::pole_free(&f, &f.expr, *x), f.evals()));
+            put(
+                &mut out,
+                (pole::pole_free(&f, f.expr.part(), *x), f.evals()),
+            );
             let f = Fun::new(e, opts, budget, None);
-            let end = pole::end_pole(&f, &f.expr, *x, x.lo());
+            let end = pole::end_pole(&f, f.expr.part(), *x, x.lo());
             put(&mut out, (end, f.evals()));
         }
     }
@@ -316,7 +341,7 @@ fn tails(e: &Expr, opts: CompileOptions<'_>) -> String {
     let f = Fun::new(e, opts, 1000, None);
     for right in [true, false] {
         for m in [16.0, 1e6] {
-            put(&mut out, expand::Ex::new(&f, right, m).of(&f.expr));
+            put(&mut out, expand::Ex::new(&f, right, m).of(f.expr.part()));
             put(&mut out, expand::line(&f, right, m));
         }
     }
@@ -339,7 +364,7 @@ fn sides(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let f = Fun::new(e, opts, 5000, None);
     put(&mut out, side::sides(&f));
-    put(&mut out, simplify::side_conditions(&f.expr));
+    put(&mut out, simplify::side_conditions(&f.expr.part().tree()));
     put(&mut out, side::domain(&f).row);
     put(&mut out, f.evals());
     out
@@ -350,12 +375,18 @@ fn sides(e: &Expr, opts: CompileOptions<'_>) -> String {
 fn places(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let f = Fun::new(e, opts, 1000, None);
-    put(&mut out, (fun::exact_exponents(e), fun::zero_factors(e)));
+    put(
+        &mut out,
+        (
+            old(fun::exact_exponents(e.flat().part())),
+            all_old(fun::zero_factors(e.flat().part())),
+        ),
+    );
     for skip in [0, 1] {
         let kinks = f.kink_args().into_iter().skip(skip).step_by(2);
         let kinks: Vec<_> = kinks.map(|a| (a, false, true)).collect();
         for left in [true, false] {
-            put(&mut out, fun::one_sided(e, &kinks, left));
+            put(&mut out, old(fun::one_sided(e.flat().part(), &kinks, left)));
         }
     }
     let curve = IntervalFn::new(e.clone(), &opts);
@@ -531,7 +562,7 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
 
 /// Each of these shows a mistake that the equations in the files may not:
 /// planted in the code before a rewrite, it showed in none of those tried.
-const ALSO: [&str; 38] = [
+const ALSO: [&str; 41] = [
     // A sign lost in a difference in brackets.
     "x^2-(x-1)",
     // A logarithm's base and argument taken for each other; its derivative
@@ -591,6 +622,11 @@ const ALSO: [&str; 38] = [
     // A shared factor beside a negative rest; 0 taken for a positive term.
     "x*e^x+(-x)*2",
     "x^2+0",
+    // An exact extremum known only by a factor its slope's terms share, itself
+    // without an exact value there: subtracted, and negated.
+    "x*e^(-10/3*arctan(x))",
+    "2*e^(2/3*arctan(x))-x*e^(2/3*arctan(x))",
+    "-x*e^(-10/3*arctan(x))",
     // Whether a curve is lost in a box asked before the box is known to be
     // the narrowest; the halves of a stretch along y from its other end.
     "1/(x^2-x)",

@@ -21,8 +21,9 @@
 //! (Children are found from the last to the first, so pushed in that order
 //! they come off the list from the first to the last.)
 
-use crate::ast::{self, BinOp, Constant, Func, Lit};
+use crate::ast::{self, BinOp, Constant, Func, Lit, fmt_lit};
 use std::convert::Infallible;
+use std::fmt;
 use std::sync::Arc;
 
 /// An expression.
@@ -93,6 +94,15 @@ impl<'a> Iterator for FromLast<'a> {
         let (before, last) = self.0.split_at(self.0.len() - size);
         self.0 = before;
         Some(Part(last))
+    }
+}
+
+impl<'a> FromLast<'a> {
+    /// The same from the first to the last, to be had by number.
+    pub(crate) fn in_order(self) -> Vec<Part<'a>> {
+        let mut all: Vec<Part<'a>> = self.collect();
+        all.reverse();
+        all
     }
 }
 
@@ -196,6 +206,13 @@ pub enum Down<B> {
     Stop(B),
 }
 
+/// Until everything reads the flat form: as the old one is written.
+impl fmt::Display for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.part().tree().fmt(f)
+    }
+}
+
 impl Expr {
     /// The whole of it.
     pub fn part(&self) -> Part<'_> {
@@ -216,6 +233,26 @@ impl Expr {
         let mut nodes: Vec<Node> = operands.into_iter().flat_map(|a| a.nodes).collect();
         cover(&mut nodes, what, 0);
         Expr { nodes }
+    }
+
+    /// `what`, a node without operands.
+    pub(crate) fn leaf(what: What) -> Expr {
+        Expr::over(what, [])
+    }
+
+    /// The double `v` itself, exactly (a slider's value).
+    pub(crate) fn exact(v: f64) -> Expr {
+        Expr::leaf(What::Num(v, Lit::Exact))
+    }
+
+    /// `x`.
+    pub(crate) fn x() -> Expr {
+        Expr::leaf(What::X)
+    }
+
+    /// `f(a)`.
+    pub(crate) fn call(f: Func, a: Part<'_>) -> Expr {
+        Expr::over(What::Call(f), [a.to_expr()])
     }
 
     /// `-a`.
@@ -514,6 +551,17 @@ impl<'a> Part<'a> {
         nodes.map(move |(i, node)| Part(&self.0[i + 1 - node.size as usize..=i]))
     }
 
+    /// Every subexpression, each before its children and the first child
+    /// first.
+    pub(crate) fn top_down(self) -> impl Iterator<Item = Part<'a>> {
+        let mut todo = vec![self];
+        std::iter::from_fn(move || {
+            let part = todo.pop()?;
+            todo.extend(part.children());
+            Some(part)
+        })
+    }
+
     /// Whether `is` holds for any subexpression.
     pub fn any(self, is: impl Fn(Part<'a>) -> bool) -> bool {
         self.all().any(is)
@@ -532,6 +580,31 @@ impl<'a> Part<'a> {
     /// Until everything reads the flat form: this in the old one.
     pub fn tree(self) -> ast::Expr {
         self.into()
+    }
+
+    /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`.
+    pub(crate) fn formula(self) -> String {
+        let Ok(text) = self.up(|e, below| {
+            let below = below.collect::<Vec<String>>().join(",");
+            let name = match e.view() {
+                View::Num(v, lit) => return Ok::<_, Infallible>(fmt_lit(v, lit)),
+                View::Const(Constant::Pi) => return Ok("pi".into()),
+                View::Const(Constant::E) => return Ok("e".into()),
+                View::X => return Ok("x".into()),
+                View::Y => return Ok("y".into()),
+                View::Var(n) => return Ok(n.into()),
+                View::Neg(_) => "Neg",
+                View::Degrees(_) => "Deg",
+                View::Bin(BinOp::Add, ..) => "Add",
+                View::Bin(BinOp::Sub, ..) => "Sub",
+                View::Bin(BinOp::Mul, ..) => "Mul",
+                View::Bin(BinOp::Div, ..) => "Div",
+                View::Bin(BinOp::Pow, ..) => "Pow",
+                View::Call(func, _) => func.name(),
+            };
+            Ok(format!("{name}({below})"))
+        });
+        text
     }
 
     /// The longest way from the outermost node to a leaf, in nodes.

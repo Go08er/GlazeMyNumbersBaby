@@ -8,7 +8,7 @@
 //! rational multiple of an exact period) and then checked exactly (the
 //! function, or its derivative, evaluates to exactly 0 there).
 
-use crate::ast::{BinOp, Constant, Expr, Func, Lit};
+use crate::ast::{BinOp, Constant, Func, Lit};
 use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{DecInterval, Interval, elem};
@@ -753,15 +753,13 @@ impl Ex {
 /// `e` at x = `x`, exactly (`None` if undefined there, or not exactly
 /// computable here). Each number is its own exact value (`Lit`); a
 /// slider is its double.
-pub fn eval(
-    e: &Expr,
+pub(crate) fn eval(
+    e: Part<'_>,
     x: Ex,
     unit: TrigUnit,
     vars: &dyn crate::compile::VariableValues,
 ) -> Option<Ex> {
-    e.flat()
-        .part()
-        .up_some_by(|e| asks(e, unit), |e, below| value(e, below, x, unit, vars))
+    e.up_some_by(|e| asks(e, unit), |e, below| value(e, below, x, unit, vars))
 }
 
 /// What the value of a node takes (`None` if it has none here, whatever its
@@ -1381,6 +1379,7 @@ impl Ex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flat::Expr;
 
     fn q(n: i128, d: i128) -> Q {
         Q::new(n, d).unwrap()
@@ -1428,7 +1427,7 @@ mod tests {
         let at0 = |s: &str, vars: &dyn crate::compile::VariableValues| {
             let e = crate::equation::Equation::parse(&format!("y={s}")).unwrap();
             let e = e.explicit().unwrap().1.clone();
-            eval(&e, Ex::int(0), TrigUnit::Radians, vars)
+            eval(e.flat().part(), Ex::int(0), TrigUnit::Radians, vars)
         };
         for s in [
             "x mod a",
@@ -1468,8 +1467,8 @@ mod tests {
             (7, 5, 1),
             (-8, 5, -2),
         ] {
-            let e = Expr::call1(Func::Round, Expr::X);
-            let v = eval(&e, Ex::q(q(n, d)), TrigUnit::Radians, &());
+            let e = Expr::call(Func::Round, Expr::x().part());
+            let v = eval(e.part(), Ex::q(q(n, d)), TrigUnit::Radians, &());
             assert_eq!(v, Some(Ex::int(whole)), "{n}/{d}");
         }
     }
@@ -1526,7 +1525,7 @@ mod tests {
         let f = |s: &str, x: Ex, u: TrigUnit| {
             let eq = crate::Equation::parse(&format!("y={s}")).unwrap();
             let (_, e) = eq.explicit().unwrap();
-            eval(e, x, u, &vars)
+            eval(e.flat().part(), x, u, &vars)
         };
         let half_pi = Ex::Pi(q(1, 2));
         assert_eq!(f("cos(x)", half_pi, TrigUnit::Radians), Some(Ex::int(0)));

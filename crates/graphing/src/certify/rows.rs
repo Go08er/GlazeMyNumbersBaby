@@ -6,6 +6,7 @@ use super::fun::{Fun, Stop, usable};
 use super::pole::{bounded_near, end_pole, pole, pole_free};
 use super::side::{Domain, IBox};
 use crate::analysis::format::Nice;
+use crate::flat::{Part, View};
 use crate::interval::{Dec, DecInterval, Interval};
 use serde::{Deserialize, Serialize};
 
@@ -268,7 +269,7 @@ pub fn y_intercept(f: &Fun<'_>, dom: &Domain) -> Result<Row<Option<Enc>>, Stop> 
         }
     }
     // The original tree: 0 may be a hole the simplified form fills.
-    let v = f.ser_of(&f.expr, Interval::point(0.0), 0)?[0];
+    let v = f.ser_of(f.expr.part(), Interval::point(0.0), 0)?[0];
     let mut c = Certificate::new(Region::Points);
     if v.is_empty() {
         c.push(Claim::Undefined {
@@ -554,7 +555,7 @@ fn own_tree_too(f: &Fun<'_>, x: Enc, span: Interval, need: Dec) -> Result<bool, 
     if x.is_point() || f.eval == f.expr {
         return Ok(true);
     }
-    let own = f.ser_of(&f.expr, span, 0)?[0];
+    let own = f.ser_of(f.expr.part(), span, 0)?[0];
     Ok(!own.is_empty() && own.dec >= need)
 }
 
@@ -1087,7 +1088,7 @@ fn classify(
         return Ok((Near::Unknown, None));
     };
     let near = XBox::new(n.lo(), n.hi());
-    if pole(f, &f.eval, n)? {
+    if pole(f, f.eval.part(), n)? {
         return Ok((
             Near::Pole,
             Some(Claim::Unbounded {
@@ -1150,14 +1151,14 @@ pub fn gaps_clear(
         if k > 0
             && f.numerators
                 .as_ref()
-                .is_some_and(|n| n[k].exact_value() == Some(0.0))
+                .is_some_and(|n| n[k].part().exact_value() == Some(0.0))
         {
             continue;
         }
         if k > 0
             && let Some(d) = derivs
         {
-            let v = f.ser_of(&d[k - 1], iv, 0)?[0];
+            let v = f.ser_of(d[k - 1].part(), iv, 0)?[0];
             if !v.is_empty() && v.ne0() {
                 continue;
             }
@@ -1166,9 +1167,9 @@ pub fn gaps_clear(
         // one of its doubles and strictly monotone across it (so 0 nowhere
         // between the doubles).
         let tree = match (k, &f.numerators, derivs) {
-            (_, Some(n), _) => Some(&n[k]),
-            (0, None, _) => Some(&f.eval),
-            (_, None, Some(d)) => Some(&d[k - 1]),
+            (_, Some(n), _) => Some(n[k].part()),
+            (0, None, _) => Some(f.eval.part()),
+            (_, None, Some(d)) => Some(d[k - 1].part()),
             _ => None,
         };
         if let Some(t) = tree
@@ -1184,7 +1185,7 @@ pub fn gaps_clear(
             if let Some(n) = near
                 && n.lo() <= iv.lo()
                 && iv.hi() <= n.hi()
-                && pole_free(f, &f.eval, n)?
+                && pole_free(f, f.eval.part(), n)?
             {
                 continue;
             }
@@ -1214,12 +1215,7 @@ pub fn gaps_clear(
 /// where f's own tree is empty there. The first is what a pole needs: an
 /// enclosure of cot(2x) at 0 is the whole line, not empty, and the factor
 /// sin(x + x) its second derivative's tree keeps is 0 there.
-fn factors_clear(
-    f: &Fun<'_>,
-    e: &crate::ast::Expr,
-    g: Interval,
-    boxes: &[IBox],
-) -> Result<bool, Stop> {
+fn factors_clear(f: &Fun<'_>, e: Part<'_>, g: Interval, boxes: &[IBox]) -> Result<bool, Stop> {
     let left_out = |z: f64| {
         boxes.iter().any(|ib| {
             [ib.lo, ib.hi].iter().any(
@@ -1228,7 +1224,7 @@ fn factors_clear(
         })
     };
     for h in f.factors(e) {
-        let s = f.ser_of(&h, g, 1)?;
+        let s = f.ser_of(h.part(), g, 1)?;
         if !s[0].is_empty() && s[0].ne0() {
             continue;
         }
@@ -1239,7 +1235,7 @@ fn factors_clear(
             if !mono || q > g.hi() || zero.is_some() {
                 break;
             }
-            let v = f.ser_of(&h, Interval::point(q), 0)?[0];
+            let v = f.ser_of(h.part(), Interval::point(q), 0)?[0];
             if v.lo() == 0.0 && v.hi() == 0.0 {
                 zero = Some(q);
             }
@@ -1251,7 +1247,7 @@ fn factors_clear(
         if g.lo() < z
             && z < g.hi()
             && !left_out(z)
-            && !f.ser_of(&f.expr, Interval::point(z), 0)?[0].is_empty()
+            && !f.ser_of(f.expr.part(), Interval::point(z), 0)?[0].is_empty()
         {
             return Ok(false);
         }
@@ -1283,7 +1279,7 @@ fn gap_sign(
     if let Some(n) = around(x, boxes)
         && n.lo() <= g.lo()
         && g.hi() <= n.hi()
-        && pole_free(f, &f.eval, n)?
+        && pole_free(f, f.eval.part(), n)?
     {
         return Ok(sign_beside(c0, ib, is_lo));
     }
@@ -1415,7 +1411,7 @@ pub fn vertical(
             n.hull(Interval::new(x.lo.0, x.hi.0))
         };
         let near = XBox::new(n.lo(), n.hi());
-        if x.is_point() && end_pole(f, &f.eval, n, p)? {
+        if x.is_point() && end_pole(f, f.eval.part(), n, p)? {
             out.push(Spot::At(x));
             c.push(Claim::Unbounded {
                 near,
@@ -1566,7 +1562,7 @@ fn far_points(f: &Fun<'_>, right: bool, start: f64) -> Vec<f64> {
     let past = f.tails_past.get()[usize::from(right)];
     let mut ms = out_along(start);
     if f.simplifier {
-        for c in crate::simplify::limit::centres(&f.expr) {
+        for c in crate::simplify::limit::centres(&f.expr.part().tree()) {
             if (c > 0.0) == right {
                 ms.extend((0..=12).map(|k| c.abs() + f64::from(1u32 << k)));
             }
@@ -1723,13 +1719,13 @@ fn tail_sign_k(
     if !usable(&s, k) && !(f.smooth_tree && !s[0].is_empty() && s[0].dec >= Dec::Def) {
         return Ok(None);
     }
-    let Some(t) = f.derivs().map(|d| &d[k - 1]) else {
+    let Some(t) = f.derivs().map(|d| d[k - 1].part()) else {
         return Ok(None);
     };
     let whole = f.ser_of(t, tail_box(right, start), 0)?[0];
     let mut nonzero = !whole.is_empty() && whole.dec >= Dec::Dac;
     for h in f.factors(t) {
-        let v = f.ser_of(&h, tail_box(right, start), 0)?[0];
+        let v = f.ser_of(h.part(), tail_box(right, start), 0)?[0];
         nonzero &= !v.is_empty() && v.ne0();
     }
     let at = f.ser_of(t, Interval::point(if right { start } else { -start }), 0)?[0];
@@ -2067,8 +2063,9 @@ pub const RATIONAL: &str = "f = N/D exactly: ";
 /// rational f's marked so).
 fn simplifier_limit(f: &Fun<'_>, right: bool) -> Option<(TailEnd, Claim)> {
     let at = if right { "+∞" } else { "−∞" };
-    let (end, claim) = limit_of(f, &f.expr, right, at)?;
-    let rational = f.simplifier && crate::simplify::rational_form(&f.expr).is_some();
+    let e = f.expr.part().tree();
+    let (end, claim) = limit_of(f, &e, right, at)?;
+    let rational = f.simplifier && crate::simplify::rational_form(&e).is_some();
     match claim {
         Claim::Simplifier { fact } if rational => Some((
             end,
@@ -2250,6 +2247,8 @@ fn side_limit_fact(f: &Fun<'_>, p: f64, right: bool) -> Option<(TailEnd, Claim)>
     let shifted = Expr::bin(if right { BinOp::Add } else { BinOp::Sub }, pe, inv);
     let e = f
         .expr
+        .part()
+        .tree()
         .map(&|n| matches!(n, Expr::X).then(|| shifted.clone()));
     let at = format!("{p}{}", if right { "⁺" } else { "⁻" });
     limit_of(f, &e, true, &at)
@@ -2309,7 +2308,7 @@ fn primes_upto(n: u64) -> Vec<u64> {
 fn apart(f: &Fun<'_>, xs: &[f64]) -> Result<Option<Vec<Claim>>, Stop> {
     let mut vals = Vec::new();
     for &x in xs {
-        let v = f.ser_of(&f.expr, Interval::point(x), 0)?[0];
+        let v = f.ser_of(f.expr.part(), Interval::point(x), 0)?[0];
         if !v.is_empty() && v.dec >= Dec::Def && v.iv.is_bounded() {
             vals.push((x, v));
         }
@@ -2383,7 +2382,7 @@ pub fn period(
     let Some(s) = f.settings() else {
         return Ok(Row::unknown("no period proven"));
     };
-    let Some(per) = crate::simplify::prove_period(&f.expr, &s) else {
+    let Some(per) = crate::simplify::prove_period(&f.expr.part().tree(), &s) else {
         return Ok(Row::unknown("no period proven"));
     };
     let Some(pv) = piq_interval(per.value) else {
@@ -2457,9 +2456,9 @@ pub fn period(
         let mut found = false;
         for i in 0..24 {
             let x = 0.1 + i as f64 * pv.mid() / 24.0;
-            let a = f.ser_of(&f.expr, Interval::point(x), 0)?[0];
+            let a = f.ser_of(f.expr.part(), Interval::point(x), 0)?[0];
             let xs = Interval::point(x) + shift;
-            let b = f.ser_of(&f.expr, xs, 0)?[0];
+            let b = f.ser_of(f.expr.part(), xs, 0)?[0];
             let def = |v: &DecInterval| !v.is_empty() && v.dec >= Dec::Def && v.iv.is_bounded();
             if def(&a) && def(&b) && (a.hi() < b.lo() || b.hi() < a.lo()) {
                 for (bx, v) in [(Interval::point(x), a), (xs, b)] {
@@ -2505,7 +2504,7 @@ fn tail_interval(f: &Fun<'_>, right: bool, from: f64) -> Result<(TailEnd, Vec<Cl
     // f′ of one sign and moving away from 0 out along the tail (a sign
     // chain through f″, f‴): |f′| ≥ |f′(start)| > 0, so f goes to ±∞.
     let t = super::cover::Target {
-        expr: &f.eval,
+        expr: f.eval.part(),
         k: 1,
         in_domain: true,
     };
@@ -2580,7 +2579,7 @@ fn own_line(f: &Fun<'_>) -> Option<Claim> {
     if !f.simplifier {
         return None;
     }
-    if let Some(rf) = crate::simplify::rational_form(&f.expr) {
+    if let Some(rf) = crate::simplify::rational_form(&f.expr.part().tree()) {
         let (n, d) = (&rf.reduced.num, &rf.reduced.den);
         if d.degree() != Some(0) || n.degree().unwrap_or(0) > 1 {
             return None;
@@ -2596,7 +2595,7 @@ fn own_line(f: &Fun<'_>) -> Option<Claim> {
     if f.eval == f.expr {
         return None;
     }
-    let (m, b) = super::fun::affine(f.eval.flat().part())?;
+    let (m, b) = super::fun::affine(f.eval.part())?;
     Some(Claim::Simplifier {
         fact: format!("f = {m}·x + {b} on its domain (the simplifier's form): no asymptote"),
     })
@@ -2616,7 +2615,7 @@ fn value_at(f: &Fun<'_>, x: f64) -> Result<Option<DecInterval>, Stop> {
         return Ok(None);
     }
     if f.eval != f.expr {
-        let own = f.ser_of(&f.expr, Interval::point(x), 0)?[0];
+        let own = f.ser_of(f.expr.part(), Interval::point(x), 0)?[0];
         if own.is_empty() || own.dec < Dec::Def {
             return Ok(None);
         }
@@ -2893,9 +2892,9 @@ fn bends_away(f: &Fun<'_>, right: bool, start: f64) -> Result<Option<Claim>, Sto
         } else if f.smooth_tree
             && !s[0].is_empty()
             && s[0].dec >= Dec::Dac
-            && let Some(t) = f.derivs().map(|d| d[1].clone())
+            && let Some(t) = f.derivs().map(|d| d[1].part())
         {
-            let v = f.ser_of(&t, tail_box(right, m), 0)?[0];
+            let v = f.ser_of(t, tail_box(right, m), 0)?[0];
             if v.is_empty() || v.dec < Dec::Dac {
                 continue;
             }
@@ -2945,9 +2944,9 @@ fn slope_bounds(
         } else if f.smooth_tree
             && !s[0].is_empty()
             && s[0].dec >= Dec::Dac
-            && let Some(t) = f.derivs().map(|d| d[0].clone())
+            && let Some(t) = f.derivs().map(|d| d[0].part())
         {
-            let v = f.ser_of(&t, tail_box(right, m), 0)?[0];
+            let v = f.ser_of(t, tail_box(right, m), 0)?[0];
             if v.is_empty() || v.dec < Dec::Def {
                 continue;
             }
@@ -3081,7 +3080,7 @@ pub fn oblique(
             && matches!((r.num.degree(), r.den.degree()), (Some(n), Some(d)) if n == d + 1)
     };
     if f.simplifier
-        && let Some(rf) = crate::simplify::rational_form(&f.expr)
+        && let Some(rf) = crate::simplify::rational_form(&f.expr.part().tree())
         && !line_too_long(&rf.reduced)
     {
         let mut out = Vec::new();
@@ -3135,7 +3134,7 @@ pub fn oblique(
         }
         let dir = if right { LDir::PosInf } else { LDir::NegInf };
         let at = if right { "+∞" } else { "−∞" };
-        let over_x = Expr::bin(BinOp::Div, f.expr.clone(), Expr::X);
+        let over_x = Expr::bin(BinOp::Div, f.expr.part().tree(), Expr::X);
         let start = tail_start(f, right, scope.w);
         // f″ away from 0 on the tail: no line, by intervals alone.
         if let Some(bend) = bends_away(f, right, start)? {
@@ -3249,7 +3248,7 @@ fn periodic_rest(
     }
     let g = Expr::bin(
         BinOp::Sub,
-        f.expr.clone(),
+        f.expr.part().tree(),
         Expr::bin(BinOp::Mul, me, Expr::X),
     );
     let Ok(simple) = crate::simplify::simplify(&g, &s) else {
@@ -3548,11 +3547,11 @@ fn end_value(
             // A pole (two-sided, or at a domain end): ±∞ with f's sign
             // beside it.
             let n = match around(x, boxes) {
-                Some(n) => pole(f, &f.eval, n)?.then_some(n),
+                Some(n) => pole(f, f.eval.part(), n)?.then_some(n),
                 None => {
                     let p = if is_lo { x.hi.0 } else { x.lo.0 };
                     let n = beside(p, ib, is_lo);
-                    (x.is_point() && end_pole(f, &f.eval, n, p)?).then_some(n)
+                    (x.is_point() && end_pole(f, f.eval.part(), n, p)?).then_some(n)
                 }
             };
             if let Some(n) = n
@@ -3778,11 +3777,11 @@ pub fn range(
 /// base is odd or even with the exponent, any function of an even
 /// argument is even, an odd (even) function of an odd argument is odd
 /// (even). Each step maps f(−x) to ±f(x), and defined to defined.
-fn structural_parity(e: &crate::ast::Expr) -> Option<bool> {
+fn structural_parity(e: Part<'_>) -> Option<bool> {
     use crate::ast::{BinOp, Func};
     use crate::compile::{Reading, syntactic_rational, written_ratio};
-    use crate::flat::{Asks, View};
-    e.flat().part().up_some_by(
+    use crate::flat::Asks;
+    e.up_some_by(
         |e| {
             if !e.contains_x() {
                 return (!e.contains_y()).then_some(Asks::Nothing(true));
@@ -3870,7 +3869,7 @@ pub fn parity(f: &Fun<'_>, dom: &Domain) -> Result<Row<Parity>, Stop> {
     // only row certified for such an f; the independent replay passed it
     // by its own such rule.)
     if f.opts.trig_unit != crate::functions::TrigUnit::Degrees
-        && f.expr.any(&|e| matches!(e, crate::ast::Expr::Degrees(_)))
+        && f.expr.part().any(|e| matches!(e.view(), View::Degrees(_)))
     {
         return Ok(Row::unknown("° outside degrees mode"));
     }
@@ -3889,11 +3888,11 @@ pub fn parity(f: &Fun<'_>, dom: &Domain) -> Result<Row<Parity>, Stop> {
         }
     };
     if let Some(s) = f.settings()
-        && let Some(p) = prove_parity(&f.expr, &s)
+        && let Some(p) = prove_parity(&f.expr.part().tree(), &s)
     {
         return Ok(proven(p == P::Even, "simplifier"));
     }
-    if let Some(even) = structural_parity(&f.expr) {
+    if let Some(even) = structural_parity(f.expr.part()) {
         return Ok(proven(even, "its tree is built of even and odd parts"));
     }
     let mut c = Certificate::new(Region::Points);
@@ -3914,7 +3913,7 @@ pub fn parity(f: &Fun<'_>, dom: &Domain) -> Result<Row<Parity>, Stop> {
         }
     }
     for x in xs {
-        let at = |p: f64| f.ser_of(&f.expr, Interval::point(p), 0).map(|s| s[0]);
+        let at = |p: f64| f.ser_of(f.expr.part(), Interval::point(p), 0).map(|s| s[0]);
         let (a, b) = (at(x)?, at(-x)?);
         for (p, v) in [(x, a), (-x, b)] {
             if v.is_empty() {
