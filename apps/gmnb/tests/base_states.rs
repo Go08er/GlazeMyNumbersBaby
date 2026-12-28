@@ -1478,7 +1478,9 @@ fn graphings_keys_are_windows_calculators() {
         "clicktip:Graph options;wait:300;state;keys:{ctrl+-};state",
     ]
     .join(";");
-    let more = [("GMNB_EQUATIONS", "x+1;x")];
+    // Level lines, which the arrow doesn't lose, however far it goes: that
+    // depends on the machine.
+    let more = [("GMNB_EQUATIONS", "y=2;y=1")];
     let said = stepped(&display, "graph-keys", &steps, &more);
     let menus: Vec<_> = said
         .lines()
@@ -1526,6 +1528,7 @@ fn graphings_keys_are_windows_calculators() {
     let (started, moved, ended) = (&got[6], &got[7], &got[8]);
     assert_eq!(started[..2], ["focus GmnbGraphView", "on Trace"]);
     assert_ne!(started[3], "traced nothing");
+    assert_ne!(moved[3], "traced nothing");
     assert_ne!(moved[3], started[3]);
     assert_eq!(ended[..2], ["focus Trace", "on "]);
     assert_eq!(ended[3], "traced nothing");
@@ -1542,10 +1545,12 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(got[10][1], "on ");
 
     // The point traced follows the cursor as the window's size changes.
+    // A level line again, which is as near to it in the new size.
     let resized = "landed;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state;\
                    size:1200x720;wait:300;state";
-    let said = stepped(&display, "traced", resized, &[("GMNB_EQUATIONS", "x")]);
+    let said = stepped(&display, "traced", resized, &[("GMNB_EQUATIONS", "y=1")]);
     let (before, after) = (&states(&said)[0][3], &states(&said)[1][3]);
+    assert_ne!(before, "traced nothing");
     assert_ne!(after, "traced nothing");
     assert_ne!(before, after);
 
