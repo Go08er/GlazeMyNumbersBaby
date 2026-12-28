@@ -659,8 +659,8 @@ fn every_offset_shows_its_number_in_every_language() {
 }
 
 /// At GMNB's default size each field of "Add or subtract days" has its whole
-/// + beside it, and three digits are readable in it, with the focus and
-/// without: Days' + stood past the window's edge, and "65" isn't 365.
+/// plus button beside it, and three digits are readable in it, with the focus
+/// and without: Days' button stood past the window's edge, and "65" isn't 365.
 #[test]
 fn every_offset_fits_the_default_window() {
     let Some(display) = display() else {
