@@ -651,9 +651,15 @@ impl DatePage {
 
         {
             let (state, refresh, stack) = (state.clone(), refresh.clone(), stack.clone());
+            let (from, start) = (from.days.clone(), start.days.clone());
             mode.connect_active_name_notify(move |g| {
                 let diff = g.active_name().as_deref() == Some("diff");
-                state.borrow_mut().set_is_date_diff_mode(diff);
+                state.borrow_mut().choose_date_diff_mode(diff);
+                {
+                    let st = state.borrow();
+                    from.set_date(st.from_date().date_naive());
+                    start.set_date(st.start_date().date_naive());
+                }
                 stack.set_visible_child_name(if diff { "diff" } else { "add" });
                 refresh(Change::Replace);
             });

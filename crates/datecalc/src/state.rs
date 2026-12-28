@@ -245,6 +245,22 @@ impl DateCalculatorState {
         }
     }
 
+    /// The user's choice between the two calculations: the date the one began
+    /// from is the other's too ("From Date Field needs to persist across Date
+    /// Difference and Add Substract Date Mode", DateCalculator.xaml.cs
+    /// `DateCalcOption_Changed`).
+    pub fn choose_date_diff_mode(&mut self, value: bool) {
+        if self.is_date_diff_mode == value {
+            return;
+        }
+        self.set_is_date_diff_mode(value);
+        if value {
+            self.set_from_date(self.start_date);
+        } else {
+            self.set_start_date(self.from_date);
+        }
+    }
+
     /// Chooses between adding (`true`) and subtracting the offsets.
     pub fn set_is_add_mode(&mut self, value: bool) {
         if self.is_add_mode != value {

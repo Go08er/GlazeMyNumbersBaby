@@ -84,7 +84,7 @@ impl DatePage {
 
     pub fn update(&mut self, m: Msg, cx: &mut Cx) {
         match m {
-            Msg::DiffMode(diff) => self.state.set_is_date_diff_mode(diff),
+            Msg::DiffMode(diff) => self.state.choose_date_diff_mode(diff),
             Msg::Add(add) => self.state.set_is_add_mode(add),
             Msg::Step(i, d) => {
                 let v = self.offset(i as usize) + d;
