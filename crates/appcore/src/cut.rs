@@ -34,6 +34,49 @@ pub fn glyphs<T: Copy>(
     })
 }
 
+/// The part of a line to keep. A point keeps the start of each coordinate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    Start,
+    End,
+    Point,
+}
+
+/// The text to paint instead of a line that overflows. Each caret is a
+/// byte index and its position, including one just past the last character.
+pub fn text(s: &str, carets: &[(usize, f32)], view: f32, mark: f32, keep: Keep) -> String {
+    let width = |part: &[(usize, f32)]| part[part.len() - 1].1 - part[0].1;
+    let piece = |part: &[(usize, f32)], room: f32| {
+        let hidden = width(part) - room;
+        let offset = if keep == Keep::End { hidden } else { 0.0 };
+        let Some(show) = glyphs(offset, room, hidden, mark, "…") else {
+            return s[part[0].0..part[part.len() - 1].0].to_string();
+        };
+        if room <= mark {
+            return "…".to_string();
+        }
+        let x = part[0].1;
+        part.windows(2)
+            .filter_map(|p| {
+                let ((a, start), (b, end)) = (p[0], p[1]);
+                show(&s[a..b], start - x, end - x).map(|(ch, _)| ch)
+            })
+            .collect()
+    };
+    // "(x, y)": share the available width, giving either coordinate
+    // whatever the other doesn't need.
+    if keep == Keep::Point
+        && let Some(i) = carets.iter().position(|&(at, _)| s[at..].starts_with(", "))
+    {
+        let x = &carets[1..=i];
+        let y = &carets[i + 2..carets.len() - 1];
+        let room = view - (width(carets) - width(x) - width(y));
+        let left = (room / 2.0).max(room - width(y)).min(width(x));
+        return format!("({}, {})", piece(x, left), piece(y, room - left));
+    }
+    piece(carets, view)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,6 +94,17 @@ mod tests {
         assert_eq!(shown(0.0), "1234…");
         assert_eq!(shown(2.0), "…56…");
         assert_eq!(shown(4.0), "…7890");
+    }
+
+    #[test]
+    fn each_coordinate_gets_its_share_of_the_label() {
+        let point = |s: &str| {
+            let carets: Vec<_> = (0..=s.len()).map(|i| (i, i as f32)).collect();
+            text(s, &carets, 12.0, 1.0, Keep::Point)
+        };
+        assert_eq!(point("(1234567, 9876543)"), "(123…, 987…)");
+        assert_eq!(point("(1234567, 98)"), "(12345…, 98)");
+        assert_eq!(point("(1, 98765432)"), "(1, 987654…)");
     }
 
     #[test]

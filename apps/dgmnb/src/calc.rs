@@ -1579,7 +1579,7 @@ impl CalcPage {
                             txt::PANEL_EXPRESSION_MIN_SIZE,
                             t.fg_dim,
                         );
-                        f.label_fit(
+                        f.value_fit(
                             v,
                             &h.result,
                             ui::style(txt::PANEL_RESULT).tabular(),

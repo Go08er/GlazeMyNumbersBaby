@@ -1012,16 +1012,9 @@ impl GraphView {
             let bubble = &look.bubble;
             let text = tp.text();
             let layout = self.label_layout(&text, &bubble.font);
+            super::fit::cut_line(&layout, w, appcore::cut::Keep::Point);
             let tw = layout_width(&layout);
-            let (bw, bh) = (tw + mg::BUBBLE_PAD, mg::BUBBLE_H);
-            let mut bx = sx + mg::BUBBLE_OFFSET;
-            let mut by = sy - bh - mg::BUBBLE_OFFSET;
-            if bx + bw > w - mg::BUBBLE_EDGE {
-                bx = sx - bw - mg::BUBBLE_OFFSET;
-            }
-            if by < mg::BUBBLE_EDGE {
-                by = sy + mg::BUBBLE_OFFSET;
-            }
+            let [bx, by, bw, bh] = appcore::graph::trace_bubble(sx, sy, w, h, tw);
             bubble.draw(s, &graphene::Rect::new(bx, by, bw, bh));
             let cap = self.cap(&bubble.font);
             let tx = bx + (bw - tw) / 2.0;

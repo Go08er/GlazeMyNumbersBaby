@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use appcore::cut::{self, Keep};
 use gmnb_theme::types::Font;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -291,6 +292,24 @@ fn px(units: i32) -> f32 {
     units as f32 / pango::SCALE as f32
 }
 
+/// Change only the layout being painted. The widget and assistive
+/// technology keep the original text.
+pub fn cut_line(layout: &pango::Layout, room: f32, keep: Keep) {
+    let width = px(layout.extents().1.width());
+    if width <= room + cut::ROUNDING {
+        return;
+    }
+    let text = layout.text();
+    let mut carets: Vec<_> = text
+        .char_indices()
+        .map(|(i, _)| (i, px(layout.index_to_pos(i as i32).x())))
+        .collect();
+    carets.push((text.len(), width));
+    layout.set_text("…");
+    let mark = px(layout.extents().1.width());
+    layout.set_text(&cut::text(&text, &carets, room, mark, keep));
+}
+
 mod imp {
     use super::*;
 
@@ -322,9 +341,8 @@ mod imp {
         /// A binary number, set in two lines where it is too long for one
         /// ([`super::FitLabel::set_number`]).
         pub number: Cell<bool>,
-        /// A calculation, cut at its start where it is too long
-        /// ([`super::FitLabel::set_cut_start`]).
-        pub cut_start: Cell<bool>,
+        /// Which part of a long line to keep, if cuts are marked.
+        pub keep: Cell<Option<Keep>>,
     }
 
     impl Default for FitLabel {
@@ -343,7 +361,7 @@ mod imp {
                 shift: RefCell::default(),
                 field: Cell::new(None),
                 number: Cell::new(false),
-                cut_start: Cell::new(false),
+                keep: Cell::new(None),
             }
         }
     }
@@ -386,10 +404,8 @@ mod imp {
                 size = size.min(appcore::metrics::controls::key_label_most(h));
             }
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
-            // A line shrunk to fit may be a hair wider than its room.
-            if self.cut_start.get() && px(layout.extents().1.width()) > w - lead + 0.5 {
-                layout.set_ellipsize(pango::EllipsizeMode::Start);
-                layout.set_width(((w - lead) * pango::SCALE as f32) as i32);
+            if let Some(keep) = self.keep.get() {
+                cut_line(&layout, w - lead, keep);
             }
             // The capitals centred, on a whole pixel, as DGMNB sets a line
             // (`H`'s ink is the cap height).
@@ -460,6 +476,7 @@ mod imp {
             if let Some((size, lines)) = obj.halves(w, h) {
                 for (line, middle) in lines.iter().zip([-0.25, 0.25]) {
                     let layout = obj.layout_at_size(size, line, None);
+                    cut_line(&layout, w - lead, Keep::Start);
                     let baseline = baseline(None, size) + middle * h;
                     draw_line(s, &layout, across(&layout) + fx, baseline, &obj.color());
                 }
@@ -687,15 +704,15 @@ impl FitLabel {
     /// the least size, it is set in two lines
     /// ([`appcore::metrics::text::halves`]).
     pub fn set_number(&self, number: bool) {
+        self.keep(Keep::Start);
         if self.imp().number.replace(number) != number {
             self.queue_draw();
         }
     }
 
-    /// The text is a calculation: one too long at its least size loses its
-    /// start, with an "…" in its place, as the display's.
-    pub fn set_cut_start(&self, cut: bool) {
-        if self.imp().cut_start.replace(cut) != cut {
+    /// Mark a calculation or value too long for its place with an ellipsis.
+    pub fn keep(&self, keep: Keep) {
+        if self.imp().keep.replace(Some(keep)) != Some(keep) {
             self.queue_draw();
         }
     }
@@ -1173,6 +1190,46 @@ pub fn follow(label: &FitLabel, path: &'static str, min: f32, halo: Option<&'sta
 #[cfg(test)]
 mod tests {
     use super::{cell_middle, parse_markup};
+
+    #[test]
+    fn marks_every_cut_in_readouts() {
+        use super::{Keep, cut_line, px};
+        use pango::prelude::*;
+        let context = pangocairo::FontMap::default().create_context();
+        let paint = |s: &str, keep, width| {
+            let layout = pango::Layout::new(&context);
+            layout.set_text(s);
+            cut_line(&layout, width, keep);
+            assert!(
+                px(layout.extents().1.width()) <= width + appcore::cut::ROUNDING,
+                "{}",
+                layout.text()
+            );
+            layout.text().to_string()
+        };
+        for (s, keep) in [
+            ("1234567890 × 2345678901 + 9999 =", Keep::End),
+            ("1,267,650,600,228,229,401,496,703,205,376", Keep::Start),
+            ("1010 1111 1010 1111 1010 1111 1010 1111", Keep::Start),
+            ("199 years, 10 months, 4 weeks, 2 days", Keep::Start),
+            ("y=123456789012*x+0.123456789", Keep::Start),
+            // y=x, both axes from −2e25 to −1e25. Even one coordinate
+            // can be wider than half of the graph.
+            (
+                "(−15000000000000000000000000, ≈−15000000000000000000000000)",
+                Keep::Point,
+            ),
+        ] {
+            let shown = paint(s, keep, if keep == Keep::Point { 284.0 } else { 114.0 });
+            assert!(shown.contains('…'), "{shown}");
+            match keep {
+                Keep::Start => assert!(shown.ends_with('…')),
+                Keep::End => assert!(shown.starts_with('…')),
+                Keep::Point => assert!(shown.contains("…, ≈−15") && shown.ends_with("…)")),
+            }
+            assert_eq!(paint(s, keep, 1000.0), s);
+        }
+    }
 
     /// A key's markup is read as DGMNB reads it (`text.rs`
     /// `layout_markup`): only `<sup>` and `<sub>` are markup, any other

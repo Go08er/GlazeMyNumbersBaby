@@ -1516,7 +1516,7 @@ impl GraphPage {
         let sid = id("an-scroll");
         let off = f.scroll_begin(sid, body, "Function analysis");
         let mut y = body.y - off;
-        f.label_fit(
+        f.value_fit(
             Rect::new(
                 body.x + mg::ANALYSIS_TITLE_X,
                 y,
@@ -2002,17 +2002,9 @@ impl GraphPage {
             f.cv.circle(sx, sy, rad + mg::TRACE_HALO_GROW, t.surface);
             f.cv.circle(sx, sy, rad, color);
             let text = tp.text();
-            let line = f.layout(&text, SMALL);
-            let (bw, bh) = (line.width + mg::BUBBLE_PAD, mg::BUBBLE_H);
-            let mut bx = sx + mg::BUBBLE_OFFSET;
-            let mut by = sy - bh - mg::BUBBLE_OFFSET;
-            if bx + bw > r.right() - mg::BUBBLE_EDGE {
-                bx = sx - bw - mg::BUBBLE_OFFSET;
-            }
-            if by < r.y + mg::BUBBLE_EDGE {
-                by = sy + mg::BUBBLE_OFFSET;
-            }
-            let bubble = Rect::new(bx, by, bw, bh);
+            let line = f.cut_line(&text, SMALL, SMALL.size, r.w, appcore::cut::Keep::Point);
+            let [bx, by, bw, bh] = session::trace_bubble(sx - r.x, sy - r.y, r.w, r.h, line.width);
+            let bubble = Rect::new(r.x + bx, r.y + by, bw, bh);
             f.surface(bubble, shape::BUBBLE_RADIUS);
             f.draw_line(&line, bubble, Align::Center, t.fg);
             // Read as a screen reader should: "≈" as "approximately"; and

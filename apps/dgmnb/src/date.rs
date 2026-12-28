@@ -369,7 +369,7 @@ impl DatePage {
             );
             y += md::STEP_LABEL_RESULT;
             let res = Rect::new(col.x, y, col.w, md::RESULT_H);
-            f.label_fit(
+            f.value_fit(
                 res,
                 self.state.str_date_diff_result(),
                 style(txt::DATE_RESULT),
@@ -479,7 +479,7 @@ impl DatePage {
             } else {
                 t.fg
             };
-            f.label_fit(
+            f.value_fit(
                 res,
                 self.state.str_date_result(),
                 style(txt::DATE_RESULT),

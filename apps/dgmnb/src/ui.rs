@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use accesskit::Role;
+use appcore::cut::{self, Keep};
 use appcore::input::{self, Focus, FocusKey};
 use appcore::keys::{KeyKind, Plate};
 use appcore::metrics::{controls as ctl, focus, shape, text as txt};
@@ -369,14 +370,6 @@ pub fn focus_gone(hits: &[Hit], focus: Option<Id>, landing: Option<Id>) -> Optio
         .filter(|&f| !shown(f))
         .and(landing)
         .filter(|&l| shown(l))
-}
-
-/// The longest end of `s` that `fits` behind an "…".
-fn cut_start(s: &str, mut fits: impl FnMut(&str) -> bool) -> String {
-    let cut = |at: usize| format!("…{}", &s[at..]);
-    let starts: Vec<usize> = s.char_indices().map(|(at, _)| at).collect();
-    let first = starts.partition_point(|&at| !fits(&cut(at)));
-    cut(starts.get(first).copied().unwrap_or(s.len()))
 }
 
 /// The controls Tab goes through in a layer, `focus` having the focus: each
@@ -769,17 +762,27 @@ impl<'a, 'p> Frame<'a, 'p> {
         self.draw_line(&line, r, align, color);
     }
 
-    /// [`label_fit`](Self::label_fit) for a calculation, at the right: one too
-    /// long even at `min` px loses its start, with an "…" in its place.
-    pub fn expression_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color) {
-        let line = self.layout_fit(s, st, min, r.w);
-        // A line shrunk to fit may be a hair wider than its room.
-        if line.width <= r.w + 0.5 {
-            return self.draw_line(&line, r, Align::End, color);
+    /// A calculation or value must say where it was cut. Other labels
+    /// still use [`label_fit`](Self::label_fit).
+    pub fn cut_line(&mut self, s: &str, st: Style, min: f32, room: f32, keep: Keep) -> Line {
+        let line = self.layout_fit(s, st, min, room);
+        if line.width <= room + cut::ROUNDING {
+            return line;
         }
-        let st = Style { size: min, ..st };
-        let cut = cut_start(s, |s| self.text.width(s, st) <= r.w);
-        self.label(r, &cut, st, color, Align::End);
+        let size = line.glyphs.first().map_or(min, |g| g.size);
+        let st = Style { size, ..st };
+        let mark = self.text.width("…", st);
+        self.layout(&cut::text(s, &line.carets, room, mark, keep), st)
+    }
+
+    pub fn value_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color, align: Align) {
+        let line = self.cut_line(s, st, min, r.w, Keep::Start);
+        self.draw_line(&line, r, align, color);
+    }
+
+    pub fn expression_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color) {
+        let line = self.cut_line(s, st, min, r.w, Keep::End);
+        self.draw_line(&line, r, Align::End, color);
     }
 
     /// [`label_fit`](Self::label_fit) for a number that may be too long even
@@ -795,15 +798,17 @@ impl<'a, 'p> Frame<'a, 'p> {
     ) {
         let too_long = self.text.width(s, Style { size: min, ..st }) > r.w;
         let Some((first, second)) = txt::halves(s).filter(|_| too_long) else {
-            return self.label_fit(r, s, st, min, color, align);
+            return self.value_fit(r, s, st, min, color, align);
         };
         // The second is the longer one: both are set at its size.
         let most = st.size.min(r.h * txt::HALVES_SIZE);
         let wide = self.text.width(second, Style { size: most, ..st });
         let size = (most * (r.w / wide).min(1.0)).max(min);
         let (upper, lower) = r.take_top(r.h / 2.0);
-        self.label(upper, first, Style { size, ..st }, color, align);
-        self.label(lower, second, Style { size, ..st }, color, align);
+        for (row, half) in [(upper, first), (lower, second)] {
+            let line = self.cut_line(half, Style { size, ..st }, size, row.w, Keep::Start);
+            self.draw_line(&line, row, align, color);
+        }
     }
 
     /// Word-wrap `text` to `w`; returns the lines.
@@ -1468,14 +1473,49 @@ impl<'a, 'p> Frame<'a, 'p> {
 mod tests {
     use super::*;
 
-    /// A calculation too long for its room keeps its end, and its start is
-    /// seen to be missing: "…34 + 5" isn't 34 + 5.
     #[test]
-    fn a_calculation_is_cut_at_its_start() {
-        let fits = |most: usize| move |s: &str| s.chars().count() <= most;
-        assert_eq!(cut_start("1234 × 5", fits(7)), "…34 × 5");
-        assert_eq!(cut_start("1234 × 5", fits(4)), "…× 5");
-        assert_eq!(cut_start("1234 × 5", fits(0)), "…");
+    fn marks_every_cut_in_readouts() {
+        let mut pm = tiny_skia::Pixmap::new(200, 40).unwrap();
+        let (mut text, mut icons) = (Text::new(), Icons::default());
+        let input = Input::default();
+        let mut scrolls = HashMap::new();
+        text.record_boxes(true);
+        let mut frame = Frame::new(
+            Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            false,
+        );
+        let mut paint = |s: &str, keep, width| {
+            let line = frame.cut_line(s, BODY, BODY.size, width, keep);
+            assert!(line.width <= width + cut::ROUNDING, "{}", line.text);
+            line.text
+        };
+        for (s, keep) in [
+            ("1234567890 × 2345678901 + 9999 =", Keep::End),
+            ("1,267,650,600,228,229,401,496,703,205,376", Keep::Start),
+            ("1010 1111 1010 1111 1010 1111 1010 1111", Keep::Start),
+            ("199 years, 10 months, 4 weeks, 2 days", Keep::Start),
+            ("y=123456789012*x+0.123456789", Keep::Start),
+            // y=x, both axes from −2e25 to −1e25. Even one coordinate
+            // can be wider than half of the graph.
+            (
+                "(−15000000000000000000000000, ≈−15000000000000000000000000)",
+                Keep::Point,
+            ),
+        ] {
+            let shown = paint(s, keep, if keep == Keep::Point { 284.0 } else { 114.0 });
+            assert!(shown.contains('…'), "{shown}");
+            match keep {
+                Keep::Start => assert!(shown.ends_with('…')),
+                Keep::End => assert!(shown.starts_with('…')),
+                Keep::Point => assert!(shown.contains("…, ≈−15") && shown.ends_with("…)")),
+            }
+            assert_eq!(paint(s, keep, 1000.0), s);
+        }
     }
 
     /// What a field `w` wide draws of `e`, and where, its left edge at 0.

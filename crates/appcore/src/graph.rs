@@ -255,6 +255,26 @@ impl TraceKeys {
     }
 }
 
+/// Fit a traced point's label inside the graph. Prefer the space above
+/// and to the right of the point, then the opposite sides.
+pub fn trace_bubble(x: f32, y: f32, w: f32, h: f32, text: f32) -> [f32; 4] {
+    let (bw, bh) = ((text + mg::BUBBLE_PAD).min(w), mg::BUBBLE_H);
+    let mut left = x + mg::BUBBLE_OFFSET;
+    let mut top = y - bh - mg::BUBBLE_OFFSET;
+    if left + bw > w - mg::BUBBLE_EDGE {
+        left = x - bw - mg::BUBBLE_OFFSET;
+    }
+    if top < mg::BUBBLE_EDGE {
+        top = y + mg::BUBBLE_OFFSET;
+    }
+    [
+        left.clamp(0.0, w - bw),
+        top.clamp(0.0, (h - bh).max(0.0)),
+        bw,
+        bh,
+    ]
+}
+
 /// The trace cursor on a graph of `size`: `at` while that is inside it,
 /// else where upstream's starts, 40 pixels right of the middle and 40
 /// above it (RenderMain.cpp:129-134).
@@ -768,6 +788,14 @@ mod tests {
         assert_eq!(on("x+", true, true), (false, false, true));
         assert_eq!(on("", false, false), (false, true, true));
         assert_eq!(on(" ", false, true), (false, false, false));
+    }
+
+    #[test]
+    fn a_trace_label_stays_inside_the_graph() {
+        for x in [0.0, 150.0, 300.0] {
+            let [left, _, width, _] = trace_bubble(x, 50.0, 300.0, 100.0, 240.0);
+            assert!(left >= 0.0 && left + width <= 300.0);
+        }
     }
 
     /// The held arrows move the trace cursor together, 5 pixels a tick, 1
