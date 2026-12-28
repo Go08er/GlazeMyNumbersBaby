@@ -1109,10 +1109,11 @@ local options: { Option } = {
 		min = 0,
 		max = 1,
 		step = 0.05,
+		fine = 0.01,
 		default = 0.5,
 		format = "percent",
 	},
-	{ id = "gloss", type = "slider", group = "Glaze", label = "Gloss", min = 0, max = 1, step = 0.05, default = 0.7, format = "percent" },
+	{ id = "gloss", type = "slider", group = "Glaze", label = "Gloss", min = 0, max = 1, step = 0.05, fine = 0.01, default = 0.7, format = "percent" },
 	{ id = "running", type = "toggle", group = "Motion", label = "Running glaze", description = "It gathers, drips and closes again, slowly, also while you don't type", default = true },
 	{
 		id = "dripping",
