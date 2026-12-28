@@ -16,6 +16,10 @@ pub struct TextEdit {
     /// Takes digits alone (Date's offsets, as GMNB's numeric spin
     /// buttons): an insertion with anything else in it is refused whole.
     pub digits_only: bool,
+    /// Holds a number, whose cut shows without the focus ([`Frame::text_field`]).
+    ///
+    /// [`Frame::text_field`]: crate::ui::Frame::text_field
+    pub number: bool,
     /// Uncommitted input-method text shown at the caret.
     pub preedit: String,
     /// The value the text shows, if it is the page's ([`TextEdit::shows`]).

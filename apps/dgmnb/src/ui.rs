@@ -1082,6 +1082,18 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
     }
 
+    /// `number`, or as many of its characters as `w` has room for with an "…":
+    /// part of a number reads as another one.
+    fn number_at_rest(&mut self, number: &str, w: f32) -> String {
+        if self.text.width(number, BODY) <= w {
+            return number.to_string();
+        }
+        let cut = |n| number.chars().take(n).chain(['…']).collect::<String>();
+        let fits = |s: &String| self.text.width(s, BODY) <= w;
+        let cuts = (1..number.chars().count()).map(cut).take_while(fits);
+        cuts.last().unwrap_or_else(|| "…".into())
+    }
+
     /// A single-line text field.
     pub fn text_field(
         &mut self,
@@ -1111,7 +1123,11 @@ impl<'a, 'p> Frame<'a, 'p> {
             .rounded_border(r, shape::FIELD_RADIUS, border, border_w);
         let inner = r.inset_xy(field_pad_x(r.w), 0.0);
         self.push_clip(inner);
-        let shown = if e.preedit.is_empty() {
+        // Not being edited, a number stands from its start.
+        let at_rest = e.number && !focused;
+        let shown = if at_rest {
+            self.number_at_rest(&e.text, inner.w)
+        } else if e.preedit.is_empty() {
             e.text.clone()
         } else {
             let mut s = e.text.clone();
@@ -1121,7 +1137,11 @@ impl<'a, 'p> Frame<'a, 'p> {
         let line = self.text.layout(&shown, BODY);
         // Keep the caret in view.
         let caret = line.caret_x(e.cursor + e.preedit.len());
-        let scroll = (caret - inner.w + ctl::CARET_MARGIN).max(0.0);
+        let scroll = if at_rest {
+            0.0
+        } else {
+            (caret - inner.w + ctl::CARET_MARGIN).max(0.0)
+        };
         let x0 = inner.x - scroll;
         let base = inner.cy() + line.cap / 2.0;
         if focused && e.has_selection() {
@@ -1356,6 +1376,70 @@ impl<'a, 'p> Frame<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a field `w` wide draws of `e`, and where, its left edge at 0.
+    fn field_drawn(w: f32, e: &TextEdit, focused: bool) -> crate::text::Ink {
+        let mut pm = tiny_skia::Pixmap::new(200, 40).unwrap();
+        let (mut text, mut icons) = (Text::new(), Icons::default());
+        let input = Input {
+            focus: focused.then(|| id("field")),
+            ..Default::default()
+        };
+        let mut scrolls = HashMap::new();
+        text.record_boxes(true);
+        let canvas = Canvas::new(pm.as_mut(), 1.0, false);
+        let theme = Theme::new(false, None);
+        let mut f = Frame::new(
+            canvas,
+            &mut text,
+            &mut icons,
+            theme,
+            &input,
+            &mut scrolls,
+            true,
+        );
+        f.text_field(id("field"), Rect::new(0.0, 0.0, w, 36.0), e, "", false, "");
+        let value = f.nodes.as_ref().unwrap()[0].value.clone();
+        assert_eq!(value.as_deref(), Some(e.text.as_str()));
+        f.text.take_boxes().remove(0)
+    }
+
+    /// A number too long for its field says so while it isn't edited, and
+    /// begins at its start; edited, and for any other text, the caret's end
+    /// shows as ever.
+    #[test]
+    fn a_number_cut_in_its_field_says_so() {
+        for (typed, shown) in [
+            ("-10.93284", "-10.93…"),
+            ("1.23456789e-7", "1.2345…"),
+            ("1234567890", "123456…"),
+            ("-1234.5", "-1234.5"),
+        ] {
+            let mut e = TextEdit::new(typed, 24);
+            for (number, focused) in [(false, false), (false, true), (true, true)] {
+                e.number = number;
+                let ink = field_drawn(86.0, &e, focused);
+                assert_eq!(ink.text, typed);
+                let from_start = field_drawn(200.0, &e, focused).x;
+                assert_eq!(ink.x < from_start, typed != shown, "{typed}: {ink:?}");
+            }
+            let ink = field_drawn(86.0, &e, false);
+            assert_eq!(ink.text, shown);
+            assert_eq!(ink.x, field_drawn(200.0, &e, false).x);
+            assert!((ink.x + ink.w) as f32 <= 86.0 - ctl::FIELD_PAD_X, "{ink:?}");
+        }
+    }
+
+    /// One that just fits stands whole.
+    #[test]
+    fn a_number_that_just_fits_is_whole() {
+        let mut e = TextEdit::new("-10.93284", 24);
+        e.number = true;
+        let room = Text::new().width(&e.text, BODY);
+        let w = room + 2.0 * ctl::FIELD_PAD_X;
+        assert_eq!(field_drawn(w, &e, false).text, e.text);
+        assert!(field_drawn(w - 0.5, &e, false).text.ends_with('…'));
+    }
 
     /// A control is brought into view from where it is now, not from where
     /// it was drawn: the area scrolled since, or its content got shorter as

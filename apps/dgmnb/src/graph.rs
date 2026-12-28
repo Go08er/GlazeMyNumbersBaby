@@ -152,6 +152,13 @@ fn msg(m: Msg) -> AppMsg {
     AppMsg::Graph(m)
 }
 
+/// A bound's or a variable's text, not filled yet.
+fn number_edit() -> TextEdit {
+    let mut e = TextEdit::new("", 24);
+    e.number = true;
+    e
+}
+
 fn eq_field(eq: EquationId) -> ui::Id {
     id(("eq", eq))
 }
@@ -304,7 +311,7 @@ impl GraphPage {
             show_graph: false,
             side: Side::Equations,
             popup: None,
-            ranges: std::array::from_fn(|_| TextEdit::new("", 24)),
+            ranges: std::array::from_fn(|_| number_edit()),
             range_error: false,
             line_width: graphing::graph::DEFAULT_LINE_WIDTH,
             canvas: Rect::default(),
@@ -370,7 +377,7 @@ impl GraphPage {
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
-            let e = e.or_insert_with(|| TextEdit::new("", 24));
+            let e = e.or_insert_with(number_edit);
             if value_in(e) != Some(v.value()) {
                 e.show(v.value(), &format_value(v.value()));
             }
@@ -2325,6 +2332,20 @@ mod tests {
         assert_eq!(format_value(-0.0001), "0");
         assert_eq!(format_value(1e306), "1e306");
         assert_eq!(format_value(-2.5e20), "-2.5e20");
+    }
+
+    /// The bounds' fields and the variables' hold numbers, an equation's
+    /// doesn't.
+    #[test]
+    fn bounds_and_variables_are_numbers() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        g.popup = Some(Popup::Settings);
+        let equation = eq_field(g.rows[0].id);
+        assert!(!g.field(equation).unwrap().number);
+        for i in 0..4 {
+            assert!(g.field(range_field(i)).unwrap().number);
+        }
+        assert!(g.field(var_field("a")).unwrap().number);
     }
 
     /// Pre-review: a variable's slider works from the keyboard (and says

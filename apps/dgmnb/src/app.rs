@@ -1306,8 +1306,12 @@ impl App {
                         .is_some_and(|g| g.is_value_field(hit.id)) => {}
             Sense::Text => {
                 let shift = self.mods.shift_key();
-                if let Some(e) = self.field(hit.id) {
-                    let _ = (e, shift);
+                // Without the focus a number stood from its start.
+                if let Some(e) = self.field(hit.id)
+                    && before != Some(hit.id)
+                    && e.number
+                {
+                    e.home(shift);
                 }
                 self.click_field(hit.id, x, hit.rect, shift, double);
                 self.drag = Some((hit.id, x, y));
