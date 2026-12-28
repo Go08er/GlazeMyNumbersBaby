@@ -507,10 +507,12 @@ impl DatePage {
         stack.add_named(&add_box, Some("add"));
 
         let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        col.add_css_class("wc-plain");
         col.append(&mode);
         col.append(&stack);
-        let column = MaxWidth::new(&col, md::MAX_WIDTH as i32);
+        let slab = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        slab.add_css_class("wc-plain");
+        slab.append(&col);
+        let column = MaxWidth::new(&slab, md::MAX_WIDTH as i32);
         let scroll = gtk::ScrolledWindow::builder()
             .child(&column)
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -541,11 +543,18 @@ impl DatePage {
             ctx.hub.subscribe_style(&column, move |column, style| {
                 texts.apply(style);
                 let m = spacing(style, "layout.date.margin");
-                column.set_margin_top(m.top.round() as i32);
-                column.set_margin_end(m.right.round() as i32);
-                column.set_margin_bottom(m.bottom.round() as i32);
-                column.set_margin_start(m.left.round() as i32);
-                column.set_max(style.number("layout.date.max_width").round() as i32);
+                let [top, end, bottom, start] =
+                    [m.top, m.right, m.bottom, m.left].map(|px| super::slab_reach(style, px));
+                column.set_margin_top(m.top.round() as i32 - top);
+                column.set_margin_end(m.right.round() as i32 - end);
+                column.set_margin_bottom(m.bottom.round() as i32 - bottom);
+                column.set_margin_start(m.left.round() as i32 - start);
+                col.set_margin_top(top);
+                col.set_margin_end(end);
+                col.set_margin_bottom(bottom);
+                col.set_margin_start(start);
+                let max = style.number("layout.date.max_width").round() as i32;
+                column.set_max(max + start + end);
                 let gap = style.number("layout.date.gap");
                 below(
                     &from_bin,

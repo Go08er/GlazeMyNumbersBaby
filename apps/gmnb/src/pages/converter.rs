@@ -47,8 +47,9 @@ pub struct ConverterPage {
     vm: RefCell<UnitConverterViewModel>,
     root: SizeBin,
     layout: gtk::Box,
-    /// The values, in their scrolled view.
+    /// The values, and the slab they lie on, in their scrolled view.
     column: gtk::Box,
+    slab: gtk::Box,
     f1: Field,
     f2: Field,
     supp: ValueRows,
@@ -472,16 +473,18 @@ impl ConverterPage {
         section.append(&supp);
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.add_css_class("wc-plain");
         column.append(&f1.frame);
         column.append(&f1.dropdown);
         column.append(&swap);
         column.append(&f2.frame);
         column.append(&f2.dropdown);
         column.append(&section);
+        let slab = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        slab.add_css_class("wc-plain");
+        slab.append(&column);
         // With DGMNB's thumb (`scroller`), shown whenever the values are
         // longer than the view (a short window).
-        let values = crate::window::scroller(&ctx.hub, &column);
+        let values = crate::window::scroller(&ctx.hub, &slab);
         values.set_hexpand(true);
 
         let keypad = Keypad::new();
@@ -503,7 +506,8 @@ impl ConverterPage {
             vm: RefCell::new(vm),
             root: root.clone(),
             layout,
-            column: column.clone(),
+            column,
+            slab,
             f1,
             f2,
             supp,
@@ -741,22 +745,23 @@ impl ConverterPage {
         // their scrolled view to its top and its end: that much of the
         // page's margin (and of the gap before the keypad) is inside the
         // view instead, where the ring isn't cut, the values and the
-        // keypad staying put.
+        // keypad staying put. The slab reaches into it, too.
         let ring = match style.part("converter.value", "focus") {
             Some(Value::FocusRing(f)) => (f.width + f.offset).max(0.0),
             _ => 0.0,
         };
         let wide = w as f32 >= mc::WIDE;
         let gap_wide = style.number("layout.converter.gap_wide");
-        let room = |outside: f32| ring.min(outside).max(0.0).round() as i32;
-        let (top, side, end) = (
-            room(m.top),
-            room(m.left),
-            room(if wide { gap_wide } else { m.right }),
-        );
-        self.column.set_margin_top(top);
-        self.column.set_margin_start(side);
-        self.column.set_margin_end(end);
+        let edges = [m.top, m.left, if wide { gap_wide } else { m.right }];
+        let reach = edges.map(|outside| super::slab_reach(&style, outside));
+        let room = |i: usize| (ring.min(edges[i]).max(0.0).round() as i32).max(reach[i]);
+        let (top, side, end) = (room(0), room(1), room(2));
+        self.slab.set_margin_top(top - reach[0]);
+        self.slab.set_margin_start(side - reach[1]);
+        self.slab.set_margin_end(end - reach[2]);
+        self.column.set_margin_top(reach[0]);
+        self.column.set_margin_start(reach[1]);
+        self.column.set_margin_end(reach[2]);
         self.layout.set_margin_top(m.top.round() as i32 - top);
         self.layout
             .set_margin_end(m.right.round() as i32 - if wide { 0 } else { end });
@@ -784,7 +789,7 @@ impl ConverterPage {
             self.layout.set_spacing(gap);
             // Less the margins in whole pixels, as the page has them.
             let area = h as f32 - m.top.round() - m.bottom.round();
-            let (values, ..) = self.column.measure(gtk::Orientation::Vertical, -1);
+            let (values, ..) = self.slab.measure(gtk::Orientation::Vertical, -1);
             let pad_h = (area - (values - top + gap) as f32)
                 .min(area * mc::PAD_SHARE)
                 .clamp(mc::PAD_MIN_H, mc::PAD_MAX_H);
@@ -973,7 +978,7 @@ impl ConverterPage {
         self.currency_box.set_visible(currency);
         // Its lines are as high as they are; the other values' rows fill
         // the page.
-        self.column.set_valign(if currency {
+        self.slab.set_valign(if currency {
             gtk::Align::Start
         } else {
             gtk::Align::Fill
