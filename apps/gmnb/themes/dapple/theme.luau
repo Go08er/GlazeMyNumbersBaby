@@ -221,6 +221,13 @@ local function style(ctx: Ctx): Style
 	local faint = mix(ink, wall, 0.48)
 
 	local surface = if dark then mix(wall, black, 0.16) else mix(wall, white, 0.62)
+	-- Let the tree show through the graph. At night the wall reaches
+	-- at most 0.31 in red and green, 0.35 in blue (Ginkgo). By day even
+	-- the deepest shade leaves at least 0.42. Keep the plane within the
+	-- same bounds as the desktop shows through, white at night or black
+	-- by day.
+	local plane = if dark then alpha(black, 1 - 0.8 / (1 + 2.3 * see)) else alpha(white, 1 - 0.4 / (1 + 1.5 * see))
+	local axis = alpha(ink, if dark then 0.70 else 0.81)
 	local second = if dark then mix(wall, white, 0.07) else mix(wall, white, 0.25)
 	local line = if dark then mix(wall, white, 0.20) else mix(wall, here.shade, 0.32)
 	local danger = legible(if dark then "#ffab9c" else "#a3281c", if dark then second else under, 4.6)
@@ -420,7 +427,14 @@ local function style(ctx: Ctx): Style
 			row = { radius = 14 },
 			toolbar = { background = alpha(surface, 0.94), radius = 16 },
 			analysis = { card = { background = second, border = false, radius = 16 } },
-			canvas = { background = surface, radius = 18, border = false, trace = { bubble = { background = second, border = false, radius = 12, shadow = afloat } } },
+			canvas = {
+				background = plane,
+				radius = 18,
+				border = false,
+				axis = { color = axis, width = 1.3 },
+				label = { color = axis },
+				trace = { bubble = { background = second, border = false, radius = 12, shadow = afloat } },
+			},
 		},
 	}
 end
@@ -568,7 +582,7 @@ return {
 	name = "Dapple",
 	description = "A calculator in the shade of a tree, its leaves in a gentle breeze. Keys stir them, and a result shakes one loose. Only their shadow is ever seen, always behind the numbers.",
 	author = "GMNB",
-	version = "1.2",
+	version = "1.4",
 	fonts = { "fonts/YsabeauOffice.ttf" },
 	credits = { { title = "Ysabeau Office typeface", file = "fonts/OFL-YsabeauOffice.txt" } },
 	options = options,
