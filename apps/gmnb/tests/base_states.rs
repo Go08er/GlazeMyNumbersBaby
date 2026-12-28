@@ -1291,6 +1291,45 @@ fn states(said: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Tab goes the same way in a language read from right to left: across a
+/// keypad, Programmer's bar and its bits from the left, where they stand in
+/// every language, and from Years to Days, which stand from the right there.
+#[test]
+fn tab_goes_the_same_way_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let keys = "landed;focus:wc-key;state;tab;state;tab;state;tab;state";
+    let bits = "landed;clicktip:Bit toggling keypad;focus:wc-mem;state;tab;state;tab;state;\
+                focus:wc-bit;state;tab;state;tab;state";
+    let offsets = "landed;focus:wc-spin;focuskeys:1;tab;focuskeys:2;tab;focuskeys:3;state;\
+                   backtab;state;backtab;state";
+    for (mode, steps, third) in [
+        ("standard", keys, "focus Clear (Esc)"),
+        ("programmer", bits, ""),
+        ("date", offsets, "focus 1"),
+    ] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_MODE", mode),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            let said = stepped(&display, "tab", steps, &more);
+            let focus = |s: Vec<String>| s.into_iter().next().unwrap_or_default();
+            states(&said).into_iter().map(focus).collect::<Vec<_>>()
+        });
+        assert!(left[2].contains(third), "{mode}: {left:?}");
+        assert_eq!(left, right, "{mode}");
+    }
+}
+
 /// Graphing's keys as Windows Calculator's: Enter goes to the next
 /// equation, or to a new one after the last; the empty last one can't be
 /// removed, and after a removal the next has the focus, as an equation does

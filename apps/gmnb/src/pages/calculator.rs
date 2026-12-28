@@ -487,6 +487,8 @@ impl CalculatorPage {
         let row = Cells::new(appcore::metrics::controls::TEXT_BUTTON_GAP);
         // Text straight on the backdrop: the scrim of a see-through window.
         row.add_css_class("wc-plain");
+        // Its buttons stand from the left in every language: Tab follows.
+        row.set_direction(gtk::TextDirection::Ltr);
         // Named as upstream's (ClearMemoryButton "Clear all memory", ...),
         // their tooltips read as descriptions.
         let all: &[(B, &str, &str, &str)] = &[
@@ -779,6 +781,8 @@ impl CalculatorPage {
         bar.set_share(mpg::bar_share);
         bar.add_css_class("wc-plain");
         bar.add_css_class("wc-short-row");
+        // As the memory row.
+        bar.set_direction(gtk::TextDirection::Ltr);
         bar.set_height_request(mpg::BAR_H as i32);
         let in_bar = |w: &gtk::Widget, width: f32, inset: f32| {
             w.set_margin_top(mpg::BAR_PAD_Y as i32);

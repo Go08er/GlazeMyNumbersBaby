@@ -499,7 +499,10 @@ impl Default for Keypad {
 
 impl Keypad {
     pub fn new() -> Self {
-        Self::default()
+        let pad = Self::default();
+        // Its keys stand from the left in every language: Tab follows them.
+        pad.set_direction(gtk::TextDirection::Ltr);
+        pad
     }
 
     /// The gap its keys would be laid out with if it weren't short.

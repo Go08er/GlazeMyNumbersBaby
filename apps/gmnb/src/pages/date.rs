@@ -418,11 +418,15 @@ impl DatePage {
         let (yb, years, yi, yl) = spin(S::YEARS_LABEL, &texts, &pad);
         let (mb, months, mi, ml) = spin(S::MONTHS_LABEL, &texts, &pad);
         let (db, days, di, dl) = spin(S::DAYS_LABEL, &texts, &pad);
-        let spins = gtk::Box::new(gtk::Orientation::Horizontal, md::OFFSETS_GAP as i32);
-        spins.set_homogeneous(true);
-        spins.append(&yb);
-        spins.append(&mb);
-        spins.append(&db);
+        // A grid: in a box the toolkit's Tab goes from left to right even where
+        // Years is at the right.
+        let spins = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(md::OFFSETS_GAP as i32)
+            .build();
+        for (cell, column) in [yb, mb, db].iter().zip(0..) {
+            spins.attach(cell, column, 0, 1, 1);
+        }
         // DGMNB's three cells fall on fractions of a pixel, the toolkit's
         // boxes on whole ones: each number is set where DGMNB's field puts
         // it, past its step button and the field's inset and padding. Right to
