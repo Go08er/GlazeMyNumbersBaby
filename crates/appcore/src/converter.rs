@@ -27,7 +27,8 @@ pub fn currency_cache_path(app: &str) -> PathBuf {
 /// rather than being filtered into a different number ("1e3" is not 13).
 /// Its number is read in the language ([`crate::locale::pasted`]).
 pub fn paste(vm: &mut UnitConverterViewModel, text: &str, language_separator: char) {
-    let text = crate::locale::pasted(text, language_separator);
+    // The view model forgets a minus that a space follows ("- 1.5").
+    let text = crate::locale::pasted(text, language_separator).replace(' ', "");
     // Converter validation depends only on the category group, so any
     // converter mode will do.
     let checked = copypaste::validate_paste_expression_with_group(

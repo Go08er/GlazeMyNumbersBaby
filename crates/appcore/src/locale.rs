@@ -58,7 +58,9 @@ fn separator_of(name: &CStr) -> Option<char> {
 /// ([`decimal_separator`]), and groups digits elsewhere, as it does in
 /// `calcvm` and `unitconv`.
 pub fn pasted(text: &str, language_separator: char) -> String {
-    let text = text.chars().filter_map(plain);
+    let text: Vec<char> = text.chars().map(plain).collect();
+    let kept = (0..text.len()).filter(|&at| !groups_digits(&text, at));
+    let text = kept.map(|at| text[at]);
     if language_separator != ',' {
         return text.collect();
     }
@@ -76,47 +78,66 @@ pub fn pasted(text: &str, language_separator: char) -> String {
     read + &with_point(&number)
 }
 
-/// A digit, decimal point or grouping sign of any language as `calcvm` and
-/// `unitconv` know it. They drop spaces themselves. A digit of another script
-/// is made a sign they refuse: `copypaste` accepts it in Programmer, and then
-/// leaves it out of the number.
-fn plain(c: char) -> Option<char> {
-    let digit = |zero: u32| char::from_digit(u32::from(c) - zero, 10);
+/// A digit, decimal point or space of any language as `calcvm` and `unitconv`
+/// know it. A digit of another script is made a sign they refuse: `copypaste`
+/// accepts it in Programmer, and then leaves it out of the number.
+fn plain(c: char) -> char {
+    let digit = |zero: u32| char::from_digit(u32::from(c) - zero, 10).unwrap_or(c);
     match c {
         '\u{660}'..='\u{669}' => digit(0x660),
         '\u{6F0}'..='\u{6F9}' => digit(0x6F0),
-        '\u{66B}' => Some('.'),
-        // Swiss and Arabic grouping.
-        '\'' | '\u{2019}' | '\u{66C}' => None,
-        '\u{A0}' | '\u{2009}' | '\u{202F}' => Some(' '),
-        c if c.is_numeric() && !c.is_ascii() => Some('\u{FFFD}'),
-        c => Some(c),
+        '\u{66B}' => '.',
+        '\u{A0}' | '\u{2009}' | '\u{202F}' => ' ',
+        c if c.is_numeric() && !c.is_ascii() => '\u{FFFD}',
+        c => c,
     }
+}
+
+/// Whether the character there is an apostrophe or the Arabic sign between a
+/// digit and a group of three. Elsewhere it stays, for `copypaste` to judge:
+/// `5'11"` is no length of 511, and Programmer has its own rule for `'`.
+fn groups_digits(text: &[char], at: usize) -> bool {
+    let digit = |at: usize| text.get(at).is_some_and(char::is_ascii_digit);
+    matches!(text[at], '\'' | '\u{2019}' | '\u{66C}')
+        && at > 0
+        && digit(at - 1)
+        && (at + 1..=at + 3).all(digit)
+        && !text.get(at + 4).is_some_and(|c| c.is_alphanumeric())
 }
 
 /// `number`, of digits, `.` and `,`, with its decimal point as `.` and
 /// nothing between its groups, where the language's separator is a comma.
 ///
-/// With both signs, the last one is the point. A sign alone that stands there
-/// more than once groups by three digits; otherwise each is a point, which is
-/// no number (`24.12.2026`, `1,2,3`). A single `.` alone is the point here
-/// too, though Windows reads `1.500` as 1500 in German: Copy writes 1.5 as
-/// `1.5` in every language, and it has to come back as the same number.
+/// Of both signs the last is the point and the other groups; one alone that
+/// stands there more than once groups. Groups have three digits, but for the
+/// first. What isn't so gets a point for each sign, and two are no number
+/// (`24.12.2026`, `1,2,3`, `1.5,`).
+///
+/// A single `.` alone is the point here too, though Windows reads `1.500` as
+/// 1500 in German: Copy writes 1.5 as `1.5` in every language, and it has to
+/// come back as the same number.
 fn with_point(number: &str) -> String {
-    let Some(last) = number.chars().rfind(|c| matches!(c, '.' | ',')) else {
-        return number.to_string();
+    let points = number.replace(',', ".");
+    let Some((whole, fraction)) = points.rsplit_once('.') else {
+        return points;
     };
+    let last = number.as_bytes()[whole.len()];
+    let once = number.bytes().filter(|&c| c == last).count() == 1;
     let both = number.contains('.') && number.contains(',');
-    let several = number.matches(last).count() > 1;
-    let by_three = number.split(last).skip(1).all(|group| group.len() == 3);
-    let grouped = !both && several && by_three;
-    number
-        .chars()
-        .filter_map(|c| match c {
-            '.' | ',' => (!grouped && c == last).then_some('.'),
-            digit => Some(digit),
-        })
-        .collect()
+    if both && once && in_groups(whole) {
+        whole.replace('.', "") + "." + fraction
+    } else if !both && !once && in_groups(&points) {
+        points.replace('.', "")
+    } else {
+        points
+    }
+}
+
+/// Whether `.` stands only between groups of three digits, the first of any
+/// length but none.
+fn in_groups(digits: &str) -> bool {
+    let mut groups = digits.split('.');
+    groups.next().is_some_and(|first| !first.is_empty()) && groups.all(|group| group.len() == 3)
 }
 
 /// What Copy takes of a number shown grouped with `,`: where the language's
@@ -227,6 +248,17 @@ mod tests {
                 ("1\u{A0}234,5", "1234.5"),
                 ("1\u{202F}234,5", "1234.5"),
                 ("1\u{2009}234\u{2009}567,8", "1234567.8"),
+                ("1,234,567.8", "1234567.8"),
+                ("- 1,5", "-1.5"),
+                ("-\u{A0}1,5", "-1.5"),
+                ("-\u{202F}1,5", "-1.5"),
+                ("1.5,", "Invalid input"),
+                ("24.12.2026,", "Invalid input"),
+                ("1.23,456.7", "Invalid input"),
+                (",123.4", "Invalid input"),
+                (",123,456", "Invalid input"),
+                ("1.234,5,6", "Invalid input"),
+                ("5'11\"", "Invalid input"),
             ],
         );
     }
@@ -244,6 +276,13 @@ mod tests {
                 ("1,2,3", "123"),
                 ("1'234.5", "1234.5"),
                 ("1\u{2019}234.5", "1234.5"),
+                ("1'234'567", "1234567"),
+                ("1\u{2019}234\u{2019}567", "1234567"),
+                ("5'11\"", "Invalid input"),
+                ("1'234'56", "Invalid input"),
+                ("- 1.5", "-1.5"),
+                ("-\u{A0}1.5", "-1.5"),
+                ("-\u{202F}1.5", "-1.5"),
                 ("1,23,456.78", "123456.78"),
                 ("1\u{202F}234.5", "1234.5"),
                 ("1٫5", "1.5"),
@@ -279,7 +318,8 @@ mod tests {
         assert_eq!(programmer("1,234", '.'), "1234");
     }
 
-    /// Digits are read in every script or not at all, never some of them.
+    /// Digits are read in every script or not at all, never some of them, and
+    /// an apostrophe that doesn't stand between them is an error.
     #[test]
     fn no_pasted_digit_is_left_out() {
         for separator in ['.', ','] {
@@ -295,7 +335,7 @@ mod tests {
                 vm.paste(&pasted(text, separator));
                 assert_eq!(vm.copy_text(), want, "{text}");
             }
-            for text in ["१२", "1२", "１２", "1２", "5²"] {
+            for text in ["१२", "1२", "１２", "1２", "5²", "1''2", "'123", "123'"] {
                 for mode in [
                     CalcMode::Standard,
                     CalcMode::Scientific,
