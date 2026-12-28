@@ -528,6 +528,7 @@ impl CalcPanel {
                 appcore::metrics::text::PANEL_EXPRESSION_MIN_SIZE,
             );
             expr.set_margin_end(mp::EXPRESSION_TRIM as i32);
+            expr.set_cut_start(true);
             let res = line_label(
                 &item.result,
                 "wc-hist-result",

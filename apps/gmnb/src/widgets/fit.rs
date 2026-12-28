@@ -322,6 +322,9 @@ mod imp {
         /// A binary number, set in two lines where it is too long for one
         /// ([`super::FitLabel::set_number`]).
         pub number: Cell<bool>,
+        /// A calculation, cut at its start where it is too long
+        /// ([`super::FitLabel::set_cut_start`]).
+        pub cut_start: Cell<bool>,
     }
 
     impl Default for FitLabel {
@@ -340,6 +343,7 @@ mod imp {
                 shift: RefCell::default(),
                 field: Cell::new(None),
                 number: Cell::new(false),
+                cut_start: Cell::new(false),
             }
         }
     }
@@ -382,6 +386,11 @@ mod imp {
                 size = size.min(appcore::metrics::controls::key_label_most(h));
             }
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
+            // A line shrunk to fit may be a hair wider than its room.
+            if self.cut_start.get() && px(layout.extents().1.width()) > w - lead + 0.5 {
+                layout.set_ellipsize(pango::EllipsizeMode::Start);
+                layout.set_width(((w - lead) * pango::SCALE as f32) as i32);
+            }
             // The capitals centred, on a whole pixel, as DGMNB sets a line
             // (`H`'s ink is the cap height).
             // Worked out as it is drawn, from the allocations then.
@@ -679,6 +688,14 @@ impl FitLabel {
     /// ([`appcore::metrics::text::halves`]).
     pub fn set_number(&self, number: bool) {
         if self.imp().number.replace(number) != number {
+            self.queue_draw();
+        }
+    }
+
+    /// The text is a calculation: one too long at its least size loses its
+    /// start, with an "…" in its place, as the display's.
+    pub fn set_cut_start(&self, cut: bool) {
+        if self.imp().cut_start.replace(cut) != cut {
             self.queue_draw();
         }
     }

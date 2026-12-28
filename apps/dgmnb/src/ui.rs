@@ -361,6 +361,14 @@ pub fn focus_gone(hits: &[Hit], focus: Option<Id>, landing: Option<Id>) -> Optio
         .filter(|&l| shown(l))
 }
 
+/// The longest end of `s` that `fits` behind an "…".
+fn cut_start(s: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+    let cut = |at: usize| format!("…{}", &s[at..]);
+    let starts: Vec<usize> = s.char_indices().map(|(at, _)| at).collect();
+    let first = starts.partition_point(|&at| !fits(&cut(at)));
+    cut(starts.get(first).copied().unwrap_or(s.len()))
+}
+
 /// The controls Tab goes through in a layer, `focus` having the focus: each
 /// that takes it, but of a list ([`Arrows::List`], [`Arrows::Choice`]) one
 /// row alone, the focused one, else the chosen one, else the first.
@@ -749,6 +757,19 @@ impl<'a, 'p> Frame<'a, 'p> {
     pub fn label_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color, align: Align) {
         let line = self.layout_fit(s, st, min, r.w);
         self.draw_line(&line, r, align, color);
+    }
+
+    /// [`label_fit`](Self::label_fit) for a calculation, at the right: one too
+    /// long even at `min` px loses its start, with an "…" in its place.
+    pub fn expression_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color) {
+        let line = self.layout_fit(s, st, min, r.w);
+        // A line shrunk to fit may be a hair wider than its room.
+        if line.width <= r.w + 0.5 {
+            return self.draw_line(&line, r, Align::End, color);
+        }
+        let st = Style { size: min, ..st };
+        let cut = cut_start(s, |s| self.text.width(s, st) <= r.w);
+        self.label(r, &cut, st, color, Align::End);
     }
 
     /// [`label_fit`](Self::label_fit) for a number that may be too long even
@@ -1421,6 +1442,16 @@ impl<'a, 'p> Frame<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A calculation too long for its room keeps its end, and its start is
+    /// seen to be missing: "…34 + 5" isn't 34 + 5.
+    #[test]
+    fn a_calculation_is_cut_at_its_start() {
+        let fits = |most: usize| move |s: &str| s.chars().count() <= most;
+        assert_eq!(cut_start("1234 × 5", fits(7)), "…34 × 5");
+        assert_eq!(cut_start("1234 × 5", fits(4)), "…× 5");
+        assert_eq!(cut_start("1234 × 5", fits(0)), "…");
+    }
 
     /// A control is brought into view from where it is now, not from where
     /// it was drawn: the area scrolled since, or its content got shorter as

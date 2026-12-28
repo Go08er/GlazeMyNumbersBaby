@@ -1067,14 +1067,7 @@ impl CalcPage {
             mc::EXPRESSION_H
         });
         let e = self.vm.expression();
-        f.label_fit(
-            expr,
-            &e,
-            SMALL,
-            txt::EXPRESSION_MIN_SIZE,
-            t.fg_dim,
-            Align::End,
-        );
+        f.expression_fit(expr, &e, SMALL, txt::EXPRESSION_MIN_SIZE, t.fg_dim);
         let max = if compact {
             txt::DISPLAY_VALUE_COMPACT.size
         } else {
@@ -1557,13 +1550,12 @@ impl CalcPage {
                         );
                         let inner = row.inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y);
                         let (e, v) = inner.take_top(mp::EXPRESSION_H);
-                        f.label_fit(
+                        f.expression_fit(
                             e.take_left(e.w - mp::EXPRESSION_TRIM).0,
                             &h.expression,
                             SMALL,
                             txt::PANEL_EXPRESSION_MIN_SIZE,
                             t.fg_dim,
-                            Align::End,
                         );
                         f.label_fit(
                             v,
