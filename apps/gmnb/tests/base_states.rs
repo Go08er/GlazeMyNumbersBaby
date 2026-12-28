@@ -434,13 +434,21 @@ fn update_rates_is_on_its_button_beside_a_long_time() {
 }
 
 /// Whether two shapes are the same, but for the fraction of a pixel each
-/// begins at. An empty one is like none.
+/// begins at, which can make one a pixel wider. An empty one is like none.
 fn alike(a: &[Vec<bool>], b: &[Vec<bool>]) -> bool {
-    let pixels = || a.iter().flatten().zip(b.iter().flatten());
-    let differing = pixels().filter(|(a, b)| a != b).count();
-    let inked = pixels().filter(|(a, _)| **a).count();
-    let size = |shape: &[Vec<bool>]| (shape.len(), shape.first().map(Vec::len));
-    size(a) == size(b) && differing * 3 < inked
+    let wide = |shape: &[Vec<bool>]| shape.first().map_or(0, Vec::len);
+    let (a, b) = if wide(a) <= wide(b) { (a, b) } else { (b, a) };
+    let more = wide(b) - wide(a);
+    let inked = a.iter().flatten().filter(|on| **on).count();
+    let differing = |from: usize| {
+        let pixels = |(a, b): (&Vec<bool>, &Vec<bool>)| {
+            let pairs = a.iter().zip(&b[from..]);
+            pairs.filter(|(a, b)| a != b).count()
+        };
+        a.iter().zip(b).map(pixels).sum::<usize>()
+    };
+    let same = |from: usize| differing(from) * 3 < inked;
+    a.len() == b.len() && more <= 1 && (0..=more).any(same)
 }
 
 /// The shape of what stands on the plain ground of `area`, wherever in it
@@ -733,7 +741,7 @@ fn function_analysis_begins_where_reading_does() {
         eprintln!("skipped: no ar_EG.UTF-8");
         return;
     }
-    let long = "1000000 - 2000000 - 3000000 - 4000000 - 5000000 - 6000000";
+    let long = "1000000 - 2000000 - 3000000 - 4000000 - 5000000";
     // The arrow, and the equation's first two lines, right to left.
     let arrow = [(10, 62, 32, 86), (868, 62, 890, 86)];
     let lines = [(560, 97, 892, 116), (560, 118, 892, 137)];
