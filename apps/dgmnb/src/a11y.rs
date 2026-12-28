@@ -1833,12 +1833,12 @@ mod tests {
         }
     }
 
-    /// The header's window controls aren't focused by a click, as GTK's
-    /// (which can't take the focus at all): with the focus where it was,
-    /// Enter after maximizing doesn't restore, and is "=" after clicking a
-    /// key. Every other control in the header is, as GMNB's header bar
-    /// buttons. Each layout the header has: normal, maximized, compact,
-    /// Settings; each page's own buttons.
+    /// The header's window controls can't take the focus, by Tab or by a
+    /// click, as GMNB's: with the focus where it was, Enter after maximizing
+    /// doesn't restore, and is "=" after clicking a key. Every other control
+    /// in the header takes it by both, as GMNB's header bar buttons do. Each
+    /// layout the header has: normal, maximized, compact, Settings; each
+    /// page's own buttons.
     #[test]
     fn window_controls_leave_the_focus_where_it_is() {
         use crate::ui::id;
@@ -1875,12 +1875,12 @@ mod tests {
                         Some(&graph),
                     )
                 });
-                for h in hits.iter().filter(|h| h.focusable) {
-                    let control = window_controls.contains(&h.id);
-                    assert_eq!(h.focus_on_click, !control, "{mode:?}: {:?}", h.msg);
-                    if control {
+                for h in &hits {
+                    if window_controls.contains(&h.id) {
+                        assert!(!h.focusable, "{mode:?}: {:?}", h.msg);
                         seen.push(h.id);
-                    } else {
+                    } else if h.focusable {
+                        assert!(h.focus_on_click, "{mode:?}: {:?}", h.msg);
                         others += 1;
                     }
                 }

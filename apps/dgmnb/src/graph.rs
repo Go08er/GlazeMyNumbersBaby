@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use appcore::KeyPress;
-use appcore::graph::{self as session, SavedEquation};
+use appcore::graph::{self as session, AngleUnit, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg, shape, text as txt};
@@ -18,7 +18,7 @@ use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
-use graphing::{EquationId, Graph, TrigUnit, Viewport};
+use graphing::{EquationId, Graph, Viewport};
 use tiny_skia::PathBuilder;
 use winit::event_loop::EventLoopProxy;
 
@@ -47,7 +47,7 @@ pub enum Msg {
     Line(EquationId, LineStyle),
     SettingsPopup(bool),
     ApplyRanges,
-    Units(TrigUnit),
+    Units(AngleUnit),
     Thickness(usize),
     ZoomIn,
     ZoomOut,
@@ -158,6 +158,13 @@ fn msg(m: Msg) -> AppMsg {
     AppMsg::Graph(m)
 }
 
+/// A bound's or a variable's text, not filled yet ([`TextEdit::max_chars`]).
+fn number_edit(max_chars: usize) -> TextEdit {
+    let mut e = TextEdit::new("", max_chars);
+    e.number = true;
+    e
+}
+
 fn eq_field(eq: EquationId) -> ui::Id {
     id(("eq", eq))
 }
@@ -166,26 +173,57 @@ fn range_field(i: usize) -> ui::Id {
     id(("range", i))
 }
 
-/// What a bound with an exponent shows at rest, where `fits` tells what the
-/// field has room for: too long as it was typed, it is written the usual way
-/// (`-1.2345678e-7`), and then digits after its point give way (`-1.23…e-7`).
-/// The sign, the digit before the point and the exponent always stay. `None`
-/// for any other text.
-fn bound_at_rest(text: &str, point: char, mut fits: impl FnMut(&str) -> bool) -> Option<String> {
-    let value = variable::parse_bound(text, point).filter(|_| text.contains(['e', 'E']))?;
+/// What a bound's field shows at rest, where `fits` tells what it has room
+/// for. Too long as it was typed, a number is written the usual way, and then
+/// digits after its point give way (`-10.93…`). Where its size wouldn't show
+/// so, or it was typed with an exponent, it has one (`1.23…e9`): the sign, the
+/// digit before the point and the exponent always stay. Text that is no number
+/// loses its end.
+fn bound_at_rest(text: &str, point: char, mut fits: impl FnMut(&str) -> bool) -> String {
     if fits(text) {
-        return Some(text.to_string());
+        return text.to_string();
+    }
+    let Some(value) = variable::parse_bound(text, point) else {
+        let start = |kept| text.chars().take(kept).chain(['…']).collect::<String>();
+        let starts = (0..text.chars().count()).map(start);
+        return starts.take_while(|s| fits(s)).last().unwrap_or_default();
+    };
+    if !text.contains(['e', 'E']) {
+        let plain = variable::bound_shown(&value.to_string(), point);
+        let shorter = with_fewer_decimals(&plain, "", point, &mut fits);
+        // `0.000…` doesn't tell its size.
+        let tells = |s: &String| value == 0.0 || s.contains(|c| matches!(c, '1'..='9'));
+        if let Some(shorter) = shorter.filter(tells) {
+            return shorter;
+        }
     }
     let usual = variable::bound_shown(&format!("{value:e}"), point);
-    let (number, exponent) = usual.split_once('e')?;
-    let Some((whole, decimals)) = number.split_once(point).filter(|_| !fits(&usual)) else {
-        return Some(usual);
-    };
-    let shorter = (1..decimals.len())
-        .rev()
-        .map(|kept| format!("{whole}{point}{}…e{exponent}", &decimals[..kept]))
-        .find(|shorter| fits(shorter));
-    shorter.or_else(|| Some(format!("{whole}…e{exponent}")))
+    let (number, exponent) = usual.split_at(usual.find('e').unwrap_or(usual.len()));
+    with_fewer_decimals(number, exponent, point, fits).unwrap_or_else(|| {
+        match number.split_once(point) {
+            Some((whole, _)) => format!("{whole}…{exponent}"),
+            None => usual.clone(),
+        }
+    })
+}
+
+/// `number` and its `exponent` with as many decimals as fit, one at the least,
+/// and an "…" for the others.
+fn with_fewer_decimals(
+    number: &str,
+    exponent: &str,
+    point: char,
+    mut fits: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    let all = format!("{number}{exponent}");
+    if fits(&all) {
+        return Some(all);
+    }
+    let (whole, decimals) = number.split_once(point)?;
+    (1..decimals.len())
+        .map(|kept| format!("{whole}{point}{}…{exponent}", &decimals[..kept]))
+        .take_while(|shorter| fits(shorter))
+        .last()
 }
 
 fn var_field(name: &str) -> ui::Id {
@@ -268,6 +306,15 @@ impl GraphPage {
         self.equations_reread();
     }
 
+    pub fn angle_unit(&self) -> AngleUnit {
+        self.graph.trig_unit().into()
+    }
+
+    pub fn set_angle_unit(&mut self, unit: AngleUnit) {
+        self.graph_mut().set_trig_unit(unit.into());
+        self.equations_reread();
+    }
+
     /// The graph read every equation afresh (Number precision, the trig
     /// unit): the variables, the plot and the analysis follow, as after an
     /// edit (R14-M-01; errors are drawn from the graph each frame). An
@@ -342,7 +389,7 @@ impl GraphPage {
             show_graph: false,
             side: Side::Equations,
             popup: None,
-            ranges: std::array::from_fn(|_| TextEdit::new("", 24)),
+            ranges: std::array::from_fn(|_| number_edit(24)),
             range_error: false,
             line_width: graphing::graph::DEFAULT_LINE_WIDTH,
             canvas: Rect::default(),
@@ -410,7 +457,7 @@ impl GraphPage {
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
-            let e = e.or_insert_with(|| TextEdit::new("", 0));
+            let e = e.or_insert_with(|| number_edit(0));
             if variable::committed(&e.text, separator) != Some(v.value()) {
                 e.set_text(&variable::shown(v.value(), separator));
             }
@@ -765,10 +812,7 @@ impl GraphPage {
                 }
             }
             Msg::ApplyRanges => self.apply_ranges(),
-            Msg::Units(u) => {
-                self.graph_mut().set_trig_unit(u);
-                self.equations_reread();
-            }
+            Msg::Units(u) => self.set_angle_unit(u),
             Msg::Thickness(i) => {
                 self.picture = None;
                 self.line_width = graphing::graph::LINE_WIDTHS[i.min(3)];
@@ -1634,6 +1678,8 @@ impl GraphPage {
     fn keypad(&mut self, f: &mut Frame, r: Rect) {
         let rows = GRAPH_PAD.len();
         let cols = GRAPH_PAD[0].len();
+        // Its keys type into an equation, and an analysis shows none.
+        let on = matches!(self.side, Side::Equations);
         f.group(id("graph-pad"), accesskit::Role::Group, "Keypad", r);
         f.plates(r, (rows, cols), mg::PAD_GAP, &GRAPH_PAD_PLATES);
         for (ri, row) in GRAPH_PAD.iter().enumerate() {
@@ -1654,7 +1700,7 @@ impl GraphPage {
                     look,
                     appcore::keys::graph_pad_name(label),
                     msg(Msg::Pad(insert)),
-                    true,
+                    on,
                 );
                 // Upstream's GraphingNumPad keys are CalculatorButtons,
                 // which ignore Enter (graphing has none of its own here)
@@ -2259,9 +2305,9 @@ impl GraphPage {
                         f.text.width(text, BODY) <= room
                     });
                     let rest = AtRest {
-                        text: short.as_deref().unwrap_or(&edit.text),
+                        text: &short,
                         placeholder: "",
-                        min_size: short.is_some().then_some(txt::BOUND_MIN_SIZE),
+                        min_size: Some(txt::BOUND_MIN_SIZE),
                     };
                     f.text_field_at_rest(range_field(i), e, edit, rest, self.range_error, label);
                 }
@@ -2283,19 +2329,12 @@ impl GraphPage {
                     Align::Start,
                 );
                 let seg = Rect::new(inner.x, inner.y + 158.0, inner.w, 30.0);
-                let unit = self.graph.trig_unit();
-                for (i, (u, label)) in [
-                    (TrigUnit::Radians, "Radians"),
-                    (TrigUnit::Degrees, "Degrees"),
-                    (TrigUnit::Grads, "Gradians"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let unit = self.angle_unit();
+                for (i, u) in AngleUnit::ALL.into_iter().enumerate() {
                     f.button(
                         id(("gunit", i)),
                         seg.cell(1, 3, 0, i, 4.0),
-                        label,
+                        u.label(),
                         SMALL,
                         msg(Msg::Units(u)),
                         true,
@@ -2356,6 +2395,20 @@ fn release_free_memory() {
 mod tests {
     use super::*;
     use crate::text::Ink;
+
+    /// The bounds' fields and the variables' hold numbers, an equation's
+    /// doesn't.
+    #[test]
+    fn bounds_and_variables_are_numbers() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        g.popup = Some(Popup::Settings);
+        let equation = eq_field(g.rows[0].id);
+        assert!(!g.field(equation).unwrap().number);
+        for i in 0..4 {
+            assert!(g.field(range_field(i)).unwrap().number);
+        }
+        assert!(g.field(var_field("a")).unwrap().number);
+    }
 
     /// Pre-review: a variable's slider works from the keyboard (and says
     /// its number).
@@ -2926,7 +2979,7 @@ mod tests {
                 g.update(Msg::Line(first(g), LineStyle::Dot), cx)
             }),
             ("the unit", |g, cx| {
-                g.update(Msg::Units(TrigUnit::Degrees), cx)
+                g.update(Msg::Units(AngleUnit::Degrees), cx)
             }),
             ("the precision", |g, _| {
                 g.set_number_precision(session::NumberPrecision::at_position(3.0))
@@ -3492,6 +3545,11 @@ mod tests {
             .unwrap();
         assert!(node.focusable && node.scrollable);
 
+        // The keypad has no equation to type into.
+        let mut nodes = f.nodes.as_ref().unwrap().iter();
+        let key = nodes.find(|n| n.id == id(("gpad", 0usize, 0usize)));
+        assert!(key.expect("keypad drawn").disabled);
+
         // R8-M-05: the results reach Linux assistive technology, as labels
         // inside each card, monotonicity rows included.
         let out = crate::a11y::exported(f.nodes.as_ref().unwrap());
@@ -3953,9 +4011,12 @@ mod tests {
     fn a_long_bound_shows_its_minus() {
         let mut g = GraphPage::for_test(session::from_list("x"));
         for (field, bound, drawn) in bounds_drawn(&mut g, |_| {}) {
-            assert_eq!(drawn.text, bound);
-            let from = field.x + ctl::FIELD_PAD_X;
+            let start = drawn.text.trim_end_matches('…');
+            assert!(bound.starts_with(start), "{bound}: {}", drawn.text);
+            assert_eq!(start == bound, !drawn.text.ends_with('…'));
+            let (from, to) = (field.x + ctl::FIELD_PAD_X, field.right() - ctl::FIELD_PAD_X);
             assert!(drawn.x as f32 >= from, "{bound}");
+            assert!((drawn.x + drawn.w) as f32 <= to + 1.0, "{bound}");
         }
     }
 
@@ -3980,25 +4041,63 @@ mod tests {
         }
     }
 
-    /// Only digits after the point give way, however the bound was typed.
+    /// Only digits after the point give way, however the bound was typed, and
+    /// a number whose whole part is too long, or whose size wouldn't show, has
+    /// an exponent.
     #[test]
     fn a_long_bound_keeps_its_size_in_sight() {
         for (typed, shown) in [
-            ("1.5E-7", Some("1.5E-7")),
-            ("-1.2345678e-108", Some("-1…e-108")),
-            ("-123456789e-8", Some("-1.234…e0")),
-            ("-12.3456789e-8", Some("-1.23…e-7")),
-            ("-1.2345678e-0000000008", Some("-1.23…e-8")),
-            ("-0.000000000001234e13", Some("-1.234e1")),
-            ("\u{2212}1.2345678e8", Some("-1.234…e8")),
-            ("-1.2.3456789e-8", None),
-            ("-9.411764705", None),
+            ("1.5E-7", "1.5E-7"),
+            ("-1.2345678e-108", "-1…e-108"),
+            ("-123456789e-8", "-1.234…e0"),
+            ("-12.3456789e-8", "-1.23…e-7"),
+            ("-1.2345678e-0000000008", "-1.23…e-8"),
+            ("-0.000000000001234e13", "-1.234e1"),
+            ("\u{2212}1.2345678e8", "-1.234…e8"),
+            ("-9.411764705", "-9.41176…"),
+            ("-10.93284", "-10.93284"),
+            ("-1234567.25", "-1.234…e6"),
+            ("1234567890", "1.2345…e9"),
+            ("-100000000", "-1e8"),
+            ("0.0000000000", "0"),
+            ("-0.0000000012", "-1.2e-9"),
+            ("-00000000012", "-12"),
+            ("-1.2.3456789e-8", "-1.2.345…"),
+            ("1234567890e400", "12345678…"),
         ] {
             let nine = |text: &str| text.chars().count() <= 9;
-            assert_eq!(bound_at_rest(typed, '.', nine).as_deref(), shown, "{typed}");
-            let (typed, shown) = (typed.replace('.', ","), shown.map(|s| s.replace('.', ",")));
+            assert_eq!(bound_at_rest(typed, '.', nine), shown, "{typed}");
+            let (typed, shown) = (typed.replace('.', ","), shown.replace('.', ","));
             assert_eq!(bound_at_rest(&typed, ',', nine), shown, "{typed}");
         }
+    }
+
+    /// Typed and applied, and once the options are opened again, a bound too
+    /// long for its field says so; the graph has the whole number.
+    #[test]
+    fn a_long_bound_applied_shows_that_it_is_cut() {
+        let typed = ["-1234567,25", "1234567890", "-100000000", "10,93284756"];
+        let shown = ["-1,23…e6", "1,23…e9", "-1e8", "10,932…"];
+        let mut g = GraphPage::build(session::from_list("x"), None, ',');
+        let apply = |g: &mut GraphPage| {
+            for (i, typed) in typed.into_iter().enumerate() {
+                let field = g.field(range_field(i)).unwrap();
+                field.select_all();
+                typed.chars().for_each(|c| field.type_in(&c.to_string()));
+            }
+            g.apply_ranges();
+        };
+        let applied = bounds_drawn(&mut g, apply);
+        let opened = bounds_drawn(&mut g, |_| {});
+        for fields in [applied, opened] {
+            let (whole, drawn): (Vec<_>, Vec<_>) =
+                fields.into_iter().map(|(_, e, ink)| (e, ink.text)).unzip();
+            assert_eq!(whole, typed);
+            assert_eq!(drawn, shown);
+        }
+        let vp = g.vp.unwrap();
+        let bounds = [vp.x_min, vp.x_max, vp.y_min, vp.y_max];
+        assert_eq!(bounds, [-1234567.25, 1234567890.0, -1e8, 10.93284756]);
     }
 
     /// As it was left after typing, the caret at its end, it is drawn whole

@@ -787,6 +787,26 @@ pub fn word_size_button_name(size: calcvm::WordSize) -> &'static str {
 /// What upstream calls the F-E button (ftoeButton).
 pub const FTOE_BUTTON_NAME: &str = "Scientific notation";
 
+/// Scientific's and Programmer's clear key, its label and its tip: CE while
+/// a number is being entered, which keeps the calculation.
+pub fn clear_key(entry: bool) -> (&'static str, &'static str) {
+    if entry {
+        ("CE", "Clear entry (Delete)")
+    } else {
+        ("C", "Clear (Esc)")
+    }
+}
+
+/// The label of "(" with `open` parentheses open (upstream's
+/// ParenthesisCount, App.xaml:675-682).
+pub fn open_parenthesis_label(open: u32) -> String {
+    if open == 0 {
+        "(".into()
+    } else {
+        format!("(<sub>{open}</sub>")
+    }
+}
+
 /// What upstream tells screen readers when "(" gets the focus, Scientific
 /// and Programmer, `count` parentheses open (OpenParenthesisButton_GotFocus,
 /// CalculatorScientificOperators.xaml.cs:43 and

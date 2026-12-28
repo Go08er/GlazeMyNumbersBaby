@@ -22,8 +22,6 @@ use super::{CurrencyError, CurrencySnapshot};
 
 /// Root of the public Frankfurter API.
 pub const FRANKFURTER_API: &str = "https://api.frankfurter.dev";
-/// Legacy host of the v1 API.
-pub const FRANKFURTER_LEGACY_API: &str = "https://api.frankfurter.app";
 
 /// Where and how to fetch rates.
 #[derive(Clone, Debug)]
@@ -56,8 +54,7 @@ impl Default for FetchConfig {
 
 /// Fetches the latest rates with the default configuration: Frankfurter v2
 /// (`/v2/rates?base=USD` + `/v2/currencies`), falling back to v1
-/// (`/v1/latest?base=USD` + `/v1/currencies`) on `api.frankfurter.dev` and
-/// then on the legacy `api.frankfurter.app` host.
+/// (`/v1/latest?base=USD` + `/v1/currencies`).
 ///
 /// Blocking; call it from a background thread.
 pub fn fetch_latest() -> Result<CurrencySnapshot, CurrencyError> {
@@ -78,18 +75,7 @@ pub fn fetch_latest_with(config: &FetchConfig) -> Result<CurrencySnapshot, Curre
         return v2;
     }
 
-    let mut last_error = v2.unwrap_err();
-    let mut roots = vec![root.to_owned()];
-    if root == FRANKFURTER_API {
-        roots.push(FRANKFURTER_LEGACY_API.to_owned());
-    }
-    for root in roots {
-        match fetch_v1(&agent, &root, config) {
-            Ok(snapshot) => return Ok(snapshot),
-            Err(e) => last_error = e,
-        }
-    }
-    Err(last_error)
+    fetch_v1(&agent, root, config)
 }
 
 fn fetch_v2(

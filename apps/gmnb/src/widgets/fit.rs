@@ -319,6 +319,12 @@ mod imp {
         /// shrunk, cut at its box, and moved left to keep this byte of
         /// the text (the caret) in view.
         pub field: Cell<Option<usize>>,
+        /// A binary number, set in two lines where it is too long for one
+        /// ([`super::FitLabel::set_number`]).
+        pub number: Cell<bool>,
+        /// A calculation, cut at its start where it is too long
+        /// ([`super::FitLabel::set_cut_start`]).
+        pub cut_start: Cell<bool>,
     }
 
     impl Default for FitLabel {
@@ -336,6 +342,8 @@ mod imp {
                 own_size: Cell::new(false),
                 shift: RefCell::default(),
                 field: Cell::new(None),
+                number: Cell::new(false),
+                cut_start: Cell::new(false),
             }
         }
     }
@@ -378,6 +386,11 @@ mod imp {
                 size = size.min(appcore::metrics::controls::key_label_most(h));
             }
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
+            // A line shrunk to fit may be a hair wider than its room.
+            if self.cut_start.get() && px(layout.extents().1.width()) > w - lead + 0.5 {
+                layout.set_ellipsize(pango::EllipsizeMode::Start);
+                layout.set_width(((w - lead) * pango::SCALE as f32) as i32);
+            }
             // The capitals centred, on a whole pixel, as DGMNB sets a line
             // (`H`'s ink is the cap height).
             // Worked out as it is drawn, from the allocations then.
@@ -405,12 +418,15 @@ mod imp {
                 let (ink, _) = probe.extents();
                 h / 2.0 + dy + px(ink.height()) / 2.0 + fy
             };
-            let (_, logical) = layout.extents();
-            let mut x = match self.align.get() {
-                Align::Start => lead + dx,
-                Align::Center => (w - lead - px(logical.width())) / 2.0 + lead + dx,
-                Align::End => w - px(logical.width()) + dx,
+            let across = |layout: &pango::Layout| {
+                let (_, logical) = layout.extents();
+                match self.align.get() {
+                    Align::Start => lead + dx,
+                    Align::Center => (w - lead - px(logical.width())) / 2.0 + lead + dx,
+                    Align::End => w - px(logical.width()) + dx,
+                }
             };
+            let mut x = across(&layout);
             let field = self.field.get();
             if let Some(caret) = field {
                 // DGMNB's `text_field`: the caret kept in view, a margin
@@ -441,7 +457,15 @@ mod imp {
                     &rgba(p.color),
                 );
             }
-            draw_line(s, &layout, x, baseline(None, size), &obj.color());
+            if let Some((size, lines)) = obj.halves(w, h) {
+                for (line, middle) in lines.iter().zip([-0.25, 0.25]) {
+                    let layout = obj.layout_at_size(size, line, None);
+                    let baseline = baseline(None, size) + middle * h;
+                    draw_line(s, &layout, across(&layout) + fx, baseline, &obj.color());
+                }
+            } else {
+                draw_line(s, &layout, x, baseline(None, size), &obj.color());
+            }
             if !halo.is_empty() {
                 s.pop();
             }
@@ -659,6 +683,44 @@ impl FitLabel {
         }
     }
 
+    /// A number that may be a long binary one: too long for its width even at
+    /// the least size, it is set in two lines
+    /// ([`appcore::metrics::text::halves`]).
+    pub fn set_number(&self, number: bool) {
+        if self.imp().number.replace(number) != number {
+            self.queue_draw();
+        }
+    }
+
+    /// The text is a calculation: one too long at its least size loses its
+    /// start, with an "…" in its place, as the display's.
+    pub fn set_cut_start(&self, cut: bool) {
+        if self.imp().cut_start.replace(cut) != cut {
+            self.queue_draw();
+        }
+    }
+
+    /// The two lines of a number too long for one, and the size of both.
+    fn halves(&self, width: f32, height: f32) -> Option<(f32, [String; 2])> {
+        use appcore::metrics::text;
+        let imp = self.imp();
+        let (number, font) = (imp.text.borrow(), imp.font.borrow());
+        let (first, second) = text::halves(&number).filter(|_| imp.number.get())?;
+        let (font, min) = (font.as_ref()?, imp.min_size.get());
+        let context = unhinted(self);
+        let (_, one) = line_layout(&context, &number, font, min, false).extents();
+        if px(one.width()) <= width {
+            return None;
+        }
+        // The second is the longer one: both are set at its size.
+        let most = Font {
+            size: font.size.min(height * text::HALVES_SIZE),
+            ..font.clone()
+        };
+        let size = fitted_size(&context, second, &most, width, min, false);
+        Some((size, [first.to_string(), second.to_string()]))
+    }
+
     /// The width of its line (with its prefix) at its font's own size, to
     /// the fraction: what DGMNB measures a line at.
     pub fn text_width(&self) -> f32 {
@@ -780,7 +842,7 @@ pub fn rest_line(
     area: &impl IsA<gtk::Widget>,
     text: &gtk::Text,
     placeholder: &'static str,
-    pad: f32,
+    pad: impl Fn() -> f32 + 'static,
     class: &str,
 ) -> RestLine {
     let overlay = gtk::Overlay::new();
@@ -803,6 +865,7 @@ pub fn rest_line(
                 return None;
             }
             let b = area.compute_bounds(o)?;
+            let pad = pad();
             Some(gtk::gdk::Rectangle::new(
                 (b.x() + pad).round() as i32,
                 b.y().round() as i32,

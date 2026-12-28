@@ -13,6 +13,7 @@ pub mod access;
 pub mod calendar;
 pub mod color;
 pub mod converter;
+pub mod cut;
 pub mod dbus;
 pub mod dirs;
 pub mod graph;

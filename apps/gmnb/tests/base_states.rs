@@ -89,8 +89,7 @@ fn pictured(
 /// `GMNB_STEPS` (after a step that found nothing, two pictures can still be
 /// the same) and shows something in each of `areas`. On a busy machine the
 /// picture can be due before that, and an analysis is worked out beside the
-/// window: it is taken again then, later. The last one is returned with an
-/// area still empty, for the test to say which.
+/// window: it is taken again then, later.
 fn pictured_saying(
     display: &Path,
     name: &str,
@@ -100,7 +99,7 @@ fn pictured_saying(
     answers: &[&str],
     areas: &[(i32, i32, i32, i32)],
 ) -> Pixbuf {
-    let mut last = None;
+    let mut lacking = String::new();
     for delay in ["1800", "6000", "20000"] {
         let more = [more, &[("GMNB_SCREENSHOT_DELAY_MS", delay)]].concat();
         let (picture, said) = pictured_and_said(display, name, mode, keys, "900x640", &more);
@@ -109,10 +108,10 @@ fn pictured_saying(
         if done && empty.is_none() {
             return picture;
         }
-        eprintln!("{mode}, after {delay} ms: {answers:?} given: {done}, empty: {empty:?}: {said}");
-        last = done.then_some(picture);
+        lacking = format!("{answers:?} given: {done}, empty: {empty:?}: {said}");
+        eprintln!("{mode}, after {delay} ms: {lacking}");
     }
-    last.unwrap_or_else(|| panic!("no answer: {answers:?}"))
+    panic!("{mode}: {lacking}")
 }
 
 /// Whether a window that said `said` has given `answer` yet. Another answer
@@ -435,13 +434,21 @@ fn update_rates_is_on_its_button_beside_a_long_time() {
 }
 
 /// Whether two shapes are the same, but for the fraction of a pixel each
-/// begins at. An empty one is like none.
+/// begins at, which can make one a pixel wider. An empty one is like none.
 fn alike(a: &[Vec<bool>], b: &[Vec<bool>]) -> bool {
-    let pixels = || a.iter().flatten().zip(b.iter().flatten());
-    let differing = pixels().filter(|(a, b)| a != b).count();
-    let inked = pixels().filter(|(a, _)| **a).count();
-    let size = |shape: &[Vec<bool>]| (shape.len(), shape.first().map(Vec::len));
-    size(a) == size(b) && differing * 3 < inked
+    let wide = |shape: &[Vec<bool>]| shape.first().map_or(0, Vec::len);
+    let (a, b) = if wide(a) <= wide(b) { (a, b) } else { (b, a) };
+    let more = wide(b) - wide(a);
+    let inked = a.iter().flatten().filter(|on| **on).count();
+    let differing = |from: usize| {
+        let pixels = |(a, b): (&Vec<bool>, &Vec<bool>)| {
+            let pairs = a.iter().zip(&b[from..]);
+            pairs.filter(|(a, b)| a != b).count()
+        };
+        a.iter().zip(b).map(pixels).sum::<usize>()
+    };
+    let same = |from: usize| differing(from) * 3 < inked;
+    a.len() == b.len() && more <= 1 && (0..=more).any(same)
 }
 
 /// The shape of what stands on the plain ground of `area`, wherever in it
@@ -501,6 +508,9 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("the axis up", [(627, 660), (279, 312)], (470, 485)),
     ];
     let equation: &[Place] = &[("the equation", [(48, 240), (658, 850)], (65, 84))];
+    let hint = ("GMNB_STEPS", "landed;focus:wc-eq-entry;fieldtext");
+    // As wide as the hint: it stood whole at the field's other end.
+    let hinted: &[Place] = &[("the hint", [(48, 196), (658, 806)], (65, 84))];
     let constant = ("GMNB_EQUATIONS", "2 - 5");
     let analyzed = ("GMNB_STEPS", "landed;clicktip:Analyze function;state");
     let analysis: &[Place] = &[
@@ -523,6 +533,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("temperature", "12{f9}", &[], &[], converter),
         ("graphing", "", &[], &[], graph),
         ("graphing", "", &[typed], &["fieldtext -12 |"], equation),
+        ("graphing", "", &[hint], &["fieldtext  |"], hinted),
         (
             "graphing",
             "",
@@ -655,6 +666,114 @@ fn every_offset_shows_its_number_in_every_language() {
             );
         }
     }
+}
+
+/// At GMNB's default size each field of "Add or subtract days" has its whole
+/// plus button beside it, and three digits are readable in it, with the focus
+/// and without: Days' button stood past the window's edge, and "65" isn't 365.
+#[test]
+fn every_offset_fits_the_default_window() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // Where the three cells begin. A cell is a button, the field and a
+    // button; Years, which gets the number, is the first in reading order.
+    let cells = [16, 129, 241];
+    let typed = "landed;focus:wc-spin;focuskeys:365;fieldtext";
+    let left = format!("{typed};unfocus;focused");
+    for (steps, answers) in [
+        (typed, &["fieldtext 365 |"][..]),
+        (&left, &["fieldtext 365 |", "focus none"]),
+    ] {
+        for (language, years, plus) in [("C.UTF-8", 16, 76), ("ar_EG.UTF-8", 241, 4)] {
+            let number = (years + 35, 256, years + 68, 284);
+            let pluses = cells.map(|x| (x + plus, 258, x + plus + 23, 282));
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_SIZE", "360x600"),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS", steps),
+                ("GMNB_STEPS_AFTER_MS", "300"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            let areas = [&[number][..], &pluses].concat();
+            let p = pictured_saying(
+                &display,
+                "narrow-offsets",
+                "date",
+                "",
+                &more,
+                answers,
+                &areas,
+            );
+            let size = |area: (i32, i32, i32, i32)| {
+                let (l, t, r, b) = ink(&p, pixel(&p, area.0, area.1), area);
+                (r - l + 1, b - t + 1)
+            };
+            let case = format!("{language}, {steps}");
+            // Two digits are 19 px wide at most; the caret stands 1 px past
+            // the last one.
+            let wide = size(number).0;
+            assert!(
+                (24..=31).contains(&wide),
+                "{case}: the number is {wide} wide"
+            );
+            for (x, area) in cells.into_iter().zip(pluses) {
+                let (w, h) = size(area);
+                assert!(w >= 8 && (w - h).abs() <= 1, "{case}: + at {x} is {w}x{h}");
+            }
+        }
+    }
+}
+
+/// Right to left, function analysis is the other way round: the arrow back
+/// points to the right, and each line of a long equation ends there.
+#[test]
+fn function_analysis_begins_where_reading_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let long = "1000000 - 2000000 - 3000000 - 4000000 - 5000000";
+    // The arrow, and the equation's first two lines, right to left.
+    let arrow = [(10, 62, 32, 86), (868, 62, 890, 86)];
+    let lines = [(560, 97, 892, 116), (560, 118, 892, 137)];
+    let [left, right] = [("C.UTF-8", 0), ("ar_EG.UTF-8", 1)].map(|(language, side)| {
+        let more = [
+            ("LC_ALL", language),
+            ("GMNB_EQUATIONS", long),
+            ("GMNB_STEPS", "landed;clicktip:Analyze function;state"),
+            ("GMNB_STEPS_AFTER_MS", "300"),
+            ("GMNB_STEPS_GAP_MS", "100"),
+        ];
+        let areas = [&arrow[side..=side], &lines[..2 * side]].concat();
+        pictured_saying(
+            &display,
+            "analysis",
+            "graphing",
+            "",
+            &more,
+            &["equations 0"],
+            &areas,
+        )
+    });
+    let mut mirrored = shape(&left, arrow[0]);
+    for row in &mut mirrored {
+        row.reverse();
+    }
+    assert!(alike(&mirrored, &shape(&right, arrow[1])), "the arrow back");
+    let [first, last] = lines.map(|area| ink(&right, pixel(&right, area.0, area.1), area));
+    assert!(last.0 > first.0 + 20, "one line: {first:?}, {last:?}");
+    assert!((last.2 - first.2).abs() <= 3, "{first:?}, {last:?}");
 }
 
 /// The keys from `from.0` across the window left to right and `from.1` right
@@ -820,26 +939,23 @@ fn a_long_history_result_is_shrunk_to_its_row() {
     assert!(l <= 482, "the result starts at {l}: it is cut at its start");
 }
 
-/// Programmer, 64 binary digits: DGMNB sets the list's last row at 7 px
-/// high (ink), to the row's end and past it; at 14 px (11 high) it was cut to
-/// "… 1010 1010 …", ending at 442.
+/// Programmer, 64 binary digits at GMNB's narrowest usual size: the list's
+/// last row shows them all, in two lines. One line at 9 px was 410 px wide,
+/// and the window's edge cut the last 19 digits.
 #[test]
-fn a_long_radix_value_is_shrunk_to_its_row() {
+fn a_long_binary_value_has_two_lines_in_its_row() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
     let keys = format!("{{f8}}{}", "10".repeat(32));
-    let p = pictured(&display, "radix", "programmer", &keys, "760x640", &[]);
-    let bg = pixel(&p, 468, 213);
-    let (l, t, r, b) = ink(&p, bg, (68, 212, 470, 238));
-    assert!(r > l, "no text in the BIN row");
-    assert!(
-        b - t < 8,
-        "the BIN value is {} px high ({l},{t} to {r},{b}): not shrunk to its row",
-        b - t + 1
-    );
-    assert!(r >= 450, "the BIN value ends at {r}: it is cut short");
+    let p = pictured(&display, "radix", "programmer", &keys, "360x640", &[]);
+    let bg = pixel(&p, 66, 213);
+    let [first, second] = [(212, 225), (225, 238)].map(|(t, b)| ink(&p, bg, (66, t, 360, b)));
+    assert_eq!((first.0, first.2), (second.0, second.2), "not two halves");
+    let (l, t, r, b) = first;
+    assert!(l < r && r <= 344, "from {l} to {r}: not in its row");
+    assert!((6..=9).contains(&(b - t)), "{t} to {b}: not a line");
 }
 
 /// The darkest of `p` within the box, as its red, green and blue.
@@ -1232,6 +1348,45 @@ fn states(said: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Tab goes the same way in a language read from right to left: across a
+/// keypad, Programmer's bar and its bits from the left, where they stand in
+/// every language, and from Years to Days, which stand from the right there.
+#[test]
+fn tab_goes_the_same_way_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let keys = "landed;focus:wc-key;state;tab;state;tab;state;tab;state";
+    let bits = "landed;clicktip:Bit toggling keypad;focus:wc-mem;state;tab;state;tab;state;\
+                focus:wc-bit;state;tab;state;tab;state";
+    let offsets = "landed;focus:wc-spin;focuskeys:1;tab;focuskeys:2;tab;focuskeys:3;state;\
+                   backtab;state;backtab;state";
+    for (mode, steps, third) in [
+        ("standard", keys, "focus Clear (Esc)"),
+        ("programmer", bits, ""),
+        ("date", offsets, "focus 1"),
+    ] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_MODE", mode),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            let said = stepped(&display, "tab", steps, &more);
+            let focus = |s: Vec<String>| s.into_iter().next().unwrap_or_default();
+            states(&said).into_iter().map(focus).collect::<Vec<_>>()
+        });
+        assert!(left[2].contains(third), "{mode}: {left:?}");
+        assert_eq!(left, right, "{mode}");
+    }
+}
+
 /// Graphing's keys as Windows Calculator's: Enter goes to the next
 /// equation, or to a new one after the last; the empty last one can't be
 /// removed, and after a removal the next has the focus, as an equation does
@@ -1334,6 +1489,14 @@ fn graphings_keys_are_windows_calculators() {
     let (opened, zoomed) = (least(&got[13]), least(&got[14]));
     assert!(zoomed.is_some() && zoomed < opened, "{opened:?} {zoomed:?}");
     assert_eq!(got[10][1], "on ");
+
+    // The point traced follows the cursor as the window's size changes.
+    let resized = "landed;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state;\
+                   size:1200x720;wait:300;state";
+    let said = stepped(&display, "traced", resized, &[("GMNB_EQUATIONS", "x")]);
+    let (before, after) = (&states(&said)[0][3], &states(&said)[1][3]);
+    assert_ne!(after, "traced nothing");
+    assert_ne!(before, after);
 
     // Another equation removed by a click, the focus in the field.
     let typed = "landed;varfocus;vartype:3;clicktip:Remove equation;var";

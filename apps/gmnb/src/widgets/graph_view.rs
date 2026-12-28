@@ -192,6 +192,9 @@ mod imp {
             };
             if self.vp.get() != Some(vp) {
                 self.drag_origin.set(None);
+                // The point traced is found again as it is drawn: the cursor
+                // is on another place of the graph now.
+                self.trace.take();
             }
             self.vp.set(Some(vp));
             self.dirty.set(true);

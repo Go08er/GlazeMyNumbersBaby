@@ -487,6 +487,8 @@ impl CalculatorPage {
         let row = Cells::new(appcore::metrics::controls::TEXT_BUTTON_GAP);
         // Text straight on the backdrop: the scrim of a see-through window.
         row.add_css_class("wc-plain");
+        // Its buttons stand from the left in every language: Tab follows.
+        row.set_direction(gtk::TextDirection::Ltr);
         // Named as upstream's (ClearMemoryButton "Clear all memory", ...),
         // their tooltips read as descriptions.
         let all: &[(B, &str, &str, &str)] = &[
@@ -719,10 +721,11 @@ impl CalculatorPage {
             name.set_width_request(mpg::RADIX_NAME_W as i32);
             name.set_direction(gtk::TextDirection::Ltr);
             name.set_xalign(0.0);
-            // DGMNB's `label_fit`: a long value shrinks to its room (a 64
-            // digit binary one to 9 px), it isn't cut at its start.
+            // DGMNB's `number_fit`: a long value shrinks to its room, a 64
+            // digit binary one stands in two lines if it must.
             let value = FitLabel::drawn();
             value.set_text("0");
+            value.set_number(true);
             value.add_css_class("wc-radix-value");
             value.set_hexpand(true);
             fit::follow(
@@ -778,6 +781,8 @@ impl CalculatorPage {
         bar.set_share(mpg::bar_share);
         bar.add_css_class("wc-plain");
         bar.add_css_class("wc-short-row");
+        // As the memory row.
+        bar.set_direction(gtk::TextDirection::Ltr);
         bar.set_height_request(mpg::BAR_H as i32);
         let in_bar = |w: &gtk::Widget, width: f32, inset: f32| {
             w.set_margin_top(mpg::BAR_PAD_Y as i32);
@@ -1410,16 +1415,9 @@ impl CalculatorPage {
         if let Some(pad) = self.keypads.borrow().get(&mode)
             && mode != CalcMode::Standard
         {
-            pad.set_key_label(
-                B::Clear.id(),
-                if vm.shows_clear_entry() { "CE" } else { "C" },
-            );
-            let n = vm.open_parens();
-            let open = if n > 0 {
-                format!("(<sub>{n}</sub>")
-            } else {
-                "(".to_string()
-            };
+            let (label, tip) = keys::clear_key(vm.shows_clear_entry());
+            pad.set_key(B::Clear.id(), label, tip);
+            let open = keys::open_parenthesis_label(vm.open_parens());
             pad.set_key_label(B::OpenParenthesis.id(), &open);
         }
         // Upstream enablement rules (radix digits, decimal, operators while

@@ -45,6 +45,18 @@ pub const KEY: Style = style(txt::KEY);
 pub const TITLE: Style = style(txt::TITLE);
 pub const RADIUS: f32 = shape::RADIUS;
 
+/// The left and right padding of a text field `w` wide. "Add or subtract
+/// days" has fields under 50 px in a window under 394: they give up padding,
+/// but for their border's, for the 33 px that three digits and the caret
+/// need. 365 cut to "65" is another number.
+pub fn field_pad_x(w: f32) -> f32 {
+    if w < 50.0 {
+        ((w - 33.0) / 2.0).max(shape::FIELD_BORDER_ACTIVE)
+    } else {
+        ctl::FIELD_PAD_X
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sense {
     Click,
@@ -299,7 +311,7 @@ pub struct AtRest<'a> {
     pub text: &'a str,
     /// In place of an empty text.
     pub placeholder: &'a str,
-    /// Shown from its start and shrunk to the field, down to this size.
+    /// Shrunk to the field, down to this size.
     pub min_size: Option<f32>,
 }
 
@@ -357,6 +369,14 @@ pub fn focus_gone(hits: &[Hit], focus: Option<Id>, landing: Option<Id>) -> Optio
         .filter(|&f| !shown(f))
         .and(landing)
         .filter(|&l| shown(l))
+}
+
+/// The longest end of `s` that `fits` behind an "…".
+fn cut_start(s: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+    let cut = |at: usize| format!("…{}", &s[at..]);
+    let starts: Vec<usize> = s.char_indices().map(|(at, _)| at).collect();
+    let first = starts.partition_point(|&at| !fits(&cut(at)));
+    cut(starts.get(first).copied().unwrap_or(s.len()))
 }
 
 /// The controls Tab goes through in a layer, `focus` having the focus: each
@@ -605,10 +625,9 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// Keeps a pointer press on the control just recorded, `id`, from
     /// focusing it ([`Hit::focus_after_press`]): the focus stays where it
     /// was. For the graph's keys, which type into the focused equation
-    /// (upstream's GraphingNumPad keys can't take the focus), the
-    /// Scientific 2nd (upstream's `AllowFocusOnInteraction="False"`) and
-    /// the window controls (GTK's can't take the focus: Enter after
-    /// maximizing mustn't restore). Nothing for a control not recorded.
+    /// (upstream's GraphingNumPad keys can't take the focus), and the
+    /// Scientific 2nd (upstream's `AllowFocusOnInteraction="False"`).
+    /// Nothing for a control not recorded.
     pub fn no_focus_on_click(&mut self, id: Id) {
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
             h.focus_on_click = false;
@@ -648,7 +667,8 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// small buttons of an equation or of a History or Memory item, which
     /// its menu has for the keys (upstream's `MemoryHoverButtonStyle`,
     /// App.xaml:1198-1204; its History rows show Delete to a swipe alone),
-    /// and for the halves of a switch, or the cells of a calendar, that
+    /// for the window controls (the desktop's own keys do what they do), and
+    /// for the halves of a switch, or the cells of a calendar, that
     /// aren't the one the keys are on. Nothing for a control not recorded.
     pub fn no_tab_stop(&mut self, id: Id) {
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
@@ -747,6 +767,43 @@ impl<'a, 'p> Frame<'a, 'p> {
     pub fn label_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color, align: Align) {
         let line = self.layout_fit(s, st, min, r.w);
         self.draw_line(&line, r, align, color);
+    }
+
+    /// [`label_fit`](Self::label_fit) for a calculation, at the right: one too
+    /// long even at `min` px loses its start, with an "…" in its place.
+    pub fn expression_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color) {
+        let line = self.layout_fit(s, st, min, r.w);
+        // A line shrunk to fit may be a hair wider than its room.
+        if line.width <= r.w + 0.5 {
+            return self.draw_line(&line, r, Align::End, color);
+        }
+        let st = Style { size: min, ..st };
+        let cut = cut_start(s, |s| self.text.width(s, st) <= r.w);
+        self.label(r, &cut, st, color, Align::End);
+    }
+
+    /// [`label_fit`](Self::label_fit) for a number that may be too long even
+    /// at `min` px: that one is set in two lines ([`txt::halves`]).
+    pub fn number_fit(
+        &mut self,
+        r: Rect,
+        s: &str,
+        st: Style,
+        min: f32,
+        color: Color,
+        align: Align,
+    ) {
+        let too_long = self.text.width(s, Style { size: min, ..st }) > r.w;
+        let Some((first, second)) = txt::halves(s).filter(|_| too_long) else {
+            return self.label_fit(r, s, st, min, color, align);
+        };
+        // The second is the longer one: both are set at its size.
+        let most = st.size.min(r.h * txt::HALVES_SIZE);
+        let wide = self.text.width(second, Style { size: most, ..st });
+        let size = (most * (r.w / wide).min(1.0)).max(min);
+        let (upper, lower) = r.take_top(r.h / 2.0);
+        self.label(upper, first, Style { size, ..st }, color, align);
+        self.label(lower, second, Style { size, ..st }, color, align);
     }
 
     /// Word-wrap `text` to `w`; returns the lines.
@@ -1089,6 +1146,18 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
     }
 
+    /// `number`, or as many of its characters as `w` has room for with an "…":
+    /// part of a number reads as another one.
+    fn number_at_rest(&mut self, number: &str, w: f32) -> String {
+        if self.text.width(number, BODY) <= w {
+            return number.to_string();
+        }
+        let cut = |n| number.chars().take(n).chain(['…']).collect::<String>();
+        let fits = |s: &String| self.text.width(s, BODY) <= w;
+        let cuts = (1..number.chars().count()).map(cut).take_while(fits);
+        cuts.last().unwrap_or_else(|| "…".into())
+    }
+
     /// A single-line text field.
     pub fn text_field(
         &mut self,
@@ -1099,15 +1168,18 @@ impl<'a, 'p> Frame<'a, 'p> {
         error: bool,
         name: &str,
     ) {
+        let room = r.w - 2.0 * field_pad_x(r.w);
+        let short = (e.number && !self.focused(id)).then(|| self.number_at_rest(&e.text, room));
         let rest = AtRest {
-            text: &e.text,
+            text: short.as_deref().unwrap_or(&e.text),
             placeholder,
             min_size: None,
         };
         self.text_field_at_rest(id, r, e, rest, error, name);
     }
 
-    /// A text field that shows `rest` while it hasn't the focus.
+    /// A text field that shows `rest` while it hasn't the focus, a number from
+    /// its start.
     pub fn text_field_at_rest(
         &mut self,
         id: Id,
@@ -1134,7 +1206,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         self.cv
             .rounded_border(r, shape::FIELD_RADIUS, border, border_w);
-        let inner = r.inset_xy(ctl::FIELD_PAD_X, 0.0);
+        let inner = r.inset_xy(field_pad_x(r.w), 0.0);
         self.push_clip(inner);
         let composing = self.input.composing.as_ref();
         let preedit = composing
@@ -1156,9 +1228,10 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         // Keep the caret in view.
         let caret = line.caret_x(e.cursor + preedit.len());
-        let scroll = match min_size {
-            Some(_) => 0.0,
-            None => (caret - inner.w + ctl::CARET_MARGIN).max(0.0),
+        let scroll = if e.number && !focused {
+            0.0
+        } else {
+            (caret - inner.w + ctl::CARET_MARGIN).max(0.0)
         };
         let x0 = inner.x - scroll;
         let base = inner.cy() + line.cap / 2.0;
@@ -1394,6 +1467,80 @@ impl<'a, 'p> Frame<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A calculation too long for its room keeps its end, and its start is
+    /// seen to be missing: "…34 + 5" isn't 34 + 5.
+    #[test]
+    fn a_calculation_is_cut_at_its_start() {
+        let fits = |most: usize| move |s: &str| s.chars().count() <= most;
+        assert_eq!(cut_start("1234 × 5", fits(7)), "…34 × 5");
+        assert_eq!(cut_start("1234 × 5", fits(4)), "…× 5");
+        assert_eq!(cut_start("1234 × 5", fits(0)), "…");
+    }
+
+    /// What a field `w` wide draws of `e`, and where, its left edge at 0.
+    fn field_drawn(w: f32, e: &TextEdit, focused: bool) -> crate::text::Ink {
+        let mut pm = tiny_skia::Pixmap::new(200, 40).unwrap();
+        let (mut text, mut icons) = (Text::new(), Icons::default());
+        let input = Input {
+            focus: focused.then(|| id("field")),
+            ..Default::default()
+        };
+        let mut scrolls = HashMap::new();
+        text.record_boxes(true);
+        let canvas = Canvas::new(pm.as_mut(), 1.0, false);
+        let theme = Theme::new(false, None);
+        let mut f = Frame::new(
+            canvas,
+            &mut text,
+            &mut icons,
+            theme,
+            &input,
+            &mut scrolls,
+            true,
+        );
+        f.text_field(id("field"), Rect::new(0.0, 0.0, w, 36.0), e, "", false, "");
+        let value = f.nodes.as_ref().unwrap()[0].value.clone();
+        assert_eq!(value.as_deref(), Some(e.text.as_str()));
+        f.text.take_boxes().remove(0)
+    }
+
+    /// A number too long for its field says so while it isn't edited, and
+    /// begins at its start; edited, and for any other text, the caret's end
+    /// shows as ever.
+    #[test]
+    fn a_number_cut_in_its_field_says_so() {
+        for (typed, shown) in [
+            ("-10.93284", "-10.93…"),
+            ("1.23456789e-7", "1.2345…"),
+            ("1234567890", "123456…"),
+            ("-1234.5", "-1234.5"),
+        ] {
+            let mut e = TextEdit::new(typed, 24);
+            for (number, focused) in [(false, false), (false, true), (true, true)] {
+                e.number = number;
+                let ink = field_drawn(86.0, &e, focused);
+                assert_eq!(ink.text, typed);
+                let from_start = field_drawn(200.0, &e, focused).x;
+                assert_eq!(ink.x < from_start, typed != shown, "{typed}: {ink:?}");
+            }
+            let ink = field_drawn(86.0, &e, false);
+            assert_eq!(ink.text, shown);
+            assert_eq!(ink.x, field_drawn(200.0, &e, false).x);
+            assert!((ink.x + ink.w) as f32 <= 86.0 - ctl::FIELD_PAD_X, "{ink:?}");
+        }
+    }
+
+    /// One that just fits stands whole.
+    #[test]
+    fn a_number_that_just_fits_is_whole() {
+        let mut e = TextEdit::new("-10.93284", 24);
+        e.number = true;
+        let room = Text::new().width(&e.text, BODY);
+        let w = room + 2.0 * ctl::FIELD_PAD_X;
+        assert_eq!(field_drawn(w, &e, false).text, e.text);
+        assert!(field_drawn(w - 0.5, &e, false).text.ends_with('…'));
+    }
 
     /// A control is brought into view from where it is now, not from where
     /// it was drawn: the area scrolled since, or its content got shorter as

@@ -149,6 +149,8 @@ impl BitFlip {
         let root: BitGrid = glib::Object::new();
         root.add_css_class("wc-bitflip");
         root.add_css_class("wc-plain");
+        // Tab goes from bit to bit as they stand, 63 first.
+        root.set_direction(gtk::TextDirection::Ltr);
         let mut bits: Vec<Option<gtk::ToggleButton>> = vec![None; 64];
         let mut indexes = Vec::with_capacity(16);
         // In reading order, as DGMNB's: each nibble's bits, then its index.

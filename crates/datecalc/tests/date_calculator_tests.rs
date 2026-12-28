@@ -771,3 +771,24 @@ fn unknown_difference_shows_calculation_failed() {
     assert!(!view_model.is_diff_in_days());
     assert_eq!(DateDifference::UNKNOWN, view_model.date_diff_result());
 }
+
+/// The date picked in one calculation is where the other begins too, both
+/// ways; "To" and the offsets stay.
+#[test]
+fn from_stays_between_the_two_calculations() {
+    use chrono::NaiveDate;
+    let day = |d| NaiveDate::from_ymd_opt(2024, 1, d).unwrap();
+    let mut view_model = DateCalculatorState::with_today(day(1));
+    view_model.set_from_date(day(10));
+    view_model.set_to_date(day(12));
+    view_model.choose_date_diff_mode(false);
+    view_model.set_days_offset(5);
+    assert_eq!(day(10), view_model.start_date().date_naive());
+    assert_eq!("Monday, January 15, 2024", view_model.str_date_result());
+
+    view_model.set_start_date(day(11));
+    view_model.choose_date_diff_mode(true);
+    assert_eq!(day(11), view_model.from_date().date_naive());
+    assert_eq!("1 day", view_model.str_date_diff_result());
+    assert_eq!(5, view_model.days_offset());
+}

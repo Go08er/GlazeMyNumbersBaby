@@ -131,9 +131,14 @@ impl KeyPress {
     /// alone, is a VirtualKey (Resources.resw), which Windows gives the
     /// keys so: a layout with Latin letters has its own (French's A is
     /// where a US layout's Q is), and one without has the US layout's.
+    ///
+    /// The Greek layout types `;` and `:` on Q, and is told by the two: no
+    /// shortcut is on either. (Programmer Dvorak has them there too. The
+    /// Hebrew layout's `/` on Q stays Divide.)
     pub fn lower(&self) -> Option<char> {
         let typed = self.text()?;
-        let place = self.letter.filter(|_| other_script(typed));
+        let greek_q = self.letter == Some('q') && matches!(typed, ';' | ':');
+        let place = self.letter.filter(|_| greek_q || other_script(typed));
         Some(place.unwrap_or(typed.to_ascii_lowercase()))
     }
 
@@ -340,6 +345,8 @@ pub fn shortcut(
     let b = match ch {
         '0'..='9' => B::DIGITS[ch as usize - '0' as usize],
         '.' if prog => B::Nand,
+        // Upstream has it on the language's decimal key.
+        ',' if prog && language_separator == ',' => B::Nand,
         '/' => B::Divide,
         '*' => B::Multiply,
         '-' => B::Subtract,
@@ -578,8 +585,19 @@ pub fn closed_list_key(kp: &KeyPress) -> Option<ClosedList> {
 /// (`scrollRatio`, CalculationResult.cs:424-449, 465). `content` is as
 /// wide as the whole result.
 pub fn scrolled(offset: f32, view: f32, content: f32, right: bool) -> f32 {
-    let step = if right { view * 0.7 } else { view * -0.7 };
-    (offset + step).clamp(0.0, (content - view).max(0.0))
+    scrolled_with_overlap(offset, view, content, right, 0.0)
+}
+
+/// A theme's large type can need more overlap than 30 % for a whole
+/// digit between the two ellipses. Keep moving even if none fits.
+pub fn scrolled_with_overlap(from: f32, view: f32, content: f32, right: bool, overlap: f32) -> f32 {
+    let room = view - overlap;
+    let step = if room > 0.0 {
+        room.min(view * 0.7)
+    } else {
+        1.0
+    };
+    (from + if right { step } else { -step }).clamp(0.0, (content - view).max(0.0))
 }
 
 /// The arrows, Home/End and Page Up/Down.
@@ -947,6 +965,30 @@ mod tests {
         }
     }
 
+    /// At 48 px in a 300 px window a 70 % step skips the 7 both ways.
+    #[test]
+    fn every_digit_of_a_large_result_can_be_seen_from_either_end() {
+        let (view, content, mark, digit) = (268.0, 453.75, 30.47, 30.93);
+        let end = content - view;
+        let glyph = |at| crate::cut::glyphs(at, view, end, mark, '…').unwrap();
+        assert_eq!(glyph(0.0)('7', 211.41, 242.34), Some(('…', 211.41)));
+        assert_eq!(glyph(end)('7', 211.41, 242.34), Some(('…', 242.34 - mark)));
+        for (mut at, right) in [(0.0, true), (end, false)] {
+            let mut seen = [false; 17];
+            for _ in 0..3 {
+                let show = glyph(at);
+                let mut x = 0.0;
+                for (i, ch) in "1,234,567,890,123".chars().enumerate() {
+                    let next = x + if ch == ',' { 12.915 } else { digit };
+                    seen[i] |= show(ch, x, next) == Some((ch, x));
+                    x = next;
+                }
+                at = scrolled_with_overlap(at, view, content, right, 2.0 * mark + digit);
+            }
+            assert!(seen.into_iter().all(|shown| shown));
+        }
+    }
+
     #[test]
     fn a_long_result_scrolls_by_70_percent_of_what_shows() {
         assert_eq!(scrolled(150.0, 100.0, 250.0, false), 80.0);
@@ -1080,10 +1122,9 @@ mod tests {
     /// Scientific and the converter, as upstream registers its decimal key
     /// under the language's separator; the point shown still does, and
     /// the keypad's decimal key. Where it is the point (US English, C, or
-    /// no locale), the comma types nothing, as before. Programmer, whose
-    /// decimal point is disabled, is unchanged in both: `.` is Nand, `,`
-    /// nothing. No other character is taken for the language's, and
-    /// Ctrl, Alt and Shift are as before.
+    /// no locale), the comma types nothing, as before. In Programmer, whose
+    /// decimal point is disabled, both are Nand. No other character is taken
+    /// for the language's, and Ctrl, Alt and Shift are as before.
     #[test]
     fn the_languages_comma_types_the_point() {
         use CalcMode::*;
@@ -1111,9 +1152,11 @@ mod tests {
             assert_eq!(conv(keypad_key), conv_point, "{language}");
             assert_eq!(conv(KeyPress::char(',').alt()), None);
             let prog = |kp: KeyPress| shortcut(Programmer, &kp, ShiftMode::Arithmetic, language);
-            assert_eq!(prog(KeyPress::char(',')), None, "{language}");
-            assert_eq!(prog(keypad_key), None, "{language}");
-            assert_eq!(prog(KeyPress::char('.')), Some(Action::Press(B::Nand)));
+            let nand = Some(Action::Press(B::Nand));
+            let comma = nand.filter(|_| language == ',');
+            assert_eq!(prog(KeyPress::char(',')), comma, "{language}");
+            assert_eq!(prog(keypad_key), comma, "{language}");
+            assert_eq!(prog(KeyPress::char('.')), nand);
         }
         // Only the comma: a language whose separator is another character
         // (Persian's U+066B) gives the main keyboard nothing more.
@@ -1772,6 +1815,13 @@ mod tests {
         // Dvorak's s, on the US semicolon's key, and its comma on W's.
         assert_eq!(sc(Scientific, KeyPress::new(Key::Char('s'))), press(B::Sin));
         assert_eq!(sc(Scientific, on(',', 'w')), None);
+        // The Greek layout's Q types ; (and : with Shift); a US layout's ;
+        // is on no letter's key.
+        assert_eq!(sc(Standard, on(';', 'q')), press(B::XPower2));
+        assert_eq!(sc(Standard, on(';', 'q').ctrl()), press(B::MemorySubtract));
+        assert_eq!(on(':', 'q').lower(), Some('q'));
+        assert_eq!(on(';', 'q').text(), Some(';'));
+        assert_eq!(sc(Standard, KeyPress::new(Key::Char(';'))), None);
         // A character stays the one typed: the Hebrew layout's / on Q.
         assert_eq!(sc(Standard, on('/', 'q')), press(B::Divide));
     }

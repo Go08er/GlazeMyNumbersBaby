@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use appcore::KeyPress;
-use appcore::graph::{self as session, SavedEquation};
+use appcore::graph::{self as session, AngleUnit, SavedEquation};
 use appcore::input::{self, GraphAction, Named};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg};
@@ -22,7 +22,7 @@ use appcore::modes::ViewMode;
 use appcore::variable::{bound_shown, parse_bound};
 use gmnb_theme::Style;
 use gmnb_theme::types::{Rgba, Spacing, Value};
-use graphing::{EquationId, Graph, TrigUnit};
+use graphing::{EquationId, Graph};
 use gtk::{gdk, gio, glib};
 
 use super::{Ctx, Page};
@@ -442,13 +442,17 @@ impl GraphingPage {
             .halign(gtk::Align::Start)
             .build();
         let bb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        bb.append(&PathIcon::new(paths::CHEVRON_LEFT, 16));
+        // It points to where the equations were: back, as it is read.
+        let chevron = match bb.direction() {
+            gtk::TextDirection::Rtl => paths::CHEVRON_RIGHT,
+            _ => paths::CHEVRON_LEFT,
+        };
+        bb.append(&PathIcon::new(chevron, 16));
         bb.append(&gtk::Label::new(Some("Function analysis")));
         back.set_child(Some(&bb));
         let analysis_title = gtk::Label::new(None);
         analysis_title.add_css_class("wc-analysis-title");
-        analysis_title.set_xalign(fit::read_left_to_right(&analysis_title));
-        analysis_title.set_wrap(true);
+        wrap_left_to_right(&analysis_title);
         let analysis_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let an_col = gtk::Box::new(gtk::Orientation::Vertical, 8);
         // Its text lies straight on the page, as the equations' does.
@@ -1019,14 +1023,19 @@ impl GraphingPage {
         // At rest its text is set as DGMNB's field sets it (fit.rs
         // `rest_line`); the entry's own shows while it has the focus.
         let rest = entry.delegate().and_downcast::<gtk::Text>().map(|text| {
-            // At the left, where the line is.
+            // At the left, where the line is, and so the toolkit's own hint
+            // (a label in the text), which shows with the focus.
             fit::read_left_to_right(&text);
+            let hint = text.first_child();
+            if let Some(hint) = hint.filter(|c| c.css_name() == "placeholder") {
+                fit::read_left_to_right(&hint);
+            }
             let rest = fit::rest_line(
                 &entry,
                 &entry,
                 &text,
                 "Enter an expression",
-                appcore::metrics::controls::FIELD_PAD_X,
+                || appcore::metrics::controls::FIELD_PAD_X,
                 "wc-eq-rest",
             );
             fit::follow(&rest.line, "graph.entry", 1.0, None);
@@ -1320,9 +1329,6 @@ impl GraphingPage {
         for (_, name, label) in session::STYLES {
             styles.add(adw::Toggle::builder().name(name).label(label).build());
         }
-        styles.set_active_name(Some(session::style_key(
-            self.graph.borrow().line_style(row.id),
-        )));
         let (weak, id) = (Rc::downgrade(self), row.id);
         styles.connect_active_name_notify(move |t| {
             if let Some(p) = weak.upgrade() {
@@ -1330,6 +1336,10 @@ impl GraphingPage {
                     .active_name()
                     .and_then(|n| session::style_from_key(&n))
                     .unwrap_or_default();
+                // The picker was only opened: nothing to plot again.
+                if p.graph.borrow().line_style(id) == style {
+                    return;
+                }
                 p.graph.borrow_mut().set_line_style(id, style);
                 p.graph_view.invalidate();
             }
@@ -1355,6 +1365,14 @@ impl GraphingPage {
             .build();
         crate::window::own_keys(&pop);
         self.ctx.switch_keys(&pop);
+        // As it opens: a saved equation is given its line after its row.
+        let weak = Rc::downgrade(self);
+        pop.connect_show(move |_| {
+            if let Some(p) = weak.upgrade() {
+                let style = p.graph.borrow().line_style(id);
+                styles.set_active_name(Some(session::style_key(style)));
+            }
+        });
         // Closed, it leaves the focus with its equation.
         let entry = row.entry.downgrade();
         pop.connect_closed(move |_| {
@@ -1612,6 +1630,8 @@ impl GraphingPage {
     fn show_analysis(self: &Rc<Self>, id: EquationId) {
         self.show_pending(id);
         self.side_stack.set_visible_child_name("analysis");
+        // Its keys type into an equation, and none is shown.
+        self.pad.set_sensitive(false);
         if !self.wide.get() {
             self.mode_toggle.set_active_name(Some("equations"));
         }
@@ -1678,6 +1698,7 @@ impl GraphingPage {
         self.cancel_analysis();
         let row = self.analysis_id.take().and_then(|id| self.row(id));
         self.analysis_seq.set(self.analysis_seq.get() + 1);
+        self.pad.set_sensitive(true);
         // Before the stack, which gives the focus back itself, the whole
         // text selected.
         if let Some(row) = row {
@@ -1736,11 +1757,11 @@ impl GraphingPage {
                 if item.is_text {
                     l.add_css_class("wc-kgf-text");
                     l.set_xalign(0.0);
+                    l.set_wrap(true);
                 } else {
                     l.add_css_class("wc-kgf-value");
-                    l.set_xalign(fit::read_left_to_right(&l));
+                    wrap_left_to_right(&l);
                 }
-                l.set_wrap(true);
                 l.set_selectable(true);
                 spoken(&l, v);
                 card.append(&l);
@@ -1804,10 +1825,12 @@ impl GraphingPage {
             grid.attach(*e, (i % 2 * 2 + 1) as i32, (i / 2) as i32, 1, 1);
         }
         let units = adw::ToggleGroup::new();
-        for (n, l) in [("rad", "Radians"), ("deg", "Degrees"), ("grad", "Gradians")] {
-            units.add(adw::Toggle::builder().name(n).label(l).build());
+        for unit in AngleUnit::ALL {
+            let label = unit.label();
+            units.add(adw::Toggle::builder().name(label).label(label).build());
         }
-        units.set_active_name(Some("rad"));
+        let saved = self.ctx.store.data.borrow().angle_unit;
+        units.set_active_name(Some(saved.label()));
         let thick = adw::ToggleGroup::new();
         for (i, w) in graphing::graph::LINE_WIDTHS.iter().enumerate() {
             thick.add(
@@ -1866,9 +1889,12 @@ impl GraphingPage {
                 for ((e, undo), t) in entries.iter().zip(&undo).zip(texts) {
                     // The one being edited (its GtkText has the focus) keeps
                     // what is typed.
-                    let text = e.upgrade().and_then(|e| e.delegate());
+                    let Some(e) = e.upgrade() else { continue };
+                    let text = e.delegate();
                     if text.is_some_and(|text| !text.is_focus() || !undo.can_undo()) {
                         undo.write(&bound_shown(&t, separator));
+                        // The range that was refused is gone.
+                        e.remove_css_class("error");
                     }
                 }
             }
@@ -1925,12 +1951,10 @@ impl GraphingPage {
         let weak = Rc::downgrade(self);
         units.connect_active_name_notify(move |t| {
             if let Some(p) = weak.upgrade() {
-                let unit = match t.active_name().as_deref() {
-                    Some("deg") => TrigUnit::Degrees,
-                    Some("grad") => TrigUnit::Grads,
-                    _ => TrigUnit::Radians,
-                };
-                p.graph.borrow_mut().set_trig_unit(unit);
+                let name = t.active_name();
+                let chosen = |unit: &AngleUnit| Some(unit.label()) == name.as_deref();
+                let unit = AngleUnit::ALL.into_iter().find(chosen).unwrap_or_default();
+                p.graph.borrow_mut().set_trig_unit(unit.into());
                 p.equations_reread();
             }
         });
@@ -1940,11 +1964,20 @@ impl GraphingPage {
             gv.set_line_width(graphing::graph::LINE_WIDTHS[i.min(3)]);
         });
         let gv = self.graph_view.clone();
-        reset.connect_clicked(move |_| gv.reset_view());
+        reset.connect_clicked(move |_| {
+            gv.reset_view();
+            // Written even if the view was this one: a range that was
+            // refused stays typed otherwise.
+            if let Some(vp) = gv.viewport() {
+                fill(&vp);
+            }
+        });
         pop
     }
 
     fn restore(self: &Rc<Self>) {
+        let unit = self.ctx.store.data.borrow().angle_unit;
+        self.graph.borrow_mut().set_trig_unit(unit.into());
         let saved: Vec<SavedEquation> = match std::env::var("GMNB_EQUATIONS") {
             Ok(list) => session::from_list(&list),
             Err(_) => session::restore(self.ctx.store.page_state(appcore::settings::GRAPHING_PAGE)),
@@ -2047,6 +2080,7 @@ impl Page for GraphingHandle {
         let p = &self.0;
         p.tell_edits();
         let graph = p.graph.borrow();
+        p.ctx.store.data.borrow_mut().angle_unit = graph.trig_unit().into();
         let saved: Vec<SavedEquation> = p
             .rows
             .borrow()
@@ -2078,6 +2112,17 @@ fn series(style: &Style, i: usize) -> [f32; 3] {
     let c = &style.tokens.colors.series;
     let c = c[i % c.len()];
     [c[0], c[1], c[2]]
+}
+
+/// Has `label`, an equation over as many lines as it needs, read from left
+/// to right ([`fit::read_left_to_right`]), each line at the window's side.
+fn wrap_left_to_right(label: &gtk::Label) {
+    let side = fit::read_left_to_right(label);
+    label.set_xalign(side);
+    if side > 0.0 {
+        label.set_justify(gtk::Justification::Right);
+    }
+    label.set_wrap(true);
 }
 
 /// A value's accessible label: "≈" (a value known to its digits only)

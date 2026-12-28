@@ -528,7 +528,8 @@ impl WindowControls {
             let b = icon_button(glyph, name);
             b.remove_css_class("wc-icon-button");
             b.add_css_class("wc-window-button");
-            b.set_focus_on_click(false);
+            // As Windows' own: Tab then Enter mustn't close the window.
+            b.set_focusable(false);
             follow_icon(hub, &b, path);
             root.append(&b);
             b
@@ -634,6 +635,24 @@ pub fn apply_theme_setting(theme: &str) {
 /// window (the scrim, the halos) is the style's.
 pub fn apply_backdrop(backdrop: &Backdrop, alpha: f32) {
     backdrop.set_alpha(alpha.min(1.0));
+}
+
+/// The window's saved (or overridden) size, kept to what a window can be: it
+/// is a hint, and GTK aborts on anything below -1.
+fn window_size(settings: &crate::settings::Settings) -> (i32, i32) {
+    let usual = crate::settings::Settings::default();
+    let least = appcore::metrics::window::MIN_SIZE;
+    let fit = |v: i32, least: f64, usual: i32| {
+        if v <= 0 {
+            usual
+        } else {
+            v.clamp(least as i32, 16384)
+        }
+    };
+    (
+        fit(settings.width, least.0, usual.width),
+        fit(settings.height, least.1, usual.height),
+    )
 }
 
 /// A screenshot's run: it doesn't touch saved state unless asked to read
@@ -755,25 +774,15 @@ impl Window {
         let hub = Hub::new(theme_config(store.clone(), built_ins));
         crate::theme::follow_portal_accent(&hub);
 
-        // Saved (or overridden) sizes are hints: keep them to what a window
-        // can be. GTK aborts on anything below -1.
-        let defaults = crate::settings::Settings::default();
+        let (width, height) = window_size(&settings);
         let (min_width, min_height) = appcore::metrics::window::MIN_SIZE;
-        let (min_width, min_height) = (min_width as i32, min_height as i32);
-        let fit = |v: i32, min: i32, fallback: i32| {
-            if v <= 0 {
-                fallback
-            } else {
-                v.clamp(min, 16384)
-            }
-        };
         let win = adw::ApplicationWindow::builder()
             .application(app)
             .title(crate::APP_NAME)
-            .default_width(fit(settings.width, min_width, defaults.width))
-            .default_height(fit(settings.height, min_height, defaults.height))
-            .width_request(min_width)
-            .height_request(min_height)
+            .default_width(width)
+            .default_height(height)
+            .width_request(min_width as i32)
+            .height_request(min_height as i32)
             .css_classes(["gmnb"])
             .build();
         hub.attach(&win);
@@ -1049,24 +1058,21 @@ impl Window {
             let weak = Rc::downgrade(&this);
             let menu = menu.clone();
             let back_ = back.clone();
-            let saved = Cell::new((0, 0));
             *this.ctx.compact.borrow_mut() = Some(Box::new(move |on| {
                 let Some(w) = weak.upgrade() else { return };
+                w.note_size();
                 menu.set_visible(!on);
                 back_.set_visible(on);
                 w.title.set_visible(!on);
                 w.header_end.set_visible(!on);
                 controls.set_compact(on);
                 if on {
-                    saved.set((w.win.width(), w.win.height()));
                     w.win.unmaximize();
                     w.win.set_default_size(320, 420);
                     w.win.add_css_class("wc-compact");
                 } else {
-                    let (sw, sh) = saved.get();
-                    if sw > 0 {
-                        w.win.set_default_size(sw, sh);
-                    }
+                    let (width, height) = window_size(&w.ctx.store.data.borrow());
+                    w.win.set_default_size(width, height);
                     w.win.remove_css_class("wc-compact");
                 }
                 // Upstream's OnDisplayVisualStateCompleted
@@ -1150,8 +1156,8 @@ impl Window {
             // This handler owns the Window for as long as the toplevel lives;
             // GTK drops it (breaking the cycle) when the window is destroyed.
             let this = this.clone();
-            win.connect_close_request(move |win| {
-                this.persist(win);
+            win.connect_close_request(move |_| {
+                this.persist();
                 glib::Propagation::Proceed
             });
         }
@@ -1750,18 +1756,25 @@ impl Window {
         });
     }
 
-    fn persist(&self, win: &adw::ApplicationWindow) {
+    fn persist(&self) {
         for page in self.pages.borrow().values() {
             page.save();
         }
-        {
-            let mut d = self.ctx.store.data.borrow_mut();
-            if !win.is_maximized() && !win.is_fullscreen() {
-                d.width = win.width();
-                d.height = win.height();
-            }
-        }
+        self.note_size();
         self.ctx.store.persist();
+    }
+
+    /// Notes the window's size, the one it has again after keep on top and
+    /// at the next start: not keep on top's own, nor a maximized one, nor
+    /// none (before it is on screen).
+    fn note_size(&self) {
+        let win = &self.win;
+        let on_top = win.has_css_class("wc-compact");
+        if !on_top && !win.is_maximized() && !win.is_fullscreen() && win.width() > 0 {
+            let mut d = self.ctx.store.data.borrow_mut();
+            d.width = win.width();
+            d.height = win.height();
+        }
     }
 }
 

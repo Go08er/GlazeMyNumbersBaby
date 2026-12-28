@@ -66,6 +66,20 @@ pub mod text {
         (x * 4.0 - TIE).round() / 4.0
     }
 
+    /// The two lines a binary number is set in where it is too long for one
+    /// at its least size, the lower 32 bits in the second: 64 digits need a
+    /// row of 410 px at 9 px, and the narrowest window has 216. Windows breaks
+    /// them where the line ends (CalculatorProgrammerOperators.xaml:185,
+    /// MemoryListItem.xaml:53-63). None for a number that is never as long.
+    pub fn halves(number: &str) -> Option<(&str, &str)> {
+        const GROUPS: usize = 8;
+        let (at, _) = number.rmatch_indices(' ').nth(GROUPS - 1)?;
+        Some((&number[..at], &number[at + 1..]))
+    }
+
+    /// The largest size of [`halves`]'s two lines, times their row's height.
+    pub const HALVES_SIZE: f32 = 1.0 / 2.6;
+
     /// The calculator display's value: largest size and weight.
     pub const DISPLAY_VALUE: TextStyle = TextStyle::new(60.0, 300.0);
     /// The compact (keep on top) display's value.
@@ -593,6 +607,27 @@ pub mod date {
     pub const OFFSET_STEP_W: f32 = 30.0;
     pub const OFFSET_STEP_INSET: f32 = 1.0;
     pub const OFFSET_FIELD_INSET: f32 = 2.0;
+    /// A box's padding in a row too narrow for `controls::FIELD_PAD_X`, and
+    /// the room three digits and the caret need between the paddings.
+    pub const OFFSET_NARROW_PAD_X: f32 = 4.0;
+    pub const OFFSET_NUMBER_W: f32 = 30.0;
+
+    /// The width of each box in a row `row` wide.
+    pub fn offset_field_w(row: f32) -> f32 {
+        (row - 2.0 * OFFSETS_GAP) / 3.0 - 2.0 * (OFFSET_STEP_W + OFFSET_FIELD_INSET)
+    }
+
+    /// The left and right padding of a box `field` wide: "365" cut to "65"
+    /// would read as another number.
+    pub fn offset_pad_x(field: f32) -> f32 {
+        let usual = super::controls::FIELD_PAD_X;
+        if field - 2.0 * usual < OFFSET_NUMBER_W {
+            OFFSET_NARROW_PAD_X
+        } else {
+            usual
+        }
+    }
+
     /// The calendar popover: size, distance from its button, padding.
     pub const CALENDAR: (f32, f32) = (300.0, 316.0);
     pub const CALENDAR_GAP: f32 = 4.0;
@@ -869,6 +904,17 @@ pub mod graph {
 mod tests {
     use super::*;
 
+    /// At 360, the default width, a box of "Add or subtract days" has room
+    /// for three digits; from 394 on its padding is every field's.
+    #[test]
+    fn an_offset_has_room_for_three_digits() {
+        for (window, pad) in [(360.0, 4.0), (393.0, 4.0), (394.0, 10.0), (900.0, 10.0)] {
+            let field = date::offset_field_w(window - 2.0 * date::MARGIN_X);
+            assert_eq!(date::offset_pad_x(field), pad, "{window}");
+            assert!(field - 2.0 * pad >= date::OFFSET_NUMBER_W, "{window}");
+        }
+    }
+
     /// Calculator.xaml:489-523's sizes, with our own least width.
     #[test]
     fn the_docked_layouts_are_upstreams() {
@@ -883,6 +929,26 @@ mod tests {
             (1024.0, 767.0, Some(Docked::Wide)),
         ] {
             assert_eq!(docked(w, h), want, "{w} x {h}");
+        }
+    }
+
+    /// Only a binary number of more than 32 bits has two lines, 32 digits in
+    /// the second; none is left out.
+    #[test]
+    fn a_long_binary_number_has_two_lines() {
+        let nibbles = |n: usize| vec!["1011"; n].join(" ");
+        let (first, second) = (nibbles(8), nibbles(8));
+        let whole = nibbles(16);
+        assert_eq!(text::halves(&whole), Some((&*first, &*second)));
+        assert_eq!(text::halves(&nibbles(9)), Some(("1011", &*second)));
+        for one_line in [
+            &*nibbles(8),
+            "1 777 777 777 777 777 777 773",
+            "FFFF FFFF FFFF FFFB",
+            "-9,223,372,036,854,775,808",
+            "0",
+        ] {
+            assert_eq!(text::halves(one_line), None, "{one_line}");
         }
     }
 

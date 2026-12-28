@@ -29,7 +29,6 @@ use gmnb_theme::Style;
 
 use super::icon::{PathIcon, paths};
 
-const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
 const DOUBLE_LEFT: &str = "M17 6l-6 6 6 6M11 6l-6 6 6 6";
 const DOUBLE_RIGHT: &str = "M7 6l6 6-6 6M13 6l6 6-6 6";
 /// Told of each date picked.
@@ -113,7 +112,7 @@ impl DayGrid {
         let [(n0, i0), (n1, i1), (n2, i2), (n3, i3)] = [
             nav_button(DOUBLE_LEFT),
             nav_button(paths::CHEVRON_LEFT),
-            nav_button(CHEVRON_RIGHT),
+            nav_button(paths::CHEVRON_RIGHT),
             nav_button(DOUBLE_RIGHT),
         ];
         let (nav, nav_icons) = ([n0, n1, n2, n3], [i0, i1, i2, i3]);

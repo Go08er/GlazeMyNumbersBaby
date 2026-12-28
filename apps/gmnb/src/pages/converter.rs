@@ -81,7 +81,7 @@ pub struct ConverterPage {
     showing: Cell<bool>,
 }
 
-fn field(label: &str) -> Field {
+fn field() -> Field {
     // A control too: picked (pointer or assistive technology), it is the
     // field typed into.
     let value = Display::line_button();
@@ -116,8 +116,7 @@ fn field(label: &str) -> Field {
     dropdown.set_size_request(-1, mc::UNIT_H as i32);
     // GTK names the drop-down after the unit it shows (a labelled-by
     // relation, which outranks a label), as upstream's reads; which field
-    // it is goes in its description.
-    dropdown.update_property(&[gtk::accessible::Property::Description(label)]);
+    // it is goes in its description (`ConverterPage::sync`).
     unit_button(&dropdown);
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.add_css_class("wc-conv-field");
@@ -362,8 +361,8 @@ impl ConverterPage {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Self> {
         let vm = appcore::converter::view_model(crate::DATA_DIR, ctx.store.page_state("converter"));
 
-        let f1 = field("Input unit");
-        let f2 = field("Output unit");
+        let f1 = field();
+        let f2 = field();
         let swap_icon = PathIcon::new(paths::SWAP, ctl::ICON_BUTTON_ICON as i32);
         let swap = gtk::Button::builder()
             .child(&swap_icon)
@@ -629,7 +628,8 @@ impl ConverterPage {
                 let (weak, v) = (weak.clone(), value.downgrade());
                 let copy = move || {
                     if let Some(p) = weak.upgrade() {
-                        p.copy_value();
+                        let text = p.vm.borrow().shown_copy_text();
+                        p.ctx.copy_to_clipboard(&text);
                     }
                 };
                 // Through the window, as Ctrl+V.
@@ -937,6 +937,9 @@ impl ConverterPage {
                 .update_property(&[gtk::accessible::Property::Label(&name)]);
             f.value
                 .update_state(&[gtk::accessible::State::Selected(Some(is_active))]);
+            let role = appcore::converter::unit_role(is_active);
+            f.dropdown
+                .update_property(&[gtk::accessible::Property::Description(role)]);
             // The second value is told when what it says changes, as
             // upstream's is a polite live region (Value2,
             // UnitConverter.xaml:595-599; the first is not) and DGMNB's

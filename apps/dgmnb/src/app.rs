@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use appcore::access::{AccessKeys, Step, Target};
-use appcore::graph::NumberPrecision;
+use appcore::graph::{AngleUnit, NumberPrecision};
 use appcore::history;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
 use appcore::metrics::{
@@ -72,6 +72,8 @@ pub struct Settings {
     /// Graphing: significant digits each typed number keeps ("Number
     /// precision"); older files load the default, 14.
     pub literal_digits: NumberPrecision,
+    /// Graphing: the unit of angles.
+    pub angle_unit: AngleUnit,
     pub mode: String,
     pub width: i32,
     pub height: i32,
@@ -84,6 +86,7 @@ impl Default for Settings {
             theme: "system".into(),
             system_accent: true,
             literal_digits: NumberPrecision::DEFAULT,
+            angle_unit: AngleUnit::default(),
             mode: "standard".into(),
             width: wm::DEFAULT_WIDTH,
             height: wm::DEFAULT_HEIGHT,
@@ -580,11 +583,15 @@ impl App {
                     }
                 };
                 let proxy = self.proxy.clone();
-                let precision = store.data.borrow().literal_digits;
+                let (precision, unit) = {
+                    let settings = store.data.borrow();
+                    (settings.literal_digits, settings.angle_unit)
+                };
                 let separator = self.language_separator;
                 self.graph.get_or_insert_with(|| {
                     let mut page = GraphPage::new(eqs, proxy, separator);
                     page.set_number_precision(precision);
+                    page.set_angle_unit(unit);
                     page
                 });
             }
@@ -598,6 +605,7 @@ impl App {
         if self.compact == on {
             return;
         }
+        self.note_size();
         self.compact = on;
         self.land();
         if let Some(g) = &self.gfx {
@@ -623,7 +631,15 @@ impl App {
         if let Some(p) = &self.graph {
             self.store
                 .set_page_state(appcore::settings::GRAPHING_PAGE, p.save());
+            self.store.data.borrow_mut().angle_unit = p.angle_unit();
         }
+        self.note_size();
+        persist(&self.store);
+    }
+
+    /// Notes the window's size, the one it has again after keep on top and
+    /// at the next start: not keep on top's own, nor a maximized one.
+    fn note_size(&self) {
         if let Some(g) = &self.gfx
             && !self.compact
             && !g.window.is_maximized()
@@ -636,7 +652,6 @@ impl App {
             d.width = s.width.round() as i32;
             d.height = s.height.round() as i32;
         }
-        persist(&self.store);
     }
 
     fn redraw(&self) {
@@ -1356,8 +1371,12 @@ impl App {
                         .is_some_and(|g| g.is_value_field(hit.id)) => {}
             Sense::Text => {
                 let shift = self.mods.shift_key();
-                if let Some(e) = self.field(hit.id) {
-                    let _ = (e, shift);
+                // Without the focus a number stood from its start.
+                if let Some(e) = self.field(hit.id)
+                    && before != Some(hit.id)
+                    && e.number
+                {
+                    e.home(shift);
                 }
                 self.click_field(hit.id, x, hit.rect, shift, double);
                 self.drag = Some((hit.id, x, y));
@@ -1502,9 +1521,10 @@ impl App {
             return;
         };
         let line = self.text.layout(&text, BODY);
-        let inner_x = rect.x + 10.0;
+        let pad = ui::field_pad_x(rect.w);
+        let inner_x = rect.x + pad;
         let cursor = self.field(id).map_or(0, |e| e.cursor);
-        let scroll = (line.caret_x(cursor) - (rect.w - 20.0) + 2.0).max(0.0);
+        let scroll = (line.caret_x(cursor) - (rect.w - 2.0 * pad) + ctl::CARET_MARGIN).max(0.0);
         let off = line.offset_at(x - inner_x + scroll);
         if let Some(e) = self.field(id) {
             if double {
@@ -2886,10 +2906,10 @@ pub(crate) fn draw_header(
             f.icon_button(id(("hdr", name)), b, d, name, msg, true, on);
             *rx -= wm::HEADER_BUTTON_GAP;
         };
-    // The window controls aren't focused by a click (GTK's can't take the
-    // focus): Enter after maximizing mustn't restore.
+    // The window controls can't take the focus, as Windows' own can't: Tab
+    // then Enter mustn't close the window.
     rbtn(f, &mut rx, appcore::icons::CLOSE, "Close", Msg::Close, None);
-    f.no_focus_on_click(id(("hdr", "Close")));
+    f.no_tab_stop(id(("hdr", "Close")));
     if !compact {
         let max = if maximized { "Restore" } else { "Maximize" };
         rbtn(
@@ -2904,9 +2924,9 @@ pub(crate) fn draw_header(
             Msg::Maximize,
             None,
         );
-        f.no_focus_on_click(id(("hdr", max)));
+        f.no_tab_stop(id(("hdr", max)));
         rbtn(f, &mut rx, glyph::MINIMIZE, "Minimize", Msg::Minimize, None);
-        f.no_focus_on_click(id(("hdr", "Minimize")));
+        f.no_tab_stop(id(("hdr", "Minimize")));
         rx -= wm::HEADER_CONTROLS_GAP;
     }
     if !settings && !compact {
