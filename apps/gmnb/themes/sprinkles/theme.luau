@@ -489,8 +489,11 @@ local function style(ctx: Ctx): Style
 	end
 	local hover: State = { overlay = s.hover }
 	local press: State = { overlay = s.press }
-	-- Something switched on is iced.
-	local lit: State = { background = s.icing, color = s.on_icing, icon = { color = s.on_icing } }
+	-- Something switched on is iced. (The icing as a sheet over the
+	-- background too: under the pointer or pressed, a wash takes the
+	-- background's place, and the icing's text would lie on that.)
+	local iced_sheet: { Shadow } = { { inset = true, spread = 999, color = s.icing } }
+	local lit: State = { background = s.icing, color = s.on_icing, icon = { color = s.on_icing }, shadow = iced_sheet }
 
 	local function key(face: Rgba, edge: Rgba, color: Rgba, font: Font): Control
 		return {
@@ -777,7 +780,7 @@ local function style(ctx: Ctx): Style
 				color = dim,
 				hover = { background = alpha(ink, 0.08) },
 				active = { background = alpha(ink, 0.16) },
-				checked = { background = s.icing, color = s.on_icing, font = { weight = 400 } },
+				checked = { background = s.icing, color = s.on_icing, shadow = iced_sheet, font = { weight = 400 } },
 			},
 			-- (The bits' indexes have a row sixteen pixels high: the base look's own small face.)
 			bit_index = { font = ctx.base.text.caption, color = dim },
