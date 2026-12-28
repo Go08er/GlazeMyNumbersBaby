@@ -453,13 +453,19 @@ impl GraphingPage {
         let analysis_title = gtk::Label::new(None);
         analysis_title.add_css_class("wc-analysis-title");
         wrap_left_to_right(&analysis_title);
+        // Clear of the scroll bar, which is at the window's end: the label's
+        // own is on the right in every language.
+        let title_beside_bar = adw::Bin::builder()
+            .child(&analysis_title)
+            .margin_end(8)
+            .build();
         let analysis_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let an_col = gtk::Box::new(gtk::Orientation::Vertical, 8);
         // Its text lies straight on the page, as the equations' does.
         an_col.add_css_class("wc-plain");
         an_col.set_valign(gtk::Align::Start);
         an_col.append(&back);
-        an_col.append(&analysis_title);
+        an_col.append(&title_beside_bar);
         an_col.append(&analysis_body);
         let an_scroll = crate::window::scroller(&ctx.hub, &an_col);
 
@@ -1770,7 +1776,7 @@ impl GraphingPage {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                 let a = gtk::Label::new(Some(&g.expression));
                 a.add_css_class("wc-kgf-value");
-                fit::read_left_to_right(&a);
+                wrap_left_to_right(&a);
                 spoken(&a, &g.expression);
                 let b = gtk::Label::new(Some(&g.direction));
                 b.add_css_class("wc-kgf-text");
@@ -2115,7 +2121,9 @@ fn series(style: &Style, i: usize) -> [f32; 3] {
 }
 
 /// Has `label`, an equation over as many lines as it needs, read from left
-/// to right ([`fit::read_left_to_right`]), each line at the window's side.
+/// to right ([`fit::read_left_to_right`]), each line at the window's
+/// side. An equation has no spaces to break at: unbroken, a long one would
+/// widen the window.
 fn wrap_left_to_right(label: &gtk::Label) {
     let side = fit::read_left_to_right(label);
     label.set_xalign(side);
@@ -2123,6 +2131,9 @@ fn wrap_left_to_right(label: &gtk::Label) {
         label.set_justify(gtk::Justification::Right);
     }
     label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    // Beside a direction, a line with room for a whole word keeps it whole.
+    label.set_natural_wrap_mode(gtk::NaturalWrapMode::Word);
 }
 
 /// A value's accessible label: "≈" (a value known to its digits only)

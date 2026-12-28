@@ -806,6 +806,27 @@ fn function_analysis_begins_where_reading_does() {
     assert!((last.2 - first.2).abs() <= 3, "{first:?}, {last:?}");
 }
 
+/// A long equation has no spaces to break at, and still leaves the window as
+/// wide as it was when its function is analyzed.
+#[test]
+fn a_long_equation_analyzed_leaves_the_window_its_width() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let more = [
+        ("GMNB_SIZE", "360x640"),
+        ("GMNB_ANALYSIS", "1"),
+        (
+            "GMNB_EQUATIONS",
+            "y=x^3-1234567.891*x^2+12345678.912*x-0.123456789012",
+        ),
+    ];
+    let title = (9, 97, 340, 118);
+    let p = pictured_saying(&display, "wrapped", "graphing", "", &more, &[], &[title]);
+    assert_eq!(p.width(), 360);
+}
+
 /// The keys from `from.0` across the window left to right and `from.1` right
 /// to left, `wide` and from `rows.0` to `rows.1` down it, are the same ones in
 /// the same places, as every keypad of Windows Calculator is.
