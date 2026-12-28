@@ -20,6 +20,10 @@ used under the crate name `core_math`.
   apart from the two patches below. To add one, copy its directory from the
   newer of the two upstream commits, add it to `src/lib.rs`, and add its
   copyright line to `vendor/COPYRIGHT`.
+- **Tests:** `tests/hard.rs` compares both builds with MPFR's results on
+  `tests/hard.txt`: inputs from upstream's lists (`<f>.wc`) that the older
+  files got wrong, the ones upstream added with its corrections, and a small
+  sample of the rest.
 
 ## Local patches
 
