@@ -420,9 +420,11 @@ impl CalculatorViewModel {
         self.vm.current_radix_type
     }
     /// `SwitchProgrammerModeBase` (Programmer mode only; clears an error
-    /// first, like upstream).
+    /// first, like upstream). Choosing the current base does nothing, as
+    /// upstream's radio buttons tell only of a change (`Checked`,
+    /// CalculatorProgrammerOperators.xaml:213-250), by a click or a key.
     pub fn set_radix(&mut self, radix: Radix) {
-        if !self.vm.is_programmer() {
+        if !self.vm.is_programmer() || radix == self.radix() {
             return;
         }
         self.vm.begin_op();

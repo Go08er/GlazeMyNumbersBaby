@@ -269,12 +269,14 @@ someone works on a theme.
 
 ## Formatting, lints and packages
 
-[`tools/gates.sh`](../tools/gates.sh) runs everything CI does except the
-build with the minimum supported Rust, and adds `cargo fmt` and the
-metainfo files' validation. With `--release TAG` it also runs the checks
-the Packages workflow makes at a tag: the versions, the dates and the
-Flatpaks' sources. With `--quick` it runs only what needs no compiling.
-Its logs are in `target/gates/`. The parts, by hand:
+[`tools/gates.sh`](../tools/gates.sh) runs everything CI does, and adds
+`cargo fmt` and the metainfo files' validation. Its check with the minimum
+supported Rust takes the version from `rust-version` in `Cargo.toml` and
+fetches a toolchain of its own into `target/gates/`, so it needs the
+network, and it is long the first time. With `--release TAG` it also runs
+the checks the Packages workflow makes at a tag: the versions, the dates
+and the Flatpaks' sources. With `--quick` it runs only what needs no
+compiling. Its logs are in `target/gates/`. The parts, by hand:
 
 ```sh
 nix develop -c cargo fmt --all -- --check
@@ -309,9 +311,10 @@ in a script (such as a Python `lambda`).
 CI also checks that DGMNB links none of GMNB's theme crates (Luau, the
 media and sound crates, wasmtime), that the workspace builds with the
 minimum supported Rust (1.92), and that no crate the apps or the built-in
-themes' modules are built from has a known vulnerability (`cargo audit`).
-Crates that are only unmaintained, unsound or yanked don't fail that one:
-it prints them as warnings.
+themes' modules are built from has a known vulnerability (`cargo audit`),
+apart from any listed with the reason in `.cargo/audit.toml`. Crates
+that are only unmaintained, unsound or yanked don't fail that one: it
+prints them as warnings.
 
 [`tools/native`](../tools/native) drives either app by real keystrokes in
 a private headless sway session and reads the display over AT-SPI, for

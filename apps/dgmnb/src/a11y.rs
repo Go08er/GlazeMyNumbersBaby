@@ -1609,7 +1609,7 @@ mod tests {
             assert_eq!(said(&mut p, "{escape}"), [count(0)]);
             // A paste that opens and closes one: both changes, in the
             // order they came, the display's between them.
-            p.paste("(1)");
+            p.paste("(1)", '.');
             assert_eq!(
                 hear(&mut p).1,
                 [count(1), "Display is 1".to_string(), count(0)],

@@ -198,7 +198,7 @@ impl ConvPage {
             Msg::Copy => cx.copy(&self.copy_text()),
             Msg::Paste => {
                 if let Some(text) = cx.paste() {
-                    self.paste(&text);
+                    self.paste(&text, cx.language_separator);
                 }
             }
             Msg::Swap => self.vm.swap_units(),
@@ -367,8 +367,8 @@ impl ConvPage {
         self.vm.copy_text().to_string()
     }
 
-    pub fn paste(&mut self, text: &str) {
-        appcore::converter::paste(&mut self.vm, text);
+    pub fn paste(&mut self, text: &str, language_separator: char) {
+        appcore::converter::paste(&mut self.vm, text, language_separator);
     }
 
     pub fn field(&mut self, fid: ui::Id) -> Option<&mut TextEdit> {

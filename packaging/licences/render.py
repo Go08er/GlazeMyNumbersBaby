@@ -37,8 +37,8 @@ SUPPLEMENTS = {
         "accesskit_winit": "0.34.3",
     },
     "aws-lc.txt": {
-        "aws-lc-rs": "1.19.0",
-        "aws-lc-sys": "0.47.0",
+        "aws-lc-rs": "1.20.0",
+        "aws-lc-sys": "0.48.0",
     },
     "luau.txt": {
         "mlua-sys": "0.14.0",

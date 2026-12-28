@@ -712,13 +712,13 @@ fn close_sum(e: &Expr, x: &DecInterval, n: usize, ctx: &Ctx<'_>) -> Option<Serie
 
 fn ev(e: &Expr, x: &Series, n: usize, ctx: &Ctx<'_>) -> Series {
     let unit = ctx.opts.trig_unit;
+    if ctx.close_sums
+        && matches!(e, Expr::Bin(BinOp::Add | BinOp::Sub, ..))
+        && let Some(s) = close_sum(e, &x[0], n, ctx)
+    {
+        return s;
+    }
     match e {
-        Expr::Bin(BinOp::Add | BinOp::Sub, ..)
-            if ctx.close_sums
-                && let Some(s) = close_sum(e, &x[0], n, ctx) =>
-        {
-            s
-        }
         Expr::Num(v, lit) => konst(DecInterval::new(lit.enclose(*v)), n),
         Expr::Const(Constant::Pi) => konst(DecInterval::new(elem::pi()), n),
         Expr::Const(Constant::E) => konst(DecInterval::new(elem::e()), n),

@@ -2167,7 +2167,7 @@ impl App {
             }
             PageKind::Converter => {
                 if let Some(p) = conv {
-                    p.paste(&text);
+                    p.paste(&text, cx.language_separator);
                 }
             }
             // The graph's go into its fields alone (App::edit_key).

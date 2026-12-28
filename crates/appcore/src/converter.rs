@@ -25,11 +25,14 @@ pub fn currency_cache_path(app: &str) -> PathBuf {
 /// validated for converter input first (`GetStringToPaste`), so anything but
 /// a plain signed decimal within the length limits shows "Invalid input"
 /// rather than being filtered into a different number ("1e3" is not 13).
-pub fn paste(vm: &mut UnitConverterViewModel, text: &str) {
+/// Its number is read in the language ([`crate::locale::pasted`]).
+pub fn paste(vm: &mut UnitConverterViewModel, text: &str, language_separator: char) {
+    // The view model forgets a minus that a space follows ("- 1.5").
+    let text = crate::locale::pasted(text, language_separator).replace(' ', "");
     // Converter validation depends only on the category group, so any
     // converter mode will do.
     let checked = copypaste::validate_paste_expression_with_group(
-        text,
+        &text,
         copypaste::ViewMode::Length,
         copypaste::CategoryGroupType::Converter,
         copypaste::NumberBase::Unknown,
@@ -98,7 +101,7 @@ mod tests {
 
     fn pasted(text: &str) -> String {
         let mut vm = UnitConverterViewModel::new(ViewModelConfig::default());
-        paste(&mut vm, text);
+        paste(&mut vm, text, '.');
         vm.value1().to_string()
     }
 

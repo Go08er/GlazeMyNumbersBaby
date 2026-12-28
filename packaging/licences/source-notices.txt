@@ -189,7 +189,6 @@ unicode-bidi	Copyright 2015 The Servo Project Developers. See the
 unicode-bidi	Copyright 2017 The Servo Project Developers. See the
 unicode-bidi	Copyright 2023 The Mozilla Foundation. See the
 untrusted	Copyright 2015-2021 Brian Smith.
-uuid	Copyright (c) 2018-2024 The rust-random Project Developers
 uuid	Copyright 2013-2014 The Rust Project Developers.
 uuid	Copyright 2018 The Uuid Project Developers.
 wasmparser	Copyright 2017 Mozilla Foundation
