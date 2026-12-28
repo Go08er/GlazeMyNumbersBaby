@@ -2026,26 +2026,16 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         let label = gtk::glib::markup_escape_text(label);
         scale.add_mark(f64::from(position), side, Some(&label));
     }
-    // What the field says of a setting: its digits, or Off.
-    let in_field = |p: P| p.digits().map_or("Off".to_string(), |d| d.to_string());
     let separator = ctx.language_separator;
     let (field, entry) = NumberField::new(
         &scale,
         Beside {
             name: "Number precision",
-            shown: &in_field(now),
+            shown: &now.shown(),
             chars: 3,
             layers: ctx.layers.clone(),
         },
-        move |text| {
-            if text.trim().eq_ignore_ascii_case("off") {
-                return Some(f64::from(P::OFF.position()));
-            }
-            // A number past the last one of digits is that one: Off is a
-            // word, not the number after it.
-            let digits = appcore::variable::parse_beside_slider(text, false, separator)?;
-            Some(digits.round().clamp(f64::from(P::MIN), f64::from(P::MAX)))
-        },
+        move |text| Some(f64::from(P::typed(text, separator)?.position())),
         |scale, position| scale.set_value(position),
     );
     // (The words under the slider: "14 digits (TI-84 Plus CE)".)
@@ -2083,7 +2073,7 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
                 return;
             }
             shown.set_text(&p.describe());
-            field.show(&in_field(p));
+            field.show(&p.shown());
             entry.update_property(&[gtk::accessible::Property::Description(&p.describe())]);
             s.update_property(&[gtk::accessible::Property::ValueText(&p.describe())]);
             ctx.precision.set(p);
