@@ -958,13 +958,14 @@ mod tests {
     #[test]
     fn settings_exports_its_text_and_why_a_setting_is_off() {
         let settings = crate::app::Settings::default();
+        let precision = crate::edit::TextEdit::new("14", 0);
         for accent in [None, Some([0.2, 0.4, 0.8])] {
             let desktop = crate::app::Desktop {
                 accent,
                 ..Default::default()
             };
             let draw = |f: &mut Frame, r: Rect| {
-                crate::app::draw_settings(f, r, &settings, desktop);
+                crate::app::draw_settings(f, r, &settings, desktop, &precision);
             };
             check(draw);
             let (nodes, hits) = frame_nodes(draw);
@@ -1035,6 +1036,14 @@ mod tests {
             );
             assert_eq!(slider.description(), Some(words.as_str()));
             assert!(names.iter().any(|n| n == "14 digits (TI-84 Plus CE)"));
+            // The field beside it has its name, and says what 14 means.
+            let field = crate::app::precision_field();
+            let field = update.nodes.iter().find(|(n, _)| n.0 == field);
+            let field = field.map(|(_, n)| n).expect("the slider's field");
+            assert_eq!(field.role(), Role::TextInput);
+            assert_eq!(field.label(), Some("Number precision"));
+            assert_eq!(field.value(), Some("14"));
+            assert_eq!(field.description(), Some("14 digits (TI-84 Plus CE)"));
             assert!(
                 names
                     .iter()
@@ -1181,9 +1190,10 @@ mod tests {
         );
         let settings = crate::app::Settings::default();
         let desktop = crate::app::Desktop::default();
+        let precision = crate::edit::TextEdit::new("14", 0);
         keep(
             "settings",
-            frame_nodes(|f, r| crate::app::draw_settings(f, r, &settings, desktop)).1,
+            frame_nodes(|f, r| crate::app::draw_settings(f, r, &settings, desktop, &precision)).1,
         );
 
         for (what, h) in &all {

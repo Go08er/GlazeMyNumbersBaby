@@ -34,6 +34,7 @@ use crate::edit::TextEdit;
 use crate::gfx::{Canvas, Rect};
 use crate::graph::{self, GraphPage};
 use crate::menu::{self, Menu};
+use crate::number_field::NumberField;
 use crate::text::Text;
 use crate::theme::Theme;
 use crate::touch;
@@ -318,6 +319,8 @@ pub struct App {
     conv: Option<ConvPage>,
     date: Option<DatePage>,
     graph: Option<GraphPage>,
+    /// The field beside Settings' number precision slider.
+    precision: NumberField,
     /// The language's decimal separator, read once as DGMNB starts
     /// ([`Cx::language_separator`]).
     language_separator: char,
@@ -392,6 +395,7 @@ impl App {
             }
         }
         let mode = ViewMode::from_key(&store.data.borrow().mode).unwrap_or(ViewMode::Standard);
+        let precision = NumberField::new(&store.data.borrow().literal_digits.shown());
         let mut app = App {
             proxy,
             gfx: None,
@@ -421,6 +425,7 @@ impl App {
             conv: None,
             date: None,
             graph: None,
+            precision,
             language_separator: appcore::locale::decimal_separator(),
             popup_return: None,
             pointer_event: false,
@@ -879,7 +884,8 @@ impl App {
             graph.as_ref(),
         );
         if self.settings {
-            draw_settings(&mut f, body, &self.store.data.borrow(), self.desktop);
+            let settings = self.store.data.borrow();
+            draw_settings(&mut f, body, &settings, self.desktop, &self.precision.edit);
         } else {
             match self.mode.page() {
                 PageKind::Calculator => {
@@ -1361,14 +1367,15 @@ impl App {
         }
         match hit.sense {
             // A variable's field has its text selected as it gets the
-            // focus (GraphPage::focus_moved); the next click places the
-            // caret.
+            // focus (GraphPage::focus_moved), and so has the number
+            // precision's; the next click places the caret.
             Sense::Text
                 if before != Some(hit.id)
-                    && self
-                        .graph
-                        .as_ref()
-                        .is_some_and(|g| g.is_value_field(hit.id)) => {}
+                    && (hit.id == precision_field()
+                        || self
+                            .graph
+                            .as_ref()
+                            .is_some_and(|g| g.is_value_field(hit.id))) => {}
             Sense::Text => {
                 let shift = self.mods.shift_key();
                 let first = before != Some(hit.id);
@@ -1476,7 +1483,10 @@ impl App {
     // ------------------------------------------------------------ text fields
 
     fn field(&mut self, id: ui::Id) -> Option<&mut TextEdit> {
-        if id == 0 || self.settings {
+        if self.settings {
+            return (id == precision_field()).then_some(&mut self.precision.edit);
+        }
+        if id == 0 {
             return None;
         }
         match self.mode.page() {
@@ -1488,6 +1498,13 @@ impl App {
     }
 
     fn field_changed(&mut self, id: ui::Id) {
+        if self.settings {
+            // An assistive technology's text, in a field it doesn't leave.
+            if !self.precision.focused() {
+                self.change_precision(None);
+            }
+            return;
+        }
         let page = self.mode.page();
         let (mut cx, _, conv, date, graph) = self.cx_parts();
         match page {
@@ -1541,8 +1558,16 @@ impl App {
         }
     }
 
-    /// Tells the graph page where the focus is ([`GraphPage::focus_moved`]).
+    /// Tells the graph page where the focus is ([`GraphPage::focus_moved`]),
+    /// and the number precision's field, whose text is taken as it leaves.
     fn follow_focus(&mut self) {
+        let typing = self.settings && self.input.focus == Some(precision_field());
+        if self.precision.focus_moved(typing) {
+            if !typing {
+                self.change_precision(None);
+            }
+            self.redraw();
+        }
         let shown = self.mode == ViewMode::Graphing && !self.settings;
         let focus = self.input.focus.filter(|_| shown);
         if self.graph.as_mut().is_some_and(|g| g.focus_moved(focus)) {
@@ -1701,6 +1726,28 @@ impl App {
             self.field_changed(id);
         }
         self.redraw();
+        true
+    }
+
+    /// Up, Down and Escape in the number precision's field, if `id` is it:
+    /// one step on from the number typed, and the old value back in place of
+    /// what is typed. False if it isn't, or Escape finds nothing typed in it.
+    fn number_key(&mut self, id: ui::Id, kp: &KeyPress) -> bool {
+        let Key::Named(key @ (Named::Up | Named::Down | Named::Escape)) = kp.key else {
+            return false;
+        };
+        if kp.ctrl || kp.alt || kp.shift {
+            return false;
+        }
+        if !self.settings || id != precision_field() {
+            return false;
+        }
+        if key != Named::Escape {
+            self.change_precision(Some(key));
+        } else if self.precision.take().is_none() {
+            return false;
+        }
+        self.precision.edit.select_all();
         true
     }
 
@@ -1898,6 +1945,10 @@ impl App {
         {
             return;
         }
+        if focus.is_some_and(|id| self.number_key(id, &kp)) {
+            self.redraw();
+            return;
+        }
         match kp.key {
             // Tab moves the focus on, with Shift back; with Ctrl held too,
             // as GTK's (GMNB's) does.
@@ -1944,6 +1995,12 @@ impl App {
                     && let Some(id) = focus
                     && self.field(id).is_some()
                 {
+                    if self.settings {
+                        self.change_precision(None);
+                        self.precision.edit.select_all();
+                        self.redraw();
+                        return;
+                    }
                     let page = self.mode.page();
                     let (mut cx, _, conv, _, graph) = self.cx_parts();
                     match page {
@@ -2208,11 +2265,21 @@ impl App {
             return;
         }
         self.store.data.borrow_mut().literal_digits = p;
+        self.precision.show(&p.shown());
         persist(&self.store);
         if let Some(g) = self.graph.as_mut() {
             g.set_number_precision(p);
         }
         self.redraw();
+    }
+
+    /// The number precision typed in its field is taken, if one is, and
+    /// `key` moves it on from there ([`precision_from`]).
+    fn change_precision(&mut self, key: Option<Named>) {
+        let typed = self.precision.take();
+        let now = self.store.data.borrow().literal_digits;
+        let separator = self.language_separator;
+        self.set_precision(precision_from(now, typed.as_deref(), key, separator));
     }
 
     /// An assistive-technology request on a graph variable's slider (or
@@ -3162,7 +3229,13 @@ pub(crate) const NO_ACCENT: &str =
 
 /// Settings, with its About card. Every text it shows is exported too, as
 /// passive text nodes (headings and labels) in reading order.
-pub(crate) fn draw_settings(f: &mut Frame, body: Rect, s: &Settings, desktop: Desktop) {
+pub(crate) fn draw_settings(
+    f: &mut Frame,
+    body: Rect,
+    s: &Settings,
+    desktop: Desktop,
+    precision: &TextEdit,
+) {
     let t = f.t;
     let sid = id("settings-scroll");
     let area = body.inset_xy(0.0, 0.0);
@@ -3282,7 +3355,7 @@ pub(crate) fn draw_settings(f: &mut Frame, body: Rect, s: &Settings, desktop: De
     y += card.h + 20.0;
 
     heading(f, &mut y, "Graphing");
-    y += draw_precision(f, Rect::new(x, y, col_w, 0.0), s.literal_digits) + 20.0;
+    y += draw_precision(f, Rect::new(x, y, col_w, 0.0), s.literal_digits, precision) + 20.0;
 
     heading(f, &mut y, "About");
     const ABOUT: &str = "The lean twin of GMNB: the Windows Calculator engine ported to Rust, drawn in software with nothing running while it waits. Not affiliated with or endorsed by Microsoft.";
@@ -3405,6 +3478,11 @@ pub(crate) fn precision_slider() -> ui::Id {
     id("number-precision")
 }
 
+/// The field beside it.
+pub(crate) fn precision_field() -> ui::Id {
+    id("number-precision-field")
+}
+
 /// Short labels at the slider's notches: position, label, above the track.
 const PRECISION_MARKS: [(u8, &str, bool); 7] = [
     (NumberPrecision::MIN, "5", false),
@@ -3488,26 +3566,52 @@ pub(crate) fn precision_key(now: NumberPrecision, key: Named) -> Option<NumberPr
     Some(NumberPrecision::at_position(to))
 }
 
+/// The setting its field leads to from `now`: the one `typed`, if it is one,
+/// and from there where `key` moves the slider.
+fn precision_from(
+    now: NumberPrecision,
+    typed: Option<&str>,
+    key: Option<Named>,
+    language_separator: char,
+) -> NumberPrecision {
+    let typed = typed.and_then(|text| NumberPrecision::typed(text, language_separator));
+    let from = typed.unwrap_or(now);
+    key.and_then(|key| precision_key(from, key)).unwrap_or(from)
+}
+
 /// Settings' Graphing card at `r` (its height is returned): "Number
-/// precision", what it does, and a slider from 5 to 20 digits and then
-/// Off, its notches labelled, with the setting in words under it. The
-/// Linux adapter exports a slider's value as a number only (AccessKit's
-/// AT-SPI Value has no Text), so the words ("Off: exact as typed") are
-/// also the start of the slider's description, and the text under it is
-/// a polite live label, read out when it changes.
-fn draw_precision(f: &mut Frame, r: Rect, p: NumberPrecision) -> f32 {
+/// precision" and its field (`edit`), what it does, and a slider from 5 to
+/// 20 digits and then Off, its notches labelled, with the setting in words
+/// under it. The Linux adapter exports a slider's value as a number only
+/// (AccessKit's AT-SPI Value has no Text), so the words ("Off: exact as
+/// typed") are also the start of the slider's description, and the text
+/// under it is a polite live label, read out when it changes.
+fn draw_precision(f: &mut Frame, r: Rect, p: NumberPrecision, edit: &TextEdit) -> f32 {
     use appcore::graph::NUMBER_PRECISION_HELP as HELP;
     let t = f.t;
     let inner_w = r.w - 28.0;
     let line = (SMALL.size * appcore::metrics::text::PARAGRAPH_LINE).round();
     let help_h = f.wrap(HELP, inner_w, SMALL).len() as f32 * line;
-    let h = 14.0 + 24.0 + help_h + 12.0 + 18.0 + 30.0 + 18.0 + 22.0 + 12.0;
+    const TITLE_H: f32 = 32.0;
+    let h = 10.0 + TITLE_H + 2.0 + help_h + 12.0 + 18.0 + 30.0 + 18.0 + 22.0 + 12.0;
     let card = Rect::new(r.x, r.y, r.w, h);
     f.cv.rounded(card, shape::CARD_RADIUS, t.surface);
-    let (x, mut y) = (r.x + 14.0, r.y + 14.0);
-    let title = Rect::new(x, y, inner_w, 24.0);
+    let (x, mut y) = (r.x + 14.0, r.y + 10.0);
+    let words = id(("settings-text", "precision-value"));
+    let (field, title) = Rect::new(x, y, inner_w, TITLE_H).take_right(64.0);
     f.label(title, "Number precision", BODY, t.fg, Align::Start);
-    y += 24.0;
+    f.text_field(
+        precision_field(),
+        field,
+        edit,
+        "",
+        false,
+        "Number precision",
+    );
+    if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
+        n.description = Some((p.describe(), Some(words)));
+    }
+    y += TITLE_H + 2.0;
     f.paragraph(x, y, inner_w, HELP, SMALL, t.fg_dim);
     let help = id(("settings-text", "precision-help"));
     f.node(
@@ -3561,7 +3665,6 @@ fn draw_precision(f: &mut Frame, r: Rect, p: NumberPrecision) -> f32 {
     }
     let shown = Rect::new(x, slider.bottom() + 18.0, inner_w, 22.0);
     f.label(shown, &p.describe(), SMALL, t.fg, Align::Center);
-    let words = id(("settings-text", "precision-value"));
     if let Some(n) = f.node(words, accesskit::Role::Label, &p.describe(), shown) {
         n.live = true;
     }
@@ -4144,6 +4247,24 @@ mod tests {
         assert_eq!(precision_at(r, 8.0 + 9.4 * 12.5).digits(), Some(14));
         assert_eq!(precision_at(r, 208.0), NumberPrecision::OFF);
         assert_eq!(precision_at(r, 999.0), NumberPrecision::OFF);
+    }
+
+    /// The number precision's field: what is typed is the setting, Off too,
+    /// and Up and Down go on from there as the slider does.
+    #[test]
+    fn number_precision_typed() {
+        let now = NumberPrecision::DEFAULT;
+        let from = |typed, key| precision_from(now, typed, key, ',').shown();
+        assert_eq!(from(None, None), "14");
+        assert_eq!(from(Some("9"), None), "9");
+        assert_eq!(from(Some("99"), None), "20");
+        assert_eq!(from(Some("nine"), None), "14");
+        assert_eq!(from(None, Some(Named::Up)), "15");
+        assert_eq!(from(Some("9"), Some(Named::Down)), "8");
+        assert_eq!(from(Some(""), Some(Named::Down)), "13");
+        assert_eq!(from(Some("20"), Some(Named::Up)), "Off");
+        assert_eq!(from(Some("off"), Some(Named::Down)), "20");
+        assert_eq!(from(Some("1"), Some(Named::Down)), "5");
     }
 
     /// The licence viewer's own wrapping keeps every word in order, and a
