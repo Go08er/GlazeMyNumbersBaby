@@ -6,7 +6,11 @@ used under the crate name `core_math`.
 - **Upstream:** the CORE-MATH project, <https://core-math.gitlabpages.inria.fr/>,
   commit `85430b3e`, as vendored by the `core-math-sys` crate 1.4.0
   (<https://github.com/jdh8/core-math-sys>, commit
-  `c27f24ada7845827dc5e79069b2d090d7c408ece`).
+  `c27f24ada7845827dc5e79069b2d090d7c408ece`). Five files are newer, from
+  upstream's commit `441f0ee772d5643ff21b223ebdaf320505302694`, for their
+  corrections: `asinpi/asinpi.c`, `lgamma/lgamma.c`, `pow/pow.c`,
+  `pow/pow.h` and `tan/tan.c`. (`pow/dint.h` and `pow/qint.h` are the same in
+  both.)
 - **Licence:** MIT. CORE-MATH's permission notice is `vendor/LICENSE`;
   the copyrights are in each C file's header, collected in
   `vendor/COPYRIGHT` (which says how). Both ship with every package and
@@ -14,8 +18,8 @@ used under the crate name `core_math`.
 - **What's vendored:** `vendor/binary64/<f>/<f>.c` (and the headers it
   includes) for each function the graphing code calls, copied unchanged
   apart from the two patches below. To add one, copy its directory from the
-  same upstream commit, add it to `src/lib.rs`, and add its copyright line
-  to `vendor/COPYRIGHT`.
+  newer of the two upstream commits, add it to `src/lib.rs`, and add its
+  copyright line to `vendor/COPYRIGHT`.
 
 ## Local patches
 

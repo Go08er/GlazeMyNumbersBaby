@@ -18,9 +18,10 @@ Copyright: 2021-2026 Alexei Sibidanov <sibid@uvic.ca>
            2022-2025 CERN
            2022-2025 Inria
 License: MIT
-Comment: CORE-MATH (https://core-math.gitlabpages.inria.fr/), upstream commit
- 85430b3e. crates/crmath/vendor/COPYRIGHT gives each file's notice; pow.c and
- lgamma.c carry small GMNB patches (crates/crmath/README.md).
+Comment: CORE-MATH (https://core-math.gitlabpages.inria.fr/), upstream
+ commits 85430b3e and 441f0ee7. crates/crmath/vendor/COPYRIGHT gives each
+ file's notice; pow.c and lgamma.c carry small GMNB patches
+ (crates/crmath/README.md).
 
 Files: apps/dgmnb/src/clipboard/wayland.rs
 Copyright: 2018 Lucas Timmins & Victor Berger (smithay-clipboard)

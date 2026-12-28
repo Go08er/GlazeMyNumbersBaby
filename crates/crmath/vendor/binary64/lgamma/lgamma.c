@@ -1011,7 +1011,7 @@ double cr_lgamma(double x){
 	z = ax - 2;
 	fh = mulddd(z, fh,fl, &fl);
       }
-      eps = __builtin_fabs(fh)*8.7e-20 + 1e-24;
+      eps = __builtin_fabs(fh)*0x1.c6p-64 + 0x1.36p-80;
     }
     if(t.u>>63){ // x<0 so use reflection formula
       double sl, sh = as_sinpipid(x - __builtin_floor(x), &sl);

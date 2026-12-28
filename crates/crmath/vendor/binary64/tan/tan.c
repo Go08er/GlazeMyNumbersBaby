@@ -1586,7 +1586,7 @@ reduce (dint64_t *X)
      i.e., (-127+e)/64 <= i <= (127+e)/64.
      Up to 4 consecutive values of T[i] can contribute (only 3 when e is a
      multiple of 64). */
-  int i = (e < 127) ? 0 : (e - 127 + 64 - 1) / 64; // ceil((e-127)/64)
+  int i = (e < 127) ? 0 : (e - 127 + 64 - 1) >> 6; // ceil((e-127)/64)
   // 0 <= i <= 15
   uint64_t c[5];
   u = (u128) X->hi * (u128) T[i+3]; // i+3 <= 18
@@ -1713,7 +1713,8 @@ set_dd (double *h, double *l, uint64_t c1, uint64_t c0)
     {
       e = __builtin_clzll (c0);
       f = 0x3fe - 64 - e;
-      c0 = c0 << (e+1); // most significant bit shifted out
+      /* most significant bit shifted out; avoid a shift by 64 when c0 == 1 */
+      c0 = (e == 63) ? 0 : c0 << (e+1);
       /* put the upper 52 bits of c0 into h */
       t.u = (f << 52) | (c0 >> 12);
       *h = t.f;
@@ -1723,7 +1724,7 @@ set_dd (double *h, double *l, uint64_t c1, uint64_t c0)
         {
           g = __builtin_clzll (c0);
           c0 = c0 << (g+1);
-          t.u = ((f - 64 - g) << 52) | (c0 >> 12);
+          t.u = ((f - 53 - g) << 52) | (c0 >> 12);
           *l = t.f;
         }
       else
@@ -1813,7 +1814,7 @@ reduce_fast (double *h, double *l, double x)
         }
       else // 1075 <= e <= 2046, 2^52 <= x < 2^1024
         {
-          int i = (e - 1138 + 63) / 64; // i = ceil((e-1138)/64), 0 <= i <= 15
+          int i = (e - 1138 + 63) >> 6; // i = ceil((e-1138)/64), 0 <= i <= 15
           /* m*T[i] contributes to f = 1139 + 64*i - e bits to frac(x/(2pi))
              with 1 <= f <= 64
              m*T[i+1] contributes a multiple of 2^(-f-64),
@@ -1857,7 +1858,9 @@ reduce_fast (double *h, double *l, double x)
         }
       /* In all cases the ignored contribution from low(x*T[2]) and
          x*(T[i+3] + T[i+4] + ...) is less than 1 with respect to c[0],
-         thus since we consider (c[1]*2^64+c[0])/2^128, it is < 2^-128. */
+         thus since we consider (c[1]*2^64+c[0])/2^128, it is < 2^-128.
+         FIXME: Eric Hennenhoefer (using AI) reports a reduction error
+         of 1.000053249100... units of 2^-128 for x=0x1.0000000001defp+51. */
       set_dd (h, l, c[1], c[0]);
       /* set_dd() ensures |h| < 1 and |l| < ulp(h) <= 2^-53,
          with truncation error < 2^-106, thus the absolute error is
