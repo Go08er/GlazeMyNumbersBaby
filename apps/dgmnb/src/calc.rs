@@ -1326,7 +1326,7 @@ impl CalcPage {
                 },
                 Align::Start,
             );
-            f.label_fit(
+            f.number_fit(
                 val,
                 &value,
                 ui::style(txt::RADIX_VALUE).tabular(),
@@ -1633,7 +1633,7 @@ impl CalcPage {
                         let (v, ops) = row
                             .inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y)
                             .take_top(mp::MEMORY_VALUE_H);
-                        f.label_fit(
+                        f.number_fit(
                             v,
                             m,
                             ui::style(txt::PANEL_RESULT).tabular(),

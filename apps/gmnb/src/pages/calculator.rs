@@ -719,10 +719,11 @@ impl CalculatorPage {
             name.set_width_request(mpg::RADIX_NAME_W as i32);
             name.set_direction(gtk::TextDirection::Ltr);
             name.set_xalign(0.0);
-            // DGMNB's `label_fit`: a long value shrinks to its room (a 64
-            // digit binary one to 9 px), it isn't cut at its start.
+            // DGMNB's `number_fit`: a long value shrinks to its room, a 64
+            // digit binary one stands in two lines if it must.
             let value = FitLabel::drawn();
             value.set_text("0");
+            value.set_number(true);
             value.add_css_class("wc-radix-value");
             value.set_hexpand(true);
             fit::follow(

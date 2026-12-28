@@ -66,6 +66,20 @@ pub mod text {
         (x * 4.0 - TIE).round() / 4.0
     }
 
+    /// The two lines a binary number is set in where it is too long for one
+    /// at its least size, the lower 32 bits in the second: 64 digits need a
+    /// row of 410 px at 9 px, and the narrowest window has 216. Windows breaks
+    /// them where the line ends (CalculatorProgrammerOperators.xaml:185,
+    /// MemoryListItem.xaml:53-63). None for a number that is never as long.
+    pub fn halves(number: &str) -> Option<(&str, &str)> {
+        const GROUPS: usize = 8;
+        let (at, _) = number.rmatch_indices(' ').nth(GROUPS - 1)?;
+        Some((&number[..at], &number[at + 1..]))
+    }
+
+    /// The largest size of [`halves`]'s two lines, times their row's height.
+    pub const HALVES_SIZE: f32 = 1.0 / 2.6;
+
     /// The calculator display's value: largest size and weight.
     pub const DISPLAY_VALUE: TextStyle = TextStyle::new(60.0, 300.0);
     /// The compact (keep on top) display's value.
@@ -883,6 +897,26 @@ mod tests {
             (1024.0, 767.0, Some(Docked::Wide)),
         ] {
             assert_eq!(docked(w, h), want, "{w} x {h}");
+        }
+    }
+
+    /// Only a binary number of more than 32 bits has two lines, 32 digits in
+    /// the second; none is left out.
+    #[test]
+    fn a_long_binary_number_has_two_lines() {
+        let nibbles = |n: usize| vec!["1011"; n].join(" ");
+        let (first, second) = (nibbles(8), nibbles(8));
+        let whole = nibbles(16);
+        assert_eq!(text::halves(&whole), Some((&*first, &*second)));
+        assert_eq!(text::halves(&nibbles(9)), Some(("1011", &*second)));
+        for one_line in [
+            &*nibbles(8),
+            "1 777 777 777 777 777 777 773",
+            "FFFF FFFF FFFF FFFB",
+            "-9,223,372,036,854,775,808",
+            "0",
+        ] {
+            assert_eq!(text::halves(one_line), None, "{one_line}");
         }
     }
 

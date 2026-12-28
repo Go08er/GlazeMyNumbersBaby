@@ -749,6 +749,30 @@ impl<'a, 'p> Frame<'a, 'p> {
         self.draw_line(&line, r, align, color);
     }
 
+    /// [`label_fit`](Self::label_fit) for a number that may be too long even
+    /// at `min` px: that one is set in two lines ([`txt::halves`]).
+    pub fn number_fit(
+        &mut self,
+        r: Rect,
+        s: &str,
+        st: Style,
+        min: f32,
+        color: Color,
+        align: Align,
+    ) {
+        let too_long = self.text.width(s, Style { size: min, ..st }) > r.w;
+        let Some((first, second)) = txt::halves(s).filter(|_| too_long) else {
+            return self.label_fit(r, s, st, min, color, align);
+        };
+        // The second is the longer one: both are set at its size.
+        let most = st.size.min(r.h * txt::HALVES_SIZE);
+        let wide = self.text.width(second, Style { size: most, ..st });
+        let size = (most * (r.w / wide).min(1.0)).max(min);
+        let (upper, lower) = r.take_top(r.h / 2.0);
+        self.label(upper, first, Style { size, ..st }, color, align);
+        self.label(lower, second, Style { size, ..st }, color, align);
+    }
+
     /// Word-wrap `text` to `w`; returns the lines.
     pub fn wrap(&mut self, text: &str, w: f32, st: Style) -> Vec<String> {
         let mut out = Vec::new();

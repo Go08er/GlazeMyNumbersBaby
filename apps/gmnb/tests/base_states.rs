@@ -819,26 +819,23 @@ fn a_long_history_result_is_shrunk_to_its_row() {
     assert!(l <= 482, "the result starts at {l}: it is cut at its start");
 }
 
-/// Programmer, 64 binary digits: DGMNB sets the list's last row at 7 px
-/// high (ink), to the row's end and past it; at 14 px (11 high) it was cut to
-/// "… 1010 1010 …", ending at 442.
+/// Programmer, 64 binary digits at GMNB's narrowest usual size: the list's
+/// last row shows them all, in two lines. One line at 9 px was 410 px wide,
+/// and the window's edge cut the last 19 digits.
 #[test]
-fn a_long_radix_value_is_shrunk_to_its_row() {
+fn a_long_binary_value_has_two_lines_in_its_row() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
     let keys = format!("{{f8}}{}", "10".repeat(32));
-    let p = pictured(&display, "radix", "programmer", &keys, "760x640", &[]);
-    let bg = pixel(&p, 468, 213);
-    let (l, t, r, b) = ink(&p, bg, (68, 212, 470, 238));
-    assert!(r > l, "no text in the BIN row");
-    assert!(
-        b - t < 8,
-        "the BIN value is {} px high ({l},{t} to {r},{b}): not shrunk to its row",
-        b - t + 1
-    );
-    assert!(r >= 450, "the BIN value ends at {r}: it is cut short");
+    let p = pictured(&display, "radix", "programmer", &keys, "360x640", &[]);
+    let bg = pixel(&p, 66, 213);
+    let [first, second] = [(212, 225), (225, 238)].map(|(t, b)| ink(&p, bg, (66, t, 360, b)));
+    assert_eq!((first.0, first.2), (second.0, second.2), "not two halves");
+    let (l, t, r, b) = first;
+    assert!(l < r && r <= 344, "from {l} to {r}: not in its row");
+    assert!((6..=9).contains(&(b - t)), "{t} to {b}: not a line");
 }
 
 /// The darkest of `p` within the box, as its red, green and blue.
