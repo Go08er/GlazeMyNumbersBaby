@@ -320,16 +320,15 @@ local function style(ctx: Ctx): Style
 	local afloat: { Shadow } = { { x = -8, y = 18, blur = 22, spread = -8, color = alpha(if dark then black else here.shade, 0.5) }, { spread = 1, color = alpha(if dark then black else here.shade, 0.22) } }
 
 	local bare = gmnb.transparent
-	local function press(fill: Rgba): State
-		return { background = laid(weight, fill), shadow = sunk, transition = { background = 0, shadow = 0 } }
-	end
+	local press: State = { overlay = weight, shadow = sunk, transition = { background = 0, shadow = 0 } }
 	-- What is chosen is the leaf. On a see-through window its label has the halo
 	-- too, which would smear a label of the halo's own tone: so the leaf comes
 	-- towards the halo and the label is of ink, the same at every opacity.
-	local picked: State = { background = leaf, color = on_leaf }
+	local chosen_leaf, on_chosen = leaf, on_leaf
 	if dark ~= deep_leaf then
-		picked = { background = legible(mix(here.leaf, if dark then here.shade else white, if dark then 0.52 else 0.5), ink, 4.7), color = ink }
+		chosen_leaf, on_chosen = legible(mix(here.leaf, if dark then here.shade else white, if dark then 0.52 else 0.5), ink, 4.7), ink
 	end
+	local picked: State = { background = chosen_leaf, color = on_chosen }
 	local trace = alpha(leaf, if dark then 0.20 else 0.18)
 	local chosen_fill = laid(trace, alpha(patch, needs(trace, mix(here.leaf, ink, 0.5), DRAWN)))
 	local chosen_sign = reads(leaf_text, chosen_fill, 4.6)
@@ -448,13 +447,17 @@ local function style(ctx: Ctx): Style
 			gap = 7,
 			gap_compact = 5,
 			radius = CORNER,
-			number = { background = stone, color = ink, font = face(28, 480), shadow = proud, hover = { background = stone_over }, active = press(stone) },
-			func = { background = shaded, color = ink, font = face(20, 520), shadow = proud, hover = { background = shaded_over }, active = press(shaded) },
-			operator = { background = tinted, color = sign, font = face(38, 600), shadow = proud, hover = { background = tinted_over }, active = press(tinted) },
+			number = { background = stone, color = ink, font = face(28, 480), shadow = proud, hover = { background = stone_over }, active = press },
+			func = { background = shaded, color = ink, font = face(20, 520), shadow = proud, hover = { background = shaded_over }, active = press },
+			operator = { background = tinted, color = sign, font = face(38, 600), shadow = proud, hover = { background = tinted_over }, active = press },
 			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = mix(leaf, if deep_leaf then black else white, 0.12) }, active = { background = mix(leaf, black, if deep_leaf then 0.28 else 0.14), shadow = sunk, transition = { background = 0, shadow = 0 } } },
 			-- (Two whole pixels: on fewer, a minus never gets its full colour.)
 			icon = { size = 22, stroke = 2 },
-			on = picked,
+			-- (The leaf twice, as the slab and as a sheet over all of it: the first
+			-- stays while the key is pressed, the second under the pointer, where
+			-- the slab is a hovered key's. It comes first: the toolkit draws inner
+			-- shadows in their order, and the light on the edge lies on it.)
+			on = { background = chosen_leaf, color = on_chosen, shadow = { { inset = true, spread = 999, color = chosen_leaf }, proud[1], proud[2] } },
 			disabled = off,
 			transition = if ctx.motion then { background = 220, shadow = 160 } else {},
 			pad = { gap = 4, radius = LOW_CORNER },
