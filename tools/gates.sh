@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# The gates: what .github/workflows/ci.yml runs, but the build with the
-# minimum supported Rust, and cargo fmt and the metainfo files' validation
-# besides. Run it from anywhere in the checkout to test, on the commit to
-# test.
+# The gates: what .github/workflows/ci.yml runs, and cargo fmt and the
+# metainfo files' validation besides. Run it from anywhere in the checkout
+# to test, on the commit to test.
 #
 #   tools/gates.sh                   the gates
 #   tools/gates.sh --release v0.4.2  and the checks the Packages workflow
@@ -56,6 +55,32 @@ no_known_vulnerabilities() {
     nix shell --inputs-from . nixpkgs#cargo-audit nixpkgs#cargo -c \
       cargo audit --file "$lock" || return 1
   done
+}
+
+# The lowest Rust we promise (rust-version in Cargo.toml) still builds
+# everything, as in ci.yml's msrv job. Its toolchain is one of our own in
+# target/gates/rustup, so the user's rustup, if there is one, isn't touched.
+# A toolchain's linker needs the nixpkgs rustup that installed it to stay in
+# the store. So the toolchain's folder has that rustup's name: nix shell
+# brings the same one back, and another one installs its own. (Needs the
+# network.)
+builds_with_the_lowest_rust() {
+  local version tc
+  version=$(python3 -I -c 'import tomllib; v = tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"]; print(v if v.count(".") == 2 else v + ".0")') || return 1
+  # shellcheck disable=SC2016 # expanded inside nix shell
+  tc=$(nix shell --inputs-from . nixpkgs#rustup -c bash -c '
+    rustup=$(command -v rustup) || exit 1
+    rustup=${rustup%/bin/rustup}
+    export RUSTUP_HOME=$1/${rustup##*/}
+    rustup toolchain install "$2" --profile minimal --no-self-update >&2 &&
+      cargo=$(rustup which --toolchain "$2" cargo) && echo "${cargo%/cargo}"' \
+    _ "$logs/rustup" "$version") || return 1
+  "$tc/rustc" --version || return 1
+  # (A target folder of its own, as clippy has.)
+  # shellcheck disable=SC2016 # expanded inside the dev shell
+  CARGO_TARGET_DIR=target/gates/msrv nix develop -c \
+    bash -c 'PATH="$1:$PATH" RUSTC="$1/rustc" "$1/cargo" "${@:2}"' _ "$tc" \
+    check --workspace --all-targets --locked
 }
 
 # What the Packages workflow holds a tag to ($release, on this commit unless
@@ -148,6 +173,7 @@ wait
 if [ -z "$quick" ]; then
   gate modules nix develop -c modules/build.sh --check
   gate clippy clippy &
+  gate msrv builds_with_the_lowest_rust &
   gate tests-build nix develop -c cargo test --workspace --locked --no-run &
   gate recursion nix develop -c python3 -I tools/recursion/recursion.py &
   wait
