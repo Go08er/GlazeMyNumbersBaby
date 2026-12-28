@@ -1144,9 +1144,9 @@ mod tests {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
-    /// New rates while the list of currencies is open and searched, with one
-    /// more above and one fewer below: the search stays, and Enter chooses the
-    /// currency that has the focus. (In a process of its own: GTK in this one
+    /// New rates while the list of currencies is open and searched, of the same
+    /// currencies, then with one more above and one fewer below: the search
+    /// stays, and Enter chooses the currency that has the focus. (In a process of its own: GTK in this one
     /// would keep the main context other tests need.)
     #[test]
     fn a_refresh_leaves_an_open_list_in_place() {
@@ -1218,9 +1218,14 @@ mod tests {
         list.scroll_to(1, flags, None);
         wait_until("Austria has the focus", || list.focus_child().is_some());
 
-        renew(&units, &["Afghanistan", "Algeria", "Australia", "Austria"]);
-        gtk::test_widget_wait_for_draw(&window);
-        assert_eq!(shown(), 2, "the search");
+        let same = ["Algeria", "Australia", "Austria", "Brazil"];
+        let changed = ["Afghanistan", "Algeria", "Australia", "Austria"];
+        for names in [same, changed] {
+            renew(&units, &names);
+            gtk::test_widget_wait_for_draw(&window);
+            assert_eq!(shown(), 2, "the search, {names:?}");
+            assert!(list.focus_child().is_some(), "the focus, {names:?}");
+        }
         assert!(list.focus_child().expect("the focus").activate());
         let chosen = dropdown.selected_item().and_downcast::<gtk::StringObject>();
         assert_eq!(chosen.unwrap().string(), "Austria");
