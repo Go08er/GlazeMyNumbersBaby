@@ -323,7 +323,19 @@ pub fn cut_line(layout: &pango::Layout, room: f32, keep: Keep) {
     carets.push((text.len(), width));
     layout.set_text("…");
     let mark = px(layout.extents().1.width());
-    layout.set_text(&cut::text(&text, &carets, room, mark, keep));
+    let shown = cut::text(
+        &text,
+        &carets,
+        room,
+        mark,
+        keep,
+        glib::Unichar::is_mark,
+        |part| {
+            layout.set_text(part);
+            px(layout.extents().1.width())
+        },
+    );
+    layout.set_text(&shown);
 }
 
 mod imp {
@@ -1223,6 +1235,8 @@ mod tests {
         let map = pangocairo::FontMap::default();
         map.add_font_file("../dgmnb/assets/fonts/Inter.ttf")
             .unwrap();
+        map.add_font_file("../dgmnb/assets/fonts/NotoSansArabic-subset.ttf")
+            .unwrap();
         let context = map.create_context();
         super::set_unhinted(&context);
         let font = super::Font::new(&[gmnb_theme::types::INTER.into()], 28.0, 400.0);
@@ -1249,6 +1263,29 @@ mod tests {
             );
             layout.text().to_string()
         };
+        for s in [
+            "y=x+س+123+س+456+x+12345678+12345678+12345678+12345678+12345678",
+            "سَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَ",
+            "سَسَسَسَسَسَ+12345678901234567890",
+            "12345678901234567890+سَسَسَسَسَسَ",
+        ] {
+            for width in [49.0, 90.0, 128.0] {
+                for keep in [Keep::Start, Keep::End] {
+                    let shown = paint(s, keep, width);
+                    assert_eq!(shown.matches('…').count(), 1, "{shown}");
+                    let part = shown.trim_matches('…');
+                    assert!(!part.is_empty() && !part.starts_with('َ'), "{shown}");
+                    if keep == Keep::Start {
+                        assert!(
+                            s.starts_with(part) && !s[part.len()..].starts_with('َ'),
+                            "{shown}"
+                        );
+                    } else {
+                        assert!(s.ends_with(part), "{shown}");
+                    }
+                }
+            }
+        }
         for (s, keep) in [
             ("1234567890 × 2345678901 + 9999 =", Keep::End),
             ("1,267,650,600,228,229,401,496,703,205,376", Keep::Start),

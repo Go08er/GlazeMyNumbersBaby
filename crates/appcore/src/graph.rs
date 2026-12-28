@@ -285,7 +285,7 @@ pub fn trace_bubble<T>(
         if bw > beside {
             top = bottom;
             // Just below the tools may be on the point itself.
-            if top <= y && y < top + bh {
+            if y + mg::BUBBLE_OFFSET > top && y - mg::BUBBLE_OFFSET < top + bh {
                 top = (y + mg::BUBBLE_OFFSET).min(last);
             }
         } else if mirrored {
@@ -833,7 +833,8 @@ mod tests {
                                 assert!(
                                     t >= 232.0 || if left { l >= edge } else { l + bw <= edge }
                                 );
-                                assert!(x <= l || x >= l + bw || y <= t || y >= t + bh);
+                                let gap = mg::BUBBLE_OFFSET;
+                                assert!(x <= l || x >= l + bw || y + gap <= t || y - gap >= t + bh);
                             }
                         }
                     }

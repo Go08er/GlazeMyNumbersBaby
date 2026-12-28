@@ -62,7 +62,48 @@ pub enum Keep {
 
 /// The text to paint instead of a line that overflows. Each caret is a
 /// byte index and its position, including one just past the last character.
-pub fn text(s: &str, carets: &[(usize, f32)], view: f32, mark: f32, keep: Keep) -> String {
+pub fn text(
+    s: &str,
+    carets: &[(usize, f32)],
+    view: f32,
+    mark: f32,
+    keep: Keep,
+    is_mark: impl Fn(char) -> bool,
+    mut measure: impl FnMut(&str) -> f32,
+) -> String {
+    let boundaries = s.char_indices().map(|(i, _)| i).chain([s.len()]);
+    if carets.iter().map(|&(i, _)| i).eq(boundaries)
+        && carets.windows(2).all(|pair| pair[0].1 < pair[1].1)
+        && !s.chars().any(&is_mark)
+    {
+        return ordered(s, carets, view, mark, keep);
+    }
+
+    // Mixed directions can put the carets in a different order, or
+    // leave some out. Measure whole candidates in the text's own order.
+    if measure(s) <= view + ROUNDING {
+        return s.to_owned();
+    }
+    let mut cuts: Vec<_> = s
+        .char_indices()
+        .filter(|&(i, c)| i > 0 && !is_mark(c))
+        .map(|(i, _)| i)
+        .collect();
+    if keep == Keep::End {
+        cuts.reverse();
+    }
+    let at = |i| {
+        if keep == Keep::End {
+            format!("…{}", &s[i..])
+        } else {
+            format!("{}…", &s[..i])
+        }
+    };
+    let count = cuts.partition_point(|&i| measure(&at(i)) <= view);
+    cuts[..count].last().map_or_else(|| "…".into(), |&i| at(i))
+}
+
+fn ordered(s: &str, carets: &[(usize, f32)], view: f32, mark: f32, keep: Keep) -> String {
     let width = |part: &[(usize, f32)]| part[part.len() - 1].1 - part[0].1;
     let piece = |part: &[(usize, f32)], room: f32| {
         let hidden = width(part) - room;
@@ -118,7 +159,7 @@ mod tests {
     fn each_coordinate_gets_its_share_of_the_label() {
         let point = |s: &str| {
             let carets: Vec<_> = (0..=s.len()).map(|i| (i, i as f32)).collect();
-            text(s, &carets, 12.0, 1.0, Keep::Point)
+            ordered(s, &carets, 12.0, 1.0, Keep::Point)
         };
         assert_eq!(point("(1234567, 9876543)"), "(123…, 987…)");
         assert_eq!(point("(1234567, 98)"), "(12345…, 98)");
