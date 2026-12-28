@@ -1480,6 +1480,13 @@ fn graphings_keys_are_windows_calculators() {
     assert!(zoomed.is_some() && zoomed < opened, "{opened:?} {zoomed:?}");
     assert_eq!(got[10][1], "on ");
 
+    // The point traced follows the cursor as the window's size changes.
+    let resized = "landed;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state;                   size:1200x720;wait:300;state";
+    let said = stepped(&display, "traced", resized, &[("GMNB_EQUATIONS", "x")]);
+    let (before, after) = (&states(&said)[0][3], &states(&said)[1][3]);
+    assert_ne!(after, "traced nothing");
+    assert_ne!(before, after);
+
     // Another equation removed by a click, the focus in the field.
     let typed = "landed;varfocus;vartype:3;clicktip:Remove equation;var";
     let more = [("GMNB_EQUATIONS", "x;a*x")];
