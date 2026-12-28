@@ -269,12 +269,15 @@ someone works on a theme.
 
 ## Formatting, lints and packages
 
-[`tools/gates.sh`](../tools/gates.sh) runs everything CI does except the
-build with the minimum supported Rust, and adds `cargo fmt` and the
-metainfo files' validation. With `--release TAG` it also runs the checks
-the Packages workflow makes at a tag: the versions, the dates and the
-Flatpaks' sources. With `--quick` it runs only what needs no compiling.
-Its logs are in `target/gates/`. The parts, by hand:
+[`tools/gates.sh`](../tools/gates.sh) runs everything CI does, and adds
+`cargo fmt` and the metainfo files' validation. With `--release TAG` it
+also runs the checks the Packages workflow makes at a tag: the versions,
+the dates and the Flatpaks' sources. With `--quick` it runs what needs no
+compiling, and the one check that compiles, with the minimum supported
+Rust: it takes the version from `rust-version` in `Cargo.toml` and fetches
+a toolchain of its own into `target/gates/`, so it needs the network, and
+it is long the first time. Its logs are in `target/gates/`. The parts, by
+hand:
 
 ```sh
 nix develop -c cargo fmt --all -- --check
