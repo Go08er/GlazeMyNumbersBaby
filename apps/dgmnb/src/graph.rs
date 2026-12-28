@@ -56,6 +56,7 @@ pub enum Msg {
     /// The automatic view, from the settings.
     Reset,
     Trace(bool),
+    Verify(bool),
     CopyImage,
     ShowGraph(bool),
     Pad(&'static str),
@@ -126,6 +127,8 @@ pub struct GraphPage {
     /// What had the focus when the page was last told ([`Self::focus_moved`]).
     focus: Option<ui::Id>,
     show_graph: bool,
+    /// A key dismisses the shield's tooltip until the pointer moves.
+    tip_hidden: bool,
     side: Side,
     popup: Option<Popup>,
     ranges: [TextEdit; 4],
@@ -281,6 +284,7 @@ fn canvas_id() -> ui::Id {
 
 /// The toolbar's trace button, the fourth.
 const TRACE_TOOL: usize = 3;
+const VERIFY_TOOL: usize = 4;
 
 /// What an equation's menu offers, and its buttons; and the graph's.
 const ANALYZE: &str = "Analyze function";
@@ -315,6 +319,22 @@ impl GraphPage {
         self.equations_reread();
     }
 
+    pub fn verify_graph(&self) -> bool {
+        !self.graph.quick_plot()
+    }
+
+    pub fn set_verification(&mut self, on: bool) {
+        if self.verify_graph() == on {
+            return;
+        }
+        self.noted = match self.vp {
+            Some(vp) if !on => (self.jobs.left_out(&vp), true),
+            _ => Default::default(),
+        };
+        self.jobs.set_verification(&mut self.graph, on);
+        self.discard_drawing();
+    }
+
     /// The graph read every equation afresh (Number precision, the trig
     /// unit): the variables, the plot and the analysis follow, as after an
     /// edit (R14-M-01; errors are drawn from the graph each frame). An
@@ -331,8 +351,12 @@ impl GraphPage {
     /// The equations, a slider or a setting changed: the graph is plotted
     /// again ([`PlotJobs::graph_changed`]).
     fn graph_changed(&mut self) {
-        self.dirty = true;
         self.jobs.graph_changed();
+        self.discard_drawing();
+    }
+
+    fn discard_drawing(&mut self) {
+        self.dirty = true;
         self.picture = None;
         self.trace = None;
     }
@@ -387,6 +411,7 @@ impl GraphPage {
             trace: None,
             focus: None,
             show_graph: false,
+            tip_hidden: false,
             side: Side::Equations,
             popup: None,
             ranges: std::array::from_fn(|_| number_edit(24)),
@@ -832,6 +857,7 @@ impl GraphPage {
                 *cx.focus = Some(canvas_id());
             }
             Msg::Trace(false) => self.end_trace(),
+            Msg::Verify(on) => self.set_verification(on),
             // The app's, which owns the fonts; its menu closes.
             Msg::CopyImage => self.popup = None,
             Msg::ShowGraph(on) => {
@@ -1079,12 +1105,21 @@ impl GraphPage {
         true
     }
 
+    pub fn hide_tip(&mut self, hover: Option<ui::Id>) -> bool {
+        if hover != Some(tool(VERIFY_TOOL)) || self.tip_hidden {
+            return false;
+        }
+        self.tip_hidden = true;
+        true
+    }
+
     /// Pointer moved: on the graph it is the trace cursor. True if the
-    /// trace changed.
+    /// trace or tooltip changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
+        let tip = std::mem::take(&mut self.tip_hidden);
         let c = self.canvas;
         if !self.trace_on || !c.contains(x, y) {
-            return false;
+            return tip;
         }
         self.trace_at = Some((f64::from(x - c.x), f64::from(y - c.y)));
         let before = self
@@ -1092,7 +1127,7 @@ impl GraphPage {
             .as_ref()
             .map(|t| (t.0, t.1.screen_x, t.1.screen_y));
         self.update_trace();
-        before
+        tip || before
             != self
                 .trace
                 .as_ref()
@@ -1784,9 +1819,9 @@ impl GraphPage {
                 .find(|c| c.0 == ep.id)
                 .map(|c| c.1)
                 .unwrap_or(t.series[i % t.series.len()]);
-            let path = |lines: &[graphing::Polyline], close: bool| {
+            let path = |groups: &[&[graphing::Polyline]], close: bool| {
                 let mut pb = PathBuilder::new();
-                for line in lines {
+                for line in groups.iter().copied().flatten() {
                     for (k, p) in line.iter().enumerate() {
                         let (sx, sy) = vp.to_screen(p.x, p.y);
                         let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
@@ -1803,23 +1838,36 @@ impl GraphPage {
                 pb.finish()
             };
             let guess = &ep.plot.guess;
-            if let Some(p) = path(&ep.plot.fill, true) {
+            let areas = session::Areas::of(&self.graph, ep);
+            if let Some(p) = path(&areas.fill, true) {
                 cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
             }
-            if let Some(p) = path(&guess.fill, true) {
-                let opacity = mg::FILL_OPACITY * mg::GUESS_FILL;
-                cv.fill_path(&p, guess_color(color, t.surface).alpha(opacity));
+            let width = self.line_width as f32;
+            let (tint, alpha, stroke) = if self.graph.quick_plot() {
+                (color, mg::FILL_OPACITY, width)
+            } else {
+                (
+                    guess_color(color, t.surface),
+                    mg::FILL_OPACITY * mg::GUESS_FILL,
+                    session::guess_width(width),
+                )
+            };
+            if let Some(p) = path(&[areas.guess], true) {
+                cv.fill_path(&p, tint.alpha(alpha));
             }
-            if let Some(p) = path(session::striped(&ep.plot), true) {
-                let stripes = session::Stripes::of(i, vp);
-                cv.fill_striped(&p, color, &stripes, (r.x, r.y));
+            if let Some(p) = path(&[areas.dense], true) {
+                if self.graph.quick_plot() {
+                    cv.fill_path(&p, color);
+                } else {
+                    let stripes = session::Stripes::of(i, vp);
+                    cv.fill_striped(&p, color, &stripes, (r.x, r.y));
+                }
             }
             let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
-            if let Some(p) = path(&guess.curves, false) {
-                let width = session::guess_width(self.line_width as f32);
-                cv.stroke_path(&p, guess_color(color, t.surface), width, Some(dash));
+            if let Some(p) = path(&[&guess.curves], false) {
+                cv.stroke_path(&p, tint, stroke, Some(dash));
             }
-            if let Some(p) = path(&ep.plot.curves, false) {
+            if let Some(p) = path(&[&ep.plot.curves], false) {
                 cv.stroke_path(&p, color, self.line_width as f32, Some(dash));
                 // Dev hook (DGMNB_TEXT_BOXES): the curve's box, clipped to the plot.
                 let b = p.bounds();
@@ -2045,7 +2093,7 @@ impl GraphPage {
             shape::TOOLBAR_RADIUS,
             t.surface2.alpha(mg::TOOLBAR_FILL_ALPHA),
         );
-        let items: [(&'static str, &str, Msg, Option<bool>); 6] = [
+        let items: [(&'static str, &str, Msg, Option<bool>); 7] = [
             (
                 appcore::icons::ZOOM_IN,
                 "Zoom in (Ctrl+Plus)",
@@ -2070,6 +2118,12 @@ impl GraphPage {
                 Msg::Trace(!self.trace_on),
                 Some(self.trace_on),
             ),
+            (
+                appcore::icons::VERIFY,
+                appcore::icons::CHECK_GRAPHS,
+                Msg::Verify(!self.verify_graph()),
+                Some(self.verify_graph()),
+            ),
             (appcore::icons::COPY, COPY_IMAGE, Msg::CopyImage, None),
             (
                 appcore::icons::SLIDERS,
@@ -2086,6 +2140,20 @@ impl GraphPage {
                 mg::TOOLBAR_BUTTON,
             );
             f.icon_button(tool(k), b, icon, name, msg(m), true, on);
+            if k == VERIFY_TOOL {
+                if let Some(n) = f.nodes.as_mut().and_then(|nodes| nodes.last_mut()) {
+                    n.description = Some((appcore::icons::VERIFICATION_HELP.into(), None));
+                }
+                if f.hovered(tool(k)) && !self.tip_hidden {
+                    let tip = appcore::icons::verification_tip(self.verify_graph());
+                    let line = f.layout(tip, CAPTION);
+                    let w = line.width + mg::BUBBLE_PAD;
+                    let h = mg::BUBBLE_H;
+                    let tip = Rect::new(tb.x - w - mg::BUBBLE_EDGE, b.cy() - h / 2.0, w, h);
+                    f.surface(tip, shape::ROW_RADIUS);
+                    f.draw_line(&line, tip, Align::Center, t.fg);
+                }
+            }
             // A press on it leaves the focus on the graph: losing it would
             // end the trace, and the click then start it again.
             if k == TRACE_TOOL {
@@ -2104,7 +2172,11 @@ impl GraphPage {
         colors: &[(EquationId, Color)],
     ) {
         if let Some(left_out) = self.jobs.key_update(vp, &self.noted.0) {
-            let news = left_out.is_news(&self.noted.0);
+            let news = if self.graph.quick_plot() {
+                self.noted.0.is_empty() && !left_out.is_empty()
+            } else {
+                left_out.is_news(&self.noted.0)
+            };
             self.noted = (left_out, news);
         }
         let left_out = self.noted.0.clone();
@@ -2112,6 +2184,22 @@ impl GraphPage {
             return;
         }
         let t = f.t;
+        if self.graph.quick_plot() {
+            let note = left_out.quick_note();
+            let text = f.layout(note, SMALL);
+            let mut area = r;
+            if let Some(key) = session::KeyLayout::new(1, 0, text.width, (r.w, r.h)) {
+                let [x, y, w, h] = key.bubble;
+                area = Rect::new(r.x + x, r.y + y, w, h);
+                f.surface(area, shape::BUBBLE_RADIUS);
+                f.draw_line(&text, area, Align::Center, t.fg);
+            }
+            if let Some(n) = f.node(id("graph-key"), accesskit::Role::Status, note, area) {
+                n.live = self.noted.1;
+                n.value = Some(note.into());
+            }
+            return;
+        }
         let rows: Vec<_> = left_out
             .key()
             .into_iter()
@@ -2273,7 +2361,7 @@ impl GraphPage {
                 let anchor = f
                     .hits
                     .iter()
-                    .find(|h| h.id == tool(5))
+                    .find(|h| h.id == tool(6))
                     .map(|h| h.rect)
                     .unwrap_or(area);
                 let (w, h) = mg::OPTIONS_POPUP;
@@ -3876,6 +3964,42 @@ mod tests {
         g.view(&mut f, body);
         g.overlay(&mut f, body);
         assert_eq!(live(&f.take_nodes().unwrap()).len(), 1);
+    }
+
+    /// A switch during analysis changes the note at once, even while the
+    /// replacement picture waits for a worker. It leaves the analysis alone.
+    #[test]
+    fn verification_changes_the_note_and_button_together() {
+        let mut g = GraphPage::for_test(session::from_list("y=x;sin(x^2+y^2)=cos(x*y)"));
+        g.held_jobs = Some(Vec::new());
+        let mut focus = None;
+        let eq = g.rows[0].id;
+        with_cx(&mut g, &mut focus, |g, cx| g.update(Msg::Analyze(eq), cx));
+        let seq = g.analysis_seq;
+        frame_nodes(&mut g);
+        let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
+        with_cx(&mut g, &mut focus, |g, cx| g.plot_done(job.seq, plots, cx));
+        assert!(!g.jobs.left_out(&job.vp).is_empty());
+        for on in [false, true] {
+            with_cx(&mut g, &mut focus, |g, cx| g.update(Msg::Verify(on), cx));
+            let nodes = frame_nodes(&mut g);
+            let button = nodes.iter().find(|n| n.id == tool(VERIFY_TOOL)).unwrap();
+            assert_eq!(button.label, appcore::icons::CHECK_GRAPHS);
+            assert_eq!(button.toggled, Some(on));
+            assert!(button.focusable && button.clickable);
+            assert_eq!(
+                button.description.as_ref().unwrap().0,
+                appcore::icons::VERIFICATION_HELP
+            );
+            let key = nodes.iter().find(|n| n.id == id("graph-key"));
+            assert_eq!(
+                key.map(|n| n.label.as_str()),
+                (!on).then_some("Approximate")
+            );
+            assert!(g.jobs.plots.is_empty());
+            assert!(matches!(g.side, Side::Analysis { id, seq: s, .. } if id == eq && s == seq));
+        }
     }
 
     /// A relation too dense for the work of a first picture is partly a

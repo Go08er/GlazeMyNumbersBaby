@@ -74,6 +74,7 @@ pub struct Settings {
     pub literal_digits: NumberPrecision,
     /// Graphing: the unit of angles.
     pub angle_unit: AngleUnit,
+    pub verify_graph: bool,
     pub mode: String,
     pub width: i32,
     pub height: i32,
@@ -87,6 +88,7 @@ impl Default for Settings {
             system_accent: true,
             literal_digits: NumberPrecision::DEFAULT,
             angle_unit: AngleUnit::default(),
+            verify_graph: true,
             mode: "standard".into(),
             width: wm::DEFAULT_WIDTH,
             height: wm::DEFAULT_HEIGHT,
@@ -583,15 +585,13 @@ impl App {
                     }
                 };
                 let proxy = self.proxy.clone();
-                let (precision, unit) = {
-                    let settings = store.data.borrow();
-                    (settings.literal_digits, settings.angle_unit)
-                };
+                let settings = store.data.borrow();
                 let separator = self.language_separator;
                 self.graph.get_or_insert_with(|| {
                     let mut page = GraphPage::new(eqs, proxy, separator);
-                    page.set_number_precision(precision);
-                    page.set_angle_unit(unit);
+                    page.set_number_precision(settings.literal_digits);
+                    page.set_angle_unit(settings.angle_unit);
+                    page.set_verification(settings.verify_graph);
                     page
                 });
             }
@@ -631,7 +631,9 @@ impl App {
         if let Some(p) = &self.graph {
             self.store
                 .set_page_state(appcore::settings::GRAPHING_PAGE, p.save());
-            self.store.data.borrow_mut().angle_unit = p.angle_unit();
+            let mut settings = self.store.data.borrow_mut();
+            settings.angle_unit = p.angle_unit();
+            settings.verify_graph = p.verify_graph();
         }
         self.note_size();
         persist(&self.store);
@@ -1701,6 +1703,11 @@ impl App {
     // ------------------------------------------------------------ keys
 
     fn key_press(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
+        if let Some(graph) = self.graph.as_mut()
+            && graph.hide_tip(self.input.hover)
+        {
+            self.redraw();
+        }
         self.by_keys(|app| app.route_key(el, kp, text));
     }
 
@@ -4100,6 +4107,17 @@ mod tests {
             None
         );
         assert_eq!(converter_shortcut(&comma, '.'), None);
+    }
+
+    #[test]
+    fn graph_verification_defaults_to_on_and_saves_off() {
+        let mut settings: Settings = serde_json::from_str(r#"{"mode":"graphing"}"#).unwrap();
+        assert!(settings.verify_graph);
+        settings.verify_graph = false;
+        let saved = serde_json::to_value(settings).unwrap();
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert!(!restored.verify_graph);
+        assert_eq!(restored.mode, "graphing");
     }
 
     /// Older settings files load the default number precision; the slider
