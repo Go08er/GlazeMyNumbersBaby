@@ -578,8 +578,19 @@ pub fn closed_list_key(kp: &KeyPress) -> Option<ClosedList> {
 /// (`scrollRatio`, CalculationResult.cs:424-449, 465). `content` is as
 /// wide as the whole result.
 pub fn scrolled(offset: f32, view: f32, content: f32, right: bool) -> f32 {
-    let step = if right { view * 0.7 } else { view * -0.7 };
-    (offset + step).clamp(0.0, (content - view).max(0.0))
+    scrolled_with_overlap(offset, view, content, right, 0.0)
+}
+
+/// A theme's large type can need more overlap than 30 % for a whole
+/// digit between the two ellipses. Keep moving even if none fits.
+pub fn scrolled_with_overlap(from: f32, view: f32, content: f32, right: bool, overlap: f32) -> f32 {
+    let room = view - overlap;
+    let step = if room > 0.0 {
+        room.min(view * 0.7)
+    } else {
+        1.0
+    };
+    (from + if right { step } else { -step }).clamp(0.0, (content - view).max(0.0))
 }
 
 /// A fitted line can run half a logical pixel over after rounding.
@@ -600,11 +611,11 @@ pub fn result_glyphs<T: Copy>(
     let right = hidden - offset > RESULT_ROUNDING;
     let from = offset + mark;
     let to = offset + view - mark;
-    (left || right).then_some(move |ch, start, end| {
+    (left || right).then_some(move |ch, start: f32, end: f32| {
         if left && start < from {
-            (end >= from).then_some((ellipsis, offset))
+            (end >= from).then_some((ellipsis, (end - mark).min(to)))
         } else if right && end > to {
-            (start <= to).then_some((ellipsis, to))
+            (start <= to).then_some((ellipsis, start.max(offset)))
         } else {
             Some((ch, start))
         }
@@ -989,6 +1000,30 @@ mod tests {
         assert_eq!(shown(0.0), "1234…");
         assert_eq!(shown(2.0), "…56…");
         assert_eq!(shown(4.0), "…7890");
+    }
+
+    /// At 48 px in a 300 px window a 70 % step skips the 7 both ways.
+    #[test]
+    fn every_digit_of_a_large_result_can_be_seen_from_either_end() {
+        let (view, content, mark, digit) = (268.0, 453.75, 30.47, 30.93);
+        let end = content - view;
+        let glyph = |at| result_glyphs(at, view, end, mark, '…').unwrap();
+        assert_eq!(glyph(0.0)('7', 211.41, 242.34), Some(('…', 211.41)));
+        assert_eq!(glyph(end)('7', 211.41, 242.34), Some(('…', 242.34 - mark)));
+        for (mut at, right) in [(0.0, true), (end, false)] {
+            let mut seen = [false; 17];
+            for _ in 0..3 {
+                let show = glyph(at);
+                let mut x = 0.0;
+                for (i, ch) in "1,234,567,890,123".chars().enumerate() {
+                    let next = x + if ch == ',' { 12.915 } else { digit };
+                    seen[i] |= show(ch, x, next) == Some((ch, x));
+                    x = next;
+                }
+                at = scrolled_with_overlap(at, view, content, right, 2.0 * mark + digit);
+            }
+            assert!(seen.into_iter().all(|shown| shown));
+        }
     }
 
     #[test]

@@ -206,6 +206,8 @@ struct Laid {
     full: pango::Layout,
     /// Draw the individual glyphs instead where they mark a cut.
     marked: bool,
+    /// Two ellipses and the widest character, for Left and Right.
+    overlap: f32,
     /// Where its baseline goes.
     baseline: f32,
     /// A line's prefix: its layout, its baseline and its colour. It
@@ -759,28 +761,29 @@ impl Display {
 
     /// How wide the value is and the room it has, if it is too long for
     /// the readout at its smallest size.
-    fn overflow(&self) -> Option<(f32, f32)> {
+    fn overflow(&self) -> Option<(f32, f32, f32)> {
         let imp = self.imp();
         let laid = imp.laid.borrow().clone();
         let laid = laid.unwrap_or_else(|| Rc::new(self.lay()));
         let room = self.width() as f32 - imp.look.borrow().pad_x * 2.0;
         let [_, _, content, _] = laid.told.rect;
-        (imp.line.borrow().is_none() && content > room).then_some((content, room))
+        (imp.line.borrow().is_none() && content > room).then_some((content, room, laid.overlap))
     }
 
     /// How far a value too long for the readout is scrolled from its start.
     pub fn scrolled(&self) -> Option<f32> {
-        let (content, room) = self.overflow()?;
+        let (content, room, _) = self.overflow()?;
         Some(self.imp().scrolled.get().min(content - room))
     }
 
     /// Scrolls a value too long for the readout to the left or the right
     /// ([`appcore::input::scrolled`]); false if all of it shows.
     pub fn scroll(&self, right: bool) -> bool {
-        let (Some((content, room)), Some(from)) = (self.overflow(), self.scrolled()) else {
+        let (Some((content, room, overlap)), Some(from)) = (self.overflow(), self.scrolled())
+        else {
             return false;
         };
-        let to = appcore::input::scrolled(from, room, content, right);
+        let to = appcore::input::scrolled_with_overlap(from, room, content, right, overlap);
         self.imp().scrolled.set(to);
         self.relayout();
         true
@@ -864,18 +867,21 @@ impl Display {
             let min = fit::line_layout(&context, &text, &font, look.min_size, false);
             px(min.extents().1.width()) > room + appcore::input::RESULT_ROUNDING
         };
+        let mut mark = 0.0;
         let visible =
             if imp.line.borrow().is_none() && hidden > 0.0 && (size == look.min_size || too_wide())
             {
-                let mark = px(replay::layout(&context, "…", &font).extents().1.width());
+                mark = px(replay::layout(&context, "…", &font).extents().1.width());
                 appcore::input::result_glyphs(imp.scrolled.get(), room, hidden, mark, "…")
             } else {
                 None
             };
         let mut glyphs = Vec::new();
         let mut boxes = Vec::new();
+        let mut widest = 0.0_f32;
         for (byte, ch) in text.char_indices() {
             let pos = full.index_to_pos(byte as i32);
+            widest = widest.max(px(pos.width()));
             // Keep the whole value and its indices for the theme. Each
             // box follows what is drawn, including an ellipsis.
             let start = px(pos.x());
@@ -898,6 +904,7 @@ impl Display {
         Laid {
             full,
             marked: visible.is_some(),
+            overlap: 2.0 * mark + widest,
             baseline,
             prefix,
             glyphs,
