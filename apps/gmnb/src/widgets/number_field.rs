@@ -32,8 +32,8 @@ pub struct Beside<'a> {
     pub name: &'a str,
     /// The value now, as it is shown.
     pub shown: &'a str,
-    /// The characters it is wide.
-    pub chars: usize,
+    /// The widest texts it shows, which it has room for ([`with_room`]).
+    pub widest: &'a [&'a str],
     /// Covered, Settings changes nothing (R15-M-02), by its fields neither.
     pub layers: Rc<Layers>,
 }
@@ -64,22 +64,51 @@ pub struct NumberField {
     leave_selection: Cell<bool>,
 }
 
+/// The most characters of a text a field has room for (a range of 1e300
+/// shows 300 digits).
+const MOST_CHARS: usize = 12;
+
+/// `entry` for its row, as wide as the widest of `texts` is in its font, and
+/// the caret. (An entry's own width is so many average digits, and `%` is
+/// wider than a digit.) The texts are laid out over it, unseen, in the
+/// field's font (style.css, `.wc-number-width`): another theme or text size
+/// makes it as wide as it then needs.
+fn with_room(entry: &gtk::Entry, texts: &[&str]) -> gtk::Widget {
+    let place = gtk::Overlay::builder()
+        .child(entry)
+        .valign(gtk::Align::Center)
+        .build();
+    for text in texts {
+        // Any digit may stand where one does.
+        let digit = |c: char| if c.is_ascii_digit() { '0' } else { c };
+        let text: String = text.chars().take(MOST_CHARS).map(digit).collect();
+        let label = gtk::Label::builder()
+            .label(text)
+            .css_classes(["wc-number-width", "numeric"])
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .can_target(false)
+            .opacity(0.0)
+            .build();
+        place.add_overlay(&label);
+        place.set_measure_overlay(&label, true);
+    }
+    place.upcast()
+}
+
 impl NumberField {
-    /// The field beside `scale`, and its widget for the row. `read`: the
-    /// number a typed text is, in the slider's own unit. `set`: moves the
-    /// slider to it.
+    /// The field beside `scale`, its entry, and that with the room it needs,
+    /// for the row. `read`: the number a typed text is, in the slider's own
+    /// unit. `set`: moves the slider to it.
     pub fn new(
         scale: &gtk::Scale,
         beside: Beside<'_>,
         read: impl Fn(&str) -> Option<f64> + 'static,
         set: impl Fn(&gtk::Scale, f64) + 'static,
-    ) -> (Rc<Self>, gtk::Entry) {
-        let chars = i32::try_from(beside.chars).unwrap_or(i32::MAX);
+    ) -> (Rc<Self>, gtk::Entry, gtk::Widget) {
         let entry = gtk::Entry::builder()
             .text(beside.shown)
-            .width_chars(chars)
-            .max_width_chars(chars)
-            .valign(gtk::Align::Center)
+            .width_chars(0)
+            .max_width_chars(0)
             .css_classes([CLASS, "numeric"])
             .build();
         // `-5` reads from left to right in every language, at the end of the
@@ -101,7 +130,8 @@ impl NumberField {
             leave_selection: Cell::new(false),
         });
         this.listen(&entry);
-        (this, entry)
+        let place = with_room(&entry, beside.widest);
+        (this, entry, place)
     }
 
     /// `f` is called after each change the field makes, once.
