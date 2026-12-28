@@ -14,6 +14,7 @@ use crate::plot::{
 use crate::trace::{TracePoint, nearest_point_in_plot};
 use crate::variable::Variable;
 use crate::viewport::Viewport;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 
@@ -697,9 +698,16 @@ impl Graph {
     /// once they take more than `work` together ([`INLINE_WORK`]), and
     /// then they belong on a worker. The work is counted, never timed, so
     /// which of the two it is depends on the graph and the view alone.
+    ///
+    /// They are the usual plots for a quick graph too: with this little
+    /// work there is nothing to shorten.
     pub fn plot_parallel_within(&self, vp: &Viewport, work: usize) -> Option<Vec<EquationPlot>> {
         let meter = Meter::new(Cancel(None), work);
-        let plots = self.plot_parallel_with(vp, &Cancel(Some(&meter)));
+        let mut graph = Cow::Borrowed(self);
+        if self.quick_plot {
+            graph.to_mut().quick_plot = false;
+        }
+        let plots = graph.plot_parallel_with(vp, &Cancel(Some(&meter)));
         (meter.spent() <= work).then_some(plots)
     }
 

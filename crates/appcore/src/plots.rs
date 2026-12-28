@@ -190,11 +190,7 @@ impl PlotJobs {
             self.cancel();
         }
         if !self.too_long {
-            // A short search can run out even within the inline allowance.
-            // Only a worker's first picture can ask for the second.
-            if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK)
-                && !plots.iter().any(|p| p.relation_limited)
-            {
+            if let Some(plots) = graph.plot_parallel_within(vp, INLINE_WORK) {
                 self.again = false;
                 self.plots = plots;
                 self.texts = texts(graph);
@@ -832,6 +828,21 @@ mod tests {
         let changed = jobs.key_update(&vp, &key).unwrap();
         assert!(changed.0.iter().all(|left| left.equation.0 != circle));
         assert_eq!(changed, jobs.left_out(&vp));
+    }
+
+    /// Else each move of it would show the note, and have it spoken, and
+    /// take three searches instead of one.
+    #[test]
+    fn a_light_graph_is_plotted_at_once_without_verification_too() {
+        let vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("x^2=y^2");
+        let normal = graph.plot(&vp);
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        assert_eq!(geometry(&jobs.plots), geometry(&normal));
+        assert!(jobs.is_settled() && jobs.left_out(&vp).is_empty());
     }
 
     #[test]
