@@ -1185,8 +1185,13 @@ impl CalcPage {
                 (r.into(), rt.into())
             };
         }
-        if b == B::Clear && mode != CalcMode::Standard && self.vm.shows_clear_entry() {
-            return ("CE".into(), "Clear entry (Delete)".into());
+        if b == B::Clear && mode != CalcMode::Standard {
+            let (label, tip) = keys::clear_key(self.vm.shows_clear_entry());
+            return (label.into(), tip.into());
+        }
+        if b == B::OpenParenthesis {
+            let label = keys::open_parenthesis_label(self.vm.open_parens());
+            return (label, k.accessible_name());
         }
         (k.label.clone(), k.accessible_name())
     }
@@ -2518,6 +2523,30 @@ mod tests {
         assert_eq!(labels(&p, dec, true), ["Copy"]);
         assert_eq!(p.vm.radix_value(Radix::Dec), "123,456");
         assert_eq!(p.vm.radix_copy_text(Radix::Dec), "123456");
+    }
+
+    /// "(" shows how many are open, small after it, and stays named what it
+    /// is; "C" is "CE", with its tip, while a number is being entered.
+    #[test]
+    fn two_keys_show_what_is_open_and_what_they_clear() {
+        for (mode, layout) in [
+            (CalcMode::Scientific, keys::scientific()),
+            (CalcMode::Programmer, keys::programmer()),
+        ] {
+            let mut p = CalcPage::new(None);
+            p.set_mode(mode);
+            let says = |p: &CalcPage, b: B| {
+                let key = layout.iter().find(|(k, ..)| k.id == b.id()).unwrap();
+                p.key_label(&key.0)
+            };
+            let key = |label: &str, name: &str| (label.to_string(), name.to_string());
+            let open = "Left parenthesis";
+            assert_eq!(says(&p, B::OpenParenthesis), key("(", open));
+            assert_eq!(says(&p, B::Clear), key("C", "Clear (Esc)"));
+            assert!(type_keys(&mut p, "((5", true));
+            assert_eq!(says(&p, B::OpenParenthesis), key("(<sub>2</sub>", open));
+            assert_eq!(says(&p, B::Clear), key("CE", "Clear entry (Delete)"));
+        }
     }
 
     /// The History and Memory tabs are one Tab stop, the one that shows,

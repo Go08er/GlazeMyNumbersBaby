@@ -1415,16 +1415,9 @@ impl CalculatorPage {
         if let Some(pad) = self.keypads.borrow().get(&mode)
             && mode != CalcMode::Standard
         {
-            pad.set_key_label(
-                B::Clear.id(),
-                if vm.shows_clear_entry() { "CE" } else { "C" },
-            );
-            let n = vm.open_parens();
-            let open = if n > 0 {
-                format!("(<sub>{n}</sub>")
-            } else {
-                "(".to_string()
-            };
+            let (label, tip) = keys::clear_key(vm.shows_clear_entry());
+            pad.set_key(B::Clear.id(), label, tip);
+            let open = keys::open_parenthesis_label(vm.open_parens());
             pad.set_key_label(B::OpenParenthesis.id(), &open);
         }
         // Upstream enablement rules (radix digits, decimal, operators while
