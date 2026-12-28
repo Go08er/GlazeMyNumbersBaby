@@ -381,8 +381,7 @@ pub fn paint(
                 let j = 5 - k;
                 at[k + 1] = hem - up * UP[j];
                 let l = much * LIT[j] * (1.0 - RAYS[j] + 2.0 * RAYS[j] * lit * (0.5 + 0.5 * lit));
-                // (Its hem lies between two keys, where no name is: it alone may
-                // be brighter than what lies behind one.)
+                // Only the hem takes the flare's own colour.
                 let c = if j == 0 { &spark } else { &lights[j] };
                 light[k + 1] = [c[0] * l, c[1] * l, c[2] * l, l];
             }

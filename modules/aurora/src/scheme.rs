@@ -504,6 +504,8 @@ pub struct Scheme {
     pub sky_bottom: Rgba,
     pub lights: [Rgba; 6],
     pub star: Rgba,
+    pub spark: Rgba,
+    pub graph_spark: Rgba,
     pub glass: Glass,
     pub fg: Rgba,
     pub accent: Rgba,
@@ -533,6 +535,8 @@ const NO_SCHEME: Scheme = Scheme {
     sky_bottom: NONE,
     lights: [NONE; 6],
     star: NONE,
+    spark: NONE,
+    graph_spark: NONE,
     glass: Glass {
         top: NONE,
         bottom: NONE,
@@ -752,12 +756,24 @@ fn finish(p: &Palette, dark_text: Option<Rgba>) -> Scheme {
         }
     }
 
+    // A flare's hem can cross a curve. Mix just enough sky into the
+    // hem for the faintest curve, even under the grain at its strongest.
+    let (spark, grain) = if p.dark {
+        (accent, alpha(WHITE, DARK_GRAIN))
+    } else {
+        (mix(lights[1], accent, 0.35), alpha(BLACK, LIGHT_GRAIN))
+    };
+    let fade = frost_needed(over(grain, bottom), &[over(grain, spark)], &plotted, 0.0);
+    let graph_spark = mix(spark, bottom, fade);
+
     Scheme {
         dark: p.dark,
         sky_top: top,
         sky_bottom: bottom,
         lights,
         star,
+        spark,
+        graph_spark,
         glass,
         fg,
         accent,
@@ -974,6 +990,9 @@ pub fn light_strength(opacity: f64) -> f64 {
         SEE_THROUGH + (1.0 - SEE_THROUGH) * max(opacity, 0.0)
     }
 }
+
+pub const DARK_GRAIN: f64 = 0.05;
+pub const LIGHT_GRAIN: f64 = 0.04;
 
 /// The night the light hangs in, in a see-through window: under the light, so
 /// that the keys over it can be clear and the light is seen through them.
