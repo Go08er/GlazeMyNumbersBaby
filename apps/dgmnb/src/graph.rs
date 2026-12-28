@@ -570,9 +570,56 @@ impl GraphPage {
         };
         let x = variable::committed(&e.text, separator).unwrap_or(v);
         e.write_back(&variable::shown(x, separator));
-        if x == v {
-            return true;
+        if x != v {
+            let name = name.clone();
+            self.set_value(&name, x);
         }
+        true
+    }
+
+    /// Up and Down in a variable's field: the value typed is taken, and goes
+    /// `steps` of its steps on, past its slider's ends too, as in GMNB's
+    /// field. False if `fid` is no such field.
+    pub fn step_value(&mut self, fid: ui::Id, steps: f64) -> bool {
+        if !self.take_value(fid) {
+            return false;
+        }
+        let separator = self.language_separator;
+        let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
+        let Some((name, e)) = var else { return false };
+        let Some(v) = self.graph.variable(name) else {
+            return true;
+        };
+        let to = v.value() + steps * var_step(v);
+        let text = variable::shown(to.clamp(-variable::LIMIT, variable::LIMIT), separator);
+        e.set_text(&text);
+        e.select_all();
+        if let Some(x) = variable::committed(&text, separator) {
+            let name = name.clone();
+            self.set_value(&name, x);
+        }
+        true
+    }
+
+    /// Escape in a variable's field: its value again, in place of what is
+    /// typed. False if nothing is, or `fid` is no such field.
+    pub fn put_value_back(&mut self, fid: ui::Id) -> bool {
+        let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
+        let Some((name, e)) = var else { return false };
+        let Some(v) = self.graph.variable(name) else {
+            return false;
+        };
+        let shown = variable::shown(v.value(), self.language_separator);
+        if e.text == shown {
+            return false;
+        }
+        e.set_text(&shown);
+        e.select_all();
+        true
+    }
+
+    /// Gives a variable the value `x`, which widens its slider to it.
+    fn set_value(&mut self, name: &str, x: f64) {
         self.graph.update_variable(name, |v| {
             if x < v.min() {
                 v.set_min(x);
@@ -584,7 +631,6 @@ impl GraphPage {
         self.graph.set_variable(name, x);
         self.graph_changed();
         self.analysis_inputs_changed();
-        true
     }
 
     /// Enter in a field, as upstream's: a range is applied, and the focus
@@ -2672,6 +2718,38 @@ mod tests {
         assert!(g.field(a).unwrap().undo());
         enter(&mut g);
         has(&g, "2.414", 2.414);
+    }
+
+    /// Escape puts the old value back in a variable's field, once: with
+    /// nothing typed it is the page's. Up and Down go a step on from what is
+    /// typed, past the slider's end too.
+    #[test]
+    fn a_value_is_put_back_and_stepped() {
+        let mut g = GraphPage::for_test(session::from_list("a*x"));
+        let a = var_field("a");
+        let has = |g: &GraphPage, text: &str, value: f64| {
+            assert_eq!(g.vars["a"].text, text);
+            assert_eq!(g.graph.variable("a").unwrap().value(), value);
+        };
+        g.focus_moved(Some(a));
+        type_value(&mut g, "3");
+        assert!(g.put_value_back(a) && !g.put_value_back(a));
+        has(&g, "1", 1.0);
+        // The old value is selected: typing goes over it.
+        type_value(&mut g, "2");
+        assert!(g.step_value(a, 1.0));
+        has(&g, "2.1", 2.1);
+        assert!(g.step_value(a, -1.0) && g.step_value(a, -1.0));
+        has(&g, "1.9", 1.9);
+        type_value(&mut g, "50");
+        assert!(g.step_value(a, 1.0));
+        has(&g, "50.1", 50.1);
+        assert_eq!(g.graph.variable("a").unwrap().max(), 50.1);
+        type_value(&mut g, "1000000000");
+        assert!(g.step_value(a, 1.0));
+        has(&g, "1000000000", 1e9);
+        let eq = eq_field(first(&g));
+        assert!(!g.step_value(eq, 1.0) && !g.put_value_back(eq));
     }
 
     /// The slider never gives a value the field doesn't show whole: it

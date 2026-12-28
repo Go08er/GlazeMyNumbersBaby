@@ -1729,9 +1729,10 @@ impl App {
         true
     }
 
-    /// Up, Down and Escape in the number precision's field, if `id` is it:
-    /// one step on from the number typed, and the old value back in place of
-    /// what is typed. False if it isn't, or Escape finds nothing typed in it.
+    /// Up, Down and Escape in the field of a slider's value `id`, a graph
+    /// variable's or Settings' number precision: one step on from the number
+    /// typed, and the old value back in place of what is typed. False if it
+    /// isn't such a field, or Escape finds nothing typed in it.
     fn number_key(&mut self, id: ui::Id, kp: &KeyPress) -> bool {
         let Key::Named(key @ (Named::Up | Named::Down | Named::Escape)) = kp.key else {
             return false;
@@ -1739,16 +1740,26 @@ impl App {
         if kp.ctrl || kp.alt || kp.shift {
             return false;
         }
-        if !self.settings || id != precision_field() {
+        if self.settings {
+            if id != precision_field() {
+                return false;
+            }
+            if key != Named::Escape {
+                self.change_precision(Some(key));
+            } else if self.precision.take().is_none() {
+                return false;
+            }
+            self.precision.edit.select_all();
+            return true;
+        }
+        if self.mode != ViewMode::Graphing {
             return false;
         }
-        if key != Named::Escape {
-            self.change_precision(Some(key));
-        } else if self.precision.take().is_none() {
-            return false;
-        }
-        self.precision.edit.select_all();
-        true
+        self.graph.as_mut().is_some_and(|g| match key {
+            Named::Escape => g.put_value_back(id),
+            Named::Up => g.step_value(id, 1.0),
+            _ => g.step_value(id, -1.0),
+        })
     }
 
     // ------------------------------------------------------------ keys
