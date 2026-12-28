@@ -247,7 +247,7 @@ fn stop_at(step: usize, cancel: &Cancel<'_>) -> bool {
 
 /// Sorts `v`, asking on the way whether to stop, which leaves it half
 /// sorted. (A long sort takes many milliseconds. Split in two like this, and
-/// each half again, no part of it does.)
+/// each part again, no step of it does.)
 fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> std::cmp::Ordering, cancel: &Cancel<'_>) {
     const AT_ONCE: usize = 1024;
     let mut todo = vec![v];
@@ -258,10 +258,45 @@ fn sort_by<T>(v: &mut [T], order: &impl Fn(&T, &T) -> std::cmp::Ordering, cancel
         if part.len() <= AT_ONCE {
             part.sort_unstable_by(order);
         } else {
-            let (low, _, high) = part.select_nth_unstable_by(part.len() / 2, order);
-            todo.extend([high, low]);
+            let at = split(part, order, cancel);
+            let (low, high) = part.split_at_mut(at);
+            todo.extend([&mut high[1..], low]);
         }
     }
+}
+
+/// Puts the smaller ones of `v` first, up to the place returned, then one
+/// that none of them is larger than, and those no smaller than that. It is
+/// the middle one of a few from all over `v`, which has many more.
+fn split<T>(
+    v: &mut [T],
+    order: &impl Fn(&T, &T) -> std::cmp::Ordering,
+    cancel: &Cancel<'_>,
+) -> usize {
+    const FEW: usize = 31;
+    let apart = v.len() / FEW;
+    for k in 1..FEW {
+        v.swap(k, k * apart);
+    }
+    v[..FEW].select_nth_unstable_by(FEW / 2, order);
+    v.swap(0, FEW / 2);
+    let (middle, rest) = v.split_first_mut().expect("it is long");
+    let (mut low, mut high) = (0, rest.len());
+    let mut steps = 0..;
+    while low < high && !steps.next().is_some_and(|k| stop_at(k, cancel)) {
+        if order(&rest[low], middle).is_lt() {
+            low += 1;
+        } else if order(&rest[high - 1], middle).is_gt() {
+            high -= 1;
+        } else {
+            // (Of those as large some go to either side: all may be.)
+            rest.swap(low, high - 1);
+            low += 1;
+            high = low.max(high - 1);
+        }
+    }
+    v.swap(0, low);
+    low
 }
 
 /// Counts the work of the plots that report to it, and stops them once it
@@ -483,6 +518,56 @@ pub(crate) fn axis_point(axis: Axis, t: f64, d: f64) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    /// Never stops anything, and counts the steps between two questions.
+    #[derive(Default)]
+    struct Asked {
+        since: AtomicUsize,
+        most: AtomicUsize,
+    }
+
+    impl Asked {
+        fn step(&self) {
+            let since = self.since.fetch_add(1, Ordering::Relaxed) + 1;
+            self.most.fetch_max(since, Ordering::Relaxed);
+        }
+    }
+
+    impl Stop for Asked {
+        fn is_set(&self) -> bool {
+            self.since.store(0, Ordering::Relaxed);
+            false
+        }
+    }
+
+    #[test]
+    fn a_long_sort_asks_often_whether_to_stop() {
+        const N: u64 = 300_007;
+        let mixed = (0..N).map(|i| i * 5_003 % N);
+        let few = (0..N).map(|i| i * 5_003 % 7);
+        for mut v in [mixed.collect::<Vec<_>>(), (0..N).collect(), few.collect()] {
+            let (asked, compared) = (Asked::default(), Cell::new(0));
+            let order = |a: &u64, b: &u64| {
+                asked.step();
+                compared.set(compared.get() + 1);
+                a.cmp(b)
+            };
+            sort_by(&mut v, &order, &Cancel(Some(&asked)));
+            assert!(v.is_sorted());
+            // (A comparison takes some nanoseconds.)
+            let most = asked.most.into_inner();
+            assert!(most <= 20_000, "{most} comparisons without a question");
+            assert!(compared.get() <= 60 * N, "{} comparisons", compared.get());
+        }
+    }
+
+    #[test]
+    fn a_long_sort_stops() {
+        let mut v: Vec<u32> = (0..300_007).rev().collect();
+        sort_by(&mut v, &Ord::cmp, &Cancel(Some(&AtomicBool::new(true))));
+        assert!(!v.is_sorted());
+    }
 
     #[test]
     fn a_long_sort_can_be_stopped() {

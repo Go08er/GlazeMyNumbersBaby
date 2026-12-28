@@ -26,7 +26,13 @@ pub(super) fn join(grid: &Grid, pieces: &[Piece], cancel: &Cancel<'_>) -> Vec<Po
     // At each point the pieces that end there: at most two, one from each
     // side of the edge it is on.
     let mut at = vec![[NONE; 2]; grid.end() as usize];
-    for (k, p) in pieces.iter().enumerate().filter(|(_, p)| p.drawn) {
+    for (k, p) in pieces.iter().enumerate() {
+        if stop_at(k, cancel) {
+            return Vec::new();
+        }
+        if !p.drawn {
+            continue;
+        }
         for end in p.ends {
             let here = &mut at[end as usize];
             here[usize::from(here[0] != NONE)] = k as u32;

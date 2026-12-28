@@ -25,7 +25,7 @@ use super::grid::{Grid, corners};
 use super::groups::Groups;
 use super::lines::Piece;
 use super::outline::{Outline, Ring};
-use super::{Part, Picture, Probe, Rect, Scale, Unknown, length, stop_at};
+use super::{Part, Picture, Probe, Rect, Scale, Unknown, length, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, Interval};
 use crate::plot::relation::{Cancel, Want};
@@ -77,6 +77,14 @@ const ASKED: [f64; 2] = [0.5, 0.75];
 /// The parts of that distance at which it is looked for, each round where the
 /// last pointed: beside a tip a curve goes there and back in much less.
 const CLOSER: [f64; 3] = [1.0, 0.25, 0.0625];
+
+/// How many of the ends beside it each is tried with, in a tiny group in
+/// which more end than that. Which are joined there makes no difference to
+/// be seen, and beside a cusp 10,000 can end in one group.
+const TRIED: usize = 64;
+
+/// The work of a try, with that of sorting them.
+const TRY: usize = 100;
 
 const NONE: u32 = u32::MAX;
 
@@ -285,7 +293,9 @@ impl Group<'_> {
             return self.covered();
         }
         let ways: Vec<Way> = self.ends.iter().map(|e| self.way(e)).collect();
-        let mut lines = self.pair_up(&ways);
+        let Some(mut lines) = self.pair_up(&ways) else {
+            return false;
+        };
         if !(fills || lines.left.is_empty() || self.all.len() > 1) {
             return false;
         }
@@ -370,8 +380,9 @@ impl Group<'_> {
                 }
             }
             // One interior, fifteen points and their surroundings,
-            // four opposite corners and at most six sides.
-            if !p.budget.has(41 * p.costs.enclosure + 15 * p.costs.value) {
+            // four opposite corners, at most six sides and as many lines
+            // between them.
+            if !p.budget.has(47 * p.costs.enclosure + 15 * p.costs.value) {
                 return false;
             }
             let r = u.cell.rect();
@@ -930,28 +941,34 @@ impl Group<'_> {
 
     /// The ends that are one line's, and those left alone. Of each condition
     /// those are taken together first that are surely one line's, and then
-    /// those between which a line is the straightest.
-    fn pair_up(&self, ways: &[Way]) -> Lines {
+    /// those between which a line is the straightest. `None` if the work for
+    /// it isn't left.
+    fn pair_up(&self, ways: &[Way]) -> Option<Lines> {
+        let budget = self.all[0].budget;
+        let is_curve = self.all[0].condition.want == Want::Zero;
+        let nearby = is_curve && self.ends.len() > TRIED && self.is_tiny();
+        let tried = if nearby { TRIED } else { self.ends.len() };
         let mut links: Vec<Link> = Vec::new();
         let mut free = vec![true; ways.len()];
         let mut first = 0;
         for ends in self.ends.chunk_by(|a, b| a.condition == b.condition) {
-            let here = first..first + ends.len();
-            first = here.end;
-            let mut may_be: Vec<Link> = here
-                .clone()
-                .flat_map(|j| (here.start..j).map(move |i| [i, j]))
-                .map(|ends| self.link(ends, ways))
-                .collect();
-            may_be.sort_by(|a, b| {
-                (b.is_sure.cmp(&a.is_sure))
-                    .then(a.bend.total_cmp(&b.bend))
-                    .then(a.ends.cmp(&b.ends))
-            });
-            for link in may_be {
-                if link.ends.iter().all(|&k| free[k]) {
-                    link.ends.iter().for_each(|&k| free[k] = false);
-                    links.push(link);
+            let mut open: Vec<usize> = (first..first + ends.len()).collect();
+            first += ends.len();
+            if nearby {
+                open = self.in_order(open);
+            }
+            // (Those left alone have none left beside them, but may have each
+            // other: fewer than one in `tried` of them, each time.)
+            loop {
+                let work = open.len() * tried.min(open.len()) * TRY;
+                if !budget.has(work) {
+                    return None;
+                }
+                budget.spend(work);
+                self.take(&open, tried, ways, &mut free, &mut links);
+                open.retain(|&k| free[k]);
+                if open.len() < 2 || budget.cancel.is_set() {
+                    break;
                 }
             }
         }
@@ -962,13 +979,60 @@ impl Group<'_> {
                 .into_iter()
                 .any(|b| cross_over(ends(a), ends(b), self.scale))
         };
-        let (past, meet): (Vec<Link>, Vec<Link>) =
-            links.iter().partition(|a| a.is_straight && !crosses(a));
+        // (So many are only joined, each two for themselves.)
+        let (past, meet): (Vec<Link>, Vec<Link>) = links
+            .iter()
+            .partition(|a| !nearby && a.is_straight && !crosses(a));
         let ends = |of: Vec<Link>| of.into_iter().map(|l| l.ends).collect();
-        Lines {
+        Some(Lines {
             past: ends(past),
             meet: ends(meet),
             left: (0..ways.len()).filter(|&k| free[k]).collect(),
+        })
+    }
+
+    /// The ends `open` in order along the longer side of the group.
+    fn in_order(&self, mut open: Vec<usize>) -> Vec<usize> {
+        let Rect { x, y } = self.bounds;
+        let is_wide = x.width() / self.scale.x_per_px >= y.width() / self.scale.y_per_px;
+        let along = |k: usize| {
+            let at = self.ends[k].at;
+            if is_wide { at.x } else { at.y }
+        };
+        open.sort_by(|&a, &b| along(a).total_cmp(&along(b)).then(a.cmp(&b)));
+        open
+    }
+
+    /// Takes together those of the ends `open` that go best with each other,
+    /// each tried with so many of those after it.
+    fn take(
+        &self,
+        open: &[usize],
+        tried: usize,
+        ways: &[Way],
+        free: &mut [bool],
+        links: &mut Vec<Link>,
+    ) {
+        let cancel = &self.all[0].budget.cancel;
+        let mut may_be: Vec<Link> = Vec::new();
+        for (n, &a) in open.iter().enumerate() {
+            if cancel.is_set() {
+                return;
+            }
+            let beside = open[n + 1..].iter().take(tried);
+            may_be.extend(beside.map(|&b| self.link([a.min(b), a.max(b)], ways)));
+        }
+        let order = |a: &Link, b: &Link| {
+            (b.is_sure.cmp(&a.is_sure))
+                .then(a.bend.total_cmp(&b.bend))
+                .then(a.ends.cmp(&b.ends))
+        };
+        sort_by(&mut may_be, &order, cancel);
+        for link in may_be {
+            if link.ends.iter().all(|&k| free[k]) {
+                link.ends.iter().for_each(|&k| free[k] = false);
+                links.push(link);
+            }
         }
     }
 
@@ -1135,13 +1199,30 @@ fn middle(r: &Rect) -> Point {
     Point::new(r.x.mid(), r.y.mid())
 }
 
+/// Whether something is to be filled in a cell between two lines of zeros: on
+/// lines through it F is less than 0 somewhere, or 0 on each. (They are at
+/// uneven parts of it, as more lines of zeros may be at even ones.)
+fn fills_between(p: &Probe, r: &Rect, axis: Axis) -> bool {
+    let inside = [0.3125, 0.5625, 0.8125].map(|t| {
+        let at = |i: Interval| Interval::point(i.lo() + t * i.width());
+        let v = p.enclose(&match axis {
+            Axis::X => Rect { y: at(r.y), ..*r },
+            Axis::Y => Rect { x: at(r.x), ..*r },
+        });
+        (v.dec >= Dec::Dac).then_some(v)
+    });
+    let is_less = inside.iter().flatten().any(|v| v.lt0());
+    is_less || (inside.iter()).all(|v| v.is_some_and(|v| v.iv == Interval::point(0.0)))
+}
+
 /// Bound the strip by sides at most two cells apart. A whole side may
 /// already have a definite sign where neither of its cells does.
 ///
 /// One side of a cell may be a line of zeros: it belongs to what a weak
 /// inequality fills, and to what a strict one leaves empty. But two are no
 /// bound, nor is one that is two cells from another side with a sign: from line
-/// to line F may be greater, or less, however wide that is.
+/// to line F may be greater, or less, however wide that is. (To fill it,
+/// [`fills_between`] looks.)
 fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
     // Whether a side bounds the strip, or, `Some(false)`, is a line.
     let bound = |r: &Rect| {
@@ -1164,9 +1245,15 @@ fn thin(p: &Probe, r: &Rect, fill: bool) -> bool {
                 ..s
             },
         };
-        lo.zip(hi).is_some_and(|(lo, hi)| lo || hi)
-            || lo == Some(true) && bound(&outer(b, 1.0)) == Some(true)
-            || hi == Some(true) && bound(&outer(a, -1.0)) == Some(true)
+        let between = || fill && fills_between(p, r, axis);
+        match (lo, hi) {
+            (Some(lo), Some(hi)) => lo || hi || between(),
+            (Some(lo), None) => bound(&outer(b, 1.0)).is_some_and(|other| lo && other || between()),
+            (None, Some(hi)) => {
+                bound(&outer(a, -1.0)).is_some_and(|other| hi && other || between())
+            }
+            (None, None) => false,
+        }
     })
 }
 

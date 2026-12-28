@@ -16,6 +16,18 @@ const SIZES: [(f64, f64); 5] = [
 /// Its three tips are 3 from the origin, and no other point of it is as far.
 const DELTOID: &str = "(x^2+y^2)^2+8*x*(3*y^2-x^2)+18*(x^2+y^2)=27";
 
+/// The views in which a cusp isn't followed to its tip, but marked.
+const TOO_DEAR: [&str; 8] = [
+    "(x^2+y^2)^2+8*x*(3*y^2-x^2)+18*(x^2+y^2)=27 in 516 x 690, 4 times as near",
+    "(x^2+y^2)^2+8*x*(3*y^2-x^2)+18*(x^2+y^2)=27 in 760 x 640, 1 times as near",
+    "(x^2+y^2)^2+8*x*(3*y^2-x^2)+18*(x^2+y^2)=27 in 1280 x 800, 1 times as near",
+    "(x^2+y^2)^2+18*(x^2+y^2)-27=8*(x^3-3*x*y^2) in 516 x 690, 4 times as near",
+    "(x^2+y^2)^2+18*(x^2+y^2)-27=8*(x^3-3*x*y^2) in 760 x 640, 1 times as near",
+    "(x^2+y^2)^2+18*(x^2+y^2)-27=8*(x^3-3*x*y^2) in 1280 x 800, 1 times as near",
+    "(x^2-y)^2=x*y^2 in 900 x 700, 16 times as near",
+    "(x^2-y)^2=x*y^2 in 1280 x 800, 16 times as near",
+];
+
 /// The view a graph opens with in a window, and zoomed in at its middle.
 fn views(w: f64, h: f64) -> [(f64, Viewport); 3] {
     [1.0, 4.0, 16.0].map(|zoom| {
@@ -23,6 +35,23 @@ fn views(w: f64, h: f64) -> [(f64, Viewport); 3] {
         view.zoom_from_center(1.0 / zoom);
         (zoom, view)
     })
+}
+
+/// Whether an area reaches to within half a pixel of a point.
+fn reaches(area: &[Point], at: (f64, f64), view: &Viewport) -> bool {
+    let ends = area.iter().zip(area.iter().cycle().skip(1));
+    let sides: Vec<_> = ends
+        .map(|(a, b)| (view.to_screen(a.x, a.y), view.to_screen(b.x, b.y)))
+        .collect();
+    let holds = |(x, y): (f64, f64)| {
+        let crossed = sides.iter().filter(|(a, b)| {
+            (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)
+        });
+        crossed.count() % 2 == 1
+    };
+    [(0.5, 0.4), (0.5, -0.4), (-0.5, 0.4), (-0.5, -0.4)]
+        .iter()
+        .any(|d| holds((at.0 + d.0, at.1 + d.1)))
 }
 
 /// The views of `texts` in which part of the graph is left out or a guess.
@@ -65,16 +94,23 @@ fn roses_with_four_and_eight_leaves_are_whole() {
 /// first search tells them apart for some pixels.
 #[test]
 fn curves_with_cusps_are_whole() {
-    let found = not_whole(&[
+    let mut found = not_whole(&[
         DELTOID,
         "(x^2+y^2)^2+18*(x^2+y^2)-27=8*(x^3-3*x*y^2)",
         "(x^2-y)^2=x*y^2",
     ]);
+    // Three cusps, or one far into it: to follow them there would make the
+    // picture more than three times as dear, and over 100 million units.
+    let too_dear = |f: &String| TOO_DEAR.contains(&f.as_str());
+    let not_followed = found.iter().filter(|f| too_dear(f)).count();
+    found.retain(|f| !too_dear(f));
     assert!(found.is_empty(), "{found:#?}");
+    assert_eq!(not_followed, TOO_DEAR.len());
 }
 
 /// The tip of a cusp is as much a part of the curve as its sides, and one
-/// that is missing without a word is worse than a guess.
+/// that is missing without a word is worse than a guess. (One that would make
+/// the picture many times as dear is marked.)
 #[test]
 fn cusps_are_drawn_to_their_tips() {
     let tips = [
@@ -101,7 +137,9 @@ fn cusps_are_drawn_to_their_tips() {
                 };
                 let near = plot.curves.iter().flatten().map(off);
                 let near = near.fold(f64::INFINITY, f64::min);
-                if near > 0.5 {
+                let marked =
+                    plot.leaves_out(&view) && plot.unknown.iter().any(|a| reaches(a, tip, &view));
+                if near > 0.5 && !marked {
                     found.push(format!(
                         "{text} in {w} x {h}, {zoom} times: {near:.2} px off"
                     ));

@@ -33,6 +33,7 @@ use super::{Cancel, Cell, Cells, Condition, Costs, Field, PlotOptions};
 use super::{Cut, Holds, Rect, State, Truth, Viewport, Want, exp2, in_shares, log2_floor, other};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
+use crate::plot::stop_at;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -81,11 +82,20 @@ const MORE: [usize; 2] = [16, 4];
 /// as small as what a line may be off by.)
 const DEEPER: i32 = 3;
 
-/// How often at most a group is divided further: after the first time only
-/// one that may be a cusp ([`CUSP_PX`]) and is still larger than [`TIP_PX`].
-/// (It gets shorter by less than half as its cells are halved. What is open
-/// along an area gets no shorter at all.)
-const ROUNDS: usize = 4;
+/// The rounds in which groups are divided further. The first is for those
+/// no larger than [`DIVIDED_PX`], and part of every picture. The others go
+/// farther, if they can be paid for ([`Search::extra`]): the second divides
+/// what may be a cusp and is larger ([`CUSP_PX`]) as often as the first did,
+/// and the rest such groups that are still larger than [`TIP_PX`] again.
+/// (They get shorter by less than half as their cells are halved. What is
+/// open along an area gets no shorter at all.)
+const ROUNDS: usize = 5;
+
+/// What the rounds after the first may take: so many times what the picture
+/// takes without them, or whatever makes it no dearer than `CHEAP` in all.
+/// (The alternatives of a relation share that.)
+const EXTRA: usize = 2;
+const CHEAP: usize = 100_000_000;
 
 /// Largest size of a group in which a line is drawn to a tip wherever that
 /// is (pixels).
@@ -258,6 +268,8 @@ struct Search<'a> {
     /// to be in each or in the cells it touches. (The small groups of them
     /// are still to be divided further.)
     smallest: Vec<(Cell, bool)>,
+    /// Those in groups that the second round is for, until it begins.
+    aside: Vec<(Cell, bool)>,
     /// Those that have one, once they are divided further.
     having: HashSet<Cell>,
     /// Those of groups that got hardly shorter as they were divided.
@@ -265,12 +277,34 @@ struct Search<'a> {
     /// How often the small groups have been divided further. The tiles are
     /// those groups, once they have been.
     rounds: usize,
+    /// What there was before the rounds that go farther, once they begin.
+    before: Option<Before>,
+    /// [`CHEAP`], or this alternative's part of it.
+    cheap: usize,
     /// The places in [`Cells::sides`] of those found so far.
     sides: HashMap<(usize, Cut), usize>,
     /// And of those lines, across x or y and where, that are all there is of
     /// the relation.
     lines: HashMap<(bool, u64), usize>,
     out: Cells,
+}
+
+/// A search after its first round.
+struct Before {
+    /// How many cells were found.
+    found: usize,
+    reserved: usize,
+    held: usize,
+    /// [`Search::smallest`] and [`Search::aside`].
+    open: Vec<(Cell, bool)>,
+    /// What may be used in all from there on, and whether a proof has been
+    /// given up that needed more.
+    most: usize,
+    /// And spent, without what is reserved for drawing: what that takes is
+    /// only known about, and the search of rounds that are taken back isn't
+    /// to cost more than they may either.
+    spent: usize,
+    is_short: bool,
 }
 
 /// Whether a cell of this number can be halved: the halves' numbers are to
@@ -321,8 +355,17 @@ impl<'a> Searches<'a> {
         opts: &PlotOptions,
         cancel: &Cancel<'a>,
     ) -> Searches<'a> {
-        let search = |all: &'a Vec<Condition>| Search::new(all, vp, opts, cancel);
+        let search = |all: &'a Vec<Condition>| Search {
+            cheap: CHEAP / any.len(),
+            ..Search::new(all, vp, opts, cancel)
+        };
         Searches(any.iter().map(search).collect())
+    }
+
+    /// Follows every cusp to its tip, whatever that takes.
+    #[cfg(test)]
+    pub(crate) fn follow_all(&mut self) {
+        self.0.iter_mut().for_each(|s| s.cheap = usize::MAX);
     }
 
     /// What is gone of the budget, if what is still open stays unknown.
@@ -377,9 +420,12 @@ impl<'a> Search<'a> {
             level,
             tiles: Vec::new(),
             smallest: Vec::new(),
+            aside: Vec::new(),
             having: HashSet::new(),
             lasting: HashSet::new(),
             rounds: 0,
+            before: None,
+            cheap: CHEAP,
             sides: HashMap::new(),
             lines: HashMap::new(),
             out: Cells::default(),
@@ -471,10 +517,80 @@ impl<'a> Search<'a> {
         self.divide_to_tiles(work / TILES_PART);
         let level = std::mem::take(&mut self.level);
         self.tiles.extend(level.into_iter().map(Tile::new));
-        self.go_on_in_all(most);
-        while self.tiles.is_empty() && self.rounds < ROUNDS {
-            self.divide_groups();
+        loop {
             self.go_on_in_all(most);
+            let is_short = self.before.as_ref().is_some_and(|b| b.is_short);
+            if !self.tiles.is_empty() || is_short {
+                let is_all = self.left_for_extra() <= most.saturating_sub(self.used());
+                if is_short || is_all {
+                    self.out.exhausted |= !is_all;
+                    self.take_back();
+                }
+                break;
+            }
+            if self.rounds == ROUNDS {
+                break;
+            }
+            if self.rounds == 1 {
+                self.before = Some(self.extra());
+            }
+            self.divide_groups();
+        }
+    }
+
+    /// What there is now, and what may be spent on more: a cusp is followed
+    /// to its tip only where that doesn't make the picture much dearer.
+    fn extra(&self) -> Before {
+        let used = self.used();
+        // (Drawing seldom takes less than two fifths of what is reserved.)
+        let (spent, all) = (self.out.spent, self.out.spent + self.out.reserved / 5 * 2);
+        let more = (EXTRA * all).max(self.cheap.saturating_sub(all));
+        Before {
+            found: self.out.cells.len(),
+            reserved: self.out.reserved,
+            held: self.held,
+            open: [&self.smallest[..], &self.aside].concat(),
+            // (A tenth more than `cheap`: drawing seldom takes all that is
+            // reserved.)
+            most: (used.saturating_mul(1 + EXTRA)).max(self.cheap.saturating_add(self.cheap / 10)),
+            spent: spent.saturating_add(more),
+            is_short: false,
+        }
+    }
+
+    /// What is left of that, once those rounds have begun.
+    fn left_for_extra(&self) -> usize {
+        let left = |b: &Before| {
+            let all = b.most.saturating_sub(self.used());
+            all.min(b.spent.saturating_sub(self.out.spent))
+        };
+        self.before.as_ref().map_or(usize::MAX, left)
+    }
+
+    /// What is left until `most` of the budget is gone, or what the round may
+    /// take.
+    fn left(&self, most: usize) -> usize {
+        most.saturating_sub(self.used()).min(self.left_for_extra())
+    }
+
+    /// Makes the search what it was before the rounds that go farther, but
+    /// for the work, and ends it: half done they would leave other cells
+    /// open than those that were, and the more so the farther they came.
+    fn take_back(&mut self) {
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        self.tiles.clear();
+        self.rounds = ROUNDS;
+        self.out.cells.truncate(before.found);
+        self.out.reserved = before.reserved;
+        self.held = before.held;
+        self.smallest.clear();
+        for (k, (c, exists)) in before.open.into_iter().enumerate() {
+            if stop_at(k, &self.cancel) {
+                break;
+            }
+            self.settle(c, State::Unknown { exists });
         }
     }
 
@@ -488,7 +604,7 @@ impl<'a> Search<'a> {
         while every <= tiles.len() as u64 {
             let last = u64::MAX / every;
             let served = tiles.iter().filter(|t| t.order <= last).count();
-            let share = most.saturating_sub(self.used()) / served.max(1);
+            let share = self.left(most) / served.max(1);
             let mut moved = false;
             tiles.retain_mut(|t| {
                 if t.order <= last {
@@ -512,11 +628,14 @@ impl<'a> Search<'a> {
         self.tiles = tiles;
     }
 
-    /// Makes a tile of each group of the smallest cells that isn't large, for
-    /// cells that are smaller still. The others stay unknown.
+    /// Makes a tile of each group of the smallest cells that this round is
+    /// for, for cells that are smaller still. The others stay unknown.
     fn divide_groups(&mut self) {
         self.rounds += 1;
-        let cells = std::mem::take(&mut self.smallest);
+        let cells = std::mem::take(match self.rounds {
+            2 => &mut self.aside,
+            _ => &mut self.smallest,
+        });
         self.having = cells.iter().filter(|c| c.1).map(|c| c.0).collect();
         let cells: Vec<Cell> = cells.into_iter().map(|c| c.0).collect();
         for group in groups(&cells, &self.cancel) {
@@ -524,7 +643,12 @@ impl<'a> Search<'a> {
             let is_small = self.rounds == 1 && self.is_within(&group, DIVIDED_PX);
             let may_be_cusp = self.all[0].want == Want::Zero
                 && self.is_within(&group, CUSP_PX)
-                && (self.rounds == 1 || !self.is_within(&group, TIP_PX));
+                && !self.is_within(&group, TIP_PX);
+            if self.rounds == 1 && may_be_cusp && !is_small {
+                let having = group.into_iter().map(|c| (c, self.having.contains(&c)));
+                self.aside.extend(having);
+                continue;
+            }
             let (mut divides, mut jump) = (is_small || may_be_cusp, false);
             if divides {
                 self.spend(cost(self.all));
@@ -558,16 +682,32 @@ impl<'a> Search<'a> {
                 }
             }
         }
-        self.floor = (self.floor.0 - DEEPER, self.floor.1 - DEEPER);
+        if self.rounds != 2 {
+            self.floor = (self.floor.0 - DEEPER, self.floor.1 - DEEPER);
+        }
     }
 
     /// Ends the search. What is still open is unknown.
     fn cells(mut self) -> Cells {
-        for (c, exists) in std::mem::take(&mut self.smallest) {
+        if self.before.is_some() && !self.is_done() {
+            self.out.exhausted = true;
+            self.take_back();
+        }
+        let mut open = std::mem::take(&mut self.smallest);
+        open.append(&mut self.aside);
+        for (k, (c, exists)) in open.into_iter().enumerate() {
+            if stop_at(k, &self.cancel) {
+                self.out.exhausted = true;
+                break;
+            }
             self.settle(c, State::Unknown { exists });
         }
         let level = std::mem::take(&mut self.level).into_iter().map(Tile::new);
         for tile in std::mem::take(&mut self.tiles).into_iter().chain(level) {
+            if self.cancel.is_set() {
+                self.out.exhausted = true;
+                break;
+            }
             self.give_up(tile);
         }
         self.out
@@ -579,7 +719,7 @@ impl<'a> Search<'a> {
         let most = self.used().saturating_add(share);
         let mut moved = false;
         while !self.cancel.is_set() {
-            let left = most.saturating_sub(self.used());
+            let left = self.left(most);
             if let Some(arc) = tile.waiting {
                 // (What was held for joining the cell is part of it.)
                 if arc.work > left + JOIN {
@@ -1411,6 +1551,9 @@ impl<'a> Search<'a> {
             }
             if cells.is_empty() {
                 if self.cancel.is_set() || self.used() + cost(self.all) > most {
+                    if let Some(before) = &mut self.before {
+                        before.is_short = true;
+                    }
                     return false;
                 }
                 self.spend(cost(self.all));

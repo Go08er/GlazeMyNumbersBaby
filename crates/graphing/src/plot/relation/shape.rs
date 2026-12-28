@@ -463,7 +463,9 @@ impl Part {
 impl Picture {
     /// The `unknown` cells, each once, but for what is filled of them.
     fn rest(&self, unknown: &[Unknown], cancel: &Cancel<'_>) -> Outline {
-        let (mut out, mut done) = (Outline::default(), HashSet::new());
+        let mut out = Outline::default();
+        // (A set that grows puts all it has in new places at once.)
+        let mut done = HashSet::with_capacity(unknown.len());
         for (k, u) in unknown.iter().enumerate() {
             if stop_at(k, cancel) {
                 break;
