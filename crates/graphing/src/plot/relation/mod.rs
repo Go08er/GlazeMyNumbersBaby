@@ -448,9 +448,8 @@ pub(crate) enum State {
     /// follows from analyticity. The part `along` may be all of ℝ.
     ///
     /// In a smallest cell of a region, opposite sides alone can prove a
-    /// crossing. There may be several within the pixel. Then the part
-    /// across bounds only chords from one side to the other, including 0
-    /// so it cannot give a distance from the line.
+    /// crossing: one sign on the one, the other on the other. Then the part
+    /// across has both, and there may be several crossings within the pixel.
     ///
     /// A number past the relation's conditions is one of [`Cells::sides`]: in
     /// this cell one of the relation's own holds just where that one does,
@@ -686,7 +685,9 @@ pub(crate) fn parsed(text: &str) -> RelationFn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plot::{Meter, Point, total_area, total_length};
+    use crate::plot::{Meter, Point, Stop, total_area, total_length};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     fn vp() -> Viewport {
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0)
@@ -700,6 +701,86 @@ mod tests {
             &PlotOptions::default(),
             &Cancel(None),
         )
+    }
+
+    /// Never stops anything, and keeps the longest time between two questions
+    /// after the last one.
+    struct Asked(Mutex<(Instant, Duration)>);
+
+    impl Stop for Asked {
+        fn is_set(&self) -> bool {
+            let mut last = self.0.lock().expect("no other thread");
+            *last = (Instant::now(), last.1.max(last.0.elapsed()));
+            false
+        }
+    }
+
+    /// What a plot takes in which every cusp is followed to its tip, whatever
+    /// that costs.
+    fn followed(text: &str, vp: &Viewport, cancel: &Cancel<'_>) -> usize {
+        let (relation, opts) = (parsed(text), PlotOptions::default());
+        let mut p = Plotting::new(&relation, false, vp, &opts, cancel);
+        if let Stage::Search(s) = &mut p.stage {
+            s.follow_all();
+        }
+        p.go_on(opts.relation_max_work);
+        p.used()
+    }
+
+    /// 11,000 lines end in one group beside this tip. All pairs of them would
+    /// take fifty times as long as the rest of the picture, and 2 GB.
+    #[test]
+    fn what_joining_lines_at_a_tip_takes_is_counted() {
+        let vp = Viewport::new(-16.0, 16.0, -10.0, 10.0, 640.0, 400.0);
+        let per_unit = |text: &str| {
+            let start = Instant::now();
+            let work = followed(text, &vp, &Cancel(None));
+            start.elapsed().as_secs_f64() / work as f64
+        };
+        let (tip, plain) = (per_unit("(y-x)^2 = x^7"), per_unit("sin(5x) = cos(5y)"));
+        assert!(tip < 8.0 * plain, "{tip:e} s for a unit, not {plain:e} s");
+    }
+
+    /// A search whose budget for its cusps wasn't enough leaves what it had
+    /// before them, and no smaller cells.
+    #[test]
+    fn a_cusp_is_followed_to_its_tip_or_not_at_all() {
+        let vp = Viewport::new(-16.0, 16.0, -10.0, 10.0, 640.0, 400.0);
+        let relation = parsed("(y-x)^2 = x^7");
+        let opts = PlotOptions::default();
+        let smallest = |follows: bool| {
+            let mut s = search::Searches::new(&relation.any, &vp, &opts, &Cancel(None));
+            if follows {
+                s.follow_all();
+            }
+            s.go_on(opts.relation_max_work);
+            assert!(s.is_done());
+            let cells = s.cells().remove(0);
+            assert!(!cells.exhausted);
+            cells
+                .cells
+                .iter()
+                .map(|(c, _)| exp2(c.kx))
+                .fold(1.0, f64::min)
+        };
+        let once = search::smallest_cell(&vp).0 / 8.0;
+        assert_eq!(smallest(false), once);
+        assert!(smallest(true) < once);
+    }
+
+    #[test]
+    fn a_cusp_where_many_lines_end_can_be_stopped() {
+        // (Nearly 4,000 ends in one group of cells beside its tip. How long
+        // it takes depends on the computer, but not so much which part of it.)
+        let vp = Viewport::new(-16.0, 16.0, -10.0, 10.0, 640.0, 400.0);
+        let start = Instant::now();
+        let asked = Asked(Mutex::new((start, Duration::ZERO)));
+        followed("(y-sin(x))^2 = x^7", &vp, &Cancel(Some(&asked)));
+        let (all, (_, longest)) = (start.elapsed(), asked.0.into_inner().expect("it is over"));
+        assert!(
+            longest * 5 < all,
+            "{longest:?} of {all:?} without a question"
+        );
     }
 
     #[test]

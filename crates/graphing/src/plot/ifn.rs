@@ -110,6 +110,14 @@ impl IntervalFn {
         })
     }
 
+    /// The same with x and y exchanged.
+    pub(crate) fn swapped(&self) -> IntervalFn {
+        IntervalFn {
+            expr: self.expr.swap_xy(),
+            ..self.clone()
+        }
+    }
+
     /// The tree f is enclosed from.
     pub(crate) fn expr(&self) -> &Expr {
         &self.expr

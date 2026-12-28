@@ -79,6 +79,10 @@ impl Outline {
 
     /// Adds the polygons of another.
     pub(super) fn append(&mut self, other: Outline) {
+        if self.sides.is_empty() {
+            *self = other;
+            return;
+        }
         let (first, polygons) = (self.sides.len() as u32, self.polygons);
         let on_edges = other.on_edges.into_iter();
         self.on_edges
@@ -138,11 +142,18 @@ impl Outline {
     /// each side the one that runs along it still, in the same ring.
     fn join(&mut self, grid: &Grid, cancel: &Cancel<'_>) -> Vec<u32> {
         sort_by(&mut self.on_edges, &Ord::cmp, cancel);
-        let pairs: Vec<[u32; 2]> = self
-            .on_edges
+        let mut pairs: Vec<[u32; 2]> = Vec::new();
+        for (k, at) in (self.on_edges)
             .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
-            .filter_map(|at| Some([at.first()?.2, at.get(1)?.2]))
-            .collect();
+            .enumerate()
+        {
+            if stop_at(k, cancel) {
+                return Vec::new();
+            }
+            if let [a, b, ..] = at {
+                pairs.push([a.2, b.2]);
+            }
+        }
         let mut twin = vec![NONE; self.sides.len()];
         let mut groups = Groups::new(self.polygons as usize);
         // Left and right neighbours first: what must stay is then nearly

@@ -16,9 +16,10 @@
 
 use super::explicit::point_cost;
 use super::guess::{Area, Part};
-use super::relation::{Condition, Field, exp2, log2_floor};
+use super::relation::{Condition, Field, Rect, exp2, log2_floor};
 use super::{Cancel, PlotOptions, Point, Polyline, stop_at};
 use crate::compile::{Input, Program};
+use crate::interval::{Dec, Interval};
 use crate::viewport::Viewport;
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -364,6 +365,52 @@ impl<'a> Lattice<'a> {
         }
         let t = a + (b - a) * fa / (fa - fb);
         Some(between(p, q, if t.is_finite() { t } else { 0.5 * (a + b) }))
+    }
+
+    /// The zero between a node `p` where a line's field is defined and one,
+    /// `q`, where it isn't, if there is one beside the edge of where it is:
+    /// `ln` goes to −∞ there, so `ln(x+y) = x` runs along it, nearer than
+    /// samples are to each other.
+    ///
+    /// It is proven to be one: F has either sign, and is continuous between.
+    /// Beside an edge its values alone would show a line where F is 0 but for
+    /// rounding (`ln(x) + ln(y) = ln(xy)`).
+    fn crossing_at_edge(&self, p: (f64, f64), q: (f64, f64)) -> Option<Point> {
+        let field = self.f.flat?;
+        let (mut a, mut fa, mut b) = (p, self.value(p.0, p.1), q);
+        for _ in 0..HALVINGS {
+            let m = between(a, b, 0.5);
+            let (m, fm) = ((m.x, m.y), self.value(m.x, m.y));
+            if !fm.is_finite() {
+                b = m;
+            } else if (fa < 0.0) == (fm < 0.0) {
+                (a, fa) = (m, fm);
+            } else {
+                self.asked.set(self.asked.get() + 3 * ENCLOSED);
+                let at = |(x, y): (f64, f64)| field.enclose(&Rect::point(x, y));
+                let (ends, all) = ([at(a), at(m)], field.enclose(&around(a, m)));
+                let is_zero = ends[0].lt0() && ends[1].gt0() || ends[0].gt0() && ends[1].lt0();
+                return (is_zero && all.dec >= Dec::Dac)
+                    .then(|| self.crossing(a, fa, m, fm))
+                    .flatten();
+            }
+        }
+        None
+    }
+}
+
+/// How often [`Lattice::crossing_at_edge`] halves: from the size of a cell to
+/// what doubles tell apart.
+const HALVINGS: usize = 48;
+
+/// What enclosing a field costs, in values of it.
+const ENCLOSED: usize = 16;
+
+/// The rectangle with two points at opposite corners.
+fn around(p: (f64, f64), q: (f64, f64)) -> Rect {
+    Rect {
+        x: Interval::new(p.0.min(q.0), p.0.max(q.0)),
+        y: Interval::new(p.1.min(q.1), p.1.max(q.1)),
     }
 }
 
@@ -784,6 +831,7 @@ impl<'a> Drawing<'a> {
     /// The pieces of the contour in a cell.
     fn line(&mut self, cell: &Square) {
         if !cell.v.iter().all(|v| v.is_finite()) {
+            self.line_at_edge(cell);
             return;
         }
         let negative = cell.v.map(|v| v < 0.0);
@@ -817,6 +865,29 @@ impl<'a> Drawing<'a> {
         }
     }
 
+    /// The same in a cell where a line's field isn't defined at every corner,
+    /// if it leads in on one side and out on another.
+    fn line_at_edge(&mut self, cell: &Square) {
+        if self.lat.f.flat.is_none() || !cell.v.iter().any(|v| v.is_finite()) {
+            return;
+        }
+        let mut ends = Vec::new();
+        for k in 0..4 {
+            let (a, b) = (cell.v[k], cell.v[(k + 1) % 4]);
+            if !(a.is_finite() && b.is_finite() && (a < 0.0) == (b < 0.0)) {
+                let (p, q) = (cell.nodes[k], cell.nodes[(k + 1) % 4]);
+                ends.extend(self.zero(p.min(q), p.max(q)).map(|at| (cell.edge(k), at)));
+            }
+        }
+        if let [(a, p), (b, q)] = ends[..] {
+            let first = self.segments[self.row].len();
+            self.segments[self.row].push((a, b, p, q));
+            if let Some(parts) = &cell.parts {
+                cut_segments(&mut self.segments[self.row], first, cell.at, parts);
+            }
+        }
+    }
+
     fn centre(&self, cell: &Square) -> (f64, f64) {
         let lat = self.lat;
         let (i, j) = (
@@ -835,7 +906,13 @@ impl<'a> Drawing<'a> {
             return known;
         }
         let at = |k: usize| (self.xs[k], self.ys[k]);
-        let zero = self.lat.crossing(at(p), self.vals[p], at(q), self.vals[q]);
+        let (vp, vq) = (self.vals[p], self.vals[q]);
+        let zero = match (vp.is_finite(), vq.is_finite()) {
+            (true, true) => self.lat.crossing(at(p), vp, at(q), vq),
+            (true, false) => self.lat.crossing_at_edge(at(p), at(q)),
+            (false, true) => self.lat.crossing_at_edge(at(q), at(p)),
+            (false, false) => None,
+        };
         self.zeros[slot] = Some(zero);
         zero
     }
@@ -1119,6 +1196,38 @@ mod tests {
         assert!((len - 10.0 * std::f64::consts::PI).abs() < 0.05, "{len}");
         for p in c {
             assert!(((p.x * p.x + p.y * p.y).sqrt() - 5.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_zero_beside_the_edge_of_a_domain_is_told_from_the_edge_alone() {
+        let at = |text: &str| {
+            let f = crate::parser::parse_expression(text).unwrap();
+            let field = Field::new(&f, &CompileOptions::default()).unwrap();
+            let sampled = Sampled {
+                flat: Some(&field),
+                ..Sampled::typed(field.program())
+            };
+            let lat = Lattice::new(sampled, Look::Line, (1.0, 1.0), 8, 1, &vp()).unwrap();
+            let zero = lat.crossing_at_edge((1.0, 0.7), (-0.9, 0.7));
+            zero.map(|p| p.x)
+        };
+        let is_near = |at: Option<f64>, x: f64| at.is_some_and(|at| (at / x - 1.0).abs() < 0.01);
+        assert!(is_near(at("ln(x) + 3"), (-3f64).exp()));
+        assert!(is_near(at("ln(x) + 20"), (-20f64).exp()));
+        assert!(is_near(at("sqrt(x) - 0.0001"), 1e-8));
+        // An edge without a line, a pole and a step beside it, and what is 0
+        // all over but for rounding.
+        for text in [
+            "sqrt(x) + 1",
+            "ln(x) - 1",
+            "sqrt(x)/(x - 0.1)",
+            "sqrt(x)*0 + floor(x + 0.9) - 0.5",
+            "ln(x) + ln(y) - ln(x*y)",
+            "sqrt(x)^2 - x",
+            "ln(x^2) - 2*ln(x)",
+        ] {
+            assert_eq!(at(text), None, "{text}");
         }
     }
 

@@ -105,10 +105,12 @@ fn cut_in(area: Cell, mut found: Vec<Found>, cancel: &Cancel<'_>, out: &mut [Fou
 
 /// The cells that more than one alternative has.
 pub(super) fn shared(cells: &[Found], cancel: &Cancel<'_>) -> HashSet<Cell> {
-    let (mut seen, mut out) = (HashSet::new(), HashSet::new());
+    let mut out = HashSet::new();
     if cells.len() < 2 {
         return out;
     }
+    // (A set that grows puts all it has in new places at once.)
+    let mut seen = HashSet::with_capacity(cells.iter().map(Vec::len).sum());
     for (k, &(c, _)) in cells.iter().flatten().enumerate() {
         if stop_at(k, cancel) {
             break;

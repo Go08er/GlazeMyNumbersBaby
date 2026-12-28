@@ -410,3 +410,27 @@ fn counts_far_out_and_next_to_zero_are_drawn() {
         assert!(e.lo() <= y && y <= e.hi(), "at {}: {y:e} in {e:?}", q.x);
     }
 }
+
+/// Between two lines of zeros a pixel apart an area is filled if F is less
+/// than 0 there, or 0 throughout, and nothing is if it is greater.
+#[test]
+fn what_is_between_lines_of_zeros_is_certain() {
+    let near = Viewport::new(-12.0, 12.0, -10.0, 10.0, 48.0, 40.0);
+    let far = Viewport::new(-80.0, 80.0, -50.0, 50.0, 160.0, 100.0);
+    for (text, view) in [
+        ("sqrt(x^2)>=x", near),
+        ("(x-1)/(abs(x)-1)>=1", near),
+        ("(x-1)*(x-1.5)*(x-2)*(x-2.5)<=0", far),
+        ("x^3*((x-0.5)*(x-1))<=0", far),
+    ] {
+        let p = geometry(text, &view);
+        assert!(!p.fill.is_empty(), "{text}");
+        assert!(p.unknown.is_empty(), "{text}: {:?}", p.unknown);
+    }
+    let lines: Vec<String> = (1..=24).map(|k| format!("(x-{k})")).collect();
+    let text = format!("x*abs({})<=0", lines.join("*"));
+    let view = Viewport::new(-800.0, 800.0, -500.0, 500.0, 640.0, 400.0);
+    let p = geometry(&text, &view);
+    let farthest = p.fill.iter().flatten().map(|q| q.x).fold(-800.0, f64::max);
+    assert!(farthest < 2.0 * view.x_per_px(), "filled up to {farthest}");
+}

@@ -7,7 +7,7 @@ use crate::ast::{BinOp, Expr, Func};
 use crate::compile::{CompileOptions, Program, fold_literals};
 use crate::equation::Axis;
 use crate::error::EquationError;
-use crate::interval::{Dec, DecInterval, Interval, elem};
+use crate::interval::{Dec, DecInterval, Interval, derivs_valid, elem};
 use crate::plot::IntervalFn;
 use crate::simplify::Q;
 
@@ -21,7 +21,13 @@ pub(crate) struct Costs {
     pub(crate) gradient: usize,
     /// (With the gradient.)
     pub(crate) slopes: usize,
+    /// Two Taylor series, on a stretch and at a point.
+    pub(crate) series: usize,
 }
+
+/// How flat a crossing may be that is told from two beside each other: that
+/// of sin(x) and x − x³/6 is of the fifth order.
+const ORDER: usize = 7;
 
 /// F, compiled: for points in floating point, for rectangles in intervals.
 #[derive(Clone, Debug)]
@@ -37,6 +43,8 @@ pub(crate) struct Field {
     zero: Option<Cuts>,
     /// F is how far all of the above is from this.
     level: Option<Level>,
+    /// The variable F is of, if it is of one alone.
+    alone: Option<Axis>,
     costs: Costs,
 }
 
@@ -131,12 +139,19 @@ impl Field {
         let f = Program::compile_typed(f, opts)?;
         let [enclosure, gradient, slopes] = tape.price();
         let value = 20 + 8 * f.cost();
+        let alone = match (f.uses_x(), f.uses_y()) {
+            (true, false) => Some(Axis::X),
+            (false, true) => Some(Axis::Y),
+            _ => None,
+        };
         Ok(Field {
+            alone,
             costs: Costs {
                 value,
                 enclosure,
                 gradient,
                 slopes,
+                series: ORDER * (ORDER + 1) * enclosure,
             },
             cuts: None,
             zero: None,
@@ -309,6 +324,46 @@ impl Field {
         let (v, slopes) = self.tape.with_slopes(r, |v| wanted(&level.less(v)));
         let slopes = slopes.map(|s| if level.missing { s.turned() } else { s });
         (level.less(&v), slopes)
+    }
+
+    /// The variable F is of, if it is of one alone.
+    pub(super) fn alone(&self) -> Option<Axis> {
+        self.alone
+    }
+
+    /// Whether every zero of F, of one variable alone, from `lo` to `hi` is
+    /// within `reach` of `at`, a place between them. Beside a flat crossing
+    /// neither F's values nor its slopes tell: (x − 1)³ and its slope are
+    /// next to 0 there. But one of its Taylor terms at `at` may be more than
+    /// all others together. Against those before it that has to be so `reach`
+    /// away, where they count most, and against those after it at the far end.
+    /// Only the last is taken for all of the stretch: there it is F's rest.
+    ///
+    /// Costs [`Costs::series`].
+    pub(super) fn vanishes_only_near(&self, [lo, hi]: [f64; 2], at: f64, reach: f64) -> bool {
+        let turned = match self.alone {
+            Some(Axis::X) => None,
+            Some(Axis::Y) => Some(self.tree.swapped()),
+            None => return false,
+        };
+        let f = turned.as_ref().unwrap_or(&self.tree);
+        let whole = f.series(lo, hi, ORDER);
+        if self.level.is_some() || !derivs_valid(&whole, ORDER) {
+            return false;
+        }
+        let mut terms = f.series(at, at, ORDER - 1);
+        terms.push(whole[ORDER]);
+        let [near, far] = [reach, (at - lo).max(hi - at).max(reach)].map(Interval::point);
+        let sum = |terms: &mut dyn Iterator<Item = &DecInterval>, s: Interval| {
+            // (By Horner's rule, the nearest last.)
+            terms.fold(Interval::point(0.0), |sum, t| (sum + t.iv.abs()) * s)
+        };
+        (0..ORDER).any(|k| {
+            let own = terms[k].iv.abs();
+            let after = sum(&mut terms[k + 1..].iter().rev(), far);
+            let before = sum(&mut terms[..k].iter(), Interval::point(1.0) / near);
+            (before + after).hi() < own.lo()
+        })
     }
 
     /// `v`, F's enclosure on `r`, cut with what its gradient there says of
@@ -486,6 +541,22 @@ mod tests {
         // A negative base has no power that varies.
         assert_eq!(at("x^y + y^2 = 1", 2.0, 3.0), Some(q(16.0)));
         assert_eq!(at("x^y + y^2 = 1", -2.0, 3.0), None);
+    }
+
+    #[test]
+    fn a_flat_crossing_is_told_from_three_side_by_side() {
+        for (text, near, is_one) in [
+            ("x^3 - 3x^2 + 3x < 1", 1.0, true),
+            ("y^3 - 3y^2 + 3y < 1", 1.0, true),
+            ("sin(x) > x - x^3/6", 0.0, true),
+            ("x^3 - 2x^2 + x <= 0", 1.0, true),
+            ("(x-0.99)*(x-1)*(x-1.01) <= 0", 1.0, false),
+            ("x*y + x < 1", 1.0, false),
+        ] {
+            let ends = [near - 0.0125, near + 0.0125];
+            let is = field(text).vanishes_only_near(ends, near + 1e-9, 0.003);
+            assert_eq!(is, is_one, "{text}");
+        }
     }
 
     #[test]

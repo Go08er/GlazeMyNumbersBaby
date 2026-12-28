@@ -65,7 +65,8 @@ fn middle(points: &[Point]) -> Point {
 /// edge is part of them.
 fn is_in_or_on(areas: &[Polyline], p: Point) -> bool {
     let (dx, dy) = (view().x_per_px() * 1e-3, view().y_per_px() * 1e-3);
-    [(dx, dy), (-dx, dy), (dx, -dy), (-dx, -dy)]
+    // (And `p` itself: beside a pole an area may be thinner than that.)
+    [(0.0, 0.0), (dx, dy), (-dx, dy), (dx, -dy), (-dx, -dy)]
         .iter()
         .any(|d| is_in(areas, Point::new(p.x + d.0, p.y + d.1)))
 }
@@ -227,4 +228,135 @@ fn an_area_from_an_equation_is_guessed_at() {
         assert!(p.leaves_out(&view()), "{text}: something is unknown");
         assert!(!p.guess.fill.is_empty(), "{text}");
     }
+}
+
+/// Samples may show nothing in an unknown area, but something there may still
+/// be missing: the area says so then.
+#[test]
+fn an_unknown_area_never_looks_empty() {
+    let units = Viewport::new(-500.0, 500.0, -400.0, 400.0, 1000.0, 800.0);
+    let upright = Viewport::default_for_size(516.0, 690.0);
+    let level = Viewport::default_for_size(640.0, 400.0);
+    let mut hidden = Vec::new();
+    for (text, vp) in [
+        ("(x-1)*(x-1.5)^2*(x-2)^2>0", &units),
+        ("(x^2+y^2)^3=0.99*x^6", &upright),
+        ("(x^2+y^2)^3=0.99*x^6", &level),
+    ] {
+        let mut g = Graph::new();
+        let id = g.add_equation(text);
+        assert!(g.error(id).is_none(), "{text}");
+        let p = g.plot(vp).remove(0).plot;
+        let guess = &p.guess;
+        let shown = || {
+            let all = guess.curves.iter().chain(&guess.fill).chain(&guess.unclear);
+            all.flatten()
+        };
+        for area in &p.unknown {
+            let ends = |of: fn(&Point) -> f64| {
+                area.iter()
+                    .map(of)
+                    .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)))
+            };
+            let (x, y) = (ends(|p| p.x), ends(|p| p.y));
+            let px = ((x.1 - x.0) / vp.x_per_px()).max((y.1 - y.0) / vp.y_per_px());
+            let is_in = |p: &Point| (x.0..=x.1).contains(&p.x) && (y.0..=y.1).contains(&p.y);
+            if px > 4.0 && !shown().any(is_in) {
+                hidden.push(format!("{text} at {} x {}: {px} px", vp.width, vp.height));
+            }
+        }
+    }
+    assert!(hidden.is_empty(), "{hidden:#?}");
+}
+
+/// What is guessed at beside the view, or has no area, isn't seen, and says
+/// nothing of the strip it is in: `log(x)·y ≥ 1` has one beside x = 0.
+#[test]
+fn a_strip_keeps_its_mark_as_the_view_moves() {
+    let mut without = Vec::new();
+    for text in ["log(x)*y>=1", "root(3,x)>y^2", "abs(x)^y>1"] {
+        for step in 0..10 {
+            let (by, half) = (0.15 * f64::from(step), (16.0, 10.0));
+            let vp = Viewport::new(
+                by - half.0,
+                by + half.0,
+                by - half.1,
+                by + half.1,
+                640.0,
+                400.0,
+            );
+            let mut g = Graph::new();
+            let id = g.add_equation(text);
+            assert!(g.error(id).is_none(), "{text}");
+            if g.plot(&vp).remove(0).plot.guess.unclear.is_empty() {
+                without.push(format!("{text} moved by {by}"));
+            }
+        }
+    }
+    assert!(without.is_empty(), "{without:#?}");
+}
+
+/// How far a point is from the nearest of `lines` (pixels).
+fn distance(lines: &[Polyline], p: Point) -> f64 {
+    let (ax, ay) = (view().x_per_px(), view().y_per_px());
+    let to = |a: Point, b: Point| {
+        let (x, y) = ((a.x - p.x) / ax, (a.y - p.y) / ay);
+        let (u, v) = ((b.x - a.x) / ax, (b.y - a.y) / ay);
+        let t = (-(x * u + y * v) / (u * u + v * v)).clamp(0.0, 1.0);
+        (x + t * u).hypot(y + t * v)
+    };
+    let pieces = lines.iter().flat_map(|l| l.windows(2));
+    pieces.map(|w| to(w[0], w[1])).fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_line_along_the_edge_of_its_domain_is_guessed_at() {
+    // (Each is nearer to the edge than samples are to each other.)
+    let line = |x: f64| Point::new(x, x.exp() - x);
+    let steep = |x: f64| Point::new(x, x - x.exp());
+    let ten = |y: f64| Point::new(10f64.powf(y / 4.0) - y, y);
+    type At<'a> = &'a dyn Fn(f64) -> Point;
+    let cases: [(&str, At, (f64, f64)); 3] = [
+        ("ln(x+y)=x", &line, (-6.8, 1.0)),
+        ("ln(x-y)=x", &steep, (-6.8, 1.0)),
+        ("log(x+y)=y/4", &ten, (-6.8, 1.0)),
+    ];
+    for (text, at, (from, to)) in cases {
+        let p = plotted(text);
+        let lines = [&p.curves[..], &p.guess.curves].concat();
+        for k in 0..=100 {
+            let q = at(from + (to - from) * f64::from(k) / 100.0);
+            let off = distance(&lines, q);
+            assert!(
+                off < 1.0,
+                "{text} at {q:?}: the nearest line is {off} px away"
+            );
+        }
+    }
+}
+
+/// A line that belongs to an inequality by itself is drawn or marked, also
+/// where samples show something else in the same strip.
+#[test]
+fn a_line_beside_a_guessed_area_is_not_left_out() {
+    let mut without = Vec::new();
+    for (text, is_upright) in [
+        ("x^(3/2)*y<=x^(5/2)", true),
+        ("x*sqrt(x)*y>=x", true),
+        ("sqrt(x)*y>=sqrt(x)", true),
+        ("sqrt(y)*x>=sqrt(y)", false),
+    ] {
+        let p = plotted(text);
+        let lines = [&p.curves[..], &p.guess.curves].concat();
+        let areas = [&p.fill[..], &p.guess.fill, &p.guess.unclear].concat();
+        for k in 0..=100 {
+            let at = -6.5 + 0.13 * f64::from(k);
+            let q = if is_upright { (0.0, at) } else { (at, 0.0) };
+            let q = Point::new(q.0, q.1);
+            if distance(&lines, q) > 1.0 && !is_in_or_on(&areas, q) {
+                without.push(format!("{text} at {q:?}"));
+            }
+        }
+    }
+    assert!(without.is_empty(), "{without:#?}");
 }

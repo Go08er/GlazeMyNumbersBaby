@@ -4,7 +4,7 @@ use super::poly::Poly;
 use super::{Any, Bounds, Claim, Rewriter, Sign, none_of, number, truth, zero_at};
 use crate::ast::Expr;
 use crate::big::Rat;
-use crate::simplify::neg;
+use crate::simplify::{mul, neg};
 
 impl Rewriter<'_> {
     /// e < 0 or e ≤ 0 by one rule, or `None` where none applies.
@@ -76,15 +76,33 @@ impl Rewriter<'_> {
 
     /// In a product O·E² only the odd powers decide the sign away from
     /// E = 0. A strict test leaves a dashed line there. A closed one adds
-    /// just the part of that line outside the area already filled.
+    /// just the part of that line outside the area already filled. (O can be
+    /// a sum: x²y² − x³ is y² − x times x², and x³/y − x² is x/y − 1 times
+    /// x².)
     fn sign_of_powers(&mut self, p: &Poly, s: Sign) -> Option<Any> {
-        let (m, c) = p.only_term()?;
-        if !m.factors().any(|(_, k)| k > 1) || !m.negative().is_one() {
+        let m = p.common();
+        if !m.factors().any(|(_, k)| k > 1) {
             return None;
         }
-        let (odd, even) = m.by_parity();
-        let odd = self.term(Rat::int(1), &odd)?;
-        let odd = if c.is_negative() { neg(odd) } else { odd };
+        let (odd, even) = if let Some((m, c)) = p.only_term() {
+            if !m.negative().is_one() {
+                return None;
+            }
+            let (odd, even) = m.by_parity();
+            let odd = self.term(Rat::int(1), &odd)?;
+            (if c.is_negative() { neg(odd) } else { odd }, even)
+        } else {
+            // x³y − x⁴y² is x² times xy·(1 − xy). Its xy stays a factor:
+            // written out, the rest would have no plain sign along it.
+            let (factor, even) = m.by_parity();
+            let rest = self.expr(&p.over(&m.square())?.over(&factor)?)?;
+            let odd = if factor.is_one() {
+                rest
+            } else {
+                mul(self.term(Rat::int(1), &factor)?, rest)
+            };
+            (odd, even)
+        };
         let area = Claim::Sign(odd.clone(), s);
         if even.is_one() {
             return Some(vec![vec![area]]);
