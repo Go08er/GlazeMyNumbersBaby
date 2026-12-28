@@ -585,17 +585,24 @@ pub fn closed_list_key(kp: &KeyPress) -> Option<ClosedList> {
 /// (`scrollRatio`, CalculationResult.cs:424-449, 465). `content` is as
 /// wide as the whole result.
 pub fn scrolled(offset: f32, view: f32, content: f32, right: bool) -> f32 {
-    scrolled_with_overlap(offset, view, content, right, 0.0)
+    scrolled_with_overlap(offset, view, content, right, 0.0, 0.0)
 }
 
 /// A theme's large type can need more overlap than 30 % for a whole
-/// digit between the two ellipses. Keep moving even if none fits.
-pub fn scrolled_with_overlap(from: f32, view: f32, content: f32, right: bool, overlap: f32) -> f32 {
-    let room = view - overlap;
+/// digit between the two ellipses. Where none fits, move by one digit.
+pub fn scrolled_with_overlap(
+    from: f32,
+    view: f32,
+    content: f32,
+    right: bool,
+    mark: f32,
+    widest: f32,
+) -> f32 {
+    let room = view - (2.0 * mark + widest);
     let step = if room > 0.0 {
         room.min(view * 0.7)
     } else {
-        1.0
+        widest
     };
     (from + if right { step } else { -step }).clamp(0.0, (content - view).max(0.0))
 }
@@ -983,7 +990,7 @@ mod tests {
                     seen[i] |= show(ch, x, next) == Some((ch, x));
                     x = next;
                 }
-                at = scrolled_with_overlap(at, view, content, right, 2.0 * mark + digit);
+                at = scrolled_with_overlap(at, view, content, right, mark, digit);
             }
             assert!(seen.into_iter().all(|shown| shown));
         }
@@ -995,6 +1002,11 @@ mod tests {
         assert_eq!(scrolled(80.0, 100.0, 250.0, false), 10.0);
         assert_eq!(scrolled(10.0, 100.0, 250.0, false), 0.0);
         assert_eq!(scrolled(120.0, 100.0, 250.0, true), 150.0);
+        // A theme so large that a digit and two ellipses cannot fit.
+        let step = |from, right| scrolled_with_overlap(from, 268.0, 600.0, right, 90.0, 95.0);
+        assert_eq!(step(0.0, true), 95.0);
+        assert_eq!(step(95.0, false), 0.0);
+        assert_eq!(step(300.0, true), 332.0);
         // One that fits stays where it is.
         assert_eq!(scrolled(0.0, 100.0, 60.0, true), 0.0);
     }

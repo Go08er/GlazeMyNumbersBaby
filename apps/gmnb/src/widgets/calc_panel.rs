@@ -528,7 +528,7 @@ impl CalcPanel {
                 appcore::metrics::text::PANEL_EXPRESSION_MIN_SIZE,
             );
             expr.set_margin_end(mp::EXPRESSION_TRIM as i32);
-            expr.set_cut_start(true);
+            expr.keep(appcore::cut::Keep::End);
             let res = line_label(
                 &item.result,
                 "wc-hist-result",
@@ -536,6 +536,7 @@ impl CalcPanel {
                 "panel.result",
                 appcore::metrics::text::PANEL_RESULT_MIN_SIZE,
             );
+            res.keep(appcore::cut::Keep::Start);
             let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
             b.append(&expr);
             b.append(&res);

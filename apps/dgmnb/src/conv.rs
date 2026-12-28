@@ -494,7 +494,7 @@ impl ConvPage {
                 );
                 vr = vr.take_left(w + mc::SYMBOL_GAP).1;
             }
-            f.label_fit(
+            f.value_fit(
                 vr,
                 value,
                 Style::new(

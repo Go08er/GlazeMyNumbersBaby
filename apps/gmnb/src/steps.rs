@@ -962,14 +962,15 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
         Step::Var => match variable_field(&win) {
             Some((field, text)) => {
-                let slider = field
-                    .parent()
-                    .and_then(|row| find(&row, |w| w.has_css_class("wc-var-slider")))
+                let row = std::iter::successors(field.parent(), |w| w.parent())
+                    .find(|w| w.has_css_class("wc-var-row"));
+                let slider = row
+                    .as_ref()
+                    .and_then(|row| find(row, |w| w.has_css_class("wc-var-slider")))
                     .and_then(|w| w.downcast::<gtk::Range>().ok())
                     .map_or_else(|| "none".to_string(), |s| s.value().to_string());
                 // The variable's name is its row's label.
-                let graph = field
-                    .parent()
+                let graph = row
                     .and_then(|row| row.first_child())
                     .and_then(|w| w.downcast::<gtk::Label>().ok())
                     .and_then(|label| win.current_page().variable(&label.text()))

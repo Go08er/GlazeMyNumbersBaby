@@ -1573,7 +1573,7 @@ impl GraphingPage {
             row.set_size_request(-1, mg::VARIABLE_ROW_H as i32);
             row.append(&label);
             row.append(&scale);
-            row.append(&value);
+            row.append(&fit::value_field(&value));
             self.vars_box.append(&row);
 
             // Moved by the pointer or its keys it stays on the variable's
@@ -1822,7 +1822,13 @@ impl GraphingPage {
             let lab = gtk::Label::new(Some(l));
             lab.set_xalign(0.0);
             grid.attach(&lab, (i % 2 * 2) as i32, (i / 2) as i32, 1, 1);
-            grid.attach(*e, (i % 2 * 2 + 1) as i32, (i / 2) as i32, 1, 1);
+            grid.attach(
+                &fit::value_field(*e),
+                (i % 2 * 2 + 1) as i32,
+                (i / 2) as i32,
+                1,
+                1,
+            );
         }
         let units = adw::ToggleGroup::new();
         for unit in AngleUnit::ALL {
