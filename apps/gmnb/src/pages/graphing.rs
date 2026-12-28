@@ -1336,6 +1336,10 @@ impl GraphingPage {
                     .active_name()
                     .and_then(|n| session::style_from_key(&n))
                     .unwrap_or_default();
+                // The picker was only opened: nothing to plot again.
+                if p.graph.borrow().line_style(id) == style {
+                    return;
+                }
                 p.graph.borrow_mut().set_line_style(id, style);
                 p.graph_view.invalidate();
             }

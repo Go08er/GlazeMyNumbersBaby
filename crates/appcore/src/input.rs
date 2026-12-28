@@ -1088,8 +1088,8 @@ mod tests {
     /// under the language's separator; the point shown still does, and
     /// the keypad's decimal key. Where it is the point (US English, C, or
     /// no locale), the comma types nothing, as before. In Programmer, whose
-    /// decimal point is disabled, both are Nand. No other character is taken for the language's, and
-    /// Ctrl, Alt and Shift are as before.
+    /// decimal point is disabled, both are Nand. No other character is taken
+    /// for the language's, and Ctrl, Alt and Shift are as before.
     #[test]
     fn the_languages_comma_types_the_point() {
         use CalcMode::*;
