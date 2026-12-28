@@ -55,6 +55,23 @@ pub fn bound_shown(text: &str, language_separator: char) -> String {
     text.replace('.', language_separator.encode_utf8(&mut [0; 4]))
 }
 
+/// The number typed into the field beside one of Settings' sliders, `None`
+/// where it is none and the old value stays. White space around it and `−`
+/// as [`parse_bound`] takes them; the comma and the dot are both the point,
+/// in every language, and nothing groups digits: no slider goes to
+/// thousands, and `2,5` read as 25 would be its far end. `percent`: the
+/// slider shows a percentage, whose sign may be there or not; `40` and
+/// `40%` are 0.4. A number past any double is an infinity, which the slider
+/// brings to its end as any number out of its range.
+pub fn parse_beside_slider(text: &str, percent: bool, language_separator: char) -> Option<f64> {
+    let text = text.trim().replace('−', "-");
+    if !percent {
+        return number(&text, &['.', ',', language_separator], None);
+    }
+    let text = text.strip_suffix('%').unwrap_or(&text).trim_end();
+    Some(number(text, &['.', ',', language_separator], None)? / 100.0)
+}
+
 fn number_in_language(text: &str, language_separator: char) -> Option<f64> {
     if language_separator == '.' {
         number(text, &['.'], Some(','))
@@ -159,7 +176,7 @@ pub fn shown(value: f64, language_separator: char) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{bound_shown, parse_bound, parse_variable};
+    use super::{bound_shown, parse_beside_slider, parse_bound, parse_variable};
 
     /// `None`: the old value is kept.
     fn check(separator: char, rows: &[(&str, Option<f64>)]) {
@@ -192,6 +209,34 @@ mod tests {
         assert_eq!(bound_shown("-2.5e20", ','), "-2,5e20");
         assert_eq!(parse_bound("-2,5e20", ','), Some(-2.5e20));
         assert_eq!(bound_shown("1.0001", '.'), "1.0001");
+    }
+
+    /// Beside a slider the comma and the dot are both the point, in English
+    /// too, and a percentage is typed with its sign or without.
+    #[test]
+    fn a_number_beside_a_slider_takes_comma_and_dot() {
+        for separator in ['.', ',', '٫'] {
+            for (text, plain, percent) in [
+                ("40", Some(40.0), Some(0.4)),
+                ("2.5", Some(2.5), Some(0.025)),
+                ("2,5", Some(2.5), Some(0.025)),
+                (" 43 ", Some(43.0), Some(0.43)),
+                ("\u{2212}2,5", Some(-2.5), Some(-0.025)),
+                ("40%", None, Some(0.4)),
+                ("40\u{a0}%", None, Some(0.4)),
+                ("1e999", Some(f64::INFINITY), Some(f64::INFINITY)),
+                ("1.234,5", None, None),
+                ("40%%", None, None),
+                ("%", None, None),
+                ("4o", None, None),
+                ("", None, None),
+            ] {
+                let read = |percent| parse_beside_slider(text, percent, separator);
+                assert_eq!(read(false), plain, "{text:?}");
+                assert_eq!(read(true), percent, "{text:?}");
+            }
+        }
+        assert_eq!(parse_beside_slider("2٫5", false, '٫'), Some(2.5));
     }
 
     /// The brief's acceptance table, A's column, where the language's

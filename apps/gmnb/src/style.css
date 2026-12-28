@@ -5153,6 +5153,15 @@ window.gmnb.own-field entry:focus-within {
   outline-color: transparent;
 }
 
+/* The number beside a slider in Settings: no wider than its digits need,
+   for the slider has the rest of the row. */
+window.gmnb entry.wc-number-field,
+window.gmnb.own-field entry.wc-number-field {
+  min-width: 0;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
 /* Sliders: a thin track, the part before the knob in the accent, a round
    knob that grows a halo under the pointer. */
 window.gmnb.own-slider scale > trough {

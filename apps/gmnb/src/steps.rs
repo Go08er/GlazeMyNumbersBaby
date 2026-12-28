@@ -1215,8 +1215,11 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 let texts: Vec<String> = widgets(&row)
                     .into_iter()
                     .filter(|w| w.is_mapped())
-                    .filter_map(|w| w.downcast::<gtk::Label>().ok())
-                    .map(|label| label.text().to_string())
+                    .filter_map(|w| match w.downcast::<gtk::Label>() {
+                        Ok(label) => Some(label.text().to_string()),
+                        // (A slider's value: the text of its number field.)
+                        Err(w) => Some(w.downcast::<gtk::Entry>().ok()?.text().to_string()),
+                    })
                     .filter(|text| !text.is_empty())
                     .collect();
                 eprintln!("GMNB_STEPS: optiontext {}", texts.join(" | "));

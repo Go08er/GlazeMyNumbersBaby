@@ -7,6 +7,7 @@ pub mod fit;
 pub mod graph_view;
 pub mod icon;
 pub mod keypad;
+pub mod number_field;
 pub mod plate;
 pub mod value_rows;
 pub mod width_bin;

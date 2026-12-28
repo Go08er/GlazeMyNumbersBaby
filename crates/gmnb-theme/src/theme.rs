@@ -502,7 +502,11 @@ pub enum OptionKind {
     Slider {
         min: f64,
         max: f64,
+        /// 0 where the theme gives none: the slider takes any value.
         step: f64,
+        /// The smallest change a typed number may make; 0 where the theme
+        /// gives none, and `step` counts.
+        fine: f64,
         /// Shown as a percentage.
         percent: bool,
     },
@@ -534,7 +538,10 @@ pub struct OptionDef {
 impl OptionDef {
     /// `value` as this option takes it: `None` if it doesn't fit (the
     /// wrong type, a choice that is gone, a colour that isn't one). A
-    /// slider's number is brought into range and onto a step.
+    /// slider's number is brought into range and onto a step, or onto a
+    /// step of `fine` where that is nearer: a number typed between two
+    /// steps stays, and so does every step, whether `fine` divides it or
+    /// not.
     pub fn accept(&self, value: &OptionValue) -> Option<OptionValue> {
         match (&self.kind, value) {
             (OptionKind::Choice { choices, .. }, OptionValue::Text(s)) => {
@@ -547,25 +554,51 @@ impl OptionDef {
                 ])))
             }
             (OptionKind::Toggle, OptionValue::Bool(_)) => Some(value.clone()),
-            (OptionKind::Slider { min, max, step, .. }, OptionValue::Number(n)) => {
+            (
+                OptionKind::Slider {
+                    min,
+                    max,
+                    step,
+                    fine,
+                    ..
+                },
+                OptionValue::Number(n),
+            ) => {
                 if !n.is_finite() {
                     return None;
                 }
                 let n = n.clamp(*min, *max);
-                // Snapped to the step where that can be worked out: a step so
-                // small that the value over it is past any number keeps the
-                // value as it is (Astra's sixth review, item 3: it became
-                // the maximum).
-                let q = (n - min) / step;
-                let n = if *step > 0.0 && q.is_finite() {
-                    (min + q.round() * step).clamp(*min, *max)
-                } else {
-                    n
-                };
-                Some(OptionValue::Number(n))
+                let on_step = snapped(n, *min, *max, *step);
+                let between = snapped(n, *min, *max, *fine);
+                let nearer = *fine > 0.0 && (between - n).abs() < (on_step - n).abs();
+                Some(OptionValue::Number(if nearer { between } else { on_step }))
             }
             _ => None,
         }
+    }
+
+    /// The value a slider moved to `raw` has: in range and onto a step,
+    /// whatever its `fine` allows a typed number. `raw` as it is for an
+    /// option that isn't a slider.
+    pub fn stepped(&self, raw: f64) -> f64 {
+        match &self.kind {
+            OptionKind::Slider { min, max, step, .. } if raw.is_finite() => {
+                snapped(raw.clamp(*min, *max), *min, *max, *step)
+            }
+            _ => raw,
+        }
+    }
+}
+
+/// `n`, a number in range, on the nearest step from `min`. As it is with a
+/// step of 0, and with one so small that the value over it is past any
+/// number (Astra's sixth review, item 3: it became the maximum).
+fn snapped(n: f64, min: f64, max: f64, step: f64) -> f64 {
+    let q = (n - min) / step;
+    if step > 0.0 && q.is_finite() {
+        (min + q.round() * step).clamp(min, max)
+    } else {
+        n
     }
 }
 
@@ -691,7 +724,7 @@ fn option_value(v: Given<'_>) -> Option<OptionValue> {
 }
 
 fn parse_option(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<OptionDef> {
-    const KEYS: [&str; 14] = [
+    const KEYS: [&str; 15] = [
         "id",
         "type",
         "label",
@@ -703,6 +736,7 @@ fn parse_option(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<OptionDef
         "min",
         "max",
         "step",
+        "fine",
         "format",
         "visible",
         "actions",
@@ -772,6 +806,24 @@ fn parse_option(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<OptionDef
                 return None;
             }
             let step = number("step", 0.0);
+            let step = if step > 0.0 && step <= max - min {
+                step
+            } else {
+                0.0
+            };
+            let fine = match v.get("fine") {
+                None => 0.0,
+                Some(given) => match given.as_f64() {
+                    Some(fine) if fine > 0.0 && fine <= step => fine,
+                    _ => {
+                        notes.push(
+                            &format!("{dot}fine"),
+                            "expected a number above 0 and at most step; step counts",
+                        );
+                        0.0
+                    }
+                },
+            };
             let percent = match v.get("format").and_then(Given::as_str) {
                 None | Some("number") => false,
                 Some("percent") => true,
@@ -786,11 +838,8 @@ fn parse_option(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<OptionDef
             OptionKind::Slider {
                 min,
                 max,
-                step: if step > 0.0 && step <= max - min {
-                    step
-                } else {
-                    0.0
-                },
+                step,
+                fine,
                 percent,
             }
         }
