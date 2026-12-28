@@ -204,8 +204,9 @@ struct Laid {
     full: pango::Layout,
     /// Draw the individual glyphs instead where they mark a cut.
     marked: bool,
-    /// Two ellipses and the widest character, for Left and Right.
-    overlap: f32,
+    /// Widths of an ellipsis and the widest character, for Left and Right.
+    mark: f32,
+    widest: f32,
     /// Where its baseline goes.
     baseline: f32,
     /// A line's prefix: its layout, its left edge, its baseline and its
@@ -768,29 +769,34 @@ impl Display {
 
     /// How wide the value is and the room it has, if it is too long for
     /// the readout at its smallest size.
-    fn overflow(&self) -> Option<(f32, f32, f32)> {
+    fn overflow(&self) -> Option<(f32, f32, f32, f32)> {
         let imp = self.imp();
         let laid = imp.laid.borrow().clone();
         let laid = laid.unwrap_or_else(|| Rc::new(self.lay()));
         let room = self.width() as f32 - imp.look.borrow().pad_x * 2.0;
         let [_, _, content, _] = laid.told.rect;
-        (imp.line.borrow().is_none() && content > room).then_some((content, room, laid.overlap))
+        (imp.line.borrow().is_none() && content > room).then_some((
+            content,
+            room,
+            laid.mark,
+            laid.widest,
+        ))
     }
 
     /// How far a value too long for the readout is scrolled from its start.
     pub fn scrolled(&self) -> Option<f32> {
-        let (content, room, _) = self.overflow()?;
+        let (content, room, _, _) = self.overflow()?;
         Some(self.imp().scrolled.get().min(content - room))
     }
 
     /// Scrolls a value too long for the readout to the left or the right
     /// ([`appcore::input::scrolled`]); false if all of it shows.
     pub fn scroll(&self, right: bool) -> bool {
-        let (Some((content, room, overlap)), Some(from)) = (self.overflow(), self.scrolled())
+        let (Some((content, room, mark, widest)), Some(from)) = (self.overflow(), self.scrolled())
         else {
             return false;
         };
-        let to = appcore::input::scrolled_with_overlap(from, room, content, right, overlap);
+        let to = appcore::input::scrolled_with_overlap(from, room, content, right, mark, widest);
         self.imp().scrolled.set(to);
         self.relayout();
         true
@@ -916,7 +922,8 @@ impl Display {
         Laid {
             full,
             marked: visible.is_some(),
-            overlap: 2.0 * mark + widest,
+            mark,
+            widest,
             baseline,
             prefix,
             glyphs,
