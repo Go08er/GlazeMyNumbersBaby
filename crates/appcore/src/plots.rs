@@ -112,7 +112,9 @@ impl PlotJobs {
         self.plots.clear();
         self.texts.clear();
         self.unfinished = false;
-        self.key_due = true;
+        // Without verification the note is the old picture's until the graph
+        // is at rest: a short search says too often that it ran out.
+        self.key_due = verify;
     }
 
     /// The equations, a slider or a setting changed: what the graph took
@@ -247,9 +249,6 @@ impl PlotJobs {
             self.texts = job.texts;
             self.of = Some(job.vp);
             self.unfinished = !self.worth_more(&job.vp, job.quick).is_empty();
-            // The short note describes the picture now on screen, including
-            // a first picture while the view is moving.
-            self.key_due |= job.quick;
             self.too_long = (job.quick && self.unfinished) || !is_quick(&self.plots);
             self.again |= self.unfinished;
         }
@@ -812,7 +811,7 @@ mod tests {
         ran_out(&mut plots[0].plot, 1.0);
         plots[0].relation_limited = true;
         assert!(jobs.finish(first, Some(plots.clone())));
-        let key = jobs.key_update(&vp, &LeftOut::default()).unwrap();
+        let key = jobs.left_out(&vp);
         assert_eq!(key.quick_note(), "Approximate");
         let (old, cancel, _) = second(jobs.request(&graph, &vp));
         jobs.set_verification(&mut graph, true);
@@ -874,16 +873,38 @@ mod tests {
             let first = graph.plot_parallel_cancellable(&vp, &cancel).unwrap();
             assert!(first[0].plot.unknown.is_empty(), "{text}");
             assert!(jobs.finish(job, Some(first)), "{text}");
-            let note = jobs.key_update(&vp, &LeftOut::default()).unwrap();
-            assert_eq!(note.quick_note(), "Approximate", "{text}");
             let (job, cancel, ids) = second(jobs.request(&graph, &vp));
             assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
             assert_eq!(geometry(&jobs.plots), geometry(&normal));
-            assert_eq!(
-                jobs.key_update(&vp, &note).unwrap().quick_note(),
-                "",
-                "{text}"
-            );
+            assert!(jobs.left_out(&vp).is_empty(), "{text}");
+        }
+    }
+
+    /// Nor does the note come at the click, or come and go as the view moves,
+    /// where the picture at rest is certain. Where it isn't, it stays.
+    #[test]
+    fn without_verification_the_note_is_of_the_picture_at_rest() {
+        for (text, lasts) in [
+            ("(x^2+y^2)^7=(x^2*y)^2", false),
+            ("sin(1000(x+y)) < 0", true),
+        ] {
+            let mut graph = Graph::new();
+            graph.add_equation(text);
+            let mut jobs = PlotJobs::default();
+            jobs.set_verification(&mut graph, false);
+            let mut note = LeftOut::default();
+            for step in 0..3 {
+                let mut vp = Viewport::default_for_size(320.0, 200.0);
+                vp.pan_pixels(f64::from(step) * 5.0, 0.0);
+                let (job, cancel) = worker(jobs.request(&graph, &vp));
+                assert!(jobs.finish(job, graph.plot_parallel_cancellable(&vp, &cancel)));
+                assert!(!jobs.left_out(&vp).is_empty(), "{text}");
+                assert_eq!(jobs.key_update(&vp, &note), None, "{text}, moving");
+                let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+                assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+                note = jobs.key_update(&vp, &note).unwrap_or(note);
+                assert_eq!(!note.is_empty(), lasts, "{text}, at rest");
+            }
         }
     }
 
