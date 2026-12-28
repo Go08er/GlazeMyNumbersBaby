@@ -230,6 +230,9 @@ local function style(ctx: Ctx): Style
 	local on_leaf = if gmnb.contrast(white, leaf) >= 4.5 then white else gmnb.color(if dark then under else ink)
 	on_leaf = legible(on_leaf, leaf, 4.6)
 	local deep_leaf = gmnb.luminance(on_leaf) > gmnb.luminance(leaf) -- its sign is the lighter of the two
+	-- (Under the pointer a deep leaf gets deeper, but one that is all but black
+	-- can't: it gets lighter.)
+	local turned = if deep_leaf and gmnb.luminance(leaf) >= 0.03 then black else white
 	local dim = legible(mix(ink, wall, math.max(0.04, 0.26 - 0.4 * see)), if dark then wall else under, 4.6)
 	local faint = mix(ink, wall, 0.48)
 
@@ -450,7 +453,7 @@ local function style(ctx: Ctx): Style
 			number = { background = stone, color = ink, font = face(28, 480), shadow = proud, hover = { background = stone_over }, active = press },
 			func = { background = shaded, color = ink, font = face(20, 520), shadow = proud, hover = { background = shaded_over }, active = press },
 			operator = { background = tinted, color = sign, font = face(38, 600), shadow = proud, hover = { background = tinted_over }, active = press },
-			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = mix(leaf, if deep_leaf then black else white, 0.12) }, active = { background = mix(leaf, black, if deep_leaf then 0.28 else 0.14), shadow = sunk, transition = { background = 0, shadow = 0 } } },
+			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = mix(leaf, turned, 0.12) }, active = { background = if deep_leaf then mix(leaf, turned, 0.28) else mix(leaf, black, 0.14), shadow = sunk, transition = { background = 0, shadow = 0 } } },
 			-- (Two whole pixels: on fewer, a minus never gets its full colour.)
 			icon = { size = 22, stroke = 2 },
 			-- (The leaf twice, as the slab and as a sheet over all of it: the first
