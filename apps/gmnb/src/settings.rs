@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use appcore::graph::NumberPrecision;
+use appcore::graph::{AngleUnit, NumberPrecision};
 use appcore::settings::{HasPages, PageStates};
 use gmnb_theme::OptionValue;
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,8 @@ pub struct Settings {
     /// Graphing: significant digits each typed number keeps ("Number
     /// precision"); older files load the default, 14.
     pub literal_digits: NumberPrecision,
+    /// Graphing: the unit of angles.
+    pub angle_unit: AngleUnit,
     pub mode: String,
     pub width: i32,
     pub height: i32,
@@ -66,6 +68,7 @@ impl Default for Settings {
             background_opacity: 1.0,
             vulkan: true,
             literal_digits: NumberPrecision::DEFAULT,
+            angle_unit: AngleUnit::default(),
             mode: "standard".into(),
             width: appcore::metrics::window::DEFAULT_WIDTH,
             height: appcore::metrics::window::DEFAULT_HEIGHT,

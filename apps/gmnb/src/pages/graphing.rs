@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use appcore::KeyPress;
-use appcore::graph::{self as session, SavedEquation};
+use appcore::graph::{self as session, AngleUnit, SavedEquation};
 use appcore::input::{self, GraphAction, Named};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg};
@@ -22,7 +22,7 @@ use appcore::modes::ViewMode;
 use appcore::variable::{bound_shown, parse_bound};
 use gmnb_theme::Style;
 use gmnb_theme::types::{Rgba, Spacing, Value};
-use graphing::{EquationId, Graph, TrigUnit};
+use graphing::{EquationId, Graph};
 use gtk::{gdk, gio, glib};
 
 use super::{Ctx, Page};
@@ -1804,10 +1804,12 @@ impl GraphingPage {
             grid.attach(*e, (i % 2 * 2 + 1) as i32, (i / 2) as i32, 1, 1);
         }
         let units = adw::ToggleGroup::new();
-        for (n, l) in [("rad", "Radians"), ("deg", "Degrees"), ("grad", "Gradians")] {
-            units.add(adw::Toggle::builder().name(n).label(l).build());
+        for unit in AngleUnit::ALL {
+            let label = unit.label();
+            units.add(adw::Toggle::builder().name(label).label(label).build());
         }
-        units.set_active_name(Some("rad"));
+        let saved = self.ctx.store.data.borrow().angle_unit;
+        units.set_active_name(Some(saved.label()));
         let thick = adw::ToggleGroup::new();
         for (i, w) in graphing::graph::LINE_WIDTHS.iter().enumerate() {
             thick.add(
@@ -1925,12 +1927,10 @@ impl GraphingPage {
         let weak = Rc::downgrade(self);
         units.connect_active_name_notify(move |t| {
             if let Some(p) = weak.upgrade() {
-                let unit = match t.active_name().as_deref() {
-                    Some("deg") => TrigUnit::Degrees,
-                    Some("grad") => TrigUnit::Grads,
-                    _ => TrigUnit::Radians,
-                };
-                p.graph.borrow_mut().set_trig_unit(unit);
+                let name = t.active_name();
+                let chosen = |unit: &AngleUnit| Some(unit.label()) == name.as_deref();
+                let unit = AngleUnit::ALL.into_iter().find(chosen).unwrap_or_default();
+                p.graph.borrow_mut().set_trig_unit(unit.into());
                 p.equations_reread();
             }
         });
@@ -1945,6 +1945,8 @@ impl GraphingPage {
     }
 
     fn restore(self: &Rc<Self>) {
+        let unit = self.ctx.store.data.borrow().angle_unit;
+        self.graph.borrow_mut().set_trig_unit(unit.into());
         let saved: Vec<SavedEquation> = match std::env::var("GMNB_EQUATIONS") {
             Ok(list) => session::from_list(&list),
             Err(_) => session::restore(self.ctx.store.page_state(appcore::settings::GRAPHING_PAGE)),
@@ -2047,6 +2049,7 @@ impl Page for GraphingHandle {
         let p = &self.0;
         p.tell_edits();
         let graph = p.graph.borrow();
+        p.ctx.store.data.borrow_mut().angle_unit = graph.trig_unit().into();
         let saved: Vec<SavedEquation> = p
             .rows
             .borrow()

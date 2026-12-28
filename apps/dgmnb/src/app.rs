@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use appcore::access::{AccessKeys, Step, Target};
-use appcore::graph::NumberPrecision;
+use appcore::graph::{AngleUnit, NumberPrecision};
 use appcore::history;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
 use appcore::metrics::{
@@ -72,6 +72,8 @@ pub struct Settings {
     /// Graphing: significant digits each typed number keeps ("Number
     /// precision"); older files load the default, 14.
     pub literal_digits: NumberPrecision,
+    /// Graphing: the unit of angles.
+    pub angle_unit: AngleUnit,
     pub mode: String,
     pub width: i32,
     pub height: i32,
@@ -84,6 +86,7 @@ impl Default for Settings {
             theme: "system".into(),
             system_accent: true,
             literal_digits: NumberPrecision::DEFAULT,
+            angle_unit: AngleUnit::default(),
             mode: "standard".into(),
             width: wm::DEFAULT_WIDTH,
             height: wm::DEFAULT_HEIGHT,
@@ -580,11 +583,15 @@ impl App {
                     }
                 };
                 let proxy = self.proxy.clone();
-                let precision = store.data.borrow().literal_digits;
+                let (precision, unit) = {
+                    let settings = store.data.borrow();
+                    (settings.literal_digits, settings.angle_unit)
+                };
                 let separator = self.language_separator;
                 self.graph.get_or_insert_with(|| {
                     let mut page = GraphPage::new(eqs, proxy, separator);
                     page.set_number_precision(precision);
+                    page.set_angle_unit(unit);
                     page
                 });
             }
@@ -623,6 +630,7 @@ impl App {
         if let Some(p) = &self.graph {
             self.store
                 .set_page_state(appcore::settings::GRAPHING_PAGE, p.save());
+            self.store.data.borrow_mut().angle_unit = p.angle_unit();
         }
         if let Some(g) = &self.gfx
             && !self.compact

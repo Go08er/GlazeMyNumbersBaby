@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use appcore::KeyPress;
-use appcore::graph::{self as session, SavedEquation};
+use appcore::graph::{self as session, AngleUnit, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg, shape, text as txt};
@@ -18,7 +18,7 @@ use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
-use graphing::{EquationId, Graph, TrigUnit, Viewport};
+use graphing::{EquationId, Graph, Viewport};
 use tiny_skia::PathBuilder;
 use winit::event_loop::EventLoopProxy;
 
@@ -47,7 +47,7 @@ pub enum Msg {
     Line(EquationId, LineStyle),
     SettingsPopup(bool),
     ApplyRanges,
-    Units(TrigUnit),
+    Units(AngleUnit),
     Thickness(usize),
     ZoomIn,
     ZoomOut,
@@ -265,6 +265,15 @@ impl GraphPage {
     /// precision"), then shows the equations as read afresh.
     pub fn set_number_precision(&mut self, p: appcore::graph::NumberPrecision) {
         self.graph_mut().set_literal_digits(p.digits());
+        self.equations_reread();
+    }
+
+    pub fn angle_unit(&self) -> AngleUnit {
+        self.graph.trig_unit().into()
+    }
+
+    pub fn set_angle_unit(&mut self, unit: AngleUnit) {
+        self.graph_mut().set_trig_unit(unit.into());
         self.equations_reread();
     }
 
@@ -765,10 +774,7 @@ impl GraphPage {
                 }
             }
             Msg::ApplyRanges => self.apply_ranges(),
-            Msg::Units(u) => {
-                self.graph_mut().set_trig_unit(u);
-                self.equations_reread();
-            }
+            Msg::Units(u) => self.set_angle_unit(u),
             Msg::Thickness(i) => {
                 self.picture = None;
                 self.line_width = graphing::graph::LINE_WIDTHS[i.min(3)];
@@ -2283,19 +2289,12 @@ impl GraphPage {
                     Align::Start,
                 );
                 let seg = Rect::new(inner.x, inner.y + 158.0, inner.w, 30.0);
-                let unit = self.graph.trig_unit();
-                for (i, (u, label)) in [
-                    (TrigUnit::Radians, "Radians"),
-                    (TrigUnit::Degrees, "Degrees"),
-                    (TrigUnit::Grads, "Gradians"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let unit = self.angle_unit();
+                for (i, u) in AngleUnit::ALL.into_iter().enumerate() {
                     f.button(
                         id(("gunit", i)),
                         seg.cell(1, 3, 0, i, 4.0),
-                        label,
+                        u.label(),
                         SMALL,
                         msg(Msg::Units(u)),
                         true,
@@ -2926,7 +2925,7 @@ mod tests {
                 g.update(Msg::Line(first(g), LineStyle::Dot), cx)
             }),
             ("the unit", |g, cx| {
-                g.update(Msg::Units(TrigUnit::Degrees), cx)
+                g.update(Msg::Units(AngleUnit::Degrees), cx)
             }),
             ("the precision", |g, _| {
                 g.set_number_precision(session::NumberPrecision::at_position(3.0))
