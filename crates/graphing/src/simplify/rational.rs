@@ -8,9 +8,9 @@
 //! approximation.
 
 use super::q::Q;
-use crate::ast::{BinOp, Expr};
+use crate::ast::BinOp;
 use crate::compile::syntactic_rational;
-use crate::flat::{Asks, Part, View};
+use crate::flat::{Asks, Expr, Part, View};
 
 /// The highest degree handled.
 pub const MAX_DEGREE: usize = 64;
@@ -183,18 +183,18 @@ impl Poly {
             }
             let mono = match i {
                 0 => None,
-                1 => Some(Expr::X),
-                n => Some(Expr::bin(BinOp::Pow, Expr::X, Expr::num(n as f64))),
+                1 => Some(Expr::x()),
+                n => Some(Expr::bin(BinOp::Pow, Expr::x(), Expr::num(n as f64).part())),
             };
             let mag = c.abs().unwrap_or(*c);
             let coef = q_expr(mag);
             let term = match (mono, mag == Q::ONE) {
                 (None, _) => coef,
                 (Some(m), true) => m,
-                (Some(m), false) => Expr::bin(BinOp::Mul, coef, m),
+                (Some(m), false) => Expr::bin(BinOp::Mul, coef, m.part()),
             };
             terms.push(if c.signum() < 0 {
-                Expr::Neg(Box::new(term))
+                Expr::minus(term)
             } else {
                 term
             });
@@ -203,9 +203,9 @@ impl Poly {
         let Some(first) = it.next() else {
             return Expr::num(0.0);
         };
-        it.fold(first, |acc, t| match t {
-            Expr::Neg(t) => Expr::bin(BinOp::Sub, acc, *t),
-            t => Expr::bin(BinOp::Add, acc, t),
+        it.fold(first, |acc, t| match t.part().view() {
+            View::Neg(t) => Expr::bin(BinOp::Sub, acc, t),
+            _ => Expr::bin(BinOp::Add, acc, t.part()),
         })
     }
 }
@@ -217,13 +217,9 @@ pub fn q_expr(q: Q) -> Expr {
     let v = if q.is_int() {
         n
     } else {
-        Expr::bin(BinOp::Div, n, Expr::int(q.denom().unsigned_abs()))
+        Expr::bin(BinOp::Div, n, Expr::int(q.denom().unsigned_abs()).part())
     };
-    if q.signum() < 0 {
-        Expr::Neg(Box::new(v))
-    } else {
-        v
-    }
+    if q.signum() < 0 { Expr::minus(v) } else { v }
 }
 
 /// A rational function N/D in lowest terms, D monic.
@@ -285,7 +281,7 @@ impl Rational {
         if self.den.degree() == Some(0) {
             return self.num.to_expr();
         }
-        Expr::bin(BinOp::Div, self.num.to_expr(), self.den.to_expr())
+        Expr::bin(BinOp::Div, self.num.to_expr(), self.den.to_expr().part())
     }
 
     /// The horizontal asymptote y = c (deg N ≤ deg D), both sides.
@@ -332,8 +328,8 @@ impl Rational {
 
 /// `e` as a rational function of x with exact coefficients, if it is one
 /// (x, exact constants, + − × ÷ and integer powers).
-pub fn rational_form(e: &Expr) -> Option<RationalForm> {
-    let (n, d) = parts(e.flat().part())?;
+pub fn rational_form(e: Part<'_>) -> Option<RationalForm> {
+    let (n, d) = parts(e)?;
     let (reduced, g) = Rational::new(n, d)?;
     Some(RationalForm {
         reduced,
@@ -406,7 +402,7 @@ mod tests {
     fn form(s: &str) -> Option<RationalForm> {
         let text = format!("y={s}");
         let eq = Equation::parse(&text).unwrap();
-        rational_form(eq.explicit().unwrap().1)
+        rational_form(eq.explicit().unwrap().1.flat().part())
     }
 
     fn q(n: i128, d: i128) -> Q {

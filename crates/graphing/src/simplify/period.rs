@@ -14,7 +14,7 @@
 //! of π, or an inexact coefficient (`sin(√2·x)`), give no period.
 
 use super::q::Q;
-use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::ast::{BinOp, Constant, Func};
 use crate::compile::syntactic_rational;
 use crate::flat::{Asks, Below, Down, Part, View};
 use crate::functions::TrigUnit;
@@ -86,11 +86,7 @@ impl Period {
 }
 
 /// The exact value of an x-free expression, if it is q·πᵏ.
-pub fn exact_constant(e: &Expr) -> Option<PiQ> {
-    constant(e.flat().part())
-}
-
-pub(super) fn constant(e: Part<'_>) -> Option<PiQ> {
+pub fn exact_constant(e: Part<'_>) -> Option<PiQ> {
     let asks = |e: Part<'_>| match e.view() {
         View::Num(..) | View::Const(Constant::Pi) => Some(Asks::Children),
         View::Neg(_) | View::Degrees(_) | View::Bin(..) => Some(Asks::Children),
@@ -128,8 +124,8 @@ pub(super) fn constant(e: Part<'_>) -> Option<PiQ> {
 }
 
 /// `e` as a·x + b with a exact (`None` if it isn't, or a = 0).
-pub fn affine(e: &Expr) -> Option<PiQ> {
-    let slope = slope(e.flat().part())?;
+pub fn affine(e: Part<'_>) -> Option<PiQ> {
+    let slope = slope(e)?;
     (!slope.q.is_zero()).then_some(slope)
 }
 
@@ -158,9 +154,9 @@ fn slope(e: Part<'_>) -> Option<PiQ> {
             }
             View::Bin(BinOp::Mul, a, b) => {
                 let factor = if b.contains_x() { a } else { b };
-                below.one().mul(constant(factor)?)
+                below.one().mul(exact_constant(factor)?)
             }
-            View::Bin(BinOp::Div, _, b) => below.one().div(constant(b)?),
+            View::Bin(BinOp::Div, _, b) => below.one().div(exact_constant(b)?),
             _ => None,
         },
     )
@@ -169,7 +165,7 @@ fn slope(e: Part<'_>) -> Option<PiQ> {
 /// Proves a period of `e`: a common multiple of the periods of the trig
 /// functions holding every x. `None`: not proven (`e` may still be
 /// periodic).
-pub fn prove_period(e: &Expr, unit: TrigUnit) -> Option<Period> {
+pub fn prove_period(e: Part<'_>, unit: TrigUnit) -> Option<Period> {
     if !e.contains_x() {
         // A constant: no period (the panel's convention).
         return None;
@@ -214,7 +210,7 @@ pub fn prove_period(e: &Expr, unit: TrigUnit) -> Option<Period> {
     // Every x must be inside a periodic application with an affine
     // argument.
     use Func::{Cos, Cot, Csc, Sec, Sin, Tan};
-    let outside = e.flat().part().down(|e| {
+    let outside = e.down(|e| {
         if !e.contains_x() {
             return Down::Past;
         }
@@ -257,7 +253,7 @@ mod tests {
     fn period(s: &str, unit: TrigUnit) -> Option<PiQ> {
         let text = format!("y={s}");
         let eq = Equation::parse(&text).unwrap();
-        prove_period(eq.explicit().unwrap().1, unit).map(|p| p.value)
+        prove_period(eq.explicit().unwrap().1.flat().part(), unit).map(|p| p.value)
     }
 
     fn pi(n: i128, d: i128) -> Option<PiQ> {

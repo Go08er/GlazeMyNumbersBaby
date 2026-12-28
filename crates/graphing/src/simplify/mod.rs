@@ -18,6 +18,7 @@
 //! ∩ where all of the original's [`side_conditions`] hold.
 
 pub mod analysis;
+pub(crate) mod build;
 pub mod egraph;
 pub mod lang;
 pub mod limit;
@@ -36,16 +37,17 @@ pub use rational::{Dir, RationalForm, rational_form};
 pub use side::{Cond, Jump, side_conditions};
 
 /// Proves a period of `e` in `settings`' angle unit (see [`period`]).
-pub fn prove_period(e: &Expr, settings: &Settings<'_>) -> Option<Period> {
+pub fn prove_period(e: Part<'_>, settings: &Settings<'_>) -> Option<Period> {
     period::prove_period(e, settings.unit)
 }
 
 /// The limit of `e` at ±∞ (see [`limit`]).
-pub fn limit_at(e: &Expr, dir: Dir, settings: &Settings<'_>) -> Limit {
+pub fn limit_at(e: Part<'_>, dir: Dir, settings: &Settings<'_>) -> Limit {
     limit::limit(e, dir, settings.unit, settings.variables)
 }
 
-use crate::ast::{BinOp, Expr, Func, Lit};
+use crate::ast::{BinOp, Expr, Lit};
+use crate::flat::Part;
 
 // The smart constructors fold numbers only where that is exact: each
 // number they read is exactly its double (`Lit::Exact`), and each sum,
@@ -70,10 +72,6 @@ pub(crate) fn as_num(e: &Expr) -> Option<f64> {
     let (number, negative) = e.past_signs();
     let v = number.exact_value()?;
     Some(if negative { -v } else { v })
-}
-
-pub(crate) fn is_num(e: &Expr, v: f64) -> bool {
-    as_num(e) == Some(v)
 }
 
 /// x + y when the double sum is exact (its rounding error, by Knuth's
@@ -244,18 +242,4 @@ pub(crate) fn pow_rat(a: Expr, p: i128, q: i128) -> Expr {
     );
     let e = if p < 0 { Expr::Neg(Box::new(e)) } else { e };
     Expr::bin(BinOp::Pow, a, e)
-}
-
-pub(crate) fn pow(a: Expr, b: Expr) -> Expr {
-    if is_num(&b, 1.0) {
-        return a;
-    }
-    if is_num(&b, 0.0) {
-        return num(1.0);
-    }
-    Expr::bin(BinOp::Pow, a, b)
-}
-
-pub(crate) fn call(f: Func, a: Expr) -> Expr {
-    Expr::Call(f, vec![a])
 }

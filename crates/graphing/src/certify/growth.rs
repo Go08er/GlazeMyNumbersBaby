@@ -854,7 +854,7 @@ impl Cx<'_, '_> {
             None => {}
         }
         if self.f.simplifier
-            && let Some(v) = crate::simplify::period::exact_constant(&k.tree())
+            && let Some(v) = crate::simplify::period::exact_constant(k)
             && v.k == 0
         {
             return pow_q(a, v.q, v.q.is_int());

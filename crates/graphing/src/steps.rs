@@ -182,7 +182,7 @@ fn values(e: &Expr, opts: CompileOptions<'_>) -> String {
 fn derivatives(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let within = |e: &Expr, budget| {
-        let (d, left) = diff::derivative_counted(e, opts.trig_unit, budget);
+        let (d, left) = diff::derivative_counted(e.flat().part(), opts.trig_unit, budget);
         d.map(|d| (d, left))
     };
     let first = within(e, diff::DEFAULT_MAX_NODES);
@@ -190,7 +190,7 @@ fn derivatives(e: &Expr, opts: CompileOptions<'_>) -> String {
     let Some((d, left)) = first else {
         return out;
     };
-    put(&mut out, within(&d, 20_000));
+    put(&mut out, within(&d.part().tree(), 20_000));
     let spent = diff::DEFAULT_MAX_NODES - left;
     for budget in (0..spent.min(40)).chain(spent.saturating_sub(3)..=spent) {
         put(&mut out, within(e, budget));
@@ -264,22 +264,25 @@ fn field(e: &Expr, opts: CompileOptions<'_>) -> String {
 
 fn simplified(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    put(&mut out, simplify::simplify(e, &Settings::new(&opts)));
+    put(
+        &mut out,
+        simplify::simplify(e.flat().part(), &Settings::new(&opts)),
+    );
     out
 }
 
 fn proofs(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let s = Settings::new(&opts);
-    put(&mut out, simplify::prove_parity(e, &s));
-    put(&mut out, simplify::prove_period(e, &s));
+    put(&mut out, simplify::prove_parity(e.flat().part(), &s));
+    put(&mut out, simplify::prove_period(e.flat().part(), &s));
     for dir in [Dir::PosInf, Dir::NegInf] {
-        put(&mut out, simplify::limit_at(e, dir, &s));
+        put(&mut out, simplify::limit_at(e.flat().part(), dir, &s));
     }
-    put(&mut out, simplify::limit::centres(e));
-    put(&mut out, simplify::rational_form(e));
-    put(&mut out, simplify::period::affine(e));
-    put(&mut out, simplify::period::exact_constant(e));
+    put(&mut out, simplify::limit::centres(e.flat().part()));
+    put(&mut out, simplify::rational_form(e.flat().part()));
+    put(&mut out, simplify::period::affine(e.flat().part()));
+    put(&mut out, simplify::period::exact_constant(e.flat().part()));
     out
 }
 
@@ -364,7 +367,7 @@ fn sides(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let f = Fun::new(e, opts, 5000, None);
     put(&mut out, side::sides(&f));
-    put(&mut out, simplify::side_conditions(&f.expr.part().tree()));
+    put(&mut out, simplify::side_conditions(f.expr.part()));
     put(&mut out, side::domain(&f).row);
     put(&mut out, f.evals());
     out

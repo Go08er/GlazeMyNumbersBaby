@@ -10,8 +10,8 @@ use super::lang::{Math, PI, Unsupported, from_rec, to_rec};
 use super::q::Q;
 use super::rules::rewrites;
 use super::side::{Cond, Jump, jumps, side_conditions};
-use crate::ast::Expr;
 use crate::compile::CompileOptions;
+use crate::flat::{Expr, Part};
 use crate::functions::TrigUnit;
 use crate::interval::Interval;
 
@@ -67,7 +67,7 @@ impl<'a> Settings<'a> {
         }
     }
 
-    fn facts(&self, e: &Expr) -> Facts {
+    fn facts(&self, e: Part<'_>) -> Facts {
         Facts {
             unit: self.unit,
             x: self.x,
@@ -202,7 +202,7 @@ fn saturate(egraph: MathGraph, s: &Settings<'_>) -> (MathGraph, Stop) {
 }
 
 /// Simplifies `e`, a function of x.
-pub fn simplify(e: &Expr, s: &Settings<'_>) -> Result<Simplified, Unsupported> {
+pub fn simplify(e: Part<'_>, s: &Settings<'_>) -> Result<Simplified, Unsupported> {
     let start = to_rec(e)?;
     let conditions = side_conditions(e);
     let jumps = jumps(e);
@@ -234,8 +234,8 @@ pub enum Parity {
     Odd,
 }
 
-fn mirror(e: &Expr) -> Expr {
-    e.map(&|n| matches!(n, Expr::X).then(|| Expr::Neg(Box::new(Expr::X))))
+fn mirror(e: Part<'_>) -> Expr {
+    e.at_x(&Expr::minus(Expr::x()))
 }
 
 fn add_term(egraph: &mut MathGraph, rec: &RecExpr<Math>) -> Id {
@@ -244,7 +244,7 @@ fn add_term(egraph: &mut MathGraph, rec: &RecExpr<Math>) -> Id {
 
 /// Proves that `e` is even or odd. `None` means not proven (it may still
 /// be either; interval witnesses can disprove).
-pub fn prove_parity(e: &Expr, s: &Settings<'_>) -> Option<Parity> {
+pub fn prove_parity(e: Part<'_>, s: &Settings<'_>) -> Option<Parity> {
     if !e.contains_x() {
         // A constant: even, on ℝ (or nowhere).
         return Some(Parity::Even);
@@ -254,7 +254,7 @@ pub fn prove_parity(e: &Expr, s: &Settings<'_>) -> Option<Parity> {
     facts.x = Interval::ENTIRE;
     let mut egraph = MathGraph::new(facts);
     let f = add_term(&mut egraph, &to_rec(e).ok()?);
-    let fm = add_term(&mut egraph, &to_rec(&mirror(e)).ok()?);
+    let fm = add_term(&mut egraph, &to_rec(mirror(e).part()).ok()?);
     let neg_f = egraph.add(Math::Neg(f));
     // Each condition's expression and its mirror, to show the domain is
     // symmetric.
@@ -275,8 +275,8 @@ pub fn prove_parity(e: &Expr, s: &Settings<'_>) -> Option<Parity> {
         };
         let mut ids = Vec::new();
         for g in exprs {
-            let a = add_term(&mut egraph, &to_rec(g).ok()?);
-            let b = add_term(&mut egraph, &to_rec(&mirror(g)).ok()?);
+            let a = add_term(&mut egraph, &to_rec(g.part()).ok()?);
+            let b = add_term(&mut egraph, &to_rec(mirror(g.part()).part()).ok()?);
             let na = egraph.add(Math::Neg(a));
             ids.push((a, b, na));
         }

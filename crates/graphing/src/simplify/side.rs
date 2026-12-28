@@ -12,9 +12,9 @@
 //! The meanings follow the graphing evaluator (`functions.rs`,
 //! `compile.rs`), including the TI-84 Plus CE's power rule.
 
-use crate::ast::{BinOp, Expr, Func};
+use crate::ast::{BinOp, Func};
 use crate::compile::syntactic_rational;
-use crate::flat::{Part, View};
+use crate::flat::{Expr, Part, View};
 
 /// Which trig function's zeros a condition excludes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -111,9 +111,9 @@ pub enum Jump {
 
 /// The domain conditions of `e`, those of an operand before those of what
 /// it is in, without duplicates.
-pub fn side_conditions(e: &Expr) -> Vec<Cond> {
+pub fn side_conditions(e: Part<'_>) -> Vec<Cond> {
     let mut out = Vec::new();
-    for part in e.flat().part().all() {
+    for part in e.all() {
         own_conditions(part, &mut out);
     }
     let mut uniq: Vec<Cond> = Vec::with_capacity(out.len());
@@ -126,21 +126,21 @@ pub fn side_conditions(e: &Expr) -> Vec<Cond> {
 }
 
 /// The step functions' jump conditions of `e`.
-pub fn jumps(e: &Expr) -> Vec<Jump> {
+pub fn jumps(e: Part<'_>) -> Vec<Jump> {
     let mut out = Vec::new();
-    e.visit(&mut |n| {
-        if let Expr::Call(f, args) = n {
-            match f {
-                Func::Floor | Func::Ceil | Func::Round => out.push(Jump::Step {
-                    f: *f,
-                    arg: args[0].clone(),
-                }),
-                Func::Sign => out.push(Jump::Sign(args[0].clone())),
-                Func::Mod => out.push(Jump::Mod(args[0].clone(), args[1].clone())),
-                _ => {}
-            }
+    for n in e.top_down() {
+        let View::Call(f, args) = n.view() else {
+            continue;
+        };
+        let mut args = args.in_order().into_iter().map(Part::to_expr);
+        let mut arg = || args.next().expect("an argument");
+        match f {
+            Func::Floor | Func::Ceil | Func::Round => out.push(Jump::Step { f, arg: arg() }),
+            Func::Sign => out.push(Jump::Sign(arg())),
+            Func::Mod => out.push(Jump::Mod(arg(), arg())),
+            _ => {}
         }
-    });
+    }
     out
 }
 
@@ -160,7 +160,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
     match e.view() {
         View::Bin(op, a, b) => {
             match op {
-                BinOp::Div => push(out, Cond::NonZero(b.tree()), b),
+                BinOp::Div => push(out, Cond::NonZero(b.to_expr()), b),
                 BinOp::Pow => {
                     // Written as a ratio of integers, any size (review 15,
                     // R15-M-01: x^(1000001/3) took the positive-base
@@ -168,25 +168,25 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                     let written = crate::compile::written_as(b, crate::compile::Reading::Typed);
                     if let Some(crate::compile::Written::Ratio(r)) = &written {
                         if r.is_negative() || r.is_zero() {
-                            push(out, Cond::NonZero(a.tree()), a);
+                            push(out, Cond::NonZero(a.to_expr()), a);
                         }
                         if !r.odd_q() {
-                            push(out, Cond::NonNegative(a.tree()), a);
+                            push(out, Cond::NonNegative(a.to_expr()), a);
                         }
                     } else if written.is_some() {
                         // Too long to carry: its parities aren't known.
                         if varies(a) {
-                            out.push(Cond::Opaque(e.tree()));
+                            out.push(Cond::Opaque(e.to_expr()));
                         }
                     } else if b.contains_x() {
                         out.push(Cond::PowVar {
-                            base: a.tree(),
-                            exponent: b.tree(),
+                            base: a.to_expr(),
+                            exponent: b.to_expr(),
                         });
                     } else if varies(a) || varies(b) {
                         out.push(Cond::PowConst {
-                            base: a.tree(),
-                            exponent: b.tree(),
+                            base: a.to_expr(),
+                            exponent: b.to_expr(),
                         });
                     }
                 }
@@ -194,8 +194,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
             }
         }
         View::Call(f, from_last) => {
-            let mut args: Vec<Part<'_>> = from_last.collect();
-            args.reverse();
+            let args = from_last.in_order();
             let a = args[0];
             let r = |v: f64, closed: bool| Some(End { value: v, closed });
             use Func::*;
@@ -204,7 +203,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                     out,
                     Cond::TrigNonZero {
                         f: Trig::Cos,
-                        arg: a.tree(),
+                        arg: a.to_expr(),
                     },
                     a,
                 ),
@@ -212,14 +211,14 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                     out,
                     Cond::TrigNonZero {
                         f: Trig::Sin,
-                        arg: a.tree(),
+                        arg: a.to_expr(),
                     },
                     a,
                 ),
                 Asin | Acos => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.to_expr(),
                         lo: r(-1.0, true),
                         hi: r(1.0, true),
                     },
@@ -228,7 +227,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Asec | Acsc => push(
                     out,
                     Cond::Outside {
-                        e: a.tree(),
+                        e: a.to_expr(),
                         closed: true,
                     },
                     a,
@@ -236,7 +235,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Acosh => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.to_expr(),
                         lo: r(1.0, true),
                         hi: None,
                     },
@@ -245,7 +244,7 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Atanh => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.to_expr(),
                         lo: r(-1.0, false),
                         hi: r(1.0, false),
                     },
@@ -254,51 +253,51 @@ fn own_conditions(e: Part<'_>, out: &mut Vec<Cond>) {
                 Asech => push(
                     out,
                     Cond::Within {
-                        e: a.tree(),
+                        e: a.to_expr(),
                         lo: r(0.0, false),
                         hi: r(1.0, true),
                     },
                     a,
                 ),
-                Acsch | Csch | Coth => push(out, Cond::NonZero(a.tree()), a),
+                Acsch | Csch | Coth => push(out, Cond::NonZero(a.to_expr()), a),
                 Acoth => push(
                     out,
                     Cond::Outside {
-                        e: a.tree(),
+                        e: a.to_expr(),
                         closed: false,
                     },
                     a,
                 ),
-                Sqrt => push(out, Cond::NonNegative(a.tree()), a),
-                Ln | Log => push(out, Cond::Positive(a.tree()), a),
+                Sqrt => push(out, Cond::NonNegative(a.to_expr()), a),
+                Ln | Log => push(out, Cond::Positive(a.to_expr()), a),
                 LogBase => {
                     // log(b, x): b > 0, b ≠ 1, x > 0.
                     let (b, x) = (args[0], args[1]);
-                    push(out, Cond::Positive(b.tree()), b);
+                    push(out, Cond::Positive(b.to_expr()), b);
                     push(
                         out,
-                        Cond::NonZero(Expr::bin(BinOp::Sub, b.tree(), Expr::num(1.0))),
+                        Cond::NonZero(Expr::bin(BinOp::Sub, b.to_expr(), Expr::num(1.0).part())),
                         b,
                     );
-                    push(out, Cond::Positive(x.tree()), x);
+                    push(out, Cond::Positive(x.to_expr()), x);
                 }
-                Mod => push(out, Cond::NonZero(args[1].tree()), args[1]),
+                Mod => push(out, Cond::NonZero(args[1].to_expr()), args[1]),
                 Root => {
                     let n = args[1];
                     match syntactic_rational(n, crate::compile::Reading::Typed) {
                         Some((k, 1)) if k % 2 != 0 && k > 0 => {}
-                        Some((k, 1)) if k % 2 != 0 => push(out, Cond::NonZero(a.tree()), a),
-                        Some((k, 1)) if k > 0 => push(out, Cond::NonNegative(a.tree()), a),
-                        Some((k, 1)) if k < 0 => push(out, Cond::Positive(a.tree()), a),
+                        Some((k, 1)) if k % 2 != 0 => push(out, Cond::NonZero(a.to_expr()), a),
+                        Some((k, 1)) if k > 0 => push(out, Cond::NonNegative(a.to_expr()), a),
+                        Some((k, 1)) if k < 0 => push(out, Cond::Positive(a.to_expr()), a),
                         _ => {
                             if varies(a) || varies(n) {
-                                out.push(Cond::Opaque(e.tree()));
+                                out.push(Cond::Opaque(e.to_expr()));
                             }
                         }
                     }
                 }
                 Factorial | DoubleFactorial | NCr | NPr if args.iter().any(|a| varies(*a)) => {
-                    out.push(Cond::Opaque(e.tree()));
+                    out.push(Cond::Opaque(e.to_expr()));
                 }
                 _ => {}
             }
@@ -314,33 +313,45 @@ mod tests {
 
     fn f(s: &str) -> Expr {
         let eq = Equation::parse(&format!("y={s}")).unwrap();
-        eq.explicit().unwrap().1.clone()
+        eq.explicit().unwrap().1.flat()
     }
 
     #[test]
     fn holes_come_from_the_expression_as_written() {
-        let c = side_conditions(&f("tan(x)*cos(x)"));
+        let c = side_conditions(f("tan(x)*cos(x)").part());
         assert_eq!(
             c,
             vec![Cond::TrigNonZero {
                 f: Trig::Cos,
-                arg: Expr::X
+                arg: Expr::x()
             }]
         );
-        assert_eq!(side_conditions(&f("x/x")), vec![Cond::NonZero(Expr::X)]);
-        assert_eq!(side_conditions(&f("ln(x)")), vec![Cond::Positive(Expr::X)]);
-        assert!(matches!(side_conditions(&f("x^x"))[0], Cond::PowVar { .. }));
-        assert_eq!(side_conditions(&f("x^0")), vec![Cond::NonZero(Expr::X)]);
-        assert!(side_conditions(&f("x^(1/3)")).is_empty());
         assert_eq!(
-            side_conditions(&f("x^(1/2)")),
-            vec![Cond::NonNegative(Expr::X)]
+            side_conditions(f("x/x").part()),
+            vec![Cond::NonZero(Expr::x())]
         );
-        assert!(side_conditions(&f("sin(x)+1/2")).is_empty());
+        assert_eq!(
+            side_conditions(f("ln(x)").part()),
+            vec![Cond::Positive(Expr::x())]
+        );
+        assert!(matches!(
+            side_conditions(f("x^x").part())[0],
+            Cond::PowVar { .. }
+        ));
+        assert_eq!(
+            side_conditions(f("x^0").part()),
+            vec![Cond::NonZero(Expr::x())]
+        );
+        assert!(side_conditions(f("x^(1/3)").part()).is_empty());
+        assert_eq!(
+            side_conditions(f("x^(1/2)").part()),
+            vec![Cond::NonNegative(Expr::x())]
+        );
+        assert!(side_conditions(f("sin(x)+1/2").part()).is_empty());
     }
 
     #[test]
     fn jumps_are_listed() {
-        assert_eq!(jumps(&f("floor(x)+sign(x)")).len(), 2);
+        assert_eq!(jumps(f("floor(x)+sign(x)").part()).len(), 2);
     }
 }

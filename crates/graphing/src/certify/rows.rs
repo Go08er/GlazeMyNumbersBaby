@@ -6,7 +6,7 @@ use super::fun::{Fun, Stop, usable};
 use super::pole::{bounded_near, end_pole, pole, pole_free};
 use super::side::{Domain, IBox};
 use crate::analysis::format::Nice;
-use crate::flat::{Part, View};
+use crate::flat::{Expr, Part, View, What};
 use crate::interval::{Dec, DecInterval, Interval};
 use serde::{Deserialize, Serialize};
 
@@ -1562,7 +1562,7 @@ fn far_points(f: &Fun<'_>, right: bool, start: f64) -> Vec<f64> {
     let past = f.tails_past.get()[usize::from(right)];
     let mut ms = out_along(start);
     if f.simplifier {
-        for c in crate::simplify::limit::centres(&f.expr.part().tree()) {
+        for c in crate::simplify::limit::centres(f.expr.part()) {
             if (c > 0.0) == right {
                 ms.extend((0..=12).map(|k| c.abs() + f64::from(1u32 << k)));
             }
@@ -2063,9 +2063,9 @@ pub const RATIONAL: &str = "f = N/D exactly: ";
 /// rational f's marked so).
 fn simplifier_limit(f: &Fun<'_>, right: bool) -> Option<(TailEnd, Claim)> {
     let at = if right { "+∞" } else { "−∞" };
-    let e = f.expr.part().tree();
-    let (end, claim) = limit_of(f, &e, right, at)?;
-    let rational = f.simplifier && crate::simplify::rational_form(&e).is_some();
+    let e = f.expr.part();
+    let (end, claim) = limit_of(f, e, right, at)?;
+    let rational = f.simplifier && crate::simplify::rational_form(e).is_some();
     match claim {
         Claim::Simplifier { fact } if rational => Some((
             end,
@@ -2079,7 +2079,7 @@ fn simplifier_limit(f: &Fun<'_>, right: bool) -> Option<(TailEnd, Claim)> {
 
 /// The simplifier's limit of `e` as x → +∞ (`right`) or −∞, as a tail end
 /// with its claim (the limit of f as x → `at`).
-fn limit_of(f: &Fun<'_>, e: &crate::ast::Expr, right: bool, at: &str) -> Option<(TailEnd, Claim)> {
+fn limit_of(f: &Fun<'_>, e: Part<'_>, right: bool, at: &str) -> Option<(TailEnd, Claim)> {
     use crate::simplify::{Dir, Limit, limit_at};
     if f.cancelled() {
         return None;
@@ -2236,22 +2236,18 @@ fn side_bands(
 
 /// The simplifier's one-sided limit at `p`, with its fact.
 fn side_limit_fact(f: &Fun<'_>, p: f64, right: bool) -> Option<(TailEnd, Claim)> {
-    use crate::ast::{BinOp, Expr};
+    use crate::ast::BinOp;
     // (p is that double exactly, whatever a literal typed parsed to.)
     let pe = if p < 0.0 {
-        Expr::Neg(Box::new(Expr::exact(-p)))
+        Expr::minus(Expr::exact(-p))
     } else {
         Expr::exact(p)
     };
-    let inv = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::X);
-    let shifted = Expr::bin(if right { BinOp::Add } else { BinOp::Sub }, pe, inv);
-    let e = f
-        .expr
-        .part()
-        .tree()
-        .map(&|n| matches!(n, Expr::X).then(|| shifted.clone()));
+    let inv = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::x().part());
+    let shifted = Expr::bin(if right { BinOp::Add } else { BinOp::Sub }, pe, inv.part());
+    let e = f.expr.part().at_x(&shifted);
     let at = format!("{p}{}", if right { "⁺" } else { "⁻" });
-    limit_of(f, &e, true, &at)
+    limit_of(f, e.part(), true, &at)
 }
 
 /// The largest power of π (either way) an exact value is multiplied out
@@ -2382,7 +2378,7 @@ pub fn period(
     let Some(s) = f.settings() else {
         return Ok(Row::unknown("no period proven"));
     };
-    let Some(per) = crate::simplify::prove_period(&f.expr.part().tree(), &s) else {
+    let Some(per) = crate::simplify::prove_period(f.expr.part(), &s) else {
         return Ok(Row::unknown("no period proven"));
     };
     let Some(pv) = piq_interval(per.value) else {
@@ -2579,7 +2575,7 @@ fn own_line(f: &Fun<'_>) -> Option<Claim> {
     if !f.simplifier {
         return None;
     }
-    if let Some(rf) = crate::simplify::rational_form(&f.expr.part().tree()) {
+    if let Some(rf) = crate::simplify::rational_form(f.expr.part()) {
         let (n, d) = (&rf.reduced.num, &rf.reduced.den);
         if d.degree() != Some(0) || n.degree().unwrap_or(0) > 1 {
             return None;
@@ -3033,7 +3029,7 @@ pub fn oblique(
     horizontal: &Row<Vec<Horizontal>>,
     scope: &Scope,
 ) -> Result<Row<Vec<Oblique>>, Stop> {
-    use crate::ast::{BinOp, Expr};
+    use crate::ast::BinOp;
     use crate::simplify::{Dir as LDir, Limit, limit_at};
     if !dom.row.is_certified() {
         return Ok(Row::unknown("the domain's tails are not known"));
@@ -3080,7 +3076,7 @@ pub fn oblique(
             && matches!((r.num.degree(), r.den.degree()), (Some(n), Some(d)) if n == d + 1)
     };
     if f.simplifier
-        && let Some(rf) = crate::simplify::rational_form(&f.expr.part().tree())
+        && let Some(rf) = crate::simplify::rational_form(f.expr.part())
         && !line_too_long(&rf.reduced)
     {
         let mut out = Vec::new();
@@ -3134,7 +3130,7 @@ pub fn oblique(
         }
         let dir = if right { LDir::PosInf } else { LDir::NegInf };
         let at = if right { "+∞" } else { "−∞" };
-        let over_x = Expr::bin(BinOp::Div, f.expr.part().tree(), Expr::X);
+        let over_x = Expr::bin(BinOp::Div, f.expr.clone(), Expr::x().part());
         let start = tail_start(f, right, scope.w);
         // f″ away from 0 on the tail: no line, by intervals alone.
         if let Some(bend) = bends_away(f, right, start)? {
@@ -3174,7 +3170,7 @@ pub fn oblique(
             lines.push(line);
             continue;
         }
-        match limit_at(&over_x, dir, &settings) {
+        match limit_at(over_x.part(), dir, &settings) {
             // (Each with f′'s enclosures far out bearing it out.)
             Limit::PosInf | Limit::NegInf => {
                 let Some(ev) = slope_evidence(f, right, start, true)? else {
@@ -3232,7 +3228,7 @@ fn periodic_rest(
     m: crate::simplify::PiQ,
     scope: &Scope,
 ) -> Result<Option<Vec<Claim>>, Stop> {
-    use crate::ast::{BinOp, Constant, Expr};
+    use crate::ast::{BinOp, Constant};
     let Some(s) = f.settings() else {
         return Ok(None);
     };
@@ -3242,19 +3238,17 @@ fn periodic_rest(
         return Ok(None);
     };
     let mut me = crate::simplify::rational::q_expr(m.q);
+    let pi = Expr::leaf(What::Const(Constant::Pi));
     for _ in 0..m.k.unsigned_abs() {
         let op = if m.k > 0 { BinOp::Mul } else { BinOp::Div };
-        me = Expr::bin(op, me, Expr::Const(Constant::Pi));
+        me = Expr::bin(op, me, pi.part());
     }
-    let g = Expr::bin(
-        BinOp::Sub,
-        f.expr.part().tree(),
-        Expr::bin(BinOp::Mul, me, Expr::X),
-    );
-    let Ok(simple) = crate::simplify::simplify(&g, &s) else {
+    let line = Expr::bin(BinOp::Mul, me, Expr::x().part());
+    let g = Expr::bin(BinOp::Sub, f.expr.clone(), line.part());
+    let Ok(simple) = crate::simplify::simplify(g.part(), &s) else {
         return Ok(None);
     };
-    let Some(per) = crate::simplify::prove_period(&simple.expr, &s) else {
+    let Some(per) = crate::simplify::prove_period(simple.expr.part(), &s) else {
         return Ok(None);
     };
     // Two values of f − m·x apart.
@@ -3272,7 +3266,7 @@ fn periodic_rest(
         fact: format!(
             "f − {}·x = {} has period {}: no oblique asymptote",
             pi_q(m),
-            simple.expr.formula(),
+            simple.expr.part().formula(),
             pi_q(per.value)
         ),
     });
@@ -3888,7 +3882,7 @@ pub fn parity(f: &Fun<'_>, dom: &Domain) -> Result<Row<Parity>, Stop> {
         }
     };
     if let Some(s) = f.settings()
-        && let Some(p) = prove_parity(&f.expr.part().tree(), &s)
+        && let Some(p) = prove_parity(f.expr.part(), &s)
     {
         return Ok(proven(p == P::Even, "simplifier"));
     }

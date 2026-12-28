@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast::{self, BinOp, Func};
 use crate::compile::{CompileOptions, Reading, syntactic_rational, written_as};
-use crate::flat::{Asks, Below, Down, Expr, Part, Put, View};
+use crate::flat::{Asks, Below, Down, Expr, Part, Put, View, What};
 use crate::interval::{Ctx, DecInterval, Interval, Series, series};
 use crate::simplify::q::Q;
 use crate::simplify::rational::q_expr;
@@ -447,7 +447,7 @@ impl<'a> Fun<'a> {
             if !self.simplifier {
                 return None;
             }
-            let v = crate::simplify::period::exact_constant(&b.tree())?;
+            let v = crate::simplify::period::exact_constant(b)?;
             (v.k == 0 && !v.q.is_int()).then(|| v.q.to_f64())
         };
         for e in [&self.expr, &self.eval] {
@@ -1215,7 +1215,7 @@ fn merge(mut s: Series, t: &Series) -> Series {
 pub fn rational_derivs(e: Part<'_>) -> Option<[Expr; 2]> {
     use crate::simplify::q::Q;
     use crate::simplify::rational::Poly;
-    let rf = crate::simplify::rational_form(&e.tree())?;
+    let rf = crate::simplify::rational_form(e)?;
     let (n, d) = (rf.reduced.num, rf.reduced.den);
     let deriv = |p: &Poly| -> Option<Poly> {
         let mut out = Poly::zero();
@@ -1233,10 +1233,10 @@ pub fn rational_derivs(e: Part<'_>) -> Option<[Expr; 2]> {
     let over = |num: &Poly, k: f64| -> Expr {
         if d.degree() == Some(0) {
             // D is monic: 1.
-            num.to_expr().flat()
+            num.to_expr()
         } else {
-            let d = Expr::bin(BinOp::Pow, d.to_expr().flat(), Expr::exact(k).part());
-            Expr::bin(BinOp::Div, num.to_expr().flat(), d.part())
+            let d = Expr::bin(BinOp::Pow, d.to_expr(), Expr::exact(k).part());
+            Expr::bin(BinOp::Div, num.to_expr(), d.part())
         }
     };
     // Every coefficient written as doubles that hold it exactly (q_expr
@@ -1258,7 +1258,7 @@ pub fn rational_derivs(e: Part<'_>) -> Option<[Expr; 2]> {
 pub fn rational_numerators(e: Part<'_>) -> Option<[Expr; 3]> {
     use crate::simplify::q::Q;
     use crate::simplify::rational::Poly;
-    let rf = crate::simplify::rational_form(&e.tree())?;
+    let rf = crate::simplify::rational_form(e)?;
     let (n, d) = (rf.reduced.num, rf.reduced.den);
     let deriv = |p: &Poly| -> Option<Poly> {
         let mut out = Poly::zero();
@@ -1289,7 +1289,7 @@ pub fn rational_numerators(e: Part<'_>) -> Option<[Expr; 3]> {
             .iter()
             .all(|c| c.numer().unsigned_abs() <= 1 << 53 && c.denom() <= 1 << 53)
     });
-    exact.then(|| ps.map(|q| canonical(q.to_expr().flat().part())))
+    exact.then(|| ps.map(|q| canonical(q.to_expr().part())))
 }
 
 /// `e` with each constant exponent that is a typed decimal (`x^0.9`)
@@ -1311,9 +1311,7 @@ pub(crate) fn exact_exponents(e: Part<'_>) -> Expr {
         if negative { q.neg() } else { Some(q) }
     };
     e.map(|n| match n.view() {
-        View::Bin(BinOp::Pow, a, b) => {
-            decimal(b).map_or(Put::Node, |q| Put::Power(a, q_expr(q).flat()))
-        }
+        View::Bin(BinOp::Pow, a, b) => decimal(b).map_or(Put::Node, |q| Put::Power(a, q_expr(q))),
         _ => Put::Node,
     })
 }
@@ -1466,22 +1464,19 @@ pub fn symbolic_derivs(
     unit: crate::functions::TrigUnit,
     settings: Option<&crate::simplify::Settings<'_>>,
 ) -> Option<[Expr; 2]> {
-    let simp = |d: ast::Expr| -> ast::Expr {
-        match settings.and_then(|s| crate::simplify::simplify(&d, s).ok()) {
+    let simp = |d: Expr| -> Expr {
+        match settings.and_then(|s| crate::simplify::simplify(d.part(), s).ok()) {
             Some(s) if s.changed => s.expr,
             _ => d,
         }
     };
-    let d = |e: &ast::Expr| -> Option<ast::Expr> {
-        Some(exact_unit_factor(
-            crate::diff::derivative_bounded(e, unit, DIFF_NODES)?,
-            e,
-            unit,
-        ))
+    let d = |e: Part<'_>| -> Option<Expr> {
+        let d = crate::diff::derivative_bounded(e, unit, DIFF_NODES)?;
+        Some(exact_unit_factor(d, e, unit))
     };
-    let d1 = simp(d(&e.tree())?);
-    let d2 = simp(d(&d1)?);
-    Some([d1, d2].map(|d| canonical(d.flat().part())))
+    let d1 = simp(d(e)?);
+    let d2 = simp(d(d1.part())?);
+    Some([d1, d2].map(|d| canonical(d.part())))
 }
 
 /// `d`, the derivative of `e` in degrees or grads, with the angle unit's
@@ -1492,8 +1487,8 @@ pub fn symbolic_derivs(
 /// `e` holds one already, when `d` is left as it is. (Every derivative
 /// tree in degrees was refused so: atan(ln|x|) in degrees had no f′ to
 /// clear the gaps beside its excluded 0, where radians had. Round 20.)
-fn exact_unit_factor(d: ast::Expr, e: &ast::Expr, unit: crate::functions::TrigUnit) -> ast::Expr {
-    use crate::ast::{Constant, Expr, Lit};
+fn exact_unit_factor(d: Expr, e: Part<'_>, unit: crate::functions::TrigUnit) -> Expr {
+    use crate::ast::{Constant, Lit};
     use crate::functions::TrigUnit;
     let half_turn = match unit {
         TrigUnit::Radians => return d,
@@ -1501,20 +1496,18 @@ fn exact_unit_factor(d: ast::Expr, e: &ast::Expr, unit: crate::functions::TrigUn
         TrigUnit::Grads => 200.0,
     };
     let k = unit.to_radians_factor();
-    let is_factor = |n: &Expr| matches!(n, Expr::Num(v, Lit::Near) if *v == k);
-    let mut held = false;
-    e.visit(&mut |n| held |= is_factor(n));
-    if held {
+    let is_factor = |n: Part<'_>| matches!(n.view(), View::Num(v, Lit::Near) if v == k);
+    if e.any(is_factor) {
         return d;
     }
-    d.map(&|n| {
-        is_factor(n).then(|| {
-            Expr::bin(
-                BinOp::Div,
-                Expr::Const(Constant::Pi),
-                Expr::Num(half_turn, Lit::Exact),
-            )
-        })
+    let pi = Expr::leaf(What::Const(Constant::Pi));
+    let factor = Expr::bin(BinOp::Div, pi, Expr::exact(half_turn).part());
+    d.part().map(|n| {
+        if is_factor(n) {
+            Put::Other(factor.clone())
+        } else {
+            Put::Node
+        }
     })
 }
 

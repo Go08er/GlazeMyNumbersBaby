@@ -30,9 +30,9 @@ use std::str::FromStr;
 use egg::{Id, Language, RecExpr, Symbol, define_language};
 
 use super::q::Q;
-use crate::ast::{BinOp, Constant, Expr, Func, Lit};
+use crate::ast::{BinOp, Constant, Func, Lit};
 use crate::compile::{Reading, Written, written_as};
-use crate::flat::{self, Asks, Below, New, Part, View, What};
+use crate::flat::{self, Asks, Below, Expr, New, Part, View, What};
 
 /// A number not known exactly (`ast::Lit::Near`): the double an analysis
 /// wrote, standing for some real within an ulp of it; and which occurrence
@@ -211,10 +211,10 @@ pub enum Unsupported {
 }
 
 /// Converts `e` (a function of x) to an e-graph term.
-pub fn to_rec(e: &Expr) -> Result<RecExpr<Math>, Unsupported> {
+pub fn to_rec(e: Part<'_>) -> Result<RecExpr<Math>, Unsupported> {
     let mut rec = RecExpr::default();
     let add = |e: Part<'_>, below: Below<'_, Id>| add(e, below, &mut rec);
-    e.flat().part().up_by(|e| Ok(asks(e)), add)?;
+    e.up_by(|e| Ok(asks(e)), add)?;
     Ok(rec)
 }
 
@@ -320,7 +320,7 @@ fn add(e: Part<'_>, mut below: Below<'_, Id>, rec: &mut RecExpr<Math>) -> Result
 pub fn from_rec(rec: &RecExpr<Math>) -> Expr {
     let nodes = rec.as_ref();
     let root = Place::Term(nodes.last().expect("a term has a node"));
-    let written = flat::write(root, |place| match place {
+    flat::write(root, |place| match place {
         Place::Term(node) => term(node, nodes),
         Place::Signed(q) if q.signum() < 0 => New::Node(What::Neg, vec![Place::Unsigned(q)]),
         Place::Signed(q) | Place::Unsigned(q) => unsigned(q),
@@ -331,8 +331,7 @@ pub fn from_rec(rec: &RecExpr<Math>) -> Expr {
             let zero = Place::Double(0.0);
             New::Node(What::Bin(BinOp::Add), vec![Place::Signed(q), zero])
         }
-    });
-    written.part().tree()
+    })
 }
 
 /// What stands in a place of the expression [`from_rec`] writes.
@@ -363,10 +362,10 @@ fn unsigned<'a>(q: Q) -> New<Place<'a>> {
 }
 
 fn number<'a>(e: Expr) -> New<Place<'a>> {
-    let Expr::Num(v, lit) = e else {
+    let View::Num(v, lit) = e.part().view() else {
         unreachable!("a number");
     };
-    New::Node(What::Num(v, lit), vec![])
+    New::Node(What::Num(v, lit.clone()), vec![])
 }
 
 /// What `node` is as an expression, `nodes` the term it is in.

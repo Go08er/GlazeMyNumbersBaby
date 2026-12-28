@@ -190,7 +190,7 @@ fn exponent(f: &Fun<'_>, b: Part<'_>) -> Exponent {
         None => {}
     }
     if f.simplifier
-        && let Some(v) = crate::simplify::period::exact_constant(&b.tree())
+        && let Some(v) = crate::simplify::period::exact_constant(b)
     {
         if v.k == 0 {
             if let Some(n) = v.q.as_int().filter(|n| n.unsigned_abs() < 1_000_000) {

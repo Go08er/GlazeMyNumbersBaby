@@ -41,7 +41,7 @@ use crate::certify::{
     Subject, Tail, Via,
 };
 use crate::compile::{CompileOptions, VariableValues};
-use crate::flat::{Expr, Part, View};
+use crate::flat::{Expr, Part, Put, View, What};
 use crate::functions::TrigUnit;
 use crate::interval::{Dec, Interval};
 use crate::simplify::rational::{Poly, Rational};
@@ -625,9 +625,11 @@ fn derivative_trees(f: Part<'_>, unit: TrigUnit) -> [Option<Expr>; 2] {
     if !honest_exponents(f) || f.any(long) {
         return [None, None];
     }
-    let d1 = crate::diff::derivative(&f.tree(), unit);
-    let d2 = d1.as_ref().and_then(|d| crate::diff::derivative(d, unit));
-    [d1, d2].map(|d| d.map(|d| d.flat()))
+    let d1 = crate::diff::derivative(f, unit);
+    let d2 = d1
+        .as_ref()
+        .and_then(|d| crate::diff::derivative(d.part(), unit));
+    [d1, d2]
 }
 
 fn cert_of<T>(r: &Row<T>) -> Option<&Certificate> {
@@ -693,10 +695,9 @@ impl<'a> Ctx<'a> {
     ) -> Ctx<'a> {
         let unit = opts.trig_unit;
         // (Sliders at their values: a/x with a at 0 is 0 off x = 0.)
-        let tree = f.part().tree();
-        let fv = with_values(&tree, opts.variables);
-        let honest = honest_exponents(fv.flat().part());
-        let rf = honest.then(|| rational_form(&fv)).flatten();
+        let fv = with_values(f.part(), opts.variables);
+        let honest = honest_exponents(fv.part());
+        let rf = honest.then(|| rational_form(fv.part())).flatten();
         // Every x the certifier pinned to a double.
         let mut hints: Vec<Q> = Vec::new();
         let mut hint = |e: Enc| {
@@ -756,12 +757,12 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let piq = crate::simplify::period::prove_period(&tree, unit).map(|p| p.value);
+        let piq = crate::simplify::period::prove_period(f.part(), unit).map(|p| p.value);
         let period = piq.and_then(Ex::from_piq);
         let period_enc = piq
             .and_then(certify::rows::piq_interval)
             .map(|iv| Enc::new(iv.lo(), iv.hi()));
-        let fun = Fun::new(&tree, *opts, PANEL_BUDGET, cancel);
+        let fun = Fun::new(&f.part().tree(), *opts, PANEL_BUDGET, cancel);
         let mut cx = Ctx {
             f,
             unit,
@@ -937,7 +938,7 @@ impl<'a> Ctx<'a> {
                 if !honest_exponents(g.part()) {
                     return Vec::new();
                 }
-                let (Some(rf), Some(cq)) = (rational_form(&g.part().tree()), Q::from_f64(c)) else {
+                let (Some(rf), Some(cq)) = (rational_form(g.part()), Q::from_f64(c)) else {
                     return Vec::new();
                 };
                 let r = rf.reduced;
@@ -1289,14 +1290,12 @@ impl<'a> Ctx<'a> {
     fn tail_limit(&self, side: Tail, y: Enc) -> Option<Ex> {
         let v = match &self.reduced {
             Some(r) => Ex::q(r.horizontal()?),
-            None => match crate::simplify::limit_at(
-                &self.f.part().tree(),
-                Self::dir(side),
-                &self.settings(),
-            ) {
-                Limit::Exact(v) => Ex::from_piq(v)?,
-                _ => return None,
-            },
+            None => {
+                match crate::simplify::limit_at(self.f.part(), Self::dir(side), &self.settings()) {
+                    Limit::Exact(v) => Ex::from_piq(v)?,
+                    _ => return None,
+                }
+            }
         };
         v.agrees(y.lo.0, y.hi.0).then_some(v)
     }
@@ -1311,15 +1310,14 @@ impl<'a> Ctx<'a> {
             None => {
                 let s = self.settings();
                 let dir = Self::dir(side);
-                let f = self.f.part().tree();
-                let over = ast::Expr::bin(BinOp::Div, f.clone(), ast::Expr::X);
-                let Limit::Exact(mq) = crate::simplify::limit_at(&over, dir, &s) else {
+                let over = Expr::bin(BinOp::Div, self.f.clone(), Expr::x().part());
+                let Limit::Exact(mq) = crate::simplify::limit_at(over.part(), dir, &s) else {
                     return None;
                 };
                 let mx = piq_expr(mq)?;
-                let rest =
-                    ast::Expr::bin(BinOp::Sub, f, ast::Expr::bin(BinOp::Mul, mx, ast::Expr::X));
-                let Limit::Exact(bq) = crate::simplify::limit_at(&rest, dir, &s) else {
+                let line = Expr::bin(BinOp::Mul, mx, Expr::x().part());
+                let rest = Expr::bin(BinOp::Sub, self.f.clone(), line.part());
+                let Limit::Exact(bq) = crate::simplify::limit_at(rest.part(), dir, &s) else {
                     return None;
                 };
                 (Ex::from_piq(mq)?, Ex::from_piq(bq)?)
@@ -1362,15 +1360,12 @@ fn factors(e: Part<'_>) -> (bool, Vec<Part<'_>>) {
     (neg, out)
 }
 
-fn piq_expr(v: PiQ) -> Option<ast::Expr> {
+fn piq_expr(v: PiQ) -> Option<Expr> {
     let q = crate::simplify::rational::q_expr(v.q);
+    let pi = Expr::leaf(What::Const(Constant::Pi));
     match v.k {
         0 => Some(q),
-        1 => Some(ast::Expr::bin(
-            BinOp::Mul,
-            q,
-            ast::Expr::Const(Constant::Pi),
-        )),
+        1 => Some(Expr::bin(BinOp::Mul, q, pi.part())),
         _ => None,
     }
 }
@@ -2973,14 +2968,18 @@ fn constant_tail(cx: &Ctx<'_>, a: &Analysis, side: Tail, y: Enc) -> Option<Ex> {
 /// number of its own, with its own exact value (its double, or the
 /// decimal): never a typed literal that shares its double (a = 1 beside a
 /// typed 1.0000000000000001, review 13).
-fn with_values(e: &ast::Expr, vars: &dyn VariableValues) -> ast::Expr {
-    e.map(&|e| {
-        let ast::Expr::Var(name) = e else {
-            return None;
+fn with_values(e: Part<'_>, vars: &dyn VariableValues) -> Expr {
+    e.map(|e| {
+        let View::Var(name) = e.view() else {
+            return Put::Node;
         };
         let (v, lit) = crate::compile::slider(vars, name);
         let whole = lit.is_exact() && v == v.trunc() && v.abs() <= 9007199254740992.0;
-        (whole || lit.digits().is_some()).then_some(ast::Expr::Num(v, lit))
+        if whole || lit.digits().is_some() {
+            Put::Other(Expr::leaf(What::Num(v, lit)))
+        } else {
+            Put::Node
+        }
     })
 }
 

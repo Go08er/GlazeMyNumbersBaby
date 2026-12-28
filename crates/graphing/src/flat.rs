@@ -228,6 +228,21 @@ impl Expr {
         Expr { nodes }
     }
 
+    /// `a op b`, both used up: the longer list is kept, not copied.
+    pub(crate) fn join(op: BinOp, a: Expr, b: Expr) -> Expr {
+        let mut nodes = if a.nodes.len() < b.nodes.len() {
+            let mut nodes = b.nodes;
+            nodes.splice(..0, a.nodes);
+            nodes
+        } else {
+            let mut nodes = a.nodes;
+            nodes.extend(b.nodes);
+            nodes
+        };
+        cover(&mut nodes, What::Bin(op), 0);
+        Expr { nodes }
+    }
+
     /// `what` over these operands, the first one first.
     pub(crate) fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
         let mut nodes: Vec<Node> = operands.into_iter().flat_map(|a| a.nodes).collect();
@@ -243,6 +258,20 @@ impl Expr {
     /// The double `v` itself, exactly (a slider's value).
     pub(crate) fn exact(v: f64) -> Expr {
         Expr::leaf(What::Num(v, Lit::Exact))
+    }
+
+    /// A number written by the program, not typed: exact when it is a whole
+    /// number of magnitude at most 2⁵³, otherwise only near `v`.
+    pub(crate) fn num(v: f64) -> Expr {
+        let whole = v == v.trunc() && v.abs() <= 9007199254740992.0;
+        let lit = if whole { Lit::Exact } else { Lit::Near };
+        Expr::leaf(What::Num(v, lit))
+    }
+
+    /// The whole number `n` ≥ 0 exactly: past 2⁵³, where its double is no
+    /// longer n, by its digits.
+    pub(crate) fn int(n: u128) -> Expr {
+        ast::Expr::int(n).flat()
     }
 
     /// `x`.
@@ -605,6 +634,27 @@ impl<'a> Part<'a> {
             Ok(format!("{name}({below})"))
         });
         text
+    }
+
+    /// This with `u` for x.
+    pub(crate) fn at_x(self, u: &Expr) -> Expr {
+        self.map(|e| match e.view() {
+            View::X => Put::Other(u.clone()),
+            _ => Put::Node,
+        })
+    }
+
+    /// The names of the sliders in it, each once, in the order they are read.
+    pub(crate) fn variables(self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for e in self.top_down() {
+            if let View::Var(n) = e.view()
+                && !out.iter().any(|o| o == n)
+            {
+                out.push(n.into());
+            }
+        }
+        out
     }
 
     /// The longest way from the outermost node to a leaf, in nodes.

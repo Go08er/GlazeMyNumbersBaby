@@ -4,8 +4,8 @@
 
 mod cpu;
 
-use graphing::ast::Expr;
 use graphing::compile::{CompileOptions, Program};
+use graphing::flat::{Expr, View};
 use graphing::simplify::{
     Cond, Dir, Limit, Parity, PiQ, Q, Settings, limit_at, prove_parity, prove_period,
     rational_form, side::Trig, simplify,
@@ -20,7 +20,7 @@ fn case(s: &str) -> Case {
     let text = format!("y={s}");
     let eq = Equation::parse(&text).unwrap();
     Case {
-        f: eq.explicit().unwrap().1.clone(),
+        f: eq.explicit().unwrap().1.flat(),
     }
 }
 
@@ -34,20 +34,20 @@ fn opts(unit: TrigUnit) -> CompileOptions<'static> {
 fn simplified(s: &str) -> (String, Vec<Cond>) {
     let c = case(s);
     let o = opts(TrigUnit::Radians);
-    let r = simplify(&c.f, &Settings::new(&o)).unwrap();
+    let r = simplify(c.f.part(), &Settings::new(&o)).unwrap();
     (r.expr.to_string(), r.conditions)
 }
 
 fn parity(s: &str) -> Option<Parity> {
     let c = case(s);
     let o = opts(TrigUnit::Radians);
-    prove_parity(&c.f, &Settings::new(&o))
+    prove_parity(c.f.part(), &Settings::new(&o))
 }
 
 fn period(s: &str, unit: TrigUnit) -> Option<PiQ> {
     let c = case(s);
     let o = opts(unit);
-    prove_period(&c.f, &Settings::new(&o)).map(|p| p.value)
+    prove_period(c.f.part(), &Settings::new(&o)).map(|p| p.value)
 }
 
 fn pi(n: i128, d: i128) -> Option<PiQ> {
@@ -65,7 +65,7 @@ fn holes_survive_simplification() {
         c,
         vec![Cond::TrigNonZero {
             f: Trig::Cos,
-            arg: Expr::X
+            arg: case("x").f
         }]
     );
     let (e, c) = simplified("cos(x)^2/cos(x)^2");
@@ -73,14 +73,14 @@ fn holes_survive_simplification() {
     assert_eq!(c.len(), 1, "cos²x ≠ 0 kept: {c:?}");
     let (e, c) = simplified("x/x");
     assert_eq!(e, "1");
-    assert_eq!(c, vec![Cond::NonZero(Expr::X)]);
+    assert_eq!(c, vec![Cond::NonZero(case("x").f)]);
     let (e, c) = simplified("(x^2-1)/(x-1)");
     assert_eq!(e, "x+1");
     assert_eq!(c.len(), 1);
     // A boundary, not a hole: x > 0 stays a condition.
     let (e, c) = simplified("exp(ln(x))");
     assert_eq!(e, "x");
-    assert_eq!(c, vec![Cond::Positive(Expr::X)]);
+    assert_eq!(c, vec![Cond::Positive(case("x").f)]);
     assert_eq!(simplified("sin(x)^2+cos(x)^2").0, "1");
 }
 
@@ -93,12 +93,15 @@ fn extreme_constants_are_exact() {
     // acot(10¹⁵)·10¹⁵ = 1: the stable form evaluates to it.
     let c = case("acot(1000000000000000)*1000000000000000");
     let o = opts(TrigUnit::Radians);
-    let r = simplify(&c.f, &Settings::new(&o)).unwrap();
+    let r = simplify(c.f.part(), &Settings::new(&o)).unwrap();
     assert!(
         !r.expr
-            .any(&|n| matches!(n, Expr::Call(graphing::ast::Func::Acot, _)))
+            .part()
+            .any(|n| matches!(n.view(), View::Call(graphing::ast::Func::Acot, _)))
     );
-    let v = Program::compile(&r.expr, &o).unwrap().eval(0.0, 0.0);
+    let v = Program::compile(&r.expr.part().tree(), &o)
+        .unwrap()
+        .eval(0.0, 0.0);
     assert!((v - 1.0).abs() < 4e-16, "{} = {v}", r.expr);
 }
 
@@ -144,12 +147,12 @@ fn periods_are_proven() {
 #[test]
 fn rational_forms_and_limits() {
     let c = case("(x^2-1)/(x-1)");
-    let f = rational_form(&c.f).unwrap();
+    let f = rational_form(c.f.part()).unwrap();
     assert_eq!(f.reduced.oblique(), Some((Q::ONE, Q::ONE)));
     let o = opts(TrigUnit::Radians);
     let lim = |s: &str, d: Dir| {
         let c = case(s);
-        limit_at(&c.f, d, &Settings::new(&o))
+        limit_at(c.f.part(), d, &Settings::new(&o))
     };
     assert_eq!(
         lim("atan(x)", Dir::PosInf),
@@ -222,10 +225,10 @@ fn the_forty_simplify_soundly() {
     for s in SET {
         let c = case(s);
         // (Without its limits a run goes on for many seconds.)
-        let (r, took) = cpu::timed(|| simplify(&c.f, &Settings::new(&o)).unwrap());
+        let (r, took) = cpu::timed(|| simplify(c.f.part(), &Settings::new(&o)).unwrap());
         assert!(took.as_millis() < 2000, "{s}: {took:?}");
-        let a = Program::compile(&c.f, &o).unwrap();
-        let b = Program::compile(&r.expr, &o).unwrap();
+        let a = Program::compile(&c.f.part().tree(), &o).unwrap();
+        let b = Program::compile(&r.expr.part().tree(), &o).unwrap();
         for &x in &xs {
             let (va, vb) = (a.eval(x, 0.0), b.eval(x, 0.0));
             if va.is_nan() {

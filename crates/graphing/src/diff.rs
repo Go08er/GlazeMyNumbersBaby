@@ -10,11 +10,11 @@
 //! repeat inner subtrees; `max(a, b, …)` doubles per argument), so building
 //! one is bounded by a node budget; over budget is `None` as well.
 
-use crate::ast::{BinOp, Constant, Expr, Func};
-use crate::compile::{Written, written};
-use crate::flat::{Asks, Below, FromLast, Part, View};
+use crate::ast::{BinOp, Constant, Func};
+use crate::compile::{Reading, Written, written_as};
+use crate::flat::{Asks, Below, Expr, FromLast, Part, View, What};
 use crate::functions::TrigUnit;
-use crate::simplify::{add, call, div, int, is_num, mul, neg, num, pow, pow_rat, sub};
+use crate::simplify::build::{add, call, div, int, is_num, mul, neg, num, pow, pow_rat, sub};
 use std::cell::Cell;
 
 /// Node budget of [`derivative`]: generous for anything typed by hand,
@@ -27,21 +27,21 @@ pub const DEFAULT_MAX_NODES: usize = 1 << 16;
 ///
 /// `None` if a function has no elementary derivative or the result would
 /// exceed [`DEFAULT_MAX_NODES`] (see [`derivative_bounded`]).
-pub fn derivative(e: &Expr, unit: TrigUnit) -> Option<Expr> {
+pub fn derivative(e: Part<'_>, unit: TrigUnit) -> Option<Expr> {
     derivative_bounded(e, unit, DEFAULT_MAX_NODES)
 }
 
 /// Like [`derivative`], giving up (`None`) once building the result has
 /// cost about `max_nodes` nodes. The count is an over-estimate, so the
 /// returned tree never has more than `max_nodes` nodes.
-pub fn derivative_bounded(e: &Expr, unit: TrigUnit, max_nodes: usize) -> Option<Expr> {
+pub fn derivative_bounded(e: Part<'_>, unit: TrigUnit, max_nodes: usize) -> Option<Expr> {
     Cx::new(unit, max_nodes).derivative(e)
 }
 
 /// [`derivative_bounded`], and what is left of the budget, spent or not.
 #[cfg(test)]
 pub(crate) fn derivative_counted(
-    e: &Expr,
+    e: Part<'_>,
     unit: TrigUnit,
     max_nodes: usize,
 ) -> (Option<Expr>, usize) {
@@ -87,10 +87,8 @@ impl Cx {
         self.charge(times.saturating_mul(e.size()))
     }
 
-    fn derivative(&self, e: &Expr) -> Option<Expr> {
-        e.flat()
-            .part()
-            .up_some_by(|e| self.asks(e), |e, below| self.combine(e, below))
+    fn derivative(&self, e: Part<'_>) -> Option<Expr> {
+        e.up_some_by(|e| self.asks(e), |e, below| self.combine(e, below))
     }
 
     /// The parts whose derivatives that of `e` is made from. Of two factors
@@ -162,13 +160,16 @@ impl Cx {
                     let (du, dv) = below.two();
                     self.charge_copies(u, 1)?;
                     self.charge_copies(v, 1)?;
-                    sub(du, mul(dv, call(Func::Floor, div(u.tree(), v.tree()))))
+                    sub(
+                        du,
+                        mul(dv, call(Func::Floor, div(u.to_expr(), v.to_expr()))),
+                    )
                 }
                 (Func::Root, Some((u, n))) => {
                     // root(u, n)' = root(u, n) / (n·u) · u'
                     self.charge_copies(u, 2)?;
                     self.charge_copies(n, 2)?;
-                    mul(div(e.tree(), mul(n.tree(), u.tree())), below.one())
+                    mul(div(e.to_expr(), mul(n.to_expr(), u.to_expr())), below.one())
                 }
                 (_, None) => return self.single(f, e.children().next()?, below.one()),
                 _ => return None,
@@ -186,7 +187,7 @@ impl Cx {
         }
         // Every rule below copies u at most three times.
         self.charge_copies(u, 3)?;
-        let u = u.tree();
+        let u = u.to_expr();
         let c = |f: Func| call(f, u.clone());
         let one = || num(1.0);
         let inner = match f {
@@ -246,7 +247,7 @@ impl Cx {
     fn log(&self, b: Part<'_>, db: Option<Expr>, u: Part<'_>, du: Option<Expr>) -> Option<Expr> {
         self.charge_copies(u, 1)?;
         self.charge_copies(b, 1)?;
-        let q = div(call(Func::Ln, u.tree()), call(Func::Ln, b.tree())).flat();
+        let q = div(call(Func::Ln, u.to_expr()), call(Func::Ln, b.to_expr()));
         self.charge(1)?;
         self.charge_copies(q.part(), 2)?;
         let ln = |u, du: Option<Expr>| match du {
@@ -269,18 +270,21 @@ impl Cx {
         let mut args: Vec<Part<'_>> = e.children().collect();
         let first = args.pop()?;
         self.charge_copies(first, 1)?;
-        let mut acc = first.tree();
+        let mut acc = first.to_expr();
         let mut dacc = below.next()?;
         for (b, db) in args.into_iter().rev().zip(below) {
             // The accumulated derivative is copied every step: without this
             // charge the result doubles per argument.
             for copied in [&dacc, &db, &acc] {
-                self.charge(copied.depth_and_size().1)?;
+                self.charge(copied.part().size())?;
             }
             self.charge_copies(b, 2)?;
             let half_sum = div(add(dacc.clone(), db.clone()), num(2.0));
             let half_diff = div(
-                mul(call(Func::Sign, sub(acc.clone(), b.tree())), sub(dacc, db)),
+                mul(
+                    call(Func::Sign, sub(acc.clone(), b.to_expr())),
+                    sub(dacc, db),
+                ),
                 num(2.0),
             );
             dacc = if f == Func::Max {
@@ -288,7 +292,7 @@ impl Cx {
             } else {
                 sub(half_sum, half_diff)
             };
-            acc = Expr::Call(f, vec![acc, b.tree()]);
+            acc = Expr::over(What::Call(f), [acc, b.to_expr()]);
         }
         Some(dacc)
     }
@@ -316,8 +320,8 @@ fn of_two(a: Part<'_>, b: Part<'_>, below: Below<'_, Expr>) -> (Option<Expr>, Op
 // The rules for two operands: the derivative of one free of x is `None`.
 
 fn product(a: Part<'_>, da: Option<Expr>, b: Part<'_>, db: Option<Expr>) -> Expr {
-    let left = da.map(|da| mul(da, b.tree()));
-    let right = db.map(|db| mul(a.tree(), db));
+    let left = da.map(|da| mul(da, b.to_expr()));
+    let right = db.map(|db| mul(a.to_expr(), db));
     match (left, right) {
         (Some(left), Some(right)) => add(left, right),
         (one, other) => one.or(other).expect("one has x in it"),
@@ -326,10 +330,13 @@ fn product(a: Part<'_>, da: Option<Expr>, b: Part<'_>, db: Option<Expr>) -> Expr
 
 fn quotient(a: Part<'_>, da: Option<Expr>, b: Part<'_>, db: Option<Expr>) -> Expr {
     match (da, db) {
-        (Some(da), None) => div(da, b.tree()),
+        (Some(da), None) => div(da, b.to_expr()),
         // (c/b)' = -c·b'/b²
-        (None, Some(db)) => neg(div(mul(a.tree(), db), sq(b.tree()))),
-        (Some(da), Some(db)) => div(sub(mul(da, b.tree()), mul(a.tree(), db)), sq(b.tree())),
+        (None, Some(db)) => neg(div(mul(a.to_expr(), db), sq(b.to_expr()))),
+        (Some(da), Some(db)) => div(
+            sub(mul(da, b.to_expr()), mul(a.to_expr(), db)),
+            sq(b.to_expr()),
+        ),
         (None, None) => unreachable!("one has x in it"),
     }
 }
@@ -343,32 +350,32 @@ fn power(
     db: Option<Expr>,
 ) -> Option<Expr> {
     let Some(db) = db else {
-        return fixed_power(&a.tree(), da?, &b.tree());
+        return fixed_power(a, da?, b);
     };
     let Some(da) = da else {
         // a^b·ln(a)·b'
         let lna = if a.view() == View::Const(Constant::E) {
             num(1.0)
         } else {
-            call(Func::Ln, a.tree())
+            call(Func::Ln, a.to_expr())
         };
-        return Some(mul(mul(e.tree(), lna), db));
+        return Some(mul(mul(e.to_expr(), lna), db));
     };
     // a^b·(b'·ln a + b·a'/a)
-    let t1 = mul(db, call(Func::Ln, a.tree()));
-    let t2 = div(mul(b.tree(), da), a.tree());
-    Some(mul(e.tree(), add(t1, t2)))
+    let t1 = mul(db, call(Func::Ln, a.to_expr()));
+    let t2 = div(mul(b.to_expr(), da), a.to_expr());
+    Some(mul(e.to_expr(), add(t1, t2)))
 }
 
 /// (a^b)' for a b free of x.
-fn fixed_power(a: &Expr, da: Expr, b: &Expr) -> Option<Expr> {
+fn fixed_power(a: Part<'_>, da: Expr, b: Part<'_>) -> Option<Expr> {
     // (Exponents as typed: a typed p = 2.0000000000000001 is no integer, and
     // takes the general rule below, its own number copied.)
     // Written as a ratio of integers, any size: its own rule (review 15,
     // R15-M-01: past 10⁶ it took the general rule, b·a^(b−1), whose exponent
     // b − 1 is no written ratio, so the positive-base rule's). Past what an
     // i128 holds, or too long to carry, no derivative.
-    let written = match written(b, crate::compile::Reading::Typed) {
+    let written = match written_as(b, Reading::Typed) {
         Some(Written::Ratio(r)) => Some(r.parts()?),
         Some(Written::Long) => return None,
         None => None,
@@ -377,17 +384,17 @@ fn fixed_power(a: &Expr, da: Expr, b: &Expr) -> Option<Expr> {
         // g⁰ is 1 only where g ≠ 0 (0⁰ is undefined, as on the TI-84 Plus
         // CE): so is its derivative 0, 0/g keeping g's zeros out of its
         // domain.
-        return Some(Expr::bin(BinOp::Div, num(0.0), a.clone()));
+        return Some(Expr::bin(BinOp::Div, num(0.0), a));
     }
     if let Some((p, q)) = written {
         // (p/q)·a^((p-q)/q)·a'
         let coef = if q == 1 { int(p) } else { div(int(p), int(q)) };
         let (np, nq) = reduce(p.checked_sub(q)?, q);
-        return Some(mul(mul(coef, pow_rat(a.clone(), np, nq)), da));
+        return Some(mul(mul(coef, pow_rat(a.to_expr(), np, nq)), da));
     }
     // b·a^(b-1)·a'
-    let power = pow(a.clone(), sub(b.clone(), num(1.0)));
-    Some(mul(mul(b.clone(), power), da))
+    let power = pow(a.to_expr(), sub(b.to_expr(), num(1.0)));
+    Some(mul(mul(b.to_expr(), power), da))
 }
 
 fn reduce(p: i128, q: i128) -> (i128, i128) {
@@ -403,18 +410,20 @@ fn reduce(p: i128, q: i128) -> (i128, i128) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::Expr;
     use crate::compile::{CompileOptions, Program};
     use crate::parser::parse_expression;
 
     fn check(src: &str, unit: TrigUnit, xs: &[f64]) {
         let e = parse_expression(src).unwrap();
-        let de = derivative(&e, unit).unwrap_or_else(|| panic!("no derivative for {src}"));
+        let de =
+            derivative(e.flat().part(), unit).unwrap_or_else(|| panic!("no derivative for {src}"));
         let opts = CompileOptions {
             trig_unit: unit,
             variables: &(),
         };
         let f = Program::compile(&e, &opts).unwrap();
-        let df = Program::compile(&de, &opts).unwrap();
+        let df = Program::compile(&de.part().tree(), &opts).unwrap();
         for &x in xs {
             let h = 1e-6 * x.abs().max(1.0);
             let numeric = (f.eval_x(x + h) - f.eval_x(x - h)) / (2.0 * h);
@@ -470,11 +479,25 @@ mod tests {
 
     #[test]
     fn simple_forms() {
-        let de = derivative(&parse_expression("3x^2").unwrap(), TrigUnit::Radians).unwrap();
-        assert_eq!(de.formula(), "Mul(6,x)");
-        let de = derivative(&parse_expression("x").unwrap(), TrigUnit::Radians).unwrap();
-        assert_eq!(de.formula(), "1");
-        assert!(derivative(&parse_expression("x!").unwrap(), TrigUnit::Radians).is_none());
+        let de = derivative(
+            parse_expression("3x^2").unwrap().flat().part(),
+            TrigUnit::Radians,
+        )
+        .unwrap();
+        assert_eq!(de.part().formula(), "Mul(6,x)");
+        let de = derivative(
+            parse_expression("x").unwrap().flat().part(),
+            TrigUnit::Radians,
+        )
+        .unwrap();
+        assert_eq!(de.part().formula(), "1");
+        assert!(
+            derivative(
+                parse_expression("x!").unwrap().flat().part(),
+                TrigUnit::Radians
+            )
+            .is_none()
+        );
     }
 
     /// A normal folded coefficient can lose a residual below 2^-1074.
@@ -526,9 +549,9 @@ mod tests {
                 ),
                 Expr::exact(scale),
             );
-            let df = derivative(&f, TrigUnit::Radians).expect("finite derivative");
-            let p = Program::compile_typed(&df, &opts).unwrap();
-            assert_eq!(p.eval_x(0.0), expected, "{}", df.formula());
+            let df = derivative(f.flat().part(), TrigUnit::Radians).expect("finite derivative");
+            let p = Program::compile_typed(&df.part().tree(), &opts).unwrap();
+            assert_eq!(p.eval_x(0.0), expected, "{}", df.part().formula());
         }
     }
 }

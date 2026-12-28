@@ -133,7 +133,7 @@ fn periodic_window(f: &Fun<'_>, dom: &side::Domain) -> Option<(f64, Enc)> {
         return None;
     }
     let s = f.settings()?;
-    let per = crate::simplify::prove_period(&f.expr.part().tree(), &s)?;
+    let per = crate::simplify::prove_period(f.expr.part(), &s)?;
     let pv = rows::piq_interval(per.value)?;
     if !(pv.lo() > 0.0 && pv.hi() <= 1e6) {
         return None;
@@ -225,7 +225,7 @@ pub fn certify_equation(
     // floor, round, sign, mod (their derivative 0 hides the jumps), and no
     // abs, min or max of x (their derivative's tree, sign(u)·u′, is defined
     // at the kink, where f′ is not).
-    let steps = !crate::simplify::side::jumps(&f.expr.part().tree()).is_empty();
+    let steps = !crate::simplify::side::jumps(f.expr.part()).is_empty();
     f.steps = steps;
     f.kinked = fun::has_corner(f.expr.part()) || fun::has_corner(f.eval.part());
     f.smooth_tree = !steps && !f.kinked;
@@ -372,7 +372,7 @@ fn continuous_on(f: &Fun<'_>, l: f64, r: f64) -> bool {
 fn rewrite(f: &Fun<'_>) -> Option<Expr> {
     use crate::simplify::lang::Math;
     let settings = f.settings()?;
-    let s = crate::simplify::simplify(&f.expr.part().tree(), &settings).ok()?;
+    let s = crate::simplify::simplify(f.expr.part(), &settings).ok()?;
     if !s.changed {
         return None;
     }
@@ -383,7 +383,7 @@ fn rewrite(f: &Fun<'_>) -> Option<Expr> {
         Math::Num(q) => q.numer().unsigned_abs() > 1 << 53 || q.denom() > 1 << 53,
         _ => false,
     });
-    (!unsound).then(|| s.expr.flat())
+    (!unsound).then_some(s.expr)
 }
 
 fn stop(s: Stop) -> String {

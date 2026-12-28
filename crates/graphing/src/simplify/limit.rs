@@ -13,12 +13,12 @@
 
 use super::analysis::{Facts, rec_interval};
 use super::lang::to_rec;
-use super::period::{PiQ, affine, constant, exact_constant};
+use super::period::{PiQ, affine, exact_constant};
 use super::q::Q;
 use super::rational::{Dir, RationalLimit, rational_form};
-use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::ast::{BinOp, Constant, Func};
 use crate::compile::{Written, written_as};
-use crate::flat::{Asks, Below, Part, View};
+use crate::flat::{Asks, Below, Expr, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{DecInterval, Interval, elem};
 use std::convert::Infallible;
@@ -233,9 +233,9 @@ impl Cx<'_> {
     /// ⌊√(sin²4 + cos²4 − 1 − 10⁻³⁰)⌋ is nowhere defined, though its
     /// undecorated enclosure is the point 0 (review 15, R15-L-01: it was
     /// taken for 0, and c + 1 had the limit 1).
-    fn constant(&self, e: &Expr) -> Asy {
+    fn constant(&self, e: Part<'_>) -> Asy {
         let ctx = crate::interval::Ctx::new(self.opts);
-        let d = crate::interval::enclose(e, Interval::point(0.0), &ctx);
+        let d = crate::interval::series(e, Interval::point(0.0), 0, &ctx)[0];
         if d.is_empty() || d.dec < crate::interval::Dec::Def {
             return Asy::Unknown;
         }
@@ -832,7 +832,7 @@ fn exponent(b: Part<'_>) -> Option<(Q, bool)> {
         Some(Written::Long) => None,
         // functions::pow: a non-integer exponent needs a base ≥ 0.
         None => {
-            let r = constant(b).filter(|v| v.k == 0)?.q;
+            let r = exact_constant(b).filter(|v| v.k == 0)?.q;
             Some((r, r.is_int()))
         }
     }
@@ -852,8 +852,8 @@ fn fixed_power(base: Asy, b: Part<'_>) -> Asy {
 }
 
 impl Cx<'_> {
-    fn asy(&self, e: &Expr) -> Asy {
-        let Ok(known) = e.flat().part().up_by(
+    fn asy(&self, e: Part<'_>) -> Asy {
+        let Ok(known) = e.up_by(
             |e| Ok::<_, Infallible>(self.asks(e)),
             |e, below| Ok(self.combine(e, below)),
         );
@@ -862,7 +862,7 @@ impl Cx<'_> {
 
     fn asks<'e>(&self, e: Part<'e>) -> Asks<'e, Known> {
         if !e.contains_x() {
-            return Asks::Nothing(self.fixed(&e.tree()));
+            return Asks::Nothing(self.fixed(e));
         }
         use Func::*;
         let unknown = Asks::Nothing(Known::new(Asy::Unknown, None));
@@ -882,7 +882,7 @@ impl Cx<'_> {
     }
 
     /// An x-free part.
-    fn fixed(&self, e: &Expr) -> Known {
+    fn fixed(&self, e: Part<'_>) -> Known {
         let class = self.constant(e);
         Known {
             class,
@@ -919,8 +919,8 @@ impl Cx<'_> {
                 };
                 match f {
                     Func::Ln => return a.ln(),
-                    Func::Exp => self.exp(&u.tree(), a),
-                    Func::Sinh | Func::Cosh => self.half_sum(f, u.tree(), a),
+                    Func::Exp => self.exp(u, a),
+                    Func::Sinh | Func::Cosh => self.half_sum(f, u, a),
                     _ => self.call(f, a.class),
                 }
             }
@@ -932,28 +932,28 @@ impl Cx<'_> {
     /// a^b for a b with x in it: e^b is exp(b); a^b = e^(b·ln a) where
     /// defined (the TI rule: a > 0).
     fn power(&self, a: Part<'_>, b: Part<'_>, below: Below<'_, Known>) -> Asy {
-        let b = b.tree();
         if a.view() == View::Const(Constant::E) {
-            return self.exp(&b, below.one());
+            return self.exp(b, below.one());
         }
-        let ln_a = Expr::Call(Func::Ln, vec![a.tree()]);
+        let ln_a = Expr::call(Func::Ln, a);
         let exponent = if a.contains_x() {
             let (base, exponent) = below.two();
             exponent.mul(base.ln())
         } else {
-            below.one().mul(self.fixed(&ln_a))
+            below.one().mul(self.fixed(ln_a.part()))
         };
-        self.exp(&Expr::bin(BinOp::Mul, b, ln_a), exponent)
+        let product = Expr::bin(BinOp::Mul, b.to_expr(), ln_a.part());
+        self.exp(product.part(), exponent)
     }
 
     /// e^u, `known` of u.
-    fn exp(&self, u: &Expr, known: Known) -> Asy {
+    fn exp(&self, u: Part<'_>, known: Known) -> Asy {
         // An exactly affine exponent gives the term e^d·e^{sx}.
         if let Some(s) = affine(u)
             && s.k == 0
         {
-            let at0 = u.map(&|n| matches!(n, Expr::X).then_some(Expr::num(0.0)));
-            let c = match self.constant(&at0) {
+            let at0 = u.at_x(&Expr::exact(0.0));
+            let c = match self.constant(at0.part()) {
                 Asy::Zero => Some(Coef::Exact(PiQ { q: Q::ONE, k: 0 })),
                 Asy::Term(t) => Coef::approx(elem::exp(&DecInterval::new(t.c.interval())).iv),
                 _ => None,
@@ -977,15 +977,15 @@ impl Cx<'_> {
     }
 
     /// sinh u = (e^u − e^−u)/2, cosh u = (e^u + e^−u)/2, `known` of u.
-    fn half_sum(&self, f: Func, u: Expr, known: Known) -> Asy {
-        let grows = Known::new(self.exp(&u, known), None);
-        let falls = Known::new(self.exp(&Expr::Neg(Box::new(u)), known.neg()), None);
+    fn half_sum(&self, f: Func, u: Part<'_>, known: Known) -> Asy {
+        let grows = Known::new(self.exp(u, known), None);
+        let falls = Known::new(self.exp(Expr::minus(u.to_expr()).part(), known.neg()), None);
         let sum = if f == Func::Sinh {
             grows.sub(falls)
         } else {
             grows.add(falls)
         };
-        sum.div(self.fixed(&Expr::num(2.0))).class
+        sum.div(self.fixed(Expr::exact(2.0).part())).class
     }
 
     /// f(u) for the other functions of one argument, u of class `a`.
@@ -1071,7 +1071,7 @@ impl Cx<'_> {
 /// defined there ("unknown" covers anything not known to be), each
 /// constant one proven defined.
 pub fn limit(
-    e: &Expr,
+    e: Part<'_>,
     dir: Dir,
     unit: TrigUnit,
     variables: &dyn crate::compile::VariableValues,
@@ -1095,34 +1095,33 @@ pub fn limit(
         };
     }
     let toward = match dir {
-        Dir::PosInf => e.clone(),
-        Dir::NegInf => e.map(&|n| matches!(n, Expr::X).then(|| Expr::Neg(Box::new(Expr::X)))),
+        Dir::PosInf => e.to_expr(),
+        Dir::NegInf => e.at_x(&Expr::minus(Expr::x())),
     };
     let opts = crate::compile::CompileOptions {
         trig_unit: unit,
         variables,
     };
-    if !defined_tail(&toward, opts) {
+    if !defined_tail(toward.part(), opts) {
         return Limit::Unknown;
     }
-    let e = toward;
+    let e = toward.part();
     let facts = Facts {
         unit,
         x: Interval::ENTIRE,
         vars,
     };
     let cx = Cx { unit, facts, opts };
-    let first = read_limit(cx.asy(&e));
+    let first = read_limit(cx.asy(e));
     if first != Limit::Unknown {
         return first;
     }
     // The limit of f(x) at ±∞ is f(x + c)'s for any c: an exponential
     // centred far out (e^(x − 1000), whose e⁻¹⁰⁰⁰ is no double) is taken
     // about its centre, where its constant part folds away exactly.
-    for c in centres(&e) {
-        let shifted =
-            e.map(&|n| matches!(n, Expr::X).then(|| Expr::bin(BinOp::Add, Expr::X, Expr::num(c))));
-        let l = read_limit(cx.asy(&shifted));
+    for c in centres(e) {
+        let shifted = e.at_x(&Expr::bin(BinOp::Add, Expr::x(), Expr::num(c).part()));
+        let l = read_limit(cx.asy(shifted.part()));
         if l != Limit::Unknown {
             return l;
         }
@@ -1135,42 +1134,34 @@ pub fn limit(
 /// nonempty, which an enclosure of a part possibly undefined everywhere
 /// still is (review 15, R15-L-01: e^(ln x + ⌊√(−10⁻³⁰)⌋)/x, its constant
 /// enclosed by the point 0, had the limit 1 at +∞).
-fn defined_tail(e: &Expr, opts: crate::compile::CompileOptions<'_>) -> bool {
+fn defined_tail(e: Part<'_>, opts: crate::compile::CompileOptions<'_>) -> bool {
     let tail = Interval::new(18446744073709551616.0, f64::INFINITY);
-    let d = crate::interval::enclose(e, tail, &crate::interval::Ctx::new(opts));
+    let d = crate::interval::series(e, tail, 0, &crate::interval::Ctx::new(opts))[0];
     !d.is_empty() && d.dec >= crate::interval::Dec::Def
 }
 
 /// The integers c (|c| ≥ 2⁸, below 2⁵³) at which an exponential's affine
 /// exponent a·x + b in `e` is 0 (c = −b/a): where to take e^(…) about.
-pub fn centres(e: &Expr) -> Vec<f64> {
+pub fn centres(e: Part<'_>) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
-    e.visit(&mut |n| {
-        let arg = match n {
-            Expr::Call(Func::Exp, args) => args.first(),
-            Expr::Bin(BinOp::Pow, a, b) if matches!(**a, Expr::Const(crate::ast::Constant::E)) => {
-                Some(&**b)
-            }
-            _ => None,
+    let centre = |n: Part<'_>| {
+        let arg = match n.view() {
+            View::Call(Func::Exp, mut args) => args.next()?,
+            View::Bin(BinOp::Pow, a, b) if a.view() == View::Const(Constant::E) => b,
+            _ => return None,
         };
-        let Some(arg) = arg else { return };
-        let Some(s) = affine(arg).filter(|s| s.k == 0 && !s.q.is_zero()) else {
-            return;
-        };
-        let at0 = arg.map(&|m| matches!(m, Expr::X).then_some(Expr::num(0.0)));
-        let Some(d) = exact_constant(&at0).filter(|d| d.k == 0) else {
-            return;
-        };
-        let Some(c) = d.q.neg().and_then(|b| b.div(s.q)) else {
-            return;
-        };
-        if let Some(v) = c.as_int()
-            && (256..=1 << 53).contains(&v.unsigned_abs())
-            && !out.contains(&(v as f64))
-        {
-            out.push(v as f64);
+        let s = affine(arg).filter(|s| s.k == 0 && !s.q.is_zero())?;
+        let at0 = arg.at_x(&Expr::exact(0.0));
+        let d = exact_constant(at0.part()).filter(|d| d.k == 0)?;
+        let c = d.q.neg()?.div(s.q)?.as_int()?;
+        let is_far = (256..=1 << 53).contains(&c.unsigned_abs());
+        is_far.then_some(c as f64)
+    };
+    for c in e.top_down().filter_map(centre) {
+        if !out.contains(&c) {
+            out.push(c);
         }
-    });
+    }
     out.truncate(4);
     out
 }
@@ -1215,7 +1206,12 @@ mod tests {
     fn lim(s: &str, dir: Dir) -> Limit {
         let text = format!("y={s}");
         let eq = Equation::parse(&text).unwrap();
-        limit(eq.explicit().unwrap().1, dir, TrigUnit::Radians, &())
+        limit(
+            eq.explicit().unwrap().1.flat().part(),
+            dir,
+            TrigUnit::Radians,
+            &(),
+        )
     }
 
     fn exact(n: i128, d: i128, k: i32) -> Limit {
