@@ -403,25 +403,19 @@ local SHELF = 10
 -- A see-through window is the shop window. The wall thins with the
 -- window's opacity, and as it goes the glass of the shop's front comes in:
 -- its frame and a shine across it (section 4, which draws them at full
--- strength, `fade = false`). The awning stays, solid at any opacity: the
--- header itself is the awning there. The counter (the display case on its
--- shelf, the keys) was always solid. All of it moves smoothly with the
--- opacity slider.
+-- strength, `fade = false`). The awning, which carries the header's title
+-- and buttons, and the counter (the display case on its shelf, the keys)
+-- are solid at any opacity. All of it moves smoothly with the opacity
+-- slider.
 
 local function smooth(t: number): number
 	t = math.clamp(t, 0, 1)
 	return t * t * (3 - 2 * t)
 end
 
--- How far the header has become the awning: none of it at full opacity,
--- all of it from 0.95 down. (Only there do the stripes the background
--- layer paints and the header's own show together.)
-local function awning_shown(opacity: number): number
-	return 1 - smooth((opacity - 0.95) / 0.05)
-end
-
 -- How much of the window's own colour is kept under the wall the layer
--- paints: all of it from 0.95 up, none from 0.9 down.
+-- paints: all of it from 0.95 up, none from 0.9 down. So the desktop
+-- comes in with the glass, not before it.
 local function wall_kept(opacity: number): number
 	return smooth((opacity - 0.9) / 0.05)
 end
@@ -432,48 +426,13 @@ local function glazing(opacity: number): number
 	return smooth((0.95 - opacity) / 0.35)
 end
 
--- The awning as the header's own fill, at `shown`: sixteen stripes across
--- the header, starting as the drawn awning does. (A style knows no width,
--- so they are sixteenths of it; a gradient holds sixteen colours, so the
--- stripes are three gradients' runs, each clear outside its own.)
-local AWNING_STRIPES = 16
-local function awning_fill(s: Scheme, shown: number): Fill
-	local n = AWNING_STRIPES
-	local stripe, other = alpha(s.stripe, shown), alpha(s.stripe_other, shown)
-	local clear = alpha(s.stripe_other, 0)
-	local layers: { Paint } = {}
-	for _, run in { { 0, 5 }, { 6, 10 }, { 11, n - 1 } } do
-		local first, last = run[1], run[2]
-		local colors: { Color }, stops: { number } = {}, {}
-		local function stop(c: Rgba, at: number)
-			table.insert(colors, c)
-			table.insert(stops, at)
-		end
-		if first > 0 then
-			stop(clear, 0)
-			stop(clear, first / n)
-		end
-		for i = first, last do
-			local c = if i % 2 == 0 then stripe else other
-			stop(c, i / n)
-			stop(c, (i + 1) / n)
-		end
-		if last < n - 1 then
-			stop(clear, (last + 1) / n)
-			stop(clear, 1)
-		end
-		table.insert(layers, gmnb.linear({ angle = 90, colors = colors, stops = stops }))
-	end
-	return layers
-end
-
 local function style(ctx: Ctx): Style
 	local s = scheme(ctx)
 	local ink, dim, line = s.ink, s.dim, s.line
 	-- On a see-through window the wall thins and the desktop shows between
 	-- the keys. Everything that carries text stands on something solid at
-	-- any opacity, and the header is the awning (above).
-	local awning = awning_shown(ctx.opacity)
+	-- any opacity: the header on the awning (section 4), the rest on fills
+	-- of its own.
 
 	-- Raised things: a line around, a glint under its top, a lip along the
 	-- foot and a hard shadow beneath. Pressed, the lip is gone.
@@ -599,17 +558,15 @@ local function style(ctx: Ctx): Style
 
 		-- The wall's own colour. On a see-through window the background
 		-- layer paints the wall at the window's opacity itself, and this
-		-- goes once the header is all awning (until then it is what the
-		-- header's title lies on): from 0.95 to 0.9.
+		-- goes from 0.95 to 0.9.
 		window = { background = alpha(s.wall, wall_kept(ctx.opacity)), color = ink },
 		-- Whatever holds text straight on the page (the memory row, the
 		-- number bases, a converter's values, a date's fields) is a card
 		-- on the wall.
 		plain = { background = s.card, radius = 6 },
 		header = {
-			-- Clear over the awning the background layer paints; on a
-			-- see-through window, the awning.
-			background = if awning > 0 then awning_fill(s, awning) else gmnb.transparent,
+			-- Clear over the awning the background layer paints.
+			background = gmnb.transparent,
 			height = HEADER,
 			-- (At one and a half the longest page's name, "Weight and mass",
 			-- fits a new window's 360 pixels beside the buttons.)
@@ -964,7 +921,7 @@ end
 -- filled with the flavour's colours. On a see-through window the wall and
 -- the sprinkles thin with the window (the layer thins them itself), the
 -- shop's glass comes in where the wall was (a frame, a shine), and the
--- awning stays solid until the header, which is the awning there, covers it.
+-- awning stays solid.
 
 local wall_light = gmnb.image("images/wall-light.png")
 local wall_dark = gmnb.image("images/wall-dark.png")
@@ -1048,15 +1005,12 @@ local function background(draw: Draw, frame: Frame): Again
 	if thin then
 		draw:pop()
 	end
-	-- The shop's glass where the wall was, and the awning, solid: until the
-	-- header is the awning, the awning it lies on.
+	-- The shop's glass where the wall was, and the awning, solid.
 	local glass = glazing(opacity)
 	if glass >= 1 / 255 then
 		glazed_front(draw, w, h, s, glass)
 	end
-	if awning_shown(opacity) < 1 then
-		awning(draw, w, s)
-	end
+	awning(draw, w, s)
 	return nil
 end
 
