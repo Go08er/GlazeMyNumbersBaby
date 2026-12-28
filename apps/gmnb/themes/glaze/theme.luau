@@ -903,14 +903,11 @@ local function style(ctx: Ctx): Style
 		table.insert(series, legible(c, surface, 4))
 	end
 	local track = legible(seam, surface, 3)
-	-- The graph is bare clay under a tenth of a wash, the same at every opacity.
-	-- Its grid is scored in glaze, so that on a solid window it is still a tile
-	-- of this wall and not a hole in it. `thin`: how much its ink needs help;
-	-- the desktop takes most of the contrast before half opacity.
-	local thin = 1 - ctx.opacity ^ 2
-	-- (Over a desktop as pale or as dark as the glaze its lines would vanish:
-	-- there they are drawn in slip.)
-	local scored = mix(if dark then g.rim else mix(g.deep, slip, 0.5), slip, thin)
+	-- The graph is a glazed tile on a solid window. On a see-through one it is
+	-- as clear as the clay round it, under a tenth of a wash: `solid` brings the
+	-- glaze back over the last tenth of the opacity. `thin`: how much the ink
+	-- needs help; the desktop takes most of its contrast before half opacity.
+	local solid, thin = ctx.opacity ^ 24, 1 - ctx.opacity ^ 2
 
 	return {
 		colors = {
@@ -1057,15 +1054,15 @@ local function style(ctx: Ctx): Style
 			toolbar = { background = alpha(second, 0.95), shadow = slab, radius = 12 },
 			analysis = { card = { background = surface, border = false, shadow = slab, radius = 12 } },
 			canvas = {
-				background = alpha(if dark then black else white, 0.10),
+				background = over(alpha(surface, solid), alpha(if dark then black else white, 0.10)),
 				radius = 14,
 				border = line(seam),
-				grid_minor = alpha(scored, if dark then 0.065 + 0.025 * thin else 0.09),
-				grid_major = alpha(scored, if dark then 0.13 + 0.07 * thin else 0.20),
+				grid_minor = alpha(slip, (if dark then 0.05 else 0.06) + 0.04 * thin),
+				grid_major = alpha(slip, (if dark then 0.11 else 0.13) + 0.09 * thin),
 				axis = { color = alpha(slip, 0.68 + 0.28 * thin), width = 1.65 },
 				label = { color = mix(dim, slip, 0.25 + 0.75 * thin) },
 				-- No stronger than the curves need it over a white desktop at
-				-- night and a black one by day; on solid clay there is none.
+				-- night and a black one by day; on a solid window there is none.
 				outline = line(alpha(clay, (if dark then 0.55 else 0.85) * thin), 1.75),
 				fill_opacity = 0.18 + 0.10 * see,
 				trace = { halo = { grow = 5, color = "series", opacity = 0.28 }, bubble = { background = second, border = line(seam), radius = 9, shadow = raised } },
