@@ -19,6 +19,7 @@ use appcore::input::{self, GraphAction, Named};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg};
 use appcore::modes::ViewMode;
+use appcore::variable::{bound_shown, parse_bound};
 use gmnb_theme::Style;
 use gmnb_theme::types::{Rgba, Spacing, Value};
 use graphing::{EquationId, Graph, TrigUnit};
@@ -1845,6 +1846,7 @@ impl GraphingPage {
         crate::window::own_keys(&pop);
         self.ctx.switch_keys(&pop);
 
+        let separator = self.ctx.language_separator;
         // Weak both ways: the GraphView keeps this callback, and the entries'
         // handlers reach the GraphView.
         let fill = {
@@ -1866,7 +1868,7 @@ impl GraphingPage {
                     // what is typed.
                     let text = e.upgrade().and_then(|e| e.delegate());
                     if text.is_some_and(|text| !text.is_focus() || !undo.can_undo()) {
-                        undo.write(&t);
+                        undo.write(&bound_shown(&t, separator));
                     }
                 }
             }
@@ -1904,7 +1906,7 @@ impl GraphingPage {
                 ) else {
                     return;
                 };
-                let p = |e: &gtk::Entry| e.text().replace('−', "-").trim().parse::<f64>().ok();
+                let p = |e: &gtk::Entry| parse_bound(&e.text(), separator);
                 let ok = match (p(&a), p(&b), p(&c), p(&d)) {
                     (Some(x0), Some(x1), Some(y0), Some(y1)) => gv.set_ranges(x0, x1, y0, y1),
                     _ => false,

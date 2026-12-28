@@ -473,8 +473,10 @@ fn numbers_read_from_left_to_right_in_every_language() {
         return;
     }
     let memory = ("GMNB_STEPS", "landed;showtab:memory;paneltab");
-    let negative = ("GMNB_EQUATIONS", "-12");
-    let read = ("GMNB_STEPS", "landed;fieldtext");
+    let typed = (
+        "GMNB_STEPS",
+        "landed;focus:wc-eq-entry;focuskeys:-12;fieldtext",
+    );
     // Each place: what it is, from where to where across the window left to
     // right and right to left, and from where to where down it.
     type Place = (&'static str, [(i32, i32); 2], (i32, i32));
@@ -485,7 +487,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("history's result", [(700, 884), (60, 290)], (122, 146)),
     ];
     let memorized: &[Place] = &[("the memory", [(700, 884), (60, 290)], (104, 126))];
-    let value = [(60, 590), (312, 840)];
+    let value = [(60, 590), (360, 890)];
     let programmer: &[Place] = &[
         ("the display", [(60, 596), (360, 896)], (80, 136)),
         ("HEX", value, (139, 155)),
@@ -520,13 +522,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("programmer", "305419896{f9}", &[], &[], programmer),
         ("temperature", "12{f9}", &[], &[], converter),
         ("graphing", "", &[], &[], graph),
-        (
-            "graphing",
-            "",
-            &[negative, read],
-            &["fieldtext -12 |"],
-            equation,
-        ),
+        ("graphing", "", &[typed], &["fieldtext -12 |"], equation),
         (
             "graphing",
             "",
@@ -563,6 +559,50 @@ fn numbers_read_from_left_to_right_in_every_language() {
     }
 }
 
+/// Programmer's four values stand beside their names in every language, as in
+/// Windows Calculator: right to left they were at the other end of the row.
+#[test]
+fn the_four_values_stand_beside_their_names_in_every_language() {
+    keys_stay(
+        "programmer",
+        "305419896",
+        ("", &[]),
+        (8, 308),
+        584,
+        (134, 238),
+    );
+}
+
+/// Date calculation begins at the side reading begins at, its captions and
+/// results too, as in Windows Calculator: each line is as far from the right
+/// edge right to left as it is from the left one otherwise.
+#[test]
+fn the_date_page_begins_where_reading_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // The first caption, its button, the last caption, the result.
+    let difference = [(108, 126), (130, 168), (258, 278), (285, 325)];
+    let added = [(108, 126), (130, 168), (312, 330), (338, 376)];
+    for (more, lines) in [(None, difference), (Some(("GMNB_DATE_ADD", "1")), added)] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more: Vec<_> = more.into_iter().chain([("LC_ALL", language)]).collect();
+            pictured(&display, "date-side", "date", "", "900x640", &more)
+        });
+        for (top, bottom) in lines {
+            let [was, now] =
+                [&left, &right].map(|p| ink(p, pixel(p, 4, 600), (0, top, 900, bottom)));
+            let case = format!("{more:?}, the line at {top}: {was:?}, then {now:?}");
+            assert!((899 - now.2 - was.0).abs() <= 2, "{case}");
+        }
+    }
+}
+
 /// Each number of "Add or subtract days" stands in its own field right to left
 /// too, with the focus and without: those of Years and Days were drawn outside
 /// theirs, which looked empty.
@@ -578,17 +618,17 @@ fn every_offset_shows_its_number_in_every_language() {
     }
     // Where each field begins, left to right and right to left.
     let fields = [
-        ("Years", [48, 374]),
-        ("Months", [211, 211]),
-        ("Days", [374, 48]),
+        ("Years", [48, 762]),
+        ("Months", [211, 599]),
+        ("Days", [374, 436]),
     ];
     let area = |x| (x + 4, 256, x + 84, 284);
-    // The focus in Years, then nowhere.
-    let held = "landed;focus:wc-spin;fieldtext";
-    let left = format!("{held};unfocus;focused");
+    // 12 in Years, with the focus there and nowhere; the others are 0.
+    let typed = "landed;focus:wc-spin;focuskeys:12;fieldtext";
+    let left = format!("{typed};unfocus;focused");
     for (steps, answers) in [
-        (held, &["fieldtext 0 |"][..]),
-        (&left, &["fieldtext 0 |", "focus none"]),
+        (typed, &["fieldtext 12 |"][..]),
+        (&left, &["fieldtext 12 |", "focus none"]),
     ] {
         let [left, right] = [("C.UTF-8", 0), ("ar_EG.UTF-8", 1)].map(|(language, side)| {
             let areas = fields.map(|(_, begins)| area(begins[side]));
@@ -1052,6 +1092,37 @@ fn the_variable_field_reads_in_the_language() {
             });
         }
     });
+}
+
+/// The bounds in Graph options are read in the language too, and shown in it:
+/// X-Min typed with either point, then read again.
+#[test]
+fn the_range_fields_read_in_the_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    let typed = |text: &str| {
+        format!(
+            "focus:wc-range-entry;focuskeys:{text}{{enter}};wait:200;focus:wc-range-entry;fieldtext"
+        )
+    };
+    let steps = format!(
+        "landed;clicktip:Graph options;wait:400;{};{}",
+        typed("-2.5"),
+        typed("-3,25")
+    );
+    let german = [("LANG", "de_DE.UTF-8")];
+    let said = stepped(&display, "range", &steps, &german);
+    let shown: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: fieldtext "))
+        .collect();
+    assert_eq!(shown, ["-2,5 | -2,5", "-3,25 | -3,25"], "{said}");
 }
 
 /// Graphing's variable field takes as its value what it shows, three

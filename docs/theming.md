@@ -178,8 +178,10 @@ return {
 	api = 1,
 	name = "Night",
 	style = function(ctx)
-		local c = ctx.base.colors
+		-- Its background is dark in light mode too: so are its colours.
+		local c = gmnb.base(true, ctx.accent)
 		return {
+			colors = c,
 			keys = {
 				radius = 14,
 				equals = {

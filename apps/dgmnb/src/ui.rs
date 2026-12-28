@@ -294,6 +294,15 @@ pub enum KeyLook {
     Toggle(bool),
 }
 
+/// What a text field shows while it hasn't the focus.
+pub struct AtRest<'a> {
+    pub text: &'a str,
+    /// In place of an empty text.
+    pub placeholder: &'a str,
+    /// Shown from its start and shrunk to the field, down to this size.
+    pub min_size: Option<f32>,
+}
+
 pub struct Frame<'a, 'p> {
     pub cv: Canvas<'p>,
     pub text: &'a mut Text,
@@ -1090,6 +1099,24 @@ impl<'a, 'p> Frame<'a, 'p> {
         error: bool,
         name: &str,
     ) {
+        let rest = AtRest {
+            text: &e.text,
+            placeholder,
+            min_size: None,
+        };
+        self.text_field_at_rest(id, r, e, rest, error, name);
+    }
+
+    /// A text field that shows `rest` while it hasn't the focus.
+    pub fn text_field_at_rest(
+        &mut self,
+        id: Id,
+        r: Rect,
+        e: &TextEdit,
+        rest: AtRest,
+        error: bool,
+        name: &str,
+    ) {
         let t = self.t;
         let focused = self.focused(id);
         self.cv.rounded(r, shape::FIELD_RADIUS, t.surface);
@@ -1113,17 +1140,26 @@ impl<'a, 'p> Frame<'a, 'p> {
         let preedit = composing
             .filter(|c| focused && c.field == id)
             .map_or("", |c| &c.text);
-        let shown = if preedit.is_empty() {
+        let shown = if !focused {
+            rest.text.to_string()
+        } else if preedit.is_empty() {
             e.text.clone()
         } else {
             let mut s = e.text.clone();
             s.insert_str(e.cursor, preedit);
             s
         };
-        let line = self.text.layout(&shown, BODY);
+        let min_size = rest.min_size.filter(|_| !focused);
+        let line = match min_size {
+            Some(min) => self.layout_fit(&shown, BODY, min, inner.w),
+            None => self.text.layout(&shown, BODY),
+        };
         // Keep the caret in view.
         let caret = line.caret_x(e.cursor + preedit.len());
-        let scroll = (caret - inner.w + ctl::CARET_MARGIN).max(0.0);
+        let scroll = match min_size {
+            Some(_) => 0.0,
+            None => (caret - inner.w + ctl::CARET_MARGIN).max(0.0),
+        };
         let x0 = inner.x - scroll;
         let base = inner.cy() + line.cap / 2.0;
         if focused && e.has_selection() {
@@ -1140,7 +1176,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             );
         }
         if shown.is_empty() {
-            self.label(inner, placeholder, BODY, t.fg_faint, Align::Start);
+            self.label(inner, rest.placeholder, BODY, t.fg_faint, Align::Start);
         } else {
             self.text.draw(&mut self.cv, &line, x0, base, t.fg);
         }
