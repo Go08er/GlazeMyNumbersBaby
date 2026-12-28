@@ -45,6 +45,18 @@ pub const KEY: Style = style(txt::KEY);
 pub const TITLE: Style = style(txt::TITLE);
 pub const RADIUS: f32 = shape::RADIUS;
 
+/// The left and right padding of a text field `w` wide. "Add or subtract
+/// days" has fields under 50 px in a window under 394: they give up padding,
+/// but for their border's, for the 33 px that three digits and the caret
+/// need. 365 cut to "65" is another number.
+pub fn field_pad_x(w: f32) -> f32 {
+    if w < 50.0 {
+        ((w - 33.0) / 2.0).max(shape::FIELD_BORDER_ACTIVE)
+    } else {
+        ctl::FIELD_PAD_X
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sense {
     Click,
@@ -1097,7 +1109,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         self.cv
             .rounded_border(r, shape::FIELD_RADIUS, border, border_w);
-        let inner = r.inset_xy(ctl::FIELD_PAD_X, 0.0);
+        let inner = r.inset_xy(field_pad_x(r.w), 0.0);
         self.push_clip(inner);
         let shown = if e.preedit.is_empty() {
             e.text.clone()

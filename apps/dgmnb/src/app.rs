@@ -1452,9 +1452,10 @@ impl App {
             return;
         };
         let line = self.text.layout(&text, BODY);
-        let inner_x = rect.x + 10.0;
+        let pad = ui::field_pad_x(rect.w);
+        let inner_x = rect.x + pad;
         let cursor = self.field(id).map_or(0, |e| e.cursor);
-        let scroll = (line.caret_x(cursor) - (rect.w - 20.0) + 2.0).max(0.0);
+        let scroll = (line.caret_x(cursor) - (rect.w - 2.0 * pad) + 2.0).max(0.0);
         let off = line.offset_at(x - inner_x + scroll);
         if let Some(e) = self.field(id) {
             if double {
