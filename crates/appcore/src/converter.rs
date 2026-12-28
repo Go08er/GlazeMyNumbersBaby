@@ -41,6 +41,13 @@ pub fn paste(vm: &mut UnitConverterViewModel, text: &str, language_separator: ch
     vm.paste(&checked);
 }
 
+/// What a unit's list is described as (upstream's InputUnit_Name and
+/// OutputUnit_Name):
+/// `active`, that of the amount typed into, whichever of the two it is.
+pub fn unit_role(active: bool) -> &'static str {
+    if active { "Input unit" } else { "Output unit" }
+}
+
 /// How many rows of values fit under "About equal to" in `height`, each
 /// `row` high and `gap` apart: one at least.
 pub fn rows(height: f32, row: f32, gap: f32) -> usize {

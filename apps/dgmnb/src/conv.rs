@@ -550,15 +550,8 @@ impl ConvPage {
             let spoken = unit.map(|u| u.accessible_name.clone()).unwrap_or_default();
             if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
                 n.label = spoken;
-                n.description = Some((
-                    if which == 1 {
-                        "Input unit"
-                    } else {
-                        "Output unit"
-                    }
-                    .into(),
-                    None,
-                ));
+                let active = self.vm.value1_active() == (which == 1);
+                n.description = Some((appcore::converter::unit_role(active).into(), None));
             }
             y += mc::UNIT_STEP;
             if which == 1 {
