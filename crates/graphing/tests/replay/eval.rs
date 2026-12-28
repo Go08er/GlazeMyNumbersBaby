@@ -485,9 +485,12 @@ pub fn at_path<'e>(e: &'e Expr, path: &[u8]) -> Option<&'e Expr> {
 
 // ------------------------------------------------------------ formulas
 
-fn func_named(name: &str, arity: usize) -> Option<Func> {
+/// The function of this name over `count` operands; none if it doesn't take
+/// that many (a tree the language can't write, which the readers of a call
+/// needn't agree on).
+fn func_named(name: &str, count: usize) -> Option<Func> {
     use Func::*;
-    Some(match name {
+    let f = match name {
         "sin" => Sin,
         "cos" => Cos,
         "tan" => Tan,
@@ -515,7 +518,7 @@ fn func_named(name: &str, arity: usize) -> Option<Func> {
         "sqrt" => Sqrt,
         "cbrt" => Cbrt,
         "root" => Root,
-        "log" if arity == 2 => LogBase,
+        "log" if count == 2 => LogBase,
         "log" => Log,
         "ln" => Ln,
         "exp" => Exp,
@@ -532,7 +535,13 @@ fn func_named(name: &str, arity: usize) -> Option<Func> {
         "min" => Min,
         "max" => Max,
         _ => return None,
-    })
+    };
+    let takes = match f {
+        Root | LogBase | Mod | NCr | NPr => count == 2,
+        Min | Max => count >= 1,
+        _ => count == 1,
+    };
+    takes.then_some(f)
 }
 
 /// Parses the prefix notation of `Expr::formula` (`Add(x,Mul(2,x))`).

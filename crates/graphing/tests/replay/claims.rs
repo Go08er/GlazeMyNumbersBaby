@@ -867,7 +867,7 @@ fn one_sided<'e>(e: &'e Expr, sides: &[(Expr, bool, bool)], left: bool) -> Optio
     let node = |e: &'e Expr, mut of: Vec<Expr>| match e {
         _ if extreme(e).is_some() => of.pop(),
         Expr::Call(Func::Abs, a) if contains_x(&a[0]) => {
-            let inner = of.pop()?;
+            let inner = of.into_iter().next()?;
             Some(if sign(&a[0])? {
                 inner
             } else {

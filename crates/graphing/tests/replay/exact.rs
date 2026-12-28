@@ -93,7 +93,7 @@ pub fn eval<'e>(
                     all.max()
                 })?
             }
-            (Expr::Call(Func::Mod, _), Some(a), Some(b)) if b != 0 => {
+            (Expr::Call(Func::Mod, _), Some(a), Some(b)) if of.is_empty() && b != 0 => {
                 let k = Rational::from(&a / &b).floor();
                 a - b * k
             }
