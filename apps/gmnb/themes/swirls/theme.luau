@@ -592,7 +592,11 @@ local function style(ctx: Ctx): Style
 		else {}
 
 	-- Something lit: the warm band, solid, with the dark one written on it.
-	local lit: State = { background = a, color = on_a, border = false }
+	-- (As a sheet over the background too: under the pointer or pressed, a
+	-- control's glass takes the background's place, and the dark text would
+	-- lie on that.)
+	local lit_sheet: { Shadow } = { { inset = true, spread = 999, color = a } }
+	local lit: State = { background = a, color = on_a, border = false, shadow = lit_sheet }
 	-- Something chosen from a list: a wash of the warm band and a bar of it.
 	local chosen: State = {
 		background = alpha(a, 0.13),
@@ -878,7 +882,9 @@ local function style(ctx: Ctx): Style
 				transition = { background = 160, color = 160 },
 				hover = { background = alpha(fg, 0.12), color = fg },
 				active = { background = alpha(fg, 0.18), color = fg },
-				checked = lit,
+				-- Lit, but without the sheet: the text turns light under the
+				-- pointer. The border, unseen until then, stays round it.
+				checked = { background = a, color = on_a, border = { width = 2, color = a } },
 			},
 		},
 		field = {
@@ -973,7 +979,7 @@ local function style(ctx: Ctx): Style
 				hover = { background = alpha(fg, 0.12) },
 				active = { background = alpha(fg, 0.2) },
 				-- A set bit is lit.
-				checked = { background = a, color = on_a, font = { weight = 700 } },
+				checked = { background = a, color = on_a, shadow = lit_sheet, font = { weight = 700 } },
 				disabled = { opacity = 0.3 },
 			},
 			bit_index = { font = sans(10), color = dim },
