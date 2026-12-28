@@ -910,19 +910,43 @@ impl GraphView {
         for t in &grid.y.major {
             across(to_sy(t.value), &major, mg::GRID_WIDTH);
         }
-        let axis = rgba(look.axis.0);
         let (ax, ay) = (to_sx(0.0), to_sy(0.0));
-        if (0.0..=w).contains(&ax) {
-            down(ax, &axis, look.axis.1);
+        let axes = |color, width| {
+            if (0.0..=w).contains(&ax) {
+                down(ax, &color, width);
+            }
+            if (0.0..=h).contains(&ay) {
+                across(ay, &color, width);
+            }
+        };
+        if let Some(edge) = look.outline {
+            // Keep the axes quieter than the curves.
+            let faint = alpha(edge.color, edge.color[3].powi(2));
+            axes(rgba(faint), look.axis.1 + 1.5 * edge.width);
         }
-        if (0.0..=h).contains(&ay) {
-            across(ay, &axis, look.axis.1);
-        }
+        axes(rgba(look.axis.0), look.axis.1);
         // Labels hug the axes, or the edges when an axis is off-screen
         // (DGMNB's offsets).
         let label_color = rgba(look.label.color);
         let font = &look.label.font;
         let cap = self.cap(font);
+        let label = |layout: &pango::Layout, x: f32, baseline: f32| {
+            if let Some(edge) = look.outline {
+                let (ink, _) = layout.pixel_extents();
+                let top = baseline - layout.baseline() as f32 / pango::SCALE as f32;
+                let pad = edge.width;
+                let rect = graphene::Rect::new(
+                    x + ink.x() as f32 - pad,
+                    top + ink.y() as f32 - pad,
+                    ink.width() as f32 + 2.0 * pad,
+                    ink.height() as f32 + 2.0 * pad,
+                );
+                s.push_rounded_clip(&gsk::RoundedRect::from_rect(rect, 2.5 * pad));
+                s.append_color(&rgba(edge.color), &rect);
+                s.pop();
+            }
+            draw_line(s, layout, x, baseline, &label_color);
+        };
         let ly = ay.clamp(4.0, h - 18.0);
         for t in &grid.x.major {
             if t.value.abs() < 1e-12 {
@@ -934,7 +958,7 @@ impl GraphView {
             if sx < 4.0 || sx + lw > w - 4.0 {
                 continue;
             }
-            draw_line(s, &layout, sx, (ly + 4.0 + cap).round(), &label_color);
+            label(&layout, sx, (ly + 4.0 + cap).round());
         }
         let lx = ax.clamp(4.0, w - 40.0);
         for t in &grid.y.major {
@@ -952,7 +976,7 @@ impl GraphView {
             if y < 10.0 || y > h - 10.0 {
                 continue;
             }
-            draw_line(s, &layout, x, (y + cap / 2.0).round(), &label_color);
+            label(&layout, x, (y + cap / 2.0).round());
         }
 
         let paths = if on_screen && let Some(paths) = self.draw_picture(s, &style, &look, &vp) {
@@ -1149,6 +1173,7 @@ impl GraphView {
         vp: &Viewport,
         paths: &Paths,
     ) {
+        let mut curves = Vec::new();
         for (i, p) in paths.of.iter().enumerate() {
             let color = self.plot_color(style, i, p);
             let drawn = self.drawn_in(p.id);
@@ -1166,9 +1191,29 @@ impl GraphView {
                 }
             }
             if let Some(area) = &p.striped {
+                if let Some(edge) = look.outline {
+                    s.append_fill(
+                        area,
+                        gsk::FillRule::Winding,
+                        &rgba(alpha(edge.color, 0.5 * drawn)),
+                    );
+                }
                 append_striped(s, area, &Stripes::of(i, vp), color, drawn);
             }
-            self.draw_curve(s, look, p, color, drawn);
+            if look.outline.is_some() {
+                curves.push((p, color, drawn));
+            } else {
+                self.draw_curve(s, look, p, color, drawn, None);
+            }
+        }
+        // A later curve's outline mustn't cut an earlier curve in two.
+        // Keep both passes at the same instant as the lines grow.
+        if let Some(edge) = look.outline {
+            for outline in [Some(edge), None] {
+                for &(p, color, drawn) in &curves {
+                    self.draw_curve(s, look, p, color, drawn, outline);
+                }
+            }
         }
     }
 
@@ -1180,6 +1225,7 @@ impl GraphView {
         p: &PlotPaths,
         color: [f32; 3],
         drawn: f32,
+        outline: Option<Border>,
     ) {
         let width = self.imp().line_width.get() as f32;
         // The curve is cut away inside its holes ((x²−1)/(x−1) at 1).
@@ -1203,6 +1249,15 @@ impl GraphView {
             if part.curve.is_empty() {
                 continue;
             }
+            if let Some(edge) = outline {
+                // Fade out in three strokes. A blur would have to be
+                // recomputed over the whole plot on each drag.
+                for (grow, opacity) in [(5.0, 0.16), (3.2, 0.42), (2.0, 0.75)] {
+                    let width = width + grow * edge.width;
+                    part.stroke(s, width, dash, rgb3(edge.color), edge.color[3] * opacity);
+                }
+                continue;
+            }
             // A theme's glow: a blurred, wider copy under the line.
             if let Some((blur, times, opacity)) = look.glow {
                 s.push_blur(f64::from(blur));
@@ -1211,13 +1266,21 @@ impl GraphView {
             }
             part.stroke(s, width, dash, color, 1.0);
         }
+        let (extra, ink) = match outline {
+            Some(edge) => (2.0 * edge.width, rgba(alpha(edge.color, drawn))),
+            None => (0.0, rgba3(color, drawn)),
+        };
         if let Some(points) = &p.points {
-            s.append_fill(points, gsk::FillRule::Winding, &rgba3(color, drawn));
+            if outline.is_some() {
+                s.append_stroke(points, &gsk::Stroke::new(extra), &ink);
+            } else {
+                s.append_fill(points, gsk::FillRule::Winding, &ink);
+            }
         }
         if let Some(holes) = &p.holes {
             s.pop();
-            let ring = gsk::Stroke::new((width * 0.75).max(1.25));
-            s.append_stroke(holes, &ring, &rgba3(color, drawn));
+            let ring = gsk::Stroke::new((width * 0.75).max(1.25) + extra);
+            s.append_stroke(holes, &ring, &ink);
         }
     }
 
@@ -1563,6 +1626,7 @@ struct Look {
     /// Colour and width.
     axis: (Rgba, f32),
     label: Text,
+    outline: Option<Border>,
     fill_opacity: f32,
     /// Blur, width (times the line's), opacity.
     glow: Option<(f32, f32, f32)>,
@@ -1696,6 +1760,8 @@ impl Look {
                     margin: Default::default(),
                 },
             },
+            outline: border(style.get("graph.canvas.outline"))
+                .filter(|edge| edge.width > 0.0 && edge.color[3] > 0.0),
             fill_opacity: style.number("graph.canvas.fill_opacity"),
             glow,
             hair_opacity: style.number("graph.canvas.trace.hair_opacity"),

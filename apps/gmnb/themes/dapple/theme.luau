@@ -174,10 +174,18 @@ local function shade(draw: Draw, frame: Frame): Again
 		again = if gust > 0.02 or leaves > 0 or math.abs(over) > 0.02 then WINDY else QUIET
 	end
 
-	local scale = math.min(0.5, math.sqrt(200000 / (w * h)))
+	-- Give the nearer leaves a finer edge as they come into view.
+	local room = math.clamp(math.max(math.min(w - 620, h - 750), w - 1060) / 180, 0, 1)
+	local scale = math.min(0.5, math.sqrt((200000 + 260000 * room) / (w * h)))
 	-- (Rounded up: a window's last pixels, right and below, are in the shade too.)
 	local pw, ph = math.ceil(w * scale), math.ceil(h * scale)
 	local shadow = gmnb.color(here.shade)
+	if room > 0 and not ctx.dark and ctx.opacity < 1 then
+		-- Give back the light a black desktop takes away before the
+		-- new tips reach a function key. Below 70% opacity the key
+		-- has a patch of its own.
+		shadow = mix(shadow, white, math.min(1 - ctx.opacity, 0.30, 3 * room))
+	end
 	local dark = (if ctx.dark then 0.95 else 0.62) * strength
 	-- (Where it stands still, it stands as the wind left it: at first, unmoved.)
 	local blown = push or 0
@@ -271,6 +279,10 @@ local function style(ctx: Ctx): Style
 	-- often the thinner the wall is, as one blurred copy of thin letters is
 	-- faint.
 	local glow = if dark then mix(wall, here.shade, 0.8) else mix(wall, white, 0.6)
+	-- On a nearly clear wall, white grid lines disappear over white
+	-- and black ones over black. Bring them towards a middle tone.
+	local thin = math.max(0, 0.4 - ctx.opacity)
+	local grid = mix(ink, wall, 1.6 * thin)
 	local function halo(close: number, wide: number, much: number): { Shadow }
 		local list: { Shadow } = {}
 		if see <= 0 then return list end
@@ -420,7 +432,20 @@ local function style(ctx: Ctx): Style
 			row = { radius = 14 },
 			toolbar = { background = alpha(surface, 0.94), radius = 16 },
 			analysis = { card = { background = second, border = false, radius = 16 } },
-			canvas = { background = surface, radius = 18, border = false, trace = { bubble = { background = second, border = false, radius = 12, shadow = afloat } } },
+			canvas = {
+				-- Keep the wash the same as the window thins. Give the ink
+				-- a little more of the wall's colour instead.
+				background = alpha(if dark then black else white, 0.10),
+				grid_minor = alpha(grid, (if dark then 0.085 else 0.075) + thin * 0.2),
+				grid_major = alpha(grid, (if dark then 0.18 else 0.16) + thin * 0.3),
+				radius = 18,
+				border = false,
+				axis = { color = alpha(ink, 0.94), width = 1.65 },
+				label = { color = ink, font = face(11, 600) },
+				outline = { color = alpha(glow, 0.86 + 0.45 * thin), width = 1.75 },
+				fill_opacity = 0.18 + 0.10 * see,
+				trace = { bubble = { background = second, border = false, radius = 12, shadow = afloat } },
+			},
 		},
 	}
 end
@@ -568,7 +593,7 @@ return {
 	name = "Dapple",
 	description = "A calculator in the shade of a tree, its leaves in a gentle breeze. Keys stir them, and a result shakes one loose. Only their shadow is ever seen, always behind the numbers.",
 	author = "GMNB",
-	version = "1.2",
+	version = "1.3",
 	fonts = { "fonts/YsabeauOffice.ttf" },
 	credits = { { title = "Ysabeau Office typeface", file = "fonts/OFL-YsabeauOffice.txt" } },
 	options = options,
