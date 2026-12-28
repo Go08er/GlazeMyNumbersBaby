@@ -5154,8 +5154,8 @@ window.gmnb.own-field entry:focus-within {
 }
 
 /* The number beside a slider in Settings: no wider than its text needs,
-   for the slider has the rest of the row. Its widest texts are laid out
-   over it, unseen, in its font, with room for the caret
+   for the slider has the rest of the row. Its widest texts are measured
+   with it, never drawn, in its font, with room for the caret
    (widgets/number_field.rs `with_room`). */
 window.gmnb entry.wc-number-field,
 window.gmnb.own-field entry.wc-number-field {

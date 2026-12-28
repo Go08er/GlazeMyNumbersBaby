@@ -70,7 +70,7 @@ const MOST_CHARS: usize = 12;
 
 /// `entry` for its row, as wide as the widest of `texts` is in its font, and
 /// the caret. (An entry's own width is so many average digits, and `%` is
-/// wider than a digit.) The texts are laid out over it, unseen, in the
+/// wider than a digit.) The texts are measured with it, never drawn, in the
 /// field's font (style.css, `.wc-number-width`): another theme or text size
 /// makes it as wide as it then needs.
 fn with_room(entry: &gtk::Entry, texts: &[&str]) -> gtk::Widget {
@@ -86,11 +86,11 @@ fn with_room(entry: &gtk::Entry, texts: &[&str]) -> gtk::Widget {
             .label(text)
             .css_classes(["wc-number-width", "numeric"])
             .accessible_role(gtk::AccessibleRole::Presentation)
-            .can_target(false)
-            .opacity(0.0)
             .build();
         place.add_overlay(&label);
         place.set_measure_overlay(&label, true);
+        // Measured, but never on screen.
+        label.set_child_visible(false);
     }
     place.upcast()
 }
