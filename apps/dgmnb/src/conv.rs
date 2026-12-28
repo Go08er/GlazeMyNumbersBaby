@@ -195,7 +195,7 @@ impl ConvPage {
                 self.set_picker(None);
                 *cx.focus = None;
             }
-            Msg::Copy => cx.copy(&self.copy_text()),
+            Msg::Copy => cx.copy(&self.vm.shown_copy_text()),
             Msg::Paste => {
                 if let Some(text) = cx.paste() {
                     self.paste(&text, cx.language_separator);

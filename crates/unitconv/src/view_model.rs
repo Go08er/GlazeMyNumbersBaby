@@ -651,6 +651,17 @@ impl UnitConverterViewModel {
         &self.value_from_unlocalized
     }
 
+    /// Text a value's own menu copies: the active value as it is shown, but
+    /// for its digit grouping (`CalculationResult.GetRawDisplayValue`).
+    pub fn shown_copy_text(&self) -> String {
+        let shown = if self.value1_active {
+            &self.value1
+        } else {
+            &self.value2
+        };
+        shown.replace(&self.number_format.grouping_separator, "")
+    }
+
     /// Preferences to persist (updated on every unit change).
     pub fn preferences(&self) -> &ConverterPreferences {
         &self.preferences

@@ -205,6 +205,8 @@ fn rejected_paste_says_why_instead_of_blanking_the_display() {
     vm.paste("53");
     vm.paste("abc");
     assert_eq!(vm.value1(), "Invalid input");
+    // The menu's Copy takes what is shown, not the number before it.
+    assert_eq!(vm.shown_copy_text(), "Invalid input");
 }
 
 #[test]
@@ -213,6 +215,9 @@ fn large_values_are_displayed_with_group_separators() {
     press(&mut vm, "1234567");
     assert!(vm.value1().contains(','));
     assert_eq!(vm.value1(), "1,234,567");
+    assert_eq!(vm.shown_copy_text(), "1234567");
+    vm.activate_value2();
+    assert_eq!(vm.shown_copy_text(), vm.value2().replace(',', ""));
 }
 
 #[test]

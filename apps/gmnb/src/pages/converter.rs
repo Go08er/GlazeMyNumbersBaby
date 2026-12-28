@@ -629,7 +629,8 @@ impl ConverterPage {
                 let (weak, v) = (weak.clone(), value.downgrade());
                 let copy = move || {
                     if let Some(p) = weak.upgrade() {
-                        p.copy_value();
+                        let text = p.vm.borrow().shown_copy_text();
+                        p.ctx.copy_to_clipboard(&text);
                     }
                 };
                 // Through the window, as Ctrl+V.
