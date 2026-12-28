@@ -1833,10 +1833,9 @@ mod tests {
         }
     }
 
-    /// The header's window controls aren't focused by a click, as GTK's
-    /// (which can't take the focus at all): with the focus where it was,
-    /// Enter after maximizing doesn't restore, and is "=" after clicking a
-    /// key. Every other control in the header is, as GMNB's header bar
+    /// The header's window controls can't take the focus, by Tab or by a
+    /// click, as GMNB's: with the focus where it was, Enter after maximizing
+    /// doesn't restore, and is "=" after clicking a key. Every other control in the header is, as GMNB's header bar
     /// buttons. Each layout the header has: normal, maximized, compact,
     /// Settings; each page's own buttons.
     #[test]
@@ -1875,9 +1874,10 @@ mod tests {
                         Some(&graph),
                     )
                 });
-                for h in hits.iter().filter(|h| h.focusable) {
+                for h in hits.iter().filter(|h| h.msg.is_some()) {
                     let control = window_controls.contains(&h.id);
-                    assert_eq!(h.focus_on_click, !control, "{mode:?}: {:?}", h.msg);
+                    let takes = (h.focusable, h.focus_after_press(None).is_some());
+                    assert_eq!(takes, (!control, !control), "{mode:?}: {:?}", h.msg);
                     if control {
                         seen.push(h.id);
                     } else {

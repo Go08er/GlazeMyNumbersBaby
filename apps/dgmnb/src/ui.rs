@@ -607,10 +607,9 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// Keeps a pointer press on the control just recorded, `id`, from
     /// focusing it ([`Hit::focus_after_press`]): the focus stays where it
     /// was. For the graph's keys, which type into the focused equation
-    /// (upstream's GraphingNumPad keys can't take the focus), the
-    /// Scientific 2nd (upstream's `AllowFocusOnInteraction="False"`) and
-    /// the window controls (GTK's can't take the focus: Enter after
-    /// maximizing mustn't restore). Nothing for a control not recorded.
+    /// (upstream's GraphingNumPad keys can't take the focus), and the
+    /// Scientific 2nd (upstream's `AllowFocusOnInteraction="False"`).
+    /// Nothing for a control not recorded.
     pub fn no_focus_on_click(&mut self, id: Id) {
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
             h.focus_on_click = false;
@@ -650,7 +649,8 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// small buttons of an equation or of a History or Memory item, which
     /// its menu has for the keys (upstream's `MemoryHoverButtonStyle`,
     /// App.xaml:1198-1204; its History rows show Delete to a swipe alone),
-    /// and for the halves of a switch, or the cells of a calendar, that
+    /// for the window controls (the desktop's own keys do what they do), and
+    /// for the halves of a switch, or the cells of a calendar, that
     /// aren't the one the keys are on. Nothing for a control not recorded.
     pub fn no_tab_stop(&mut self, id: Id) {
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {

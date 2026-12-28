@@ -2898,10 +2898,10 @@ pub(crate) fn draw_header(
             f.icon_button(id(("hdr", name)), b, d, name, msg, true, on);
             *rx -= wm::HEADER_BUTTON_GAP;
         };
-    // The window controls aren't focused by a click (GTK's can't take the
-    // focus): Enter after maximizing mustn't restore.
+    // The window controls can't take the focus, as Windows' own can't: Tab
+    // then Enter mustn't close the window.
     rbtn(f, &mut rx, appcore::icons::CLOSE, "Close", Msg::Close, None);
-    f.no_focus_on_click(id(("hdr", "Close")));
+    f.no_tab_stop(id(("hdr", "Close")));
     if !compact {
         let max = if maximized { "Restore" } else { "Maximize" };
         rbtn(
@@ -2916,9 +2916,9 @@ pub(crate) fn draw_header(
             Msg::Maximize,
             None,
         );
-        f.no_focus_on_click(id(("hdr", max)));
+        f.no_tab_stop(id(("hdr", max)));
         rbtn(f, &mut rx, glyph::MINIMIZE, "Minimize", Msg::Minimize, None);
-        f.no_focus_on_click(id(("hdr", "Minimize")));
+        f.no_tab_stop(id(("hdr", "Minimize")));
         rx -= wm::HEADER_CONTROLS_GAP;
     }
     if !settings && !compact {

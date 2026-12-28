@@ -528,7 +528,8 @@ impl WindowControls {
             let b = icon_button(glyph, name);
             b.remove_css_class("wc-icon-button");
             b.add_css_class("wc-window-button");
-            b.set_focus_on_click(false);
+            // As Windows' own: Tab then Enter mustn't close the window.
+            b.set_focusable(false);
             follow_icon(hub, &b, path);
             root.append(&b);
             b
