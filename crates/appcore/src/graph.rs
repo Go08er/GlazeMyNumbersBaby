@@ -341,10 +341,10 @@ pub struct Areas<'a> {
 }
 
 impl<'a> Areas<'a> {
-    pub fn of(graph: &graphing::Graph, p: &'a graphing::graph::EquationPlot) -> Self {
+    pub fn of(quick: bool, p: &'a graphing::graph::EquationPlot) -> Self {
         let plot = &p.plot;
         let dense = striped(plot);
-        if graph.quick_plot() && graph.equation(p.id).is_some_and(|eq| eq.is_inequality()) {
+        if quick && p.is_inequality {
             Self {
                 fill: [&plot.fill, &plot.guess.fill, dense],
                 guess: &[],

@@ -156,6 +156,8 @@ impl VariableValues for Vars<'_> {
 pub struct EquationPlot {
     /// Which equation.
     pub id: EquationId,
+    /// Keep the kind of the plotted equation while an edit is being plotted.
+    pub is_inequality: bool,
     /// Its geometry.
     pub plot: Plot,
     /// The work it took, in the units of [`PlotOptions::max_work`].
@@ -787,8 +789,9 @@ impl Graph {
         });
         let done = work.iter().zip(plots).zip(&meters);
         done.map(
-            |((&(id, _), (plot, relation_limited)), meter)| EquationPlot {
+            |((&(id, c), (plot, relation_limited)), meter)| EquationPlot {
                 id,
+                is_inequality: matches!(c.form, CompiledForm::Inequality { .. }),
                 plot,
                 relation_limited,
                 work: meter.spent(),

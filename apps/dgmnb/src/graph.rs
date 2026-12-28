@@ -1838,7 +1838,7 @@ impl GraphPage {
                 pb.finish()
             };
             let guess = &ep.plot.guess;
-            let areas = session::Areas::of(&self.graph, ep);
+            let areas = session::Areas::of(self.graph.quick_plot(), ep);
             if let Some(p) = path(&areas.fill, true) {
                 cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
             }

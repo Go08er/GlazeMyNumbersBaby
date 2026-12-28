@@ -775,6 +775,31 @@ mod tests {
         assert_eq!(jobs.key_update(&vp, &key), Some(jobs.left_out(&vp)));
     }
 
+    /// While the replacement is on a worker, the old patch keeps its
+    /// opacity even if the same row now describes a different kind of plot.
+    #[test]
+    fn a_dense_patch_keeps_its_fill_during_an_edit() {
+        use crate::graph::Areas;
+
+        let vp = view();
+        let mut graph = Graph::new();
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        let region = "sin(1000(x+y)) < 0";
+        let curve = "sin(1000(x+y)) = 0";
+        let id = graph.add_equation(region);
+        let (mut job, _) = worker(jobs.request(&graph, &vp));
+        for (replacement, was_region) in [(curve, true), (region, false)] {
+            jobs.finish(job, Some(graph.plot(&vp)));
+            graph.set_equation_text(id, replacement);
+            jobs.graph_changed();
+            (job, _) = worker(jobs.request(&graph, &vp));
+            let areas = Areas::of(graph.quick_plot(), &jobs.plots[0]);
+            assert_eq!(!areas.fill[2].is_empty(), was_region);
+            assert_eq!(areas.dense.is_empty(), was_region);
+        }
+    }
+
     #[test]
     fn switching_verification_drops_both_kinds_of_late_picture() {
         let vp = view();

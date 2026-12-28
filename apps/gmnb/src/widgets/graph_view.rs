@@ -1125,10 +1125,8 @@ impl GraphView {
 
     fn paths(&self, vp: &Viewport) -> Rc<Paths> {
         let imp = self.imp();
-        let graph = imp.graph.borrow();
-        let graph = graph.as_ref().map(|g| g.borrow());
         imp.paths.get(
-            graph.as_deref(),
+            self.quick_plot(),
             &imp.jobs.borrow().plots,
             vp,
             imp.line_width.get(),
@@ -1397,7 +1395,7 @@ impl KeptPaths {
     /// of `most` points.
     fn get(
         &self,
-        graph: Option<&Graph>,
+        quick: bool,
         plots: &[EquationPlot],
         vp: &Viewport,
         line_width: f64,
@@ -1406,7 +1404,7 @@ impl KeptPaths {
         let made_from = (*vp, line_width, most);
         let mut kept = self.0.borrow_mut();
         if kept.as_ref().is_none_or(|p| p.made_from != made_from) {
-            *kept = Some(Rc::new(Paths::new(graph, plots, made_from)));
+            *kept = Some(Rc::new(Paths::new(quick, plots, made_from)));
         }
         kept.clone().unwrap()
     }
@@ -1443,17 +1441,13 @@ struct Part {
 }
 
 impl Paths {
-    fn new(
-        graph: Option<&Graph>,
-        plots: &[EquationPlot],
-        made_from: (Viewport, f64, usize),
-    ) -> Paths {
+    fn new(quick: bool, plots: &[EquationPlot], made_from: (Viewport, f64, usize)) -> Paths {
         let (vp, line_width, most) = &made_from;
         let dot = graphing::graph::trace_point_radius(*line_width) as f32;
-        let of = plots.iter().filter_map(|p| {
+        let of = plots.iter().map(|p| {
             let plot = &p.plot;
-            let areas = Areas::of(graph?, p);
-            Some(PlotPaths {
+            let areas = Areas::of(quick, p);
+            PlotPaths {
                 id: p.id,
                 certain: Part {
                     fill: path(vp, areas.fill.into_iter().flatten(), true),
@@ -1473,7 +1467,7 @@ impl Paths {
                 ),
                 holes: circles(vp, plot.holes.iter().copied(), dot + 1.0),
                 dashed: plot.boundary_dashed,
-            })
+            }
         });
         let of = of.collect();
         Paths { made_from, of }
@@ -1983,7 +1977,8 @@ mod tests {
         graph.add_equation("y=x");
         let (view, kept) = (canvas(), KeptPaths::default());
         let plots = graph.plot(&view);
-        let get = |vp: &Viewport, width, most| kept.get(Some(&graph), &plots, vp, width, most);
+        let get =
+            |vp: &Viewport, width, most| kept.get(graph.quick_plot(), &plots, vp, width, most);
         let first = get(&view, 2.0, 1000);
         assert!(Rc::ptr_eq(&first, &get(&view, 2.0, 1000)));
         let mut moved = view;
