@@ -623,16 +623,29 @@ pub mod date {
     }
 
     /// Keep three digits and the caret in view. When reducing the padding
-    /// alone won't do, bring the controls closer and keep 24 px per button.
+    /// alone won't do, bring the controls closer with at least 24 px per button.
     pub fn offsets(row: f32) -> Offsets {
         let field = (row - 2.0 * OFFSETS_GAP) / 3.0 - 2.0 * (OFFSET_STEP_W + OFFSET_FIELD_INSET);
-        if field < OFFSET_NUMBER_W + 2.0 * OFFSET_NARROW_PAD_X {
+        let narrow = OFFSET_NUMBER_W + 2.0 * OFFSET_NARROW_PAD_X;
+        if field < narrow {
+            // As space returns, give it to the buttons first. At 50 px
+            // DGMNB would resume its usual padding and scroll the widest
+            // three digits a pixel to make room for the caret.
+            let gap = 4.0;
+            let field_inset = 1.0;
+            let room = (row - 2.0 * gap) / 3.0 - 2.0 * field_inset;
+            let button = OFFSET_STEP_W - 2.0 * OFFSET_STEP_INSET;
+            let step = ((room - narrow) / 2.0).floor().clamp(24.0, button);
             return Offsets {
-                gap: 4.0,
-                step: 24.0,
+                gap,
+                step,
                 step_inset: 0.0,
-                field_inset: 1.0,
-                pad: 2.0,
+                field_inset,
+                pad: if room - 2.0 * step < narrow {
+                    2.0
+                } else {
+                    OFFSET_NARROW_PAD_X
+                },
             };
         }
         let usual = super::controls::FIELD_PAD_X;
@@ -933,7 +946,10 @@ mod tests {
             let row = window as f32 - 2.0 * date::MARGIN_X;
             let m = date::offsets(row);
             let cell = ((row - 2.0 * m.gap) / 3.0).floor();
-            assert!(m.step - 2.0 * m.step_inset >= 24.0, "{window}");
+            assert!(
+                (24.0..=30.0).contains(&(m.step - 2.0 * m.step_inset)),
+                "{window}"
+            );
             assert!(
                 cell - 2.0 * (m.step + m.field_inset + m.pad) >= date::OFFSET_NUMBER_W,
                 "{window}"

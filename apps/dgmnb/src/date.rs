@@ -681,7 +681,7 @@ mod tests {
         let mut width = |n: u16| text.width(&n.to_string(), BODY);
         let widest = (100..1000).max_by(|&a, &b| width(a).total_cmp(&width(b)));
         let widest = widest.unwrap().to_string();
-        for window in (360..=400).chain([300, 324, 340, 357, 358, 359, 516, 900]) {
+        for window in (360..=400).chain([300, 324, 340, 341, 342, 350, 357, 358, 359, 516, 900]) {
             for focus in [None, Some(0), Some(1), Some(2)] {
                 for (r, ink) in offsets_drawn(window, &widest, focus) {
                     assert_eq!(ink.text, widest, "{window}, {focus:?}");
