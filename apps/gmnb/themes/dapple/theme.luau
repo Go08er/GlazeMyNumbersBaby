@@ -174,10 +174,18 @@ local function shade(draw: Draw, frame: Frame): Again
 		again = if gust > 0.02 or leaves > 0 or math.abs(over) > 0.02 then WINDY else QUIET
 	end
 
-	local scale = math.min(0.5, math.sqrt(200000 / (w * h)))
+	-- Give the nearer leaves a finer edge as they come into view.
+	local room = math.clamp(math.max(math.min(w - 620, h - 750), w - 1060) / 180, 0, 1)
+	local scale = math.min(0.5, math.sqrt((200000 + 260000 * room) / (w * h)))
 	-- (Rounded up: a window's last pixels, right and below, are in the shade too.)
 	local pw, ph = math.ceil(w * scale), math.ceil(h * scale)
 	local shadow = gmnb.color(here.shade)
+	if room > 0 and not ctx.dark and ctx.opacity < 1 then
+		-- Give back the light a black desktop takes away before the
+		-- new tips reach a function key. Below 70% opacity the key
+		-- has a patch of its own.
+		shadow = mix(shadow, white, math.min(1 - ctx.opacity, 0.30, 3 * room))
+	end
 	local dark = (if ctx.dark then 0.95 else 0.62) * strength
 	-- (Where it stands still, it stands as the wind left it: at first, unmoved.)
 	local blown = push or 0
@@ -221,6 +229,11 @@ local function style(ctx: Ctx): Style
 	local faint = mix(ink, wall, 0.48)
 
 	local surface = if dark then mix(wall, black, 0.16) else mix(wall, white, 0.62)
+	-- Let the tree show through the graph. As the wall thins, keep
+	-- enough paper under the small numbers, even over a black desktop
+	-- by day or a white one at night.
+	local plane = if dark then alpha(black, 1 - 0.8 / (1 + 3.4 * see)) else alpha(white, 1 - 0.4 / (1 + 5.5 * see))
+	local axis = alpha(ink, if dark then 0.70 else 0.81)
 	local second = if dark then mix(wall, white, 0.07) else mix(wall, white, 0.25)
 	local line = if dark then mix(wall, white, 0.20) else mix(wall, here.shade, 0.32)
 	local danger = legible(if dark then "#ffab9c" else "#a3281c", if dark then second else under, 4.6)
@@ -420,7 +433,14 @@ local function style(ctx: Ctx): Style
 			row = { radius = 14 },
 			toolbar = { background = alpha(surface, 0.94), radius = 16 },
 			analysis = { card = { background = second, border = false, radius = 16 } },
-			canvas = { background = surface, radius = 18, border = false, trace = { bubble = { background = second, border = false, radius = 12, shadow = afloat } } },
+			canvas = {
+				background = plane,
+				radius = 18,
+				border = false,
+				axis = { color = axis, width = 1.3 },
+				label = { color = axis },
+				trace = { bubble = { background = second, border = false, radius = 12, shadow = afloat } },
+			},
 		},
 	}
 end
@@ -568,7 +588,7 @@ return {
 	name = "Dapple",
 	description = "A calculator in the shade of a tree, its leaves in a gentle breeze. Keys stir them, and a result shakes one loose. Only their shadow is ever seen, always behind the numbers.",
 	author = "GMNB",
-	version = "1.2",
+	version = "1.4",
 	fonts = { "fonts/YsabeauOffice.ttf" },
 	credits = { { title = "Ysabeau Office typeface", file = "fonts/OFL-YsabeauOffice.txt" } },
 	options = options,
