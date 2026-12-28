@@ -1007,7 +1007,8 @@ impl Page for ConverterHandle {
     }
 
     fn paste(&self, text: &str) {
-        appcore::converter::paste(&mut self.0.vm.borrow_mut(), text);
+        let separator = self.0.ctx.language_separator;
+        appcore::converter::paste(&mut self.0.vm.borrow_mut(), text, separator);
         self.0.sync(Change::Replace, Change::Result);
     }
 

@@ -720,7 +720,7 @@ impl CalcPage {
             }
             Msg::HistoryCopy(i) => {
                 if let Some(h) = self.vm.history().get(i) {
-                    cx.copy(&h.result);
+                    cx.copy(&appcore::locale::copied(&h.result, cx.language_separator));
                 }
             }
             Msg::HistoryRemove(i) => self.vm.history_remove(i),
@@ -789,7 +789,7 @@ impl CalcPage {
             Msg::Copy => cx.copy(&self.vm.copy_text()),
             Msg::Paste => {
                 if let Some(t) = cx.paste() {
-                    self.paste(&t);
+                    self.paste(&t, cx.language_separator);
                 }
             }
         }
@@ -804,16 +804,17 @@ impl CalcPage {
         }
     }
 
-    pub fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str, language_separator: char) {
         // The view model shows upstream's "Invalid input" itself on rejection.
-        self.vm.paste(text);
+        self.vm
+            .paste(&appcore::locale::pasted(text, language_separator));
         self.after_press();
     }
 
     /// Ctrl+V's text; one that is no number is an error, as any other.
     pub fn pasted(&mut self, text: &str, cx: &mut Cx) {
         let before = self.before(*cx.focus);
-        self.paste(text);
+        self.paste(text, cx.language_separator);
         self.follow(before, cx);
     }
 
@@ -2653,6 +2654,28 @@ mod tests {
             assert_eq!(p.vm.display_value(), shown, "{language}");
             let mut c = crate::conv::ConvPage::new(None);
             assert_eq!(c.key(&KeyPress::char(','), language), conv, "{language}");
+        }
+    }
+
+    /// A pasted number is read in the language, in the calculator and in a
+    /// converter.
+    #[test]
+    fn a_pasted_comma_is_read_in_the_language() {
+        for (language, shown) in [(',', "1.5"), ('.', "15")] {
+            let (mut toasts, mut focus) = (Vec::new(), None);
+            let mut cx = Cx {
+                toasts: &mut toasts,
+                clipboard: None,
+                wide: true,
+                focus: &mut focus,
+                language_separator: language,
+            };
+            let mut p = CalcPage::new(None);
+            p.pasted("1,5", &mut cx);
+            assert_eq!(p.vm.display_value(), shown, "{language}");
+            let mut c = crate::conv::ConvPage::new(None);
+            c.paste("1,5", language);
+            assert_eq!(c.copy_text(), shown, "{language}");
         }
     }
 

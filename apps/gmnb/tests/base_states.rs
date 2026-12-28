@@ -494,6 +494,62 @@ fn a_negative_number_is_copied_and_pasted_in_every_language() {
     assert_eq!(values, ["0", "-12", "-10"]);
 }
 
+/// The first readout's values (`value`) in `steps` are `want`. A paste is
+/// read from the clipboard beside the window, late on a busy machine:
+/// `PASTED` waits for it, longer when the first value that isn't right is
+/// still 0.
+fn shown_after_pastes(
+    display: &Path,
+    name: &str,
+    steps: &str,
+    more: &[(&str, &str)],
+    want: &[&str],
+) {
+    for wait in ["wait:500", "wait:2500", "wait:10000"] {
+        let said = stepped(display, name, &steps.replace("PASTED", wait), more);
+        let values: Vec<&str> = said
+            .lines()
+            .filter_map(|l| l.strip_prefix("GMNB_STEPS: value "))
+            // Not a converter's second value, nor how far a readout is scrolled.
+            .filter_map(|l| l.split(" | ").next()?.split(" from ").next())
+            .collect();
+        if values == want {
+            return;
+        }
+        let wrong = values.iter().zip(want).find(|(value, want)| value != want);
+        let late = wrong.is_some_and(|(value, _)| *value == "0");
+        assert!(late, "{values:?}, not {want:?}: {said}");
+        eprintln!("{name}, {wait}: {values:?}");
+    }
+    panic!("not pasted, {want:?}")
+}
+
+/// A pasted number is read in the language, in the calculator and in a
+/// converter: `1,5`, copied from an equation's field, is 1.5 in German. And
+/// History's Copy of 1,234 is that number again there.
+#[test]
+fn a_pasted_number_is_read_in_the_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    let field = "landed;rightclick:wc-eq-entry;menuline:Select all;rightclick:wc-eq-entry;\
+                 menuline:Copy;goto:standard;keys:{ctrl+v};PASTED;value;goto:length;\
+                 keys:{ctrl+v};PASTED;value";
+    let history = "keys:1234=;PASTED;rightclick:wc-panel-row;menuline:Copy;\
+                   keys:{esc}{ctrl+v};PASTED;value";
+    for (language, want) in [("de_DE.UTF-8", "1.5"), ("C.UTF-8", "15")] {
+        let more = [("LC_ALL", language), ("GMNB_EQUATIONS", "1,5")];
+        shown_after_pastes(&display, "pasted", field, &more, &[want, want]);
+        let more = [("LC_ALL", language), ("GMNB_MODE", "standard")];
+        shown_after_pastes(&display, "history-copy", history, &more, &["1,234"]);
+    }
+}
+
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,
 /// is far wider than the History row. DGMNB sets it at 8 px high (ink);
 /// at its full 22 px (17 high) it could only be shown cut at its start.

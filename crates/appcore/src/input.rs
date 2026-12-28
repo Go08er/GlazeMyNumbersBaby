@@ -173,7 +173,8 @@ fn other_script(c: char) -> bool {
 /// separator (KeyboardShortcutManager.cs:430-434, 445-448); no other
 /// character does. The keypad's decimal key types the point whatever it
 /// reads (NumberPad.xaml:114-123, VirtualKey `Decimal`:
-/// [`KeyPress::decimal`]). What is shown, copied and pasted is unchanged.
+/// [`KeyPress::decimal`]). What is shown and copied keeps this character in
+/// every language; what is pasted is read by [`crate::locale::pasted`].
 pub const DECIMAL_SEPARATOR: char = '.';
 
 /// Non-engine actions reachable from the keyboard on a calculator page.

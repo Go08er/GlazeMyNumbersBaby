@@ -995,7 +995,9 @@ impl CalculatorPage {
         let weak = Rc::downgrade(self);
         self.panel.connect_history_copy(move |result| {
             if let Some(p) = weak.upgrade() {
-                p.ctx.copy_to_clipboard(result);
+                let separator = p.ctx.language_separator;
+                p.ctx
+                    .copy_to_clipboard(&appcore::locale::copied(result, separator));
             }
         });
         let weak = Rc::downgrade(self);
@@ -2350,7 +2352,8 @@ impl Page for CalculatorHandle {
 
     fn paste(&self, text: &str) {
         // The view model shows upstream's "Invalid input" itself on rejection.
-        let _accepted = self.0.vm.borrow_mut().paste(text);
+        let text = appcore::locale::pasted(text, self.0.ctx.language_separator);
+        let _accepted = self.0.vm.borrow_mut().paste(&text);
         self.0.sync(None);
     }
 
