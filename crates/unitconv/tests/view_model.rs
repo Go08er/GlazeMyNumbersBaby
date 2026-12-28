@@ -860,6 +860,24 @@ fn an_update_of_the_rates_leaves_an_amount_taken_over() {
     }
 }
 
+/// The message about a refused paste stays after a refresh. The next digit
+/// goes on with the amount from before it, at the rates there are now.
+#[test]
+fn an_update_of_the_rates_leaves_the_message_of_a_refused_paste() {
+    for (asked_for, rates) in refreshes() {
+        let case = format!("asked for: {asked_for}, new rates: {}", rates.is_some());
+        let result = if rates.is_some() { "478.80" } else { "470.05" };
+        let mut vm = currency_vm();
+        press(&mut vm, "53");
+        vm.paste(PASTE_ERROR_STRING);
+        refresh(&mut vm, asked_for, rates);
+        assert_eq!(vm.shown_copy_text(), "Invalid input", "{case}");
+        assert_eq!(vm.value2(), "Invalid input", "{case}");
+        press(&mut vm, "2");
+        assert_eq!((vm.value1(), vm.value2()), ("532", result), "{case}");
+    }
+}
+
 /// A currency keeps its id whatever rates arrive, and one that is gone leaves
 /// its id to no other: choosing it changes nothing.
 #[test]

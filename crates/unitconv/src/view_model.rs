@@ -1479,8 +1479,10 @@ impl UnitConverterViewModel {
 
     /// New rates while Currency is open: they change the units there are and
     /// the result. The amount isn't entered again, which would cut one taken over
-    /// from the other field to its currency's decimals.
+    /// from the other field to its currency's decimals. After a refused paste
+    /// its message stays: it goes with what the person does next.
     fn show_new_rates(&mut self) {
+        let refused = self.value1 == INVALID_INPUT;
         self.set_selected_currency_units();
         let (Some(from), Some(to)) = (self.unit_from().cloned(), self.unit_to().cloned()) else {
             return;
@@ -1488,6 +1490,9 @@ impl UnitConverterViewModel {
         self.model
             .update_ratios(&from.to_model_unit(), &to.to_model_unit());
         self.process_events();
+        if refused {
+            self.display_paste_error();
+        }
         self.show_currency_ratio(&from, &to);
     }
 
