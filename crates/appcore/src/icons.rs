@@ -51,6 +51,7 @@ pub const FUNCTION: &str =
 pub const COPY: &str = "M8.5 8.5h10a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 7 19v-9a1.5 1.5 0 0 1 1.5-1.5zM16 8.5V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H7";
 pub const CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
 pub const CHEVRON_LEFT: &str = "M15 6l-6 6 6 6";
+pub const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
 pub const SLIDERS: &str = "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5";
 pub const KEYBOARD: &str = "M3.5 6h17a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM7 10h.01M11 10h.01M15 10h.01M18 10h.01M7 14h10";
 pub const BITS: &str = "M5 5h3v5H5zM5 14h3v5H5zM12 5v5M16 5h3v5h-3zM12 14v5M16 14v5";

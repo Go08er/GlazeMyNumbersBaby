@@ -500,6 +500,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("the axis up", [(627, 660), (279, 312)], (470, 485)),
     ];
     let equation: &[Place] = &[("the equation", [(48, 240), (658, 850)], (65, 84))];
+    let hint = ("GMNB_STEPS", "landed;focus:wc-eq-entry;fieldtext");
     let constant = ("GMNB_EQUATIONS", "2 - 5");
     let analyzed = ("GMNB_STEPS", "landed;clicktip:Analyze function;state");
     let analysis: &[Place] = &[
@@ -522,6 +523,7 @@ fn numbers_read_from_left_to_right_in_every_language() {
         ("temperature", "12{f9}", &[], &[], converter),
         ("graphing", "", &[], &[], graph),
         ("graphing", "", &[typed], &["fieldtext -12 |"], equation),
+        ("graphing", "", &[hint], &["fieldtext  |"], equation),
         (
             "graphing",
             "",
@@ -717,6 +719,51 @@ fn every_offset_fits_the_default_window() {
             }
         }
     }
+}
+
+/// Right to left, function analysis is the other way round: the arrow back
+/// points to the right, and each line of a long equation ends there.
+#[test]
+fn function_analysis_begins_where_reading_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let long = "1000000 - 2000000 - 3000000 - 4000000 - 5000000 - 6000000";
+    // The arrow, and the equation's first two lines, right to left.
+    let arrow = [(10, 62, 32, 86), (868, 62, 890, 86)];
+    let lines = [(560, 97, 892, 116), (560, 118, 892, 137)];
+    let [left, right] = [("C.UTF-8", 0), ("ar_EG.UTF-8", 1)].map(|(language, side)| {
+        let more = [
+            ("LC_ALL", language),
+            ("GMNB_EQUATIONS", long),
+            ("GMNB_STEPS", "landed;clicktip:Analyze function;state"),
+            ("GMNB_STEPS_AFTER_MS", "300"),
+            ("GMNB_STEPS_GAP_MS", "100"),
+        ];
+        let areas = [&arrow[side..=side], &lines[..2 * side]].concat();
+        pictured_saying(
+            &display,
+            "analysis",
+            "graphing",
+            "",
+            &more,
+            &["equations 0"],
+            &areas,
+        )
+    });
+    let mut mirrored = shape(&left, arrow[0]);
+    for row in &mut mirrored {
+        row.reverse();
+    }
+    assert!(alike(&mirrored, &shape(&right, arrow[1])), "the arrow back");
+    let [first, last] = lines.map(|area| ink(&right, pixel(&right, area.0, area.1), area));
+    assert!(last.0 > first.0 + 20, "one line: {first:?}, {last:?}");
+    assert!((last.2 - first.2).abs() <= 3, "{first:?}, {last:?}");
 }
 
 /// The keys from `from.0` across the window left to right and `from.1` right

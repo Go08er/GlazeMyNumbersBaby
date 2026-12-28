@@ -442,13 +442,17 @@ impl GraphingPage {
             .halign(gtk::Align::Start)
             .build();
         let bb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        bb.append(&PathIcon::new(paths::CHEVRON_LEFT, 16));
+        // It points to where the equations were: back, as it is read.
+        let chevron = match bb.direction() {
+            gtk::TextDirection::Rtl => paths::CHEVRON_RIGHT,
+            _ => paths::CHEVRON_LEFT,
+        };
+        bb.append(&PathIcon::new(chevron, 16));
         bb.append(&gtk::Label::new(Some("Function analysis")));
         back.set_child(Some(&bb));
         let analysis_title = gtk::Label::new(None);
         analysis_title.add_css_class("wc-analysis-title");
-        analysis_title.set_xalign(fit::read_left_to_right(&analysis_title));
-        analysis_title.set_wrap(true);
+        wrap_left_to_right(&analysis_title);
         let analysis_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let an_col = gtk::Box::new(gtk::Orientation::Vertical, 8);
         // Its text lies straight on the page, as the equations' does.
@@ -1019,8 +1023,13 @@ impl GraphingPage {
         // At rest its text is set as DGMNB's field sets it (fit.rs
         // `rest_line`); the entry's own shows while it has the focus.
         let rest = entry.delegate().and_downcast::<gtk::Text>().map(|text| {
-            // At the left, where the line is.
+            // At the left, where the line is, and so the toolkit's own hint
+            // (a label in the text), which shows with the focus.
             fit::read_left_to_right(&text);
+            let hint = text.first_child();
+            if let Some(hint) = hint.filter(|c| c.css_name() == "placeholder") {
+                fit::read_left_to_right(&hint);
+            }
             let rest = fit::rest_line(
                 &entry,
                 &entry,
@@ -1736,11 +1745,11 @@ impl GraphingPage {
                 if item.is_text {
                     l.add_css_class("wc-kgf-text");
                     l.set_xalign(0.0);
+                    l.set_wrap(true);
                 } else {
                     l.add_css_class("wc-kgf-value");
-                    l.set_xalign(fit::read_left_to_right(&l));
+                    wrap_left_to_right(&l);
                 }
-                l.set_wrap(true);
                 l.set_selectable(true);
                 spoken(&l, v);
                 card.append(&l);
@@ -2081,6 +2090,17 @@ fn series(style: &Style, i: usize) -> [f32; 3] {
     let c = &style.tokens.colors.series;
     let c = c[i % c.len()];
     [c[0], c[1], c[2]]
+}
+
+/// Has `label`, an equation over as many lines as it needs, read from left
+/// to right ([`fit::read_left_to_right`]), each line at the window's side.
+fn wrap_left_to_right(label: &gtk::Label) {
+    let side = fit::read_left_to_right(label);
+    label.set_xalign(side);
+    if side > 0.0 {
+        label.set_justify(gtk::Justification::Right);
+    }
+    label.set_wrap(true);
 }
 
 /// A value's accessible label: "≈" (a value known to its digits only)
