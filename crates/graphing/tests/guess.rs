@@ -360,3 +360,23 @@ fn a_line_beside_a_guessed_area_is_not_left_out() {
     }
     assert!(without.is_empty(), "{without:#?}");
 }
+
+/// Nothing is said to be left out of a strip in which all that can be seen is
+/// drawn: guessed at as far as the view goes, or proven.
+#[test]
+fn a_strip_that_lacks_nothing_has_no_mark() {
+    let mut marked = Vec::new();
+    for text in ["e^x>=2.718281828*x", "abs(x)^3*y<=x^4"] {
+        for step in 0..5 {
+            let by = 0.15 * f64::from(step);
+            let vp = Viewport::new(by - 16.0, by + 16.0, by - 10.0, by + 10.0, 640.0, 400.0);
+            let mut g = Graph::new();
+            let id = g.add_equation(text);
+            assert!(g.error(id).is_none(), "{text}");
+            if !g.plot(&vp).remove(0).plot.guess.unclear.is_empty() {
+                marked.push(format!("{text} moved by {by}"));
+            }
+        }
+    }
+    assert!(marked.is_empty(), "{marked:#?}");
+}
