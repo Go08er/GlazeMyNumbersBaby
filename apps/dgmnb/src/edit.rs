@@ -16,10 +16,10 @@ pub struct TextEdit {
     /// Takes digits alone (Date's offsets, as GMNB's numeric spin
     /// buttons): an insertion with anything else in it is refused whole.
     pub digits_only: bool,
-    /// Holds a number, whose cut shows without the focus ([`Frame::text_field`]).
+    /// Marks a cut when the field is out of focus ([`Frame::text_field`]).
     ///
     /// [`Frame::text_field`]: crate::ui::Frame::text_field
-    pub number: bool,
+    pub mark_cut: bool,
     /// The edits Ctrl+Z takes back ([`TextEdit::undo`]); positions in it
     /// are byte offsets, as here.
     history: History,

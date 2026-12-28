@@ -814,11 +814,17 @@ mod tests {
 
     #[test]
     fn a_trace_label_stays_inside_the_graph() {
+        let bottom =
+            mg::TOOLBAR_TOP + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + 2.0 * mg::TOOLBAR_PAD_Y;
         // "(1.234567, 2.345678)" and a point too long even for the graph.
         for w in [284.0, 344.0] {
-            for h in [240.0, 340.0, 540.0] {
+            for h in [240.0, 346.0, 540.0] {
                 for left in [false, true] {
-                    let edge = if left { 46.0 } else { w - 46.0 };
+                    let edge = if left {
+                        mg::TOOLBAR_RIGHT
+                    } else {
+                        w - mg::TOOLBAR_RIGHT
+                    };
                     for width in [120.0_f32, 462.0] {
                         for x in (0..w as i32).step_by(8) {
                             for y in (0..h as i32).step_by(5) {
@@ -826,15 +832,20 @@ mod tests {
                                 let (_, [l, t, bw, bh]) = trace_bubble(
                                     (x, y),
                                     (w, h),
-                                    Some((edge, 232.0, left)),
+                                    Some((edge, bottom, left)),
                                     |room| ((), width.min(room)),
                                 );
                                 assert!(l >= 0.0 && l + bw <= w && t >= 0.0 && t + bh <= h);
                                 assert!(
-                                    t >= 232.0 || if left { l >= edge } else { l + bw <= edge }
+                                    t >= bottom || if left { l >= edge } else { l + bw <= edge }
                                 );
                                 let gap = mg::BUBBLE_OFFSET;
-                                assert!(x <= l || x >= l + bw || y + gap <= t || y - gap >= t + bh);
+                                if x > l && x < l + bw {
+                                    assert!(y < t || y > t + bh);
+                                    // Below the tools, leave the full gap or as
+                                    // much of it as the lower edge allows.
+                                    assert!((y + gap).min(h - bh) <= t || y - gap >= t + bh);
+                                }
                             }
                         }
                     }

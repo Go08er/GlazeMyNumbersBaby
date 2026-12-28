@@ -307,17 +307,8 @@ pub enum KeyLook {
     Toggle(bool),
 }
 
-/// What a text field shows while it hasn't the focus.
-pub struct AtRest<'a> {
-    pub text: &'a str,
-    /// In place of an empty text.
-    pub placeholder: &'a str,
-    /// Shrunk to the field, down to this size.
-    pub min_size: Option<f32>,
-}
-
 /// The part of a long line to draw, also used to place the first click.
-pub fn cut_text(text: &mut Text, s: &str, line: &Line, st: Style, room: f32, keep: Keep) -> String {
+fn cut_text(text: &mut Text, s: &str, line: &Line, st: Style, room: f32, keep: Keep) -> String {
     use swash::text::{Category::*, Codepoint};
     let mark = text.width("…", st);
     cut::text(
@@ -329,6 +320,26 @@ pub fn cut_text(text: &mut Text, s: &str, line: &Line, st: Style, room: f32, kee
         |c| matches!(c.category(), SpacingMark | EnclosingMark | NonspacingMark),
         |part| text.width(part, st),
     )
+}
+
+/// The field as it stood before the click. A long exponent can leave
+/// only the sign before the ellipsis. Give the first digit room too.
+pub fn field_line(text: &mut Text, s: &str, room: f32) -> (Line, String) {
+    let mut st = BODY;
+    let line = text.layout(s, st);
+    if line.width <= room + cut::ROUNDING {
+        return (line, s.to_owned());
+    }
+    let mut shown = cut_text(text, s, &line, st, room, Keep::Field);
+    if let Some((start, end)) = shown.split_once('…')
+        && end.starts_with(['e', 'E'])
+        && !start.contains(|c: char| c.is_ascii_digit())
+    {
+        st.size = txt::BOUND_MIN_SIZE;
+        let smaller = text.layout(s, st);
+        shown = cut_text(text, s, &smaller, st, room, Keep::Field);
+    }
+    (text.layout(&shown, st), shown)
 }
 
 pub struct Frame<'a, 'p> {
@@ -1170,18 +1181,6 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
     }
 
-    /// `number`, or as many of its characters as `w` has room for with an "…":
-    /// part of a number reads as another one.
-    fn number_at_rest(&mut self, number: &str, w: f32) -> String {
-        if self.text.width(number, BODY) <= w {
-            return number.to_string();
-        }
-        let cut = |n| number.chars().take(n).chain(['…']).collect::<String>();
-        let fits = |s: &String| self.text.width(s, BODY) <= w;
-        let cuts = (1..number.chars().count()).map(cut).take_while(fits);
-        cuts.last().unwrap_or_else(|| "…".into())
-    }
-
     /// A single-line text field.
     pub fn text_field(
         &mut self,
@@ -1189,27 +1188,6 @@ impl<'a, 'p> Frame<'a, 'p> {
         r: Rect,
         e: &TextEdit,
         placeholder: &str,
-        error: bool,
-        name: &str,
-    ) {
-        let room = r.w - 2.0 * field_pad_x(r.w);
-        let short = (e.number && !self.focused(id)).then(|| self.number_at_rest(&e.text, room));
-        let rest = AtRest {
-            text: short.as_deref().unwrap_or(&e.text),
-            placeholder,
-            min_size: None,
-        };
-        self.text_field_at_rest(id, r, e, rest, error, name);
-    }
-
-    /// A text field that shows `rest` while it hasn't the focus, a number from
-    /// its start.
-    pub fn text_field_at_rest(
-        &mut self,
-        id: Id,
-        r: Rect,
-        e: &TextEdit,
-        rest: AtRest,
         error: bool,
         name: &str,
     ) {
@@ -1236,23 +1214,18 @@ impl<'a, 'p> Frame<'a, 'p> {
         let preedit = composing
             .filter(|c| focused && c.field == id)
             .map_or("", |c| &c.text);
-        let shown = if !focused {
-            rest.text.to_string()
-        } else if preedit.is_empty() {
-            e.text.clone()
+        let at_rest = e.mark_cut && !focused;
+        let mut shown = e.text.clone();
+        if !preedit.is_empty() {
+            shown.insert_str(e.cursor, preedit);
+        }
+        let line = if at_rest {
+            field_line(self.text, &shown, inner.w).0
         } else {
-            let mut s = e.text.clone();
-            s.insert_str(e.cursor, preedit);
-            s
+            self.layout(&shown, BODY)
         };
-        let min_size = rest.min_size.filter(|_| !focused);
-        let line = match min_size {
-            Some(min) => self.layout_fit(&shown, BODY, min, inner.w),
-            None => self.text.layout(&shown, BODY),
-        };
-        // Keep the caret in view.
         let caret = line.caret_x(e.cursor + preedit.len());
-        let scroll = if e.number && !focused {
+        let scroll = if at_rest {
             0.0
         } else {
             (caret - inner.w + ctl::CARET_MARGIN).max(0.0)
@@ -1273,7 +1246,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             );
         }
         if shown.is_empty() {
-            self.label(inner, rest.placeholder, BODY, t.fg_faint, Align::Start);
+            self.label(inner, placeholder, BODY, t.fg_faint, Align::Start);
         } else {
             self.text.draw(&mut self.cv, &line, x0, base, t.fg);
         }
@@ -1552,6 +1525,7 @@ mod tests {
             ("1010 1111 1010 1111 1010 1111 1010 1111", Keep::Start),
             ("199 years, 10 months, 4 weeks, 2 days", Keep::Start),
             ("y=123456789012*x+0.123456789", Keep::Start),
+            ("−1.234567890123456789e-7", Keep::Field),
             // y=x, both axes from −2e25 to −1e25. Even one coordinate
             // can be wider than half of the graph.
             (
@@ -1563,6 +1537,7 @@ mod tests {
             assert!(shown.contains('…'), "{shown}");
             match keep {
                 Keep::Start => assert!(shown.ends_with('…')),
+                Keep::Field => assert!(shown.ends_with("…e-7")),
                 Keep::End => assert!(shown.starts_with('…')),
                 Keep::Point => assert!(shown.contains("…, ≈−15") && shown.ends_with("…)")),
             }
@@ -1604,13 +1579,13 @@ mod tests {
     fn a_number_cut_in_its_field_says_so() {
         for (typed, shown) in [
             ("-10.93284", "-10.93…"),
-            ("1.23456789e-7", "1.2345…"),
+            ("1.23456789e-7", "1.23…e-7"),
             ("1234567890", "123456…"),
             ("-1234.5", "-1234.5"),
         ] {
             let mut e = TextEdit::new(typed, 24);
             for (number, focused) in [(false, false), (false, true), (true, true)] {
-                e.number = number;
+                e.mark_cut = number;
                 let ink = field_drawn(86.0, &e, focused);
                 assert_eq!(ink.text, typed);
                 let from_start = field_drawn(200.0, &e, focused).x;
@@ -1623,15 +1598,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_first_click_on_the_exponent_reaches_the_original_digit() {
+        let full = "-1.234567890123456e-108";
+        let (line, shown) = field_line(&mut Text::new(), full, 66.0);
+        assert!(shown.contains("…e-108"), "{shown}");
+        let x = line.caret_x(shown.len() - 2);
+        assert_eq!(
+            cut::original_byte(full, &shown, line.offset_at(x)),
+            full.len() - 2
+        );
+    }
+
     /// One that just fits stands whole.
     #[test]
     fn a_number_that_just_fits_is_whole() {
         let mut e = TextEdit::new("-10.93284", 24);
-        e.number = true;
+        e.mark_cut = true;
         let room = Text::new().width(&e.text, BODY);
         let w = room + 2.0 * ctl::FIELD_PAD_X;
         assert_eq!(field_drawn(w, &e, false).text, e.text);
-        assert!(field_drawn(w - 0.5, &e, false).text.ends_with('…'));
+        assert_eq!(field_drawn(w - 0.5, &e, false).text, e.text);
+        assert!(field_drawn(w - 0.51, &e, false).text.ends_with('…'));
     }
 
     /// A control is brought into view from where it is now, not from where

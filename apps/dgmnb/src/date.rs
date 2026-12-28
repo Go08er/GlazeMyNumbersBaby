@@ -66,7 +66,7 @@ impl DatePage {
             days: Calendar::new(today),
             offsets: std::array::from_fn(|_| {
                 let mut e = TextEdit::new("0", 3);
-                (e.digits_only, e.number) = (true, true);
+                (e.digits_only, e.mark_cut) = (true, true);
                 e
             }),
             told: None,

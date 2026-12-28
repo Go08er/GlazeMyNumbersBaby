@@ -58,6 +58,8 @@ pub enum Keep {
     Start,
     End,
     Point,
+    /// A field keeps its start and any exponent that was typed.
+    Field,
 }
 
 /// The text to paint instead of a line that overflows. Each caret is a
@@ -105,9 +107,9 @@ pub fn text(
 
 fn ordered(s: &str, carets: &[(usize, f32)], view: f32, mark: f32, keep: Keep) -> String {
     let width = |part: &[(usize, f32)]| part[part.len() - 1].1 - part[0].1;
-    let piece = |part: &[(usize, f32)], room: f32| {
+    let piece = |part: &[(usize, f32)], room: f32, end: bool| {
         let hidden = width(part) - room;
-        let offset = if keep == Keep::End { hidden } else { 0.0 };
+        let offset = if end { hidden } else { 0.0 };
         let Some(show) = glyphs(offset, room, hidden, mark, "…") else {
             return s[part[0].0..part[part.len() - 1].0].to_string();
         };
@@ -122,6 +124,27 @@ fn ordered(s: &str, carets: &[(usize, f32)], view: f32, mark: f32, keep: Keep) -
             })
             .collect()
     };
+    if keep == Keep::Field
+        && let Some(at) = s.rfind(['e', 'E'])
+        && s[..at].ends_with(|c: char| c.is_ascii_digit())
+        && let Some(i) = carets.iter().position(|&(b, _)| b == at)
+    {
+        let tail = &s[at + 1..];
+        let digits = tail.strip_prefix(['+', '-', '−']).unwrap_or(tail);
+        if !digits.is_empty() && digits.bytes().all(|d| d.is_ascii_digit()) {
+            let room = view - width(&carets[i..]);
+            if room >= mark {
+                return piece(&carets[..=i], room, false) + &s[at..];
+            }
+            // Even the exponent can overflow, e.g. e-0000000000300.
+            let j = i + 1 + usize::from(tail != digits);
+            let room = view - mark - width(&carets[i..=j]);
+            if room > mark {
+                let sign = &s[at..carets[j].0];
+                return format!("…{sign}{}", piece(&carets[j..], room, true));
+            }
+        }
+    }
     // "(x, y)": share the available width, giving either coordinate
     // whatever the other doesn't need.
     if keep == Keep::Point
@@ -131,9 +154,28 @@ fn ordered(s: &str, carets: &[(usize, f32)], view: f32, mark: f32, keep: Keep) -
         let y = &carets[i + 2..carets.len() - 1];
         let room = view - (width(carets) - width(x) - width(y));
         let left = (room / 2.0).max(room - width(y)).min(width(x));
-        return format!("({}, {})", piece(x, left), piece(y, room - left));
+        return format!(
+            "({}, {})",
+            piece(x, left, false),
+            piece(y, room - left, false)
+        );
     }
-    piece(carets, view)
+    piece(carets, view, keep == Keep::End)
+}
+
+/// The caret in the full field at a first click on its line at rest.
+/// A suffix after the ellipsis comes from the far end of the field.
+pub fn original_byte(full: &str, shown: &str, byte: usize) -> usize {
+    if full.starts_with(&shown[..byte]) {
+        return byte;
+    }
+    if shown[byte..].contains('…')
+        && let Some(at) = full.rfind(['e', 'E'])
+    {
+        // The exponent itself is also cut, leaving its sign between marks.
+        return at + byte - '…'.len_utf8();
+    }
+    full.len() - (shown.len() - byte)
 }
 
 #[cfg(test)]
@@ -153,6 +195,21 @@ mod tests {
         assert_eq!(shown(0.0), "1234…");
         assert_eq!(shown(2.0), "…56…");
         assert_eq!(shown(4.0), "…7890");
+    }
+
+    #[test]
+    fn a_field_keeps_the_exponent_that_was_typed() {
+        for (s, shown) in [
+            ("1234567890", "1234567…"),
+            ("1.23456789e-7", "1.23…e-7"),
+            ("-1,234567E+9", "-1,2…E+9"),
+            ("-4e-0000000000300", "…e-…0300"),
+        ] {
+            let carets: Vec<_> = (0..=s.len()).map(|i| (i, i as f32)).collect();
+            assert_eq!(ordered(s, &carets, 8.0, 1.0, Keep::Field), shown);
+        }
+        assert_eq!(original_byte("1.23456789e-7", "1.23…e-7", 2), 2);
+        assert_eq!(original_byte("1.23456789e-7", "1.23…e-7", 7), 10);
     }
 
     #[test]
