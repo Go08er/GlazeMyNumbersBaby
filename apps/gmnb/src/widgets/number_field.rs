@@ -215,8 +215,8 @@ impl NumberField {
             return false;
         }
         match key {
-            gdk::Key::Up | gdk::Key::KP_Up => self.step(gtk::ScrollType::StepForward),
-            gdk::Key::Down | gdk::Key::KP_Down => self.step(gtk::ScrollType::StepBackward),
+            gdk::Key::Up | gdk::Key::KP_Up => self.change(1.0),
+            gdk::Key::Down | gdk::Key::KP_Down => self.change(-1.0),
             gdk::Key::Escape if self.typed().is_some() => self.put_back(),
             _ => return false,
         }
@@ -245,16 +245,14 @@ impl NumberField {
     /// The typed number's turn: the slider goes to it, or to the nearest
     /// end; a text that is no number gives way to the old value.
     fn take(&self) {
-        self.change(None);
+        self.change(0.0);
     }
 
-    /// One step of the slider, as its own keys move it, from the number
-    /// typed if there is one.
-    fn step(&self, to: gtk::ScrollType) {
-        self.change(Some(to));
-    }
-
-    fn change(&self, step: Option<gtk::ScrollType>) {
+    /// The slider goes to the number typed, if there is one, and from there
+    /// `steps` of its steps on. Those are from the number the field shows:
+    /// from 43 % to 48 % where the slider may stand there (a theme's by its
+    /// `fine`), though the slider's own keys go to its stops.
+    fn change(&self, steps: f64) {
         let typed = self.typed();
         // The old text first: what the slider's handler writes comes over
         // it, and nothing does if the value stays.
@@ -266,12 +264,18 @@ impl NumberField {
             return;
         }
         let was = scale.value();
-        if let Some(n) = typed.and_then(|text| (self.read)(&text)) {
+        let typed = typed.and_then(|text| (self.read)(&text));
+        let shown = || (self.read)(&self.shown.borrow());
+        let from = if steps == 0.0 {
+            typed
+        } else {
+            typed.or_else(shown)
+        };
+        if let Some(from) = from {
             let range = scale.adjustment();
-            (self.set)(&scale, n.clamp(range.lower(), range.upper()));
-        }
-        if let Some(step) = step {
-            scale.emit_move_slider(step);
+            let allowed = |n: f64| n.clamp(range.lower(), range.upper());
+            let to = allowed(from) + steps * range.step_increment();
+            (self.set)(&scale, allowed(to));
         }
         if scale.value() != was
             && let Some(changed) = self.changed.borrow().as_ref()

@@ -413,7 +413,8 @@ fn a_number_typed_beside_a_slider() {
 }
 
 /// A theme's slider with `fine` keeps a number typed between its steps,
-/// after a restart too; the slider goes on by its steps. A theme loaded
+/// after a restart too, and Up and Down go on from it by a step; the slider
+/// itself keeps to its steps. A theme loaded
 /// again meanwhile builds the rows anew: the field typed in keeps its text
 /// and the focus.
 #[test]
@@ -452,11 +453,12 @@ fn a_number_typed_between_the_steps_of_a_themes_slider() {
     let err = run(
         "settings;wait:1500;optiontext;slide:wc-option-slider:0.44;optiontext;\
          focus:wc-option-field;focuskeys:43{enter};optiontext;\
+         focuskeys:{up};fieldtext;focuskeys:{down}{down};fieldtext;focuskeys:{up};\
          focuskeys:7;press:wc-reload-theme;wait:1500;fieldtext;focuskeys:{escape};\
          wait:800;quit",
     );
     assert_eq!(shows(&err), ["60%", "45%", "43%"], "{err}");
-    assert_eq!(field_texts(&err), ["7"], "{err}");
+    assert_eq!(field_texts(&err), ["48%", "38%", "7"], "{err}");
     let err = run("settings;wait:1500;optiontext;quit");
     assert_eq!(shows(&err), ["43%"], "after a restart: {err}");
 }
