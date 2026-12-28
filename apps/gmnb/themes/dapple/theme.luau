@@ -229,12 +229,10 @@ local function style(ctx: Ctx): Style
 	local faint = mix(ink, wall, 0.48)
 
 	local surface = if dark then mix(wall, black, 0.16) else mix(wall, white, 0.62)
-	-- Let the tree show through the graph. At night the wall reaches
-	-- at most 0.31 in red and green, 0.35 in blue (Ginkgo). By day even
-	-- the deepest shade leaves at least 0.42. Keep the plane within the
-	-- same bounds as the desktop shows through, white at night or black
-	-- by day.
-	local plane = if dark then alpha(black, 1 - 0.8 / (1 + 2.3 * see)) else alpha(white, 1 - 0.4 / (1 + 1.5 * see))
+	-- Let the tree show through the graph. As the wall thins, keep
+	-- enough paper under the small numbers, even over a black desktop
+	-- by day or a white one at night.
+	local plane = if dark then alpha(black, 1 - 0.8 / (1 + 3.4 * see)) else alpha(white, 1 - 0.4 / (1 + 5.5 * see))
 	local axis = alpha(ink, if dark then 0.70 else 0.81)
 	local second = if dark then mix(wall, white, 0.07) else mix(wall, white, 0.25)
 	local line = if dark then mix(wall, white, 0.20) else mix(wall, here.shade, 0.32)
