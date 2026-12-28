@@ -1,19 +1,20 @@
-//! Recursive-descent parser for equation text.
+//! Parser for equation text, which writes the flat form.
 //!
 //! Grammar (lowest to highest precedence):
 //!
 //! ```text
 //! input     := sum (relop sum)*                    relop: = < > ≤ ≥ <= >=
 //! sum       := product (('+' | '-') product)*
-//! product   := unary (('*' | '/' | '×' | '÷' | 'mod') unary)*
-//! unary     := ('-' | '+') unary | juxt
-//! juxt      := power power*                        implicit multiplication
-//! power     := postfix ('^' exponent)?             right associative
-//! exponent  := ('-' | '+') exponent | power
+//! product   := signs factors (('*' | '×' | 'mod') signs factors
+//!            | ('/' | '÷') signs factors-up-to-a-space | factors)*
+//! factors   := power power*                        implicit multiplication
+//! power     := postfix ('^' signs power)?          right associative
+//! signs     := ('-' | '+')*
 //! postfix   := primary ('!' | '!!' | '°')*
 //! primary   := number | variable | x | y | π | e | '(' sum ')' | '{' sum '}'
-//!            | '|' sum '|' | '√' power | '∛' power | function
-//! function  := name ('^' exponent)? ( '(' sum (',' sum)* ')' | ['-'] juxt-without-functions )
+//!            | '|' sum '|' | '√' power | '∛' power | '∜' power | function
+//! function  := (name ('^' signs power)? | 'log_' base) arguments
+//! arguments := '(' sum (',' sum)* ')' | ('-' | '+')? factors-up-to-a-function
 //! ```
 //!
 //! Implicit multiplication binds tighter than explicit `*` and `/`, matching
@@ -24,18 +25,36 @@
 //! `sin^2 x` / `sin²x` is `(sin x)²` and `sin^-1 x` / `sin⁻¹x` is `arcsin x`
 //! (an exponent exactly −1 as typed: `sin^-1.0000000000000001 x` is a power
 //! of sin, though its exponent's double is −1).
+//!
+//! How it is read: by precedence, left to right. Numbers and variables go
+//! straight to the list of nodes. What needs an operand first (`+`, `-`,
+//! `√`, `(`, `sin`) waits on a stack, and says how much its operand may
+//! still take in ([`Takes`]). When the next token is more than that, it
+//! writes its node behind the operand, and the one waiting below it is
+//! asked. In `1+2*3`, `+` takes in the `*`; in `1*2+3`, `*` doesn't take in
+//! the `+`.
+//!
+//! To add an operator, give it a line in [`binary`]. To add something with an
+//! operand of its own, open it in [`Parser::operand`] and say in
+//! [`Parser::finish`] what becomes of it.
+//!
+//! As long as the parser before this one exists (`old/parser.rs`, built for
+//! tests only), `old/tests.rs` compares the two on every text in this crate's
+//! files and on made ones: the same expression, or the same error at the same
+//! place. A change to what is read, meant or not, fails there.
 
-use crate::ast::{BinOp, Expr, Func, Lit};
+use crate::ast::{self, BinOp, Func, Lit};
 use crate::error::{EquationError, EvaluationErrorCode, SyntaxErrorCode};
-use crate::lexer::{ParseOptions, RelOp, Tok, Token, literal_texts, tokenize};
+use crate::flat::{Expr, Node, Part, View, What, cover};
+use crate::lexer::{ParseOptions, RelOp, Tok, Token, tokenize};
 use std::ops::Range;
 
 /// Result of parsing a whole input line: one or more sides separated by
 /// relation operators.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ParsedInput {
+pub struct ParsedInput<E = ast::Expr> {
     /// The sides, left to right (`sides.len() == rels.len() + 1`).
-    pub sides: Vec<Expr>,
+    pub sides: Vec<E>,
     /// Character spans of the sides.
     pub side_spans: Vec<Range<usize>>,
     /// Relation operators between consecutive sides, with their spans.
@@ -46,13 +65,10 @@ pub struct ParsedInput {
 }
 
 /// Parses a single expression (no relation operators allowed).
-pub fn parse_expression(input: &str) -> Result<Expr, EquationError> {
+pub fn parse_expression(input: &str) -> Result<ast::Expr, EquationError> {
     let parsed = parse_input(input, ParseOptions::default())?;
     if let Some((_, span)) = parsed.rels.first() {
-        return Err(EquationError::syntax(
-            SyntaxErrorCode::InvalidEquationFormat,
-            span.clone(),
-        ));
+        return err(SyntaxErrorCode::InvalidEquationFormat, span.clone());
     }
     Ok(parsed.sides.into_iter().next().expect("at least one side"))
 }
@@ -61,114 +77,186 @@ pub fn parse_expression(input: &str) -> Result<Expr, EquationError> {
 /// limit). Longer input is an equation error rather than unbounded work.
 pub const MAX_EXPRESSION_LEN: usize = 1000;
 
-/// Deepest expression tree accepted. Everything downstream (compilation,
-/// differentiation, analysis, `Drop`) walks trees recursively; this keeps
-/// them far inside a 2 MiB thread stack.
+/// Deepest expression accepted. Much of what comes after (compilation,
+/// differentiation, analysis, `Drop`) still goes into it recursively; this
+/// keeps that far inside a 2 MiB thread stack.
 pub const MAX_TREE_DEPTH: usize = 256;
+
+/// Deepest nesting accepted: each sign, each operand and each thing opened
+/// (a bracket, a function, an exponent) is a level. Far beyond anything typed
+/// by hand.
+const MAX_DEPTH: usize = 200;
 
 fn too_complex(span: Range<usize>) -> EquationError {
     EquationError::eval(EvaluationErrorCode::EquationTooComplexToPlot, span)
 }
 
+/// [`parse_flat`], with the sides in the form everything else still reads.
+pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, EquationError> {
+    let parsed = parse_flat(input, opts)?;
+    Ok(ParsedInput {
+        sides: parsed.sides.iter().map(|s| s.part().into()).collect(),
+        side_spans: parsed.side_spans,
+        rels: parsed.rels,
+        function_name: parsed.function_name,
+    })
+}
+
 /// Parses an input line into sides and relation operators.
 ///
-/// Input longer than [`MAX_EXPRESSION_LEN`], nested deeper than the parser
-/// allows, or producing a tree deeper than [`MAX_TREE_DEPTH`] is rejected
-/// with `EquationTooComplexToPlot`.
-pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, EquationError> {
-    let len = input.chars().count();
-    if len > MAX_EXPRESSION_LEN {
-        return Err(too_complex(0..len));
+/// Input longer than [`MAX_EXPRESSION_LEN`], nested deeper than
+/// [`MAX_DEPTH`], or producing an expression deeper than
+/// [`MAX_TREE_DEPTH`] is rejected with `EquationTooComplexToPlot`.
+pub(crate) fn parse_flat(
+    input: &str,
+    opts: ParseOptions,
+) -> Result<ParsedInput<Expr>, EquationError> {
+    let text: Vec<char> = input.chars().collect();
+    if text.len() > MAX_EXPRESSION_LEN {
+        return Err(too_complex(0..text.len()));
     }
     let mut toks = tokenize(input, opts)?;
     if toks.is_empty() {
-        return Err(EquationError::syntax(
-            SyntaxErrorCode::EmptyExpression,
-            0..len,
-        ));
+        return err(SyntaxErrorCode::EmptyExpression, 0..text.len());
     }
-    // Function definition head: `f(x) = …` (also `y(x) = …`).
-    let mut function_name = None;
-    if toks.len() >= 5 {
-        let head_name = match &toks[0].tok {
-            Tok::Var(n) => Some(n.clone()),
-            Tok::Y => Some("y".to_string()),
-            _ => None,
-        };
-        if let Some(name) = head_name
-            && toks[1].tok == Tok::LParen
-            && toks[2].tok == Tok::X
-            && toks[3].tok == Tok::RParen
-            && toks[4].tok == Tok::Rel(RelOp::Eq)
-        {
-            let span = toks[0].span.start..toks[3].span.end;
-            toks.drain(0..4);
-            toks.insert(0, Token { tok: Tok::Y, span });
-            function_name = Some(name);
-        }
-    }
-    // Whitespace before a token ends a denominator (`1/2 x` is x/2, as in
-    // the linear math format, while `1/2x` is 1/(2x)).
-    let chars: Vec<char> = input.chars().collect();
-    let space_before: Vec<bool> = toks
-        .iter()
-        .map(|t| {
-            t.span.start > 0
-                && t.span.start <= chars.len()
-                && chars[t.span.start - 1].is_whitespace()
-        })
-        .collect();
-    // What each number token stands for: the literals typed, in token
-    // order (a typed 1.0000000000000001 is held as 1 but is no 1). Each
-    // occurrence carries its own (`Lit`), never looked up by its double.
-    let mut typed = literal_texts(input, opts)?.into_iter();
-    let lits: Vec<Lit> = toks
-        .iter()
-        .map(|t| match t.tok {
-            Tok::Num(v) => match typed.next() {
-                Some((w, digits)) if w.to_bits() == v.to_bits() => Lit::typed(v, &digits),
-                _ => Lit::Near,
-            },
-            _ => Lit::Exact,
-        })
-        .collect();
-    let mut p = Parser {
-        toks: &toks,
-        space_before: &space_before,
-        lits: &lits,
-        pos: 0,
-        abs_depth: 0,
-        depth: 0,
-        len,
-    };
-    let mut parsed = p.parse_input()?;
+    let function_name = take_function_head(&mut toks);
+    let mut parsed = Parser::new(&text, &toks).input()?;
     parsed.function_name = function_name;
-    // Sums, products, implicit products and postfix operators are parsed
-    // iteratively, so the recursion limit alone does not bound tree depth.
+    // Sums, products and postfix operators make a deep expression without
+    // nesting, so the limit on nesting alone does not bound its depth.
     for (side, span) in parsed.sides.iter().zip(&parsed.side_spans) {
-        if side.depth_and_size().0 > MAX_TREE_DEPTH {
+        if side.part().depth() > MAX_TREE_DEPTH {
             return Err(too_complex(span.clone()));
         }
     }
     Ok(parsed)
 }
 
-/// Deepest parser recursion accepted. Every recursive grammar edge passes
-/// through a counted rule: each primary (so each group, `|…|`, radical and
-/// function), each prefix sign and each exponent. Far beyond anything typed
-/// by hand, far below stack limits.
-const MAX_DEPTH: usize = 200;
+/// A function definition head, `f(x) = …` (also `y(x) = …`), becomes `y = …`.
+/// Gives the function's name.
+fn take_function_head(toks: &mut Vec<Token>) -> Option<String> {
+    let [name, open, x, close, equals, ..] = toks.as_slice() else {
+        return None;
+    };
+    let name = match &name.tok {
+        Tok::Var(n) => n.clone(),
+        Tok::Y => "y".to_string(),
+        _ => return None,
+    };
+    let head = [&open.tok, &x.tok, &close.tok, &equals.tok];
+    if head != [&Tok::LParen, &Tok::X, &Tok::RParen, &Tok::Rel(RelOp::Eq)] {
+        return None;
+    }
+    let span = toks[0].span.start..close.span.end;
+    toks.splice(0..4, [Token { tok: Tok::Y, span }]);
+    Some(name)
+}
+
+/// How much an operand may still take in before it ends, from the least to
+/// the most.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Takes {
+    /// `^` only, as everything does.
+    Power,
+    /// Factors without a `*`, up to the next function name.
+    FactorsToFunction,
+    /// Factors without a `*`, up to the next space: `1/2 x` is `x/2`, as in
+    /// the linear math format, while `1/2x` is `1/(2x)`.
+    FactorsToSpace,
+    /// Factors without a `*`.
+    Factors,
+    /// `*`, `/` and `mod` too.
+    Product,
+    /// `+` and `-` too.
+    Sum,
+}
+
+/// An operator between two operands.
+struct Binary {
+    what: What,
+    /// What its left side must still take in for it to belong there.
+    left: Takes,
+    /// What its right side takes in: signs with factors behind them, then …
+    factors: Takes,
+    /// … what comes after those.
+    right: Takes,
+}
+
+fn binary(tok: &Tok) -> Option<Binary> {
+    use Takes::*;
+    let (what, left, factors, right) = match tok {
+        Tok::Plus => (What::Bin(BinOp::Add), Sum, Factors, Product),
+        Tok::Minus => (What::Bin(BinOp::Sub), Sum, Factors, Product),
+        Tok::Star => (What::Bin(BinOp::Mul), Product, Factors, Power),
+        Tok::Slash => (What::Bin(BinOp::Div), Product, FactorsToSpace, Power),
+        Tok::ModOp => (What::Call(Func::Mod), Product, Factors, Power),
+        Tok::Caret => (What::Bin(BinOp::Pow), Power, Power, Power),
+        _ => return None,
+    };
+    Some(Binary {
+        what,
+        left,
+        factors,
+        right,
+    })
+}
+
+/// Something that waits for its operand to end.
+struct Waiting<'a> {
+    open: Open<'a>,
+    takes: Takes,
+    /// Where its operand begins in the list of nodes.
+    operand: usize,
+    /// How deep the text is nested in here.
+    depth: usize,
+}
+
+/// What becomes of an operand that has ended.
+enum Open<'a> {
+    /// Nothing more: a side, the factors behind the signs, `+x`.
+    Plain,
+    /// It is the last operand of this node.
+    Node(What),
+    /// `∜x`, which is `root(x, 4)`.
+    FourthRoot,
+    /// `( … )` or `{ … }`, with the token that opened it.
+    Group(&'a Token),
+    /// `| … |`.
+    Bars(&'a Token),
+    /// The base of `log_( … )`.
+    LogBase(Call, &'a Token),
+    /// The exponent of `sin^2 x`, typed before the argument.
+    Exponent(Call),
+    /// An argument without parentheses.
+    Bare(Call),
+    /// One of the arguments in parentheses.
+    Argument(Call, &'a Token),
+}
+
+/// A function whose arguments are being read.
+struct Call {
+    func: Func,
+    name: Range<usize>,
+    arguments: usize,
+    exponent: Option<Vec<Node>>,
+}
+
+/// What the text must go on with.
+enum Next {
+    /// A number, a variable, or something that opens an operand.
+    Operand,
+    /// Something behind a finished operand.
+    Operator,
+}
 
 struct Parser<'a> {
+    text: &'a [char],
     toks: &'a [Token],
-    space_before: &'a [bool],
-    /// Per token: what a number token stands for exactly.
-    lits: &'a [Lit],
     pos: usize,
-    abs_depth: usize,
-    /// Current recursion depth (groups, unary signs, exponent chains).
-    depth: usize,
-    len: usize,
+    /// The side being read, as far as it is written.
+    nodes: Vec<Node>,
+    /// The innermost last.
+    waiting: Vec<Waiting<'a>>,
 }
 
 type PResult<T> = Result<T, EquationError>;
@@ -177,86 +265,121 @@ fn err<T>(code: SyntaxErrorCode, span: Range<usize>) -> PResult<T> {
     Err(EquationError::syntax(code, span))
 }
 
+fn unexpected<T>(t: &Token) -> PResult<T> {
+    let code = match t.tok {
+        Tok::RParen => SyntaxErrorCode::ParenthesisMismatch,
+        Tok::RBrace => SyntaxErrorCode::BracketMismatch,
+        Tok::Comma => SyntaxErrorCode::InvalidToken,
+        Tok::Rel(_) => SyntaxErrorCode::InvalidEquationFormat,
+        _ => SyntaxErrorCode::UnexpectedToken,
+    };
+    err(code, t.span.clone())
+}
+
+/// The token that closes what `open` opened, and the error if none does.
+fn closing(open: &Token) -> (Tok, EquationError) {
+    let (close, code) = match open.tok {
+        Tok::LBrace => (Tok::RBrace, SyntaxErrorCode::UnmatchedBracket),
+        _ => (Tok::RParen, SyntaxErrorCode::UnmatchedParenthesis),
+    };
+    (close, EquationError::syntax(code, open.span.clone()))
+}
+
+/// The node of a token that is an operand by itself.
+fn leaf(tok: &Tok) -> Option<What> {
+    Some(match tok {
+        Tok::Num(v, lit) => What::Num(*v, lit.clone()),
+        Tok::Var(name) => What::Var(name.as_str().into()),
+        Tok::X => What::X,
+        Tok::Y => What::Y,
+        Tok::Const(c) => What::Const(*c),
+        _ => return None,
+    })
+}
+
+fn begins_operand(tok: &Tok) -> bool {
+    let by_itself = matches!(
+        tok,
+        Tok::Num(..) | Tok::Var(_) | Tok::X | Tok::Y | Tok::Const(_)
+    );
+    let bracket = matches!(tok, Tok::LParen | Tok::LBrace | Tok::Pipe);
+    let root = matches!(tok, Tok::Sqrt | Tok::Cbrt | Tok::FourthRoot);
+    by_itself || bracket || root || matches!(tok, Tok::Func(_) | Tok::LogSub)
+}
+
+/// Whether `e` is exactly −1 as typed.
+fn is_minus_one(e: Part<'_>) -> bool {
+    match e.view() {
+        View::Neg(a) => a.exact_value() == Some(1.0),
+        _ => e.exact_value() == Some(-1.0),
+    }
+}
+
 impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<&'a Tok> {
-        self.toks.get(self.pos).map(|t| &t.tok)
+    fn new(text: &'a [char], toks: &'a [Token]) -> Parser<'a> {
+        Parser {
+            text,
+            toks,
+            pos: 0,
+            nodes: Vec::new(),
+            waiting: Vec::new(),
+        }
     }
 
-    fn peek_token(&self) -> Option<&'a Token> {
+    fn peek(&self) -> Option<&'a Token> {
         self.toks.get(self.pos)
     }
 
-    fn bump(&mut self) -> Option<&'a Token> {
-        let t = self.toks.get(self.pos);
-        if t.is_some() {
-            self.pos += 1;
+    /// The next token, which the text can't end before.
+    fn expect_more(&self) -> PResult<&'a Token> {
+        let end = self.text.len();
+        match self.peek() {
+            Some(t) => Ok(t),
+            None => err(SyntaxErrorCode::UnexpectedEndOfExpression, end..end),
         }
-        t
     }
 
-    fn eof_span(&self) -> Range<usize> {
-        self.len..self.len
+    /// Goes past the next token if it is `tok`.
+    fn skip(&mut self, tok: &Tok) -> bool {
+        let there = self.peek().is_some_and(|t| t.tok == *tok);
+        self.pos += usize::from(there);
+        there
     }
 
+    /// Where the last token read ends.
     fn prev_end(&self) -> usize {
-        if self.pos == 0 {
-            0
-        } else {
-            self.toks[self.pos - 1].span.end
+        match self.pos {
+            0 => 0,
+            n => self.toks[n - 1].span.end,
         }
     }
 
-    fn unexpected(&self, t: &Token) -> EquationError {
-        let code = match t.tok {
-            Tok::RParen => SyntaxErrorCode::ParenthesisMismatch,
-            Tok::RBrace => SyntaxErrorCode::BracketMismatch,
-            Tok::Comma => SyntaxErrorCode::InvalidToken,
-            Tok::Rel(_) => SyntaxErrorCode::InvalidEquationFormat,
-            _ => SyntaxErrorCode::UnexpectedToken,
-        };
-        EquationError::syntax(code, t.span.clone())
-    }
-
-    fn parse_input(&mut self) -> PResult<ParsedInput> {
-        if let Some(t) = self.peek_token()
+    fn input(mut self) -> PResult<ParsedInput<Expr>> {
+        if let Some(t) = self.peek()
             && let Tok::Rel(op) = t.tok
         {
-            let code = if op == RelOp::Eq {
-                SyntaxErrorCode::EqualWithoutEquation
-            } else {
-                SyntaxErrorCode::UnexpectedToken
+            let code = match op {
+                RelOp::Eq => SyntaxErrorCode::EqualWithoutEquation,
+                _ => SyntaxErrorCode::UnexpectedToken,
             };
             return err(code, t.span.clone());
         }
         let mut sides = Vec::new();
         let mut side_spans = Vec::new();
         let mut rels = Vec::new();
-        let start = self.peek_token().map(|t| t.span.start).unwrap_or(0);
-        sides.push(self.parse_sum()?);
-        side_spans.push(start..self.prev_end());
-        while let Some(t) = self.peek_token() {
-            match t.tok {
-                Tok::Rel(op) => {
-                    self.pos += 1;
-                    rels.push((op, t.span.clone()));
-                    match self.peek_token() {
-                        None => {
-                            return err(
-                                SyntaxErrorCode::UnexpectedEndOfExpression,
-                                self.eof_span(),
-                            );
-                        }
-                        Some(n) if matches!(n.tok, Tok::Rel(_)) => {
-                            return err(SyntaxErrorCode::UnexpectedToken, n.span.clone());
-                        }
-                        Some(_) => {}
-                    }
-                    let s = self.peek_token().map(|t| t.span.start).unwrap_or(self.len);
-                    sides.push(self.parse_sum()?);
-                    side_spans.push(s..self.prev_end());
-                }
-                _ => return Err(self.unexpected(t)),
+        loop {
+            let first = self.expect_more()?;
+            if let Tok::Rel(_) = first.tok {
+                return err(SyntaxErrorCode::UnexpectedToken, first.span.clone());
             }
+            sides.push(self.side()?);
+            side_spans.push(first.span.start..self.prev_end());
+            let Some(t) = self.peek() else { break };
+            let Tok::Rel(op) = t.tok else {
+                return unexpected(t);
+            };
+            self.pos += 1;
+            rels.push((op, t.span.clone()));
         }
         Ok(ParsedInput {
             sides,
@@ -266,419 +389,334 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Run `f` one recursion level deeper, refusing absurd nesting so that
-    /// pathological input (e.g. thousands of nested parentheses) becomes an
-    /// equation error instead of a stack overflow.
-    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
-        if self.depth >= MAX_DEPTH {
-            let span = self
-                .peek_token()
-                .map(|t| t.span.clone())
-                .unwrap_or(0..self.len);
-            return Err(too_complex(span));
-        }
-        self.depth += 1;
-        let r = f(self);
-        self.depth -= 1;
-        r
-    }
-
-    /// Sums are reached recursively only through primaries (groups, `|…|`,
-    /// function arguments), which are counted.
-    fn parse_sum(&mut self) -> PResult<Expr> {
-        let mut lhs = self.parse_product()?;
-        loop {
-            let op = match self.peek() {
-                Some(Tok::Plus) => BinOp::Add,
-                Some(Tok::Minus) => BinOp::Sub,
-                _ => break,
+    /// Reads one side: until what waited first, the side itself, has ended.
+    fn side(&mut self) -> PResult<Expr> {
+        let mut next = self.open(Open::Plain, 0)?;
+        while !self.waiting.is_empty() {
+            next = match next {
+                Next::Operand => self.operand()?,
+                Next::Operator => self.operator()?,
             };
-            self.pos += 1;
-            let rhs = self.parse_product()?;
-            lhs = Expr::bin(op, lhs, rhs);
         }
-        Ok(lhs)
+        let nodes = std::mem::take(&mut self.nodes);
+        Ok(Expr { nodes })
     }
 
-    fn parse_product(&mut self) -> PResult<Expr> {
-        let mut lhs = self.parse_unary()?;
+    /// Lets `open` wait for the operand that begins here, `levels` deeper.
+    fn wait(&mut self, open: Open<'a>, takes: Takes, levels: usize) {
+        self.waiting.push(Waiting {
+            open,
+            takes,
+            operand: self.nodes.len(),
+            depth: self.depth() + levels,
+        });
+    }
+
+    /// Lets `open` wait for a whole sum.
+    fn open(&mut self, open: Open<'a>, levels: usize) -> PResult<Next> {
+        self.wait(open, Takes::Sum, levels);
+        self.signs(Takes::Factors)
+    }
+
+    fn depth(&self) -> usize {
+        self.waiting.last().map_or(0, |w| w.depth)
+    }
+
+    /// Refuses absurd nesting ([`MAX_DEPTH`]).
+    fn check_depth(&self) -> PResult<()> {
+        if self.depth() < MAX_DEPTH {
+            return Ok(());
+        }
+        let all = 0..self.text.len();
+        Err(too_complex(self.peek().map_or(all, |t| t.span.clone())))
+    }
+
+    /// Writes the node whose operands are everything the innermost waiting
+    /// has of its operand so far.
+    fn node(&mut self, what: What) {
+        let start = self.waiting.last().map_or(0, |w| w.operand);
+        cover(&mut self.nodes, what, start);
+    }
+
+    fn leaf(&mut self, what: What) {
+        let start = self.nodes.len();
+        cover(&mut self.nodes, what, start);
+    }
+
+    /// Reads the signs before an operand that takes in `takes`.
+    fn signs(&mut self, takes: Takes) -> PResult<Next> {
         loop {
-            match self.peek() {
-                Some(Tok::Star) => {
-                    self.pos += 1;
-                    let rhs = self.parse_unary()?;
-                    lhs = Expr::bin(BinOp::Mul, lhs, rhs);
-                }
-                Some(Tok::Slash) => {
-                    self.pos += 1;
-                    let rhs = self.parse_denominator()?;
-                    lhs = Expr::bin(BinOp::Div, lhs, rhs);
-                }
-                Some(Tok::ModOp) => {
-                    self.pos += 1;
-                    let rhs = self.parse_unary()?;
-                    lhs = Expr::Call(Func::Mod, vec![lhs, rhs]);
-                }
-                // Factors left over after a denominator that ended at a
-                // space: `1/2 x` = (1/2)·x.
-                _ if self.can_start_factor(false) => {
-                    let rhs = self.parse_juxt(false, false)?;
-                    lhs = Expr::bin(BinOp::Mul, lhs, rhs);
-                }
-                _ => break,
+            self.check_depth()?;
+            if self.skip(&Tok::Minus) {
+                self.wait(Open::Node(What::Neg), Takes::Power, 1);
+            } else if self.skip(&Tok::Plus) {
+                self.wait(Open::Plain, Takes::Power, 1);
+            } else {
+                self.wait(Open::Plain, takes, 1);
+                return Ok(Next::Operand);
             }
         }
-        Ok(lhs)
     }
 
-    fn parse_denominator(&mut self) -> PResult<Expr> {
-        self.nested(|p| p.parse_denominator_inner())
+    /// Reads a number or a variable, or opens what has operands of its own.
+    fn operand(&mut self) -> PResult<Next> {
+        self.check_depth()?;
+        let t = self.expect_more()?;
+        self.pos += 1;
+        let root = |f| Open::Node(What::Call(f));
+        match t.tok {
+            Tok::LParen | Tok::LBrace => return self.group(Open::Group(t), t),
+            Tok::Pipe => {
+                self.expect_more()?;
+                return self.open(Open::Bars(t), 1);
+            }
+            Tok::Sqrt => self.wait(root(Func::Sqrt), Takes::Power, 1),
+            Tok::Cbrt => self.wait(root(Func::Cbrt), Takes::Power, 1),
+            Tok::FourthRoot => self.wait(Open::FourthRoot, Takes::Power, 1),
+            Tok::Func(func) => return self.function(func, t),
+            Tok::LogSub => return self.log_base(t),
+            _ => {
+                let Some(what) = leaf(&t.tok) else {
+                    return unexpected(t);
+                };
+                self.leaf(what);
+                return Ok(Next::Operator);
+            }
+        }
+        Ok(Next::Operand)
     }
 
-    fn parse_denominator_inner(&mut self) -> PResult<Expr> {
+    /// Opens `( … )` or `{ … }`, whose first token `opened` has been read.
+    fn group(&mut self, open: Open<'a>, opened: &Token) -> PResult<Next> {
+        let (close, unmatched) = closing(opened);
         match self.peek() {
-            Some(Tok::Minus) => {
-                self.pos += 1;
-                Ok(Expr::Neg(Box::new(self.parse_denominator()?)))
-            }
-            Some(Tok::Plus) => {
-                self.pos += 1;
-                self.parse_denominator()
-            }
-            _ => self.parse_juxt(false, true),
+            None => Err(unmatched),
+            Some(t) if t.tok == close => err(SyntaxErrorCode::UnexpectedToken, t.span.clone()),
+            Some(_) => self.open(open, 1),
         }
     }
 
-    fn parse_unary(&mut self) -> PResult<Expr> {
-        self.nested(|p| p.parse_unary_inner())
-    }
-
-    fn parse_unary_inner(&mut self) -> PResult<Expr> {
-        match self.peek() {
-            Some(Tok::Minus) => {
-                self.pos += 1;
-                Ok(Expr::Neg(Box::new(self.parse_unary()?)))
-            }
-            Some(Tok::Plus) => {
-                self.pos += 1;
-                self.parse_unary()
-            }
-            _ => self.parse_juxt(false, false),
-        }
-    }
-
-    fn can_start_factor(&self, stop_at_func: bool) -> bool {
-        match self.peek() {
-            Some(Tok::Num(_) | Tok::Var(_) | Tok::X | Tok::Y | Tok::Const(_)) => true,
-            Some(Tok::LParen | Tok::LBrace | Tok::Sqrt | Tok::Cbrt | Tok::FourthRoot) => true,
-            Some(Tok::Func(_) | Tok::LogSub) => !stop_at_func,
-            Some(Tok::Pipe) => self.abs_depth == 0,
-            _ => false,
-        }
-    }
-
-    fn parse_juxt(&mut self, stop_at_func: bool, stop_at_space: bool) -> PResult<Expr> {
-        let mut lhs = self.parse_power()?;
-        while self.can_start_factor(stop_at_func)
-            && !(stop_at_space && self.space_before.get(self.pos).copied().unwrap_or(false))
-        {
-            let rhs = self.parse_power()?;
-            lhs = Expr::bin(BinOp::Mul, lhs, rhs);
-        }
-        Ok(lhs)
-    }
-
-    fn parse_power(&mut self) -> PResult<Expr> {
-        let base = self.parse_postfix()?;
-        if self.peek() == Some(&Tok::Caret) {
-            self.pos += 1;
-            let exp = self.parse_exponent()?;
-            return Ok(Expr::bin(BinOp::Pow, base, exp));
-        }
-        Ok(base)
-    }
-
-    fn parse_exponent(&mut self) -> PResult<Expr> {
-        self.nested(|p| p.parse_exponent_inner())
-    }
-
-    fn parse_exponent_inner(&mut self) -> PResult<Expr> {
-        match self.peek() {
-            Some(Tok::Minus) => {
-                self.pos += 1;
-                Ok(Expr::Neg(Box::new(self.parse_exponent()?)))
-            }
-            Some(Tok::Plus) => {
-                self.pos += 1;
-                self.parse_exponent()
-            }
-            _ => self.parse_power(),
-        }
-    }
-
-    fn parse_postfix(&mut self) -> PResult<Expr> {
-        let mut e = self.parse_primary()?;
-        loop {
-            match self.peek() {
-                Some(Tok::Bang) => {
-                    let first = self.bump().expect("peeked");
-                    let double = matches!(self.peek_token(), Some(t) if t.tok == Tok::Bang && t.span.start == first.span.end);
-                    if double {
-                        self.pos += 1;
-                        e = Expr::Call(Func::DoubleFactorial, vec![e]);
-                    } else {
-                        e = Expr::Call(Func::Factorial, vec![e]);
-                    }
-                }
-                Some(Tok::Degree) => {
-                    self.pos += 1;
-                    e = Expr::Degrees(Box::new(e));
-                }
-                _ => break,
-            }
-        }
-        Ok(e)
-    }
-
-    /// Parses `( … )` or `{ … }` after the opening token has been consumed.
-    fn parse_group(&mut self, open: &Token) -> PResult<Expr> {
-        let (close, unmatched) = if open.tok == Tok::LBrace {
-            (Tok::RBrace, SyntaxErrorCode::UnmatchedBracket)
-        } else {
-            (Tok::RParen, SyntaxErrorCode::UnmatchedParenthesis)
+    fn function(&mut self, func: Func, name: &Token) -> PResult<Next> {
+        let call = Call {
+            func,
+            name: name.span.clone(),
+            arguments: 0,
+            exponent: None,
         };
-        if self.peek() == Some(&close) {
-            let t = self.bump().expect("peeked");
+        if self.skip(&Tok::Caret) {
+            self.wait(Open::Exponent(call), Takes::Power, 1);
+            return self.signs(Takes::Power);
+        }
+        self.arguments(call)
+    }
+
+    /// Reads the base of `log_b`, its first argument.
+    fn log_base(&mut self, name: &Token) -> PResult<Next> {
+        let call = Call {
+            func: Func::LogBase,
+            name: name.span.clone(),
+            arguments: 1,
+            exponent: None,
+        };
+        let t = self.expect_more()?;
+        self.pos += 1;
+        if let Tok::LParen | Tok::LBrace = t.tok {
+            return self.group(Open::LogBase(call, t), t);
+        }
+        let Some(what) = leaf(&t.tok) else {
+            return unexpected(t);
+        };
+        self.leaf(what);
+        self.arguments(call)
+    }
+
+    /// Opens the arguments: in parentheses, or factors up to a function name.
+    fn arguments(&mut self, call: Call) -> PResult<Next> {
+        let t = self.expect_more()?;
+        match &t.tok {
+            Tok::LParen | Tok::LBrace => {
+                self.pos += 1;
+                return self.argument(call, t);
+            }
+            Tok::Minus | Tok::Plus => {}
+            tok if begins_operand(tok) => {}
+            _ => return unexpected(t),
+        }
+        let takes = Takes::FactorsToFunction;
+        self.wait(Open::Bare(call), takes, 1);
+        if self.skip(&Tok::Minus) {
+            self.wait(Open::Node(What::Neg), takes, 0);
+        } else {
+            self.skip(&Tok::Plus);
+        }
+        Ok(Next::Operand)
+    }
+
+    /// Opens the next of the arguments in parentheses.
+    fn argument(&mut self, call: Call, opened: &'a Token) -> PResult<Next> {
+        if let Some(t) = self.peek()
+            && t.tok == Tok::Comma
+        {
             return err(SyntaxErrorCode::UnexpectedToken, t.span.clone());
         }
-        if self.peek().is_none() {
-            return err(unmatched, open.span.clone());
-        }
-        let saved = self.abs_depth;
-        self.abs_depth = 0;
-        let inner = self.parse_sum()?;
-        self.abs_depth = saved;
-        match self.peek_token() {
-            Some(t) if t.tok == close => {
-                self.pos += 1;
-                Ok(inner)
-            }
-            None => err(unmatched, open.span.clone()),
-            Some(t) => Err(self.unexpected(t)),
-        }
+        self.group(Open::Argument(call, opened), opened)
     }
 
-    fn parse_primary(&mut self) -> PResult<Expr> {
-        self.nested(|p| p.parse_primary_inner())
-    }
-
-    fn parse_primary_inner(&mut self) -> PResult<Expr> {
-        let Some(t) = self.bump() else {
-            return err(SyntaxErrorCode::UnexpectedEndOfExpression, self.eof_span());
-        };
-        match &t.tok {
-            Tok::Num(v) => Ok(Expr::Num(*v, self.lits[self.pos - 1].clone())),
-            Tok::Var(n) => Ok(Expr::Var(n.clone())),
-            Tok::X => Ok(Expr::X),
-            Tok::Y => Ok(Expr::Y),
-            Tok::Const(c) => Ok(Expr::Const(*c)),
-            Tok::LParen | Tok::LBrace => self.parse_group(t),
-            Tok::Pipe => {
-                if self.peek().is_none() {
-                    return err(SyntaxErrorCode::UnexpectedEndOfExpression, self.eof_span());
-                }
-                self.abs_depth += 1;
-                let inner = self.parse_sum()?;
-                self.abs_depth -= 1;
-                match self.peek_token() {
-                    Some(c) if c.tok == Tok::Pipe => {
-                        self.pos += 1;
-                        Ok(Expr::Call(Func::Abs, vec![inner]))
-                    }
-                    None => err(SyntaxErrorCode::InvalidEquationSyntax, t.span.clone()),
-                    Some(c) => Err(self.unexpected(c)),
-                }
-            }
-            Tok::Sqrt => Ok(Expr::Call(Func::Sqrt, vec![self.parse_power()?])),
-            Tok::Cbrt => Ok(Expr::Call(Func::Cbrt, vec![self.parse_power()?])),
-            Tok::FourthRoot => Ok(Expr::Call(
-                Func::Root,
-                vec![self.parse_power()?, Expr::exact(4.0)],
-            )),
-            Tok::Func(f) => self.parse_function(*f, t.span.clone()),
-            Tok::LogSub => {
-                let base = match self.peek_token() {
-                    None => {
-                        return err(SyntaxErrorCode::UnexpectedEndOfExpression, self.eof_span());
-                    }
-                    Some(b) => match &b.tok {
-                        Tok::Num(v) => {
-                            self.pos += 1;
-                            Expr::Num(*v, self.lits[self.pos - 1].clone())
-                        }
-                        Tok::Var(n) => {
-                            self.pos += 1;
-                            Expr::Var(n.clone())
-                        }
-                        Tok::X => {
-                            self.pos += 1;
-                            Expr::X
-                        }
-                        Tok::Y => {
-                            self.pos += 1;
-                            Expr::Y
-                        }
-                        Tok::Const(c) => {
-                            self.pos += 1;
-                            Expr::Const(*c)
-                        }
-                        Tok::LParen | Tok::LBrace => {
-                            self.pos += 1;
-                            self.parse_group(b)?
-                        }
-                        _ => return Err(self.unexpected(b)),
-                    },
-                };
-                let arg = self.parse_function_args(Func::Log, t.span.clone())?;
-                if arg.len() != 1 {
-                    return err(
-                        SyntaxErrorCode::IncorrectNumParameter,
-                        t.span.start..self.prev_end(),
-                    );
-                }
-                Ok(Expr::Call(
-                    Func::LogBase,
-                    vec![base, arg.into_iter().next().expect("one arg")],
-                ))
-            }
-            _ => Err(self.unexpected(t)),
+    /// Goes on behind a finished operand: with an operator, if what waits
+    /// for the operand takes it in, else the operand has ended.
+    fn operator(&mut self) -> PResult<Next> {
+        if self.postfix() {
+            return Ok(Next::Operator);
         }
-    }
-
-    /// Parses the argument list of a function: either parenthesised and
-    /// comma separated, or an unparenthesised implicit-product chain.
-    fn parse_function_args(&mut self, _f: Func, name_span: Range<usize>) -> PResult<Vec<Expr>> {
-        match self.peek_token() {
-            None => err(SyntaxErrorCode::UnexpectedEndOfExpression, self.eof_span()),
-            Some(open) if open.tok == Tok::LParen || open.tok == Tok::LBrace => {
-                self.pos += 1;
-                let close = if open.tok == Tok::LBrace {
-                    Tok::RBrace
-                } else {
-                    Tok::RParen
-                };
-                let unmatched = if open.tok == Tok::LBrace {
-                    SyntaxErrorCode::UnmatchedBracket
-                } else {
-                    SyntaxErrorCode::UnmatchedParenthesis
-                };
-                let saved = self.abs_depth;
-                self.abs_depth = 0;
-                let mut args = Vec::new();
-                loop {
-                    match self.peek_token() {
-                        None => return err(unmatched, open.span.clone()),
-                        Some(t) if t.tok == close => {
-                            return err(SyntaxErrorCode::UnexpectedToken, t.span.clone());
-                        }
-                        Some(t) if t.tok == Tok::Comma => {
-                            return err(SyntaxErrorCode::UnexpectedToken, t.span.clone());
-                        }
-                        _ => {}
-                    }
-                    args.push(self.parse_sum()?);
-                    match self.peek_token() {
-                        Some(t) if t.tok == Tok::Comma => {
-                            self.pos += 1;
-                        }
-                        Some(t) if t.tok == close => {
-                            self.pos += 1;
-                            break;
-                        }
-                        None => return err(unmatched, open.span.clone()),
-                        Some(t) => return Err(self.unexpected(t)),
-                    }
-                }
-                self.abs_depth = saved;
-                Ok(args)
-            }
-            Some(t) => {
-                if !matches!(
-                    t.tok,
-                    Tok::Minus
-                        | Tok::Plus
-                        | Tok::Num(_)
-                        | Tok::Var(_)
-                        | Tok::X
-                        | Tok::Y
-                        | Tok::Const(_)
-                        | Tok::Func(_)
-                        | Tok::LogSub
-                        | Tok::Sqrt
-                        | Tok::Cbrt
-                        | Tok::FourthRoot
-                        | Tok::Pipe
-                ) {
-                    let _ = name_span;
-                    return Err(self.unexpected(t));
-                }
-                let arg = match t.tok {
-                    Tok::Minus => {
-                        self.pos += 1;
-                        Expr::Neg(Box::new(self.parse_juxt(true, false)?))
-                    }
-                    Tok::Plus => {
-                        self.pos += 1;
-                        self.parse_juxt(true, false)?
-                    }
-                    _ => self.parse_juxt(true, false)?,
-                };
-                Ok(vec![arg])
-            }
-        }
-    }
-
-    fn parse_function(&mut self, f: Func, name_span: Range<usize>) -> PResult<Expr> {
-        let mut power = None;
-        if self.peek() == Some(&Tok::Caret) {
+        let takes = self.waiting.last().map_or(Takes::Power, |w| w.takes);
+        if let Some(op) = self.peek().and_then(|t| binary(&t.tok))
+            && takes >= op.left
+        {
             self.pos += 1;
-            power = Some(self.parse_exponent()?);
+            self.wait(Open::Node(op.what), op.right, 0);
+            return self.signs(op.factors);
         }
-        let args = self.parse_function_args(f, name_span.clone())?;
-        let full_span = name_span.start..self.prev_end();
-        let f = match (f, args.len()) {
-            (Func::Log, 2) => Func::LogBase,
-            (f, _) => f,
-        };
-        let (min, max) = if f == Func::Log { (1, 2) } else { f.arity() };
-        if args.len() < min || args.len() > max {
-            return err(SyntaxErrorCode::IncorrectNumParameter, full_span);
+        if self.factor_follows(takes) {
+            // In a product, these are factors left over after a denominator
+            // that ended at a space: `1/2 x y` is (1/2)·(x·y).
+            let right = if takes >= Takes::Product {
+                Takes::Factors
+            } else {
+                Takes::Power
+            };
+            self.wait(Open::Node(What::Bin(BinOp::Mul)), right, 0);
+            return Ok(Next::Operand);
         }
-        let call = Expr::Call(f, args);
-        Ok(match power {
-            None => call,
-            Some(p) => {
-                // f⁻¹ is the inverse function only for an exponent exactly
-                // −1 as typed: sin^-1.0000000000000001(x) is a power of sin.
-                if is_minus_one(&p)
-                    && let Some(inv) = f.inverse()
-                {
-                    let Expr::Call(_, args) = call else {
-                        unreachable!()
-                    };
-                    return Ok(Expr::Call(inv, args));
-                }
-                Expr::bin(BinOp::Pow, call, p)
-            }
-        })
+        self.finish()
     }
-}
 
-/// Whether `e` is exactly −1 as typed.
-fn is_minus_one(e: &Expr) -> bool {
-    match e {
-        Expr::Neg(a) => a.exact_value() == Some(1.0),
-        _ => e.exact_value() == Some(-1.0),
+    fn postfix(&mut self) -> bool {
+        let Some(t) = self.peek() else { return false };
+        let what = match t.tok {
+            Tok::Degree => What::Degrees,
+            // `x! !` is the factorial of a factorial.
+            Tok::Bang => match self.toks.get(self.pos + 1) {
+                Some(u) if u.tok == Tok::Bang && u.span.start == t.span.end => {
+                    self.pos += 1;
+                    What::Call(Func::DoubleFactorial)
+                }
+                _ => What::Call(Func::Factorial),
+            },
+            _ => return false,
+        };
+        self.pos += 1;
+        self.node(what);
+        true
+    }
+
+    /// Whether the operand takes in the next token as a factor without `*`.
+    fn factor_follows(&self, takes: Takes) -> bool {
+        let Some(t) = self.peek() else { return false };
+        let is_function = matches!(t.tok, Tok::Func(_) | Tok::LogSub);
+        let after_space = t.span.start > 0 && self.text[t.span.start - 1].is_whitespace();
+        let taken = match takes {
+            Takes::Power => false,
+            Takes::FactorsToFunction => !is_function,
+            Takes::FactorsToSpace => !after_space,
+            Takes::Factors | Takes::Product | Takes::Sum => true,
+        };
+        taken && begins_operand(&t.tok) && !(t.tok == Tok::Pipe && self.in_bars())
+    }
+
+    /// Whether the innermost bracket is `|`, so that another `|` closes it.
+    fn in_bars(&self) -> bool {
+        let is_bars = |w: &Waiting<'_>| match w.open {
+            Open::Bars(_) => Some(true),
+            Open::Group(_) | Open::LogBase(..) | Open::Argument(..) => Some(false),
+            _ => None,
+        };
+        self.waiting.iter().rev().find_map(is_bars).unwrap_or(false)
+    }
+
+    /// The operand has ended: what waited for it gets it.
+    fn finish(&mut self) -> PResult<Next> {
+        let Some(done) = self.waiting.pop() else {
+            return Ok(Next::Operator);
+        };
+        match done.open {
+            Open::Plain => {}
+            Open::Node(what) => self.node(what),
+            Open::FourthRoot => {
+                self.leaf(What::Num(4.0, Lit::Exact));
+                self.node(What::Call(Func::Root));
+            }
+            Open::Group(opened) => self.close(opened)?,
+            Open::Bars(opened) => self.close_bars(opened)?,
+            Open::LogBase(call, opened) => {
+                self.close(opened)?;
+                return self.arguments(call);
+            }
+            Open::Exponent(mut call) => {
+                call.exponent = Some(self.nodes.split_off(done.operand));
+                return self.arguments(call);
+            }
+            Open::Bare(mut call) => {
+                call.arguments += 1;
+                self.call(call)?;
+            }
+            Open::Argument(mut call, opened) => {
+                call.arguments += 1;
+                if self.skip(&Tok::Comma) {
+                    return self.argument(call, opened);
+                }
+                self.close(opened)?;
+                self.call(call)?;
+            }
+        }
+        Ok(Next::Operator)
+    }
+
+    fn close(&mut self, opened: &Token) -> PResult<()> {
+        let (close, unmatched) = closing(opened);
+        if self.skip(&close) {
+            return Ok(());
+        }
+        self.peek().map_or(Err(unmatched), unexpected)
+    }
+
+    fn close_bars(&mut self, opened: &Token) -> PResult<()> {
+        if self.skip(&Tok::Pipe) {
+            self.node(What::Call(Func::Abs));
+            return Ok(());
+        }
+        match self.peek() {
+            None => err(SyntaxErrorCode::InvalidEquationSyntax, opened.span.clone()),
+            Some(t) => unexpected(t),
+        }
+    }
+
+    /// Writes a call whose arguments are all there, and its exponent.
+    fn call(&mut self, call: Call) -> PResult<()> {
+        let func = match (call.func, call.arguments) {
+            (Func::Log, 2) => Func::LogBase,
+            (func, _) => func,
+        };
+        let (least, most) = func.arity();
+        if !(least..=most).contains(&call.arguments) {
+            let span = call.name.start..self.prev_end();
+            return err(SyntaxErrorCode::IncorrectNumParameter, span);
+        }
+        let Some(exponent) = call.exponent else {
+            self.node(What::Call(func));
+            return Ok(());
+        };
+        // f⁻¹ is the inverse function only for an exponent exactly −1 as
+        // typed: sin^-1.0000000000000001(x) is a power of sin.
+        if is_minus_one(Part(&exponent))
+            && let Some(inverse) = func.inverse()
+        {
+            self.node(What::Call(inverse));
+            return Ok(());
+        }
+        self.node(What::Call(func));
+        self.nodes.extend(exponent);
+        self.node(What::Bin(BinOp::Pow));
+        Ok(())
     }
 }
 
@@ -817,7 +855,7 @@ mod tests {
         assert_eq!(p.rels[0].0, RelOp::Ge);
         let p = parse_input("f(x) = x^2", ParseOptions::default()).unwrap();
         assert_eq!(p.function_name.as_deref(), Some("f"));
-        assert_eq!(p.sides[0], Expr::Y);
+        assert_eq!(p.sides[0], ast::Expr::Y);
         // Not a function definition: multiplication.
         let p = parse_input("a(x+1) = y", ParseOptions::default()).unwrap();
         assert_eq!(p.function_name, None);

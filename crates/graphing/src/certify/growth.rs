@@ -16,10 +16,12 @@
 //! [`Claim::Limit`]: super::cert::Claim::Limit
 
 use std::cmp::Ordering;
+use std::convert::Infallible;
 
 use super::cert::{R, To, Toward};
 use super::fun::{Fun, affine};
 use crate::ast::{BinOp, Expr, Func};
+use crate::flat::{Asks, Below, Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, taylor};
 use crate::simplify::q::Q;
@@ -327,15 +329,15 @@ fn dec(iv: Interval) -> DecInterval {
 /// c^k for an enclosure c of one sign and an exact k (a negative c only for
 /// a whole k or an odd root, `odd`): the enclosure, or none.
 fn power(c: Interval, k: Q, odd: bool) -> Option<Interval> {
-    if c.gt0() {
-        let v = elem::pow(&dec(c), &dec(k.interval()));
-        return (!v.is_empty() && v.iv.is_bounded()).then_some(v.iv);
+    let below = c.lt0() && odd;
+    let size = if below { -c } else { c };
+    if !size.gt0() {
+        return None;
     }
-    if c.lt0() && odd {
-        let m = power(-c, k, odd)?;
-        return Some(if k.numer() % 2 == 0 { m } else { -m });
-    }
-    None
+    let v = elem::pow(&dec(size), &dec(k.interval()));
+    let v = (!v.is_empty() && v.iv.is_bounded()).then_some(v.iv)?;
+    let odd_power = k.numer() % 2 != 0;
+    Some(if below && odd_power { -v } else { v })
 }
 
 /// a^k for an exact k; `odd`: k is whole, or written p/q with q odd, so a
@@ -590,6 +592,73 @@ fn at_inf(up: bool, phi: &dyn Fn(&DecInterval) -> DecInterval) -> Asy {
     }
 }
 
+/// The n-th root of a, for a degree n free of x.
+fn root(a: Asy, n: Part<'_>) -> Asy {
+    let n = crate::compile::syntactic_rational(&n.tree(), crate::compile::Reading::Typed);
+    match n {
+        Some((n, 1)) if n != 0 => match Q::new(1, i128::from(n)) {
+            Some(k) => pow_q(a, k, n % 2 != 0),
+            None => Unknown,
+        },
+        _ => Unknown,
+    }
+}
+
+/// log_b a, for a base b free of x.
+fn log(b: Asy, a: Asy) -> Asy {
+    let Fin { l, .. } = b else {
+        return Unknown;
+    };
+    if !l.gt0() {
+        return Unknown;
+    }
+    let lb = elem::ln(&dec(l));
+    if lb.is_empty() || lb.iv.contains_zero() || !lb.iv.is_bounded() {
+        return Unknown;
+    }
+    mul(
+        ln(a),
+        Fin {
+            l: lb.iv.recip(),
+            from: None,
+        },
+    )
+}
+
+/// max(a, b), or min(a, b).
+fn extreme(max: bool, a: Asy, b: Asy) -> Asy {
+    match (as_fin(a), as_fin(b), as_inf(a), as_inf(b)) {
+        (Some((l1, _)), Some((l2, _)), ..) => {
+            let m = if max {
+                elem::max(&dec(l1), &dec(l2))
+            } else {
+                elem::min(&dec(l1), &dec(l2))
+            };
+            Fin {
+                l: m.iv,
+                from: None,
+            }
+        }
+        // One unbounded, the other settling: max picks the
+        // one going to +∞, min the one going to −∞.
+        (Some(_), None, _, Some(s)) => {
+            if s == max {
+                b
+            } else {
+                a
+            }
+        }
+        (None, Some(_), Some(s), _) => {
+            if s == max {
+                a
+            } else {
+                b
+            }
+        }
+        _ => Unknown,
+    }
+}
+
 /// Reads a tree as x → `at`.
 struct Cx<'a, 'f> {
     f: &'a Fun<'f>,
@@ -603,7 +672,7 @@ impl Cx<'_, '_> {
     }
 
     /// An x-free tree's value.
-    fn constant(&self, e: &Expr) -> Asy {
+    fn constant(&self, e: Part<'_>) -> Asy {
         // (With the simplifier's exact reading of numbers only.)
         if self.f.simplifier
             && let Some((a, b)) = affine(e)
@@ -613,8 +682,9 @@ impl Cx<'_, '_> {
             return Zero;
         }
         // (Literals and sliders alone by their exact value.)
-        let v = crate::compile::typed_enclosure(e, &self.ctx.opts)
-            .unwrap_or_else(|| taylor(e, Interval::point(0.0), 0, &self.ctx)[0]);
+        let e = e.tree();
+        let v = crate::compile::typed_enclosure(&e, &self.ctx.opts)
+            .unwrap_or_else(|| taylor(&e, Interval::point(0.0), 0, &self.ctx)[0]);
         if v.is_empty() || v.dec < Dec::Def || !v.iv.is_bounded() {
             return Unknown;
         }
@@ -677,153 +747,114 @@ impl Cx<'_, '_> {
         }
     }
 
-    fn asy(&self, e: &Expr) -> Asy {
+    fn asy(&self, e: Part<'_>) -> Asy {
+        let asks = |e| Ok::<_, Infallible>(self.asks(e));
+        let Ok(a) = e.up_by(asks, |e, below| Ok(self.node(e, below)));
+        a
+    }
+
+    /// Which operands a node is read from, or how it behaves as it stands.
+    fn asks<'e>(&self, e: Part<'e>) -> Asks<'e, Asy> {
         if !e.contains_x() {
-            return self.constant(e);
+            return Asks::Nothing(self.constant(e));
         }
         if self.f.simplifier
             && let Some((a, b)) = affine(e)
         {
-            return self.affine(a, b);
+            return Asks::Nothing(self.affine(a, b));
         }
-        match e {
-            Expr::X => match self.at {
-                Toward::PosInf => dom(Interval::point(1.0), Q::ONE, Q::ZERO),
-                Toward::NegInf => dom(Interval::point(-1.0), Q::ONE, Q::ZERO),
-                Toward::Right(p) | Toward::Left(p) => {
-                    let right = matches!(self.at, Toward::Right(_));
-                    if p.0 == 0.0 {
-                        let c = if right { 1.0 } else { -1.0 };
-                        dom(Interval::point(c), Q::ONE.neg().unwrap_or(Q::ZERO), Q::ZERO)
-                    } else {
-                        Fin {
-                            l: Interval::point(p.0),
-                            from: Some(right),
-                        }
-                    }
-                }
-            },
-            Expr::Neg(a) => neg(self.asy(a)),
-            Expr::Bin(op, a, b) => {
-                let (x, y) = (a.as_ref(), b.as_ref());
+        match e.view() {
+            View::Bin(BinOp::Pow, a, k) if !k.contains_x() => Asks::Only(a),
+            _ => Asks::Children,
+        }
+    }
+
+    /// How a node behaves, from its operands (`below`).
+    fn node(&self, e: Part<'_>, below: Below<'_, Asy>) -> Asy {
+        match e.view() {
+            View::X => self.x(),
+            View::Neg(_) => neg(below.one()),
+            View::Bin(BinOp::Pow, _, k) if !k.contains_x() => self.pow(below.one(), k),
+            View::Bin(op, ..) => {
+                let (a, b) = below.two();
                 match op {
-                    BinOp::Add => add(self.asy(x), self.asy(y)),
-                    BinOp::Sub => add(self.asy(x), neg(self.asy(y))),
-                    BinOp::Mul => mul(self.asy(x), self.asy(y)),
-                    BinOp::Div => mul(self.asy(x), recip(self.asy(y))),
-                    BinOp::Pow => self.pow(x, y),
+                    BinOp::Add => add(a, b),
+                    BinOp::Sub => add(a, neg(b)),
+                    BinOp::Mul => mul(a, b),
+                    BinOp::Div => mul(a, recip(b)),
+                    // a^b with b varying: e^(b·ln a), a > 0.
+                    BinOp::Pow => exp(mul(b, ln(a))),
                 }
             }
-            Expr::Call(func, args) => self.call(*func, args),
-            _ => Unknown,
-        }
-    }
-
-    fn pow(&self, base: &Expr, k: &Expr) -> Asy {
-        if !k.contains_x() {
-            let a = self.asy(base);
-            // Written as a ratio of integers, any size: its real root
-            // (review 15, R15-M-01), or unknown past what a `Q` holds
-            // (never the positive-base rule of an exponent read otherwise).
-            match crate::compile::written(k, crate::compile::Reading::Typed) {
-                Some(crate::compile::Written::Ratio(r)) => {
-                    return match r.parts().and_then(|(p, q)| Q::new(p, q)) {
-                        Some(kq) => pow_q(a, kq, r.odd_q()),
-                        None => Unknown,
-                    };
-                }
-                Some(crate::compile::Written::Long) => return Unknown,
-                None => {}
-            }
-            if self.f.simplifier
-                && let Some(v) = crate::simplify::period::exact_constant(k)
-                && v.k == 0
-            {
-                return pow_q(a, v.q, v.q.is_int());
-            }
-            let kv = taylor(k, Interval::point(0.0), 0, &self.ctx)[0];
-            if kv.is_empty() || kv.dec < Dec::Def {
-                return Unknown;
-            }
-            return pow_iv(a, kv.iv);
-        }
-        // a^b with b varying: e^(b·ln a), a > 0.
-        exp(mul(self.asy(k), ln(self.asy(base))))
-    }
-
-    fn call(&self, func: Func, args: &[Expr]) -> Asy {
-        let u = self.unit();
-        if args.len() != 1 {
-            return match func {
-                Func::Root if args.len() == 2 && !args[1].contains_x() => {
-                    match crate::compile::syntactic_rational(
-                        &args[1],
-                        crate::compile::Reading::Typed,
-                    ) {
-                        Some((n, 1)) if n != 0 => match Q::new(1, i128::from(n)) {
-                            Some(k) => pow_q(self.asy(&args[0]), k, n % 2 != 0),
-                            None => Unknown,
-                        },
-                        _ => Unknown,
-                    }
-                }
-                Func::LogBase if args.len() == 2 && !args[0].contains_x() => {
-                    let b = self.constant(&args[0]);
-                    match b {
-                        Fin { l, .. } if l.gt0() => {
-                            let lb = elem::ln(&dec(l));
-                            if lb.is_empty() || lb.iv.contains_zero() || !lb.iv.is_bounded() {
-                                return Unknown;
-                            }
-                            mul(
-                                ln(self.asy(&args[1])),
-                                Fin {
-                                    l: lb.iv.recip(),
-                                    from: None,
-                                },
-                            )
-                        }
-                        _ => Unknown,
-                    }
-                }
-                Func::Min | Func::Max if args.len() == 2 => {
-                    let (a, b) = (self.asy(&args[0]), self.asy(&args[1]));
-                    let max = func == Func::Max;
-                    match (as_fin(a), as_fin(b), as_inf(a), as_inf(b)) {
-                        (Some((l1, _)), Some((l2, _)), ..) => {
-                            let m = if max {
-                                elem::max(&dec(l1), &dec(l2))
-                            } else {
-                                elem::min(&dec(l1), &dec(l2))
-                            };
-                            Fin {
-                                l: m.iv,
-                                from: None,
-                            }
-                        }
-                        // One unbounded, the other settling: max picks the
-                        // one going to +∞, min the one going to −∞.
-                        (Some(_), None, _, Some(s)) => {
-                            if s == max {
-                                b
-                            } else {
-                                a
-                            }
-                        }
-                        (None, Some(_), Some(s), _) => {
-                            if s == max {
-                                a
-                            } else {
-                                b
-                            }
-                        }
+            View::Call(func, mut from_last) => match (from_last.next(), from_last.next()) {
+                (Some(_), None) => self.call(func, below.one()),
+                (Some(second), Some(first)) if from_last.next().is_none() => {
+                    let (a, b) = below.two();
+                    match func {
+                        Func::Root if !second.contains_x() => root(a, second),
+                        Func::LogBase if !first.contains_x() => log(a, b),
+                        Func::Min | Func::Max => extreme(func == Func::Max, a, b),
                         _ => Unknown,
                     }
                 }
                 _ => Unknown,
-            };
+            },
+            _ => Unknown,
         }
-        let a = self.asy(&args[0]);
+    }
+
+    /// x as x → `at`.
+    fn x(&self) -> Asy {
+        match self.at {
+            Toward::PosInf => dom(Interval::point(1.0), Q::ONE, Q::ZERO),
+            Toward::NegInf => dom(Interval::point(-1.0), Q::ONE, Q::ZERO),
+            Toward::Right(p) | Toward::Left(p) => {
+                let right = matches!(self.at, Toward::Right(_));
+                if p.0 == 0.0 {
+                    let c = if right { 1.0 } else { -1.0 };
+                    dom(Interval::point(c), Q::ONE.neg().unwrap_or(Q::ZERO), Q::ZERO)
+                } else {
+                    Fin {
+                        l: Interval::point(p.0),
+                        from: Some(right),
+                    }
+                }
+            }
+        }
+    }
+
+    /// a^k for a k free of x.
+    fn pow(&self, a: Asy, k: Part<'_>) -> Asy {
+        let k = k.tree();
+        // Written as a ratio of integers, any size: its real root
+        // (review 15, R15-M-01), or unknown past what a `Q` holds
+        // (never the positive-base rule of an exponent read otherwise).
+        match crate::compile::written(&k, crate::compile::Reading::Typed) {
+            Some(crate::compile::Written::Ratio(r)) => {
+                return match r.parts().and_then(|(p, q)| Q::new(p, q)) {
+                    Some(kq) => pow_q(a, kq, r.odd_q()),
+                    None => Unknown,
+                };
+            }
+            Some(crate::compile::Written::Long) => return Unknown,
+            None => {}
+        }
+        if self.f.simplifier
+            && let Some(v) = crate::simplify::period::exact_constant(&k)
+            && v.k == 0
+        {
+            return pow_q(a, v.q, v.q.is_int());
+        }
+        let kv = taylor(&k, Interval::point(0.0), 0, &self.ctx)[0];
+        if kv.is_empty() || kv.dec < Dec::Def {
+            return Unknown;
+        }
+        pow_iv(a, kv.iv)
+    }
+
+    /// A function of one argument.
+    fn call(&self, func: Func, a: Asy) -> Asy {
+        let u = self.unit();
         match func {
             Func::Sqrt => pow_q(a, Q::new(1, 2).unwrap_or(Q::ONE), false),
             Func::Cbrt => pow_q(a, Q::new(1, 3).unwrap_or(Q::ONE), true),
@@ -961,7 +992,7 @@ pub fn limit(f: &Fun<'_>, at: Toward, over_x: bool) -> Option<To> {
         at,
         ctx: Ctx::new(f.opts),
     };
-    let a = cx.asy(&e);
+    let a = cx.asy(e.flat().part());
     match a {
         Zero => Some(To::In {
             lo: R(0.0),

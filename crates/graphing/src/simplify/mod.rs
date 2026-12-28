@@ -67,11 +67,9 @@ pub(crate) fn num(v: f64) -> Expr {
 
 /// The value of a number that is exactly its double (or of its negation).
 pub(crate) fn as_num(e: &Expr) -> Option<f64> {
-    match e {
-        Expr::Num(v, Lit::Exact) => Some(*v),
-        Expr::Neg(a) => as_num(a).map(|v| -v),
-        _ => None,
-    }
+    let (number, negative) = e.past_signs();
+    let v = number.exact_value()?;
+    Some(if negative { -v } else { v })
 }
 
 pub(crate) fn is_num(e: &Expr, v: f64) -> bool {
@@ -171,31 +169,35 @@ pub(crate) fn sub(a: Expr, b: Expr) -> Expr {
     }
 }
 
-pub(crate) fn mul(a: Expr, b: Expr) -> Expr {
-    let (x, y) = (as_num(&a), as_num(&b));
-    if let (Some(x), Some(y)) = (x, y)
-        && let Some(p) = exact_mul(x, y)
-    {
-        return num(p);
-    }
-    match (x, y) {
-        (Some(x), _) if x == 0.0 => num(0.0),
-        (_, Some(y)) if y == 0.0 => num(0.0),
-        (Some(x), _) if x == 1.0 => b,
-        (_, Some(y)) if y == 1.0 => a,
-        (Some(x), _) if x == -1.0 => neg(b),
-        (_, Some(y)) if y == -1.0 => neg(a),
-        // Keep numbers in front.
-        (None, Some(_)) => mul(b, a),
-        (Some(x), None) => match b {
-            // c·(d·e) → (c·d)·e, when c·d is exact.
-            Expr::Bin(BinOp::Mul, l, r) if as_num(&l).and_then(|d| exact_mul(x, d)).is_some() => {
-                let d = as_num(&l).unwrap_or(1.0);
-                mul(num(x * d), *r)
-            }
-            b => Expr::bin(BinOp::Mul, a, b),
-        },
-        _ => Expr::bin(BinOp::Mul, a, b),
+pub(crate) fn mul(mut a: Expr, mut b: Expr) -> Expr {
+    loop {
+        let (x, y) = (as_num(&a), as_num(&b));
+        if let (Some(x), Some(y)) = (x, y)
+            && let Some(p) = exact_mul(x, y)
+        {
+            return num(p);
+        }
+        match (x, y) {
+            (Some(x), _) if x == 0.0 => return num(0.0),
+            (_, Some(y)) if y == 0.0 => return num(0.0),
+            (Some(x), _) if x == 1.0 => return b,
+            (_, Some(y)) if y == 1.0 => return a,
+            (Some(x), _) if x == -1.0 => return neg(b),
+            (_, Some(y)) if y == -1.0 => return neg(a),
+            // Keep numbers in front.
+            (None, Some(_)) => (a, b) = (b, a),
+            (Some(x), None) => match b {
+                // c·(d·e) → (c·d)·e, when c·d is exact.
+                Expr::Bin(BinOp::Mul, l, r)
+                    if as_num(&l).and_then(|d| exact_mul(x, d)).is_some() =>
+                {
+                    let d = as_num(&l).unwrap_or(1.0);
+                    (a, b) = (num(x * d), *r);
+                }
+                b => return Expr::bin(BinOp::Mul, a, b),
+            },
+            _ => return Expr::bin(BinOp::Mul, a, b),
+        }
     }
 }
 

@@ -2596,7 +2596,7 @@ fn own_line(f: &Fun<'_>) -> Option<Claim> {
     if f.eval == f.expr {
         return None;
     }
-    let (m, b) = super::fun::affine(&f.eval)?;
+    let (m, b) = super::fun::affine(f.eval.flat().part())?;
     Some(Claim::Simplifier {
         fact: format!("f = {m}·x + {b} on its domain (the simplifier's form): no asymptote"),
     })
@@ -3779,44 +3779,61 @@ pub fn range(
 /// argument is even, an odd (even) function of an odd argument is odd
 /// (even). Each step maps f(−x) to ±f(x), and defined to defined.
 fn structural_parity(e: &crate::ast::Expr) -> Option<bool> {
-    use crate::ast::{BinOp, Expr, Func};
-    use crate::compile::syntactic_rational;
-    if !e.contains_x() {
-        return (!e.contains_y()).then_some(true);
-    }
-    Some(match e {
-        Expr::X => false,
-        Expr::Neg(a) | Expr::Degrees(a) => structural_parity(a)?,
-        Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => {
-            let (pa, pb) = (structural_parity(a)?, structural_parity(b)?);
-            (pa == pb).then_some(pa)?
-        }
-        Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => structural_parity(a)? == structural_parity(b)?,
-        Expr::Bin(BinOp::Pow, a, b) => {
-            let pa = structural_parity(a)?;
-            if b.contains_x() {
-                (pa && structural_parity(b)?).then_some(true)?
-            } else if pa {
-                true
-            } else {
+    use crate::ast::{BinOp, Func};
+    use crate::compile::{Reading, syntactic_rational, written_ratio};
+    use crate::flat::{Asks, View};
+    e.flat().part().up_some_by(
+        |e| {
+            if !e.contains_x() {
+                return (!e.contains_y()).then_some(Asks::Nothing(true));
+            }
+            Some(match e.view() {
+                // (Exponents and degrees without x are read as typed.)
+                View::Bin(BinOp::Pow, a, b) if !b.contains_x() => Asks::Only(a),
+                View::Call(Func::Root, mut from_last) => match (from_last.next(), from_last.next())
+                {
+                    (Some(n), Some(a)) if !n.contains_x() => Asks::Only(a),
+                    _ => Asks::Children,
+                },
+                _ => Asks::Children,
+            })
+        },
+        |e, mut below| match e.view() {
+            View::X => Some(false),
+            View::Neg(_) | View::Degrees(_) => Some(below.one()),
+            View::Bin(BinOp::Add | BinOp::Sub, ..) => {
+                let (pa, pb) = below.two();
+                (pa == pb).then_some(pa)
+            }
+            View::Bin(BinOp::Mul | BinOp::Div, ..) => {
+                let (pa, pb) = below.two();
+                Some(pa == pb)
+            }
+            View::Bin(BinOp::Pow, _, b) if b.contains_x() => below.all(|even| even).then_some(true),
+            View::Bin(BinOp::Pow, _, b) => {
+                if below.one() {
+                    return Some(true);
+                }
                 // (Any size: x^(1000001/3) is odd, review 15, R15-M-01.)
-                match crate::compile::written_ratio(b, crate::compile::Reading::Typed)? {
-                    r if r.odd_q() => !r.odd_p(),
-                    _ => return None,
+                let r = written_ratio(&b.tree(), Reading::Typed)?;
+                r.odd_q().then(|| !r.odd_p())
+            }
+            View::Call(Func::Root, mut from_last) if e.children().count() == 2 => {
+                let n = from_last.next()?;
+                if n.contains_x() {
+                    // Of even arguments.
+                    return below.all(|even| even).then_some(true);
+                }
+                let pa = below.one();
+                match syntactic_rational(&n.tree(), Reading::Typed)? {
+                    (n, 1) if pa || n % 2 == 1 => Some(pa),
+                    _ => None,
                 }
             }
-        }
-        Expr::Call(Func::Root, args) if args.len() == 2 && !args[1].contains_x() => {
-            let pa = structural_parity(&args[0])?;
-            match syntactic_rational(&args[1], crate::compile::Reading::Typed)? {
-                (n, 1) if pa || n % 2 == 1 => pa,
-                _ => return None,
-            }
-        }
-        Expr::Call(f, args) if args.len() == 1 => {
-            if structural_parity(&args[0])? {
-                true
-            } else {
+            View::Call(f, args) if args.count() == 1 => {
+                if below.one() {
+                    return Some(true);
+                }
                 match f {
                     Func::Sin
                     | Func::Tan
@@ -3833,20 +3850,16 @@ fn structural_parity(e: &crate::ast::Expr) -> Option<bool> {
                     | Func::Atanh
                     | Func::Acsch
                     | Func::Acoth
-                    | Func::Cbrt => false,
-                    Func::Cos | Func::Sec | Func::Cosh | Func::Sech | Func::Abs => true,
-                    _ => return None,
+                    | Func::Cbrt => Some(false),
+                    Func::Cos | Func::Sec | Func::Cosh | Func::Sech | Func::Abs => Some(true),
+                    _ => None,
                 }
             }
-        }
-        Expr::Call(_, args) => {
             // min, max, … of even arguments.
-            args.iter()
-                .all(|a| structural_parity(a) == Some(true))
-                .then_some(true)?
-        }
-        _ => return None,
-    })
+            View::Call(..) => below.all(|even| even).then_some(true),
+            _ => None,
+        },
+    )
 }
 
 pub fn parity(f: &Fun<'_>, dom: &Domain) -> Result<Row<Parity>, Stop> {
