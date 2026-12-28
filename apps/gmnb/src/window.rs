@@ -918,13 +918,15 @@ impl Window {
 
         // The drawer is `nav.width` wide, and leaves at least 40 px of the
         // window uncovered (DGMNB's); the split view's width follows the
-        // window's (`Window::fit_nav`).
+        // window's (`Window::fit_nav`), in pixels: its usual unit grows with
+        // the desktop's text.
         let split = adw::OverlaySplitView::builder()
             .collapsed(true)
             .sidebar(&nav_box)
             .content(&content)
             .min_sidebar_width(0.0)
             .max_sidebar_width(f64::from(mnav::WIDTH))
+            .sidebar_width_unit(adw::LengthUnit::Px)
             .sidebar_width_fraction(1.0)
             .build();
         split

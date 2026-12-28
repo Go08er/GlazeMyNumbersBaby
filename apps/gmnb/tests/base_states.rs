@@ -220,6 +220,36 @@ fn ink(p: &Pixbuf, bg: [u8; 3], (x0, y0, x1, y1): (i32, i32, i32, i32)) -> (i32,
     found
 }
 
+/// The navigation leaves 40 px of a narrow window uncovered, the window's
+/// close button among them, however large the desktop's text is.
+#[test]
+fn the_navigation_leaves_the_window_its_strip() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let desktop = Profile::new("large-text");
+    let gtk = desktop.path("config/gtk-4.0");
+    std::fs::create_dir_all(&gtk).unwrap();
+    for factor in [1.0, 1.5] {
+        let dpi = 96.0 * 1024.0 * factor;
+        let ini = format!("[Settings]\ngtk-xft-dpi={dpi}\n");
+        std::fs::write(gtk.join("settings.ini"), ini).unwrap();
+        for (size, drawer) in [("360x640", 280), ("300x640", 260)] {
+            let config = desktop.path("config");
+            let more = [
+                ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+                ("GMNB_NAV", "1"),
+            ];
+            let p = pictured(&display, "nav", "standard", "", size, &more);
+            // Above the header's text, the drawer is one colour.
+            let covered = |x: &i32| pixel(&p, *x, 5) == pixel(&p, 100, 5);
+            let edge = (100..p.width()).find(|x| !covered(x)).unwrap_or(p.width());
+            assert!((edge - drawer).abs() <= 1, "{factor}, {size}: {edge} wide");
+        }
+    }
+}
+
 /// Currency's values, the line under the time included, have no scroll bar
 /// beside them where the keypad can give them the room, a theme's own gap
 /// and margins counted, however large its digits.
