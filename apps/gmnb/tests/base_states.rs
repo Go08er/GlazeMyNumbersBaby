@@ -1661,7 +1661,7 @@ fn graph_verification_survives_a_restart() {
         ("GMNB_EQUATIONS", "y=x;y^2=25*sin(4/x)"),
     ];
     let steps = "landed;clicktip:Analyze function;wait:300;focus:wc-graph-verify;backtab;state;\
-                 tab;state;focuskeys:{space};state;tab;state;guess:on";
+                 tab;state;clicktip:Stop checking graphs;state;tab;state;guess:on";
     let said = stepped(&display, "verify-off", steps, &more);
     let got = states(&said);
     assert_eq!(got[0][0], "focus Trace");
