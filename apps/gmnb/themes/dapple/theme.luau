@@ -292,9 +292,11 @@ local function style(ctx: Ctx): Style
 	local weight = if dark then alpha(black, 0.16) else alpha(here.shade, 0.16 - 0.09 * see)
 	local sunlit = needs(if dark then sun_over else laid(weight, sun), ink, WRITTEN)
 	local stone, stone_over = laid(sun, alpha(patch, sunlit)), laid(sun_over, alpha(patch, sunlit))
-	local drawn = mix(ink, if dark then white else black, much)
+	-- (In the shade as dense as pure white or black would need, so that ink
+	-- itself does, also where it is drawn without a halo: backspace.)
+	local purest = mix(ink, if dark then white else black, much)
 	local dusk_worst = if dark then dusk_over else laid(weight, dusk)
-	local dim_lit = math.max(needs(dusk_worst, drawn, DRAWN), needs(dusk_worst, ink, WRITTEN))
+	local dim_lit = math.max(needs(dusk_worst, purest, DRAWN), needs(dusk_worst, ink, WRITTEN))
 	local shaded, shaded_over = laid(dusk, alpha(patch, dim_lit)), laid(dusk_over, alpha(patch, dim_lit))
 	-- (An operator's slab brings wall in the leaf's colour along, and its sign
 	-- comes most of the way towards the ink: so the least of it will do.)
@@ -447,7 +449,7 @@ local function style(ctx: Ctx): Style
 			gap_compact = 5,
 			radius = CORNER,
 			number = { background = stone, color = ink, font = face(28, 480), shadow = proud, hover = { background = stone_over }, active = press(stone) },
-			func = { background = shaded, color = ink, font = face(20, 520), icon = { color = drawn }, shadow = proud, hover = { background = shaded_over }, active = press(shaded) },
+			func = { background = shaded, color = ink, font = face(20, 520), shadow = proud, hover = { background = shaded_over }, active = press(shaded) },
 			operator = { background = tinted, color = sign, font = face(38, 600), shadow = proud, hover = { background = tinted_over }, active = press(tinted) },
 			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = mix(leaf, if deep_leaf then black else white, 0.12) }, active = { background = mix(leaf, black, if deep_leaf then 0.28 else 0.14), shadow = sunk, transition = { background = 0, shadow = 0 } } },
 			-- (Two whole pixels: on fewer, a minus never gets its full colour.)
@@ -459,7 +461,8 @@ local function style(ctx: Ctx): Style
 			short = {
 				below = 34,
 				gap = 3,
-				icon = { size = 15, stroke = 2 },
+				-- (At 15 the minus lies on a row of pixels, and a thin line fills it.)
+				icon = { size = 15, stroke = 1.4 },
 				number = { font = face(18, 520), radius = SHORT_CORNER },
 				func = { font = face(14.5, 560), radius = SHORT_CORNER },
 				operator = { font = face(20, 560), radius = SHORT_CORNER },
