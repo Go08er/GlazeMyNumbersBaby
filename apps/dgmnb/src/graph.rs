@@ -1516,13 +1516,15 @@ impl GraphPage {
         let sid = id("an-scroll");
         let off = f.scroll_begin(sid, body, "Function analysis");
         let mut y = body.y - off;
+        let heading = Rect::new(
+            body.x + mg::ANALYSIS_TITLE_X,
+            y,
+            body.w - mg::ANALYSIS_TITLE_X * 2.0,
+            mg::ANALYSIS_TITLE_H,
+        );
+        f.node(id("an-title"), accesskit::Role::Label, title, heading);
         f.value_fit(
-            Rect::new(
-                body.x + mg::ANALYSIS_TITLE_X,
-                y,
-                body.w - mg::ANALYSIS_TITLE_X * 2.0,
-                mg::ANALYSIS_TITLE_H,
-            ),
+            heading,
             title,
             style(txt::ANALYSIS_TITLE),
             txt::ANALYSIS_TITLE_MIN_SIZE,
@@ -1878,6 +1880,12 @@ impl GraphPage {
 
     /// Draw the graph canvas into `r` (also used to render "copy image").
     pub fn draw_canvas(&mut self, f: &mut Frame, r: Rect, controls: bool) {
+        let tb = Rect::new(
+            r.right() - mg::TOOLBAR_RIGHT,
+            r.y + mg::TOOLBAR_TOP,
+            mg::TOOLBAR_W,
+            mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + mg::TOOLBAR_PAD_Y * 2.0,
+        );
         let t = f.t;
         self.canvas = r;
         let (w, h) = (r.w as f64, r.h as f64);
@@ -2002,14 +2010,14 @@ impl GraphPage {
             f.cv.circle(sx, sy, rad + mg::TRACE_HALO_GROW, t.surface);
             f.cv.circle(sx, sy, rad, color);
             let text = tp.text();
-            let line = f.cut_line(
-                &text,
-                SMALL,
-                SMALL.size,
-                r.w - mg::BUBBLE_PAD,
-                appcore::cut::Keep::Point,
-            );
-            let [bx, by, bw, bh] = session::trace_bubble(sx - r.x, sy - r.y, r.w, r.h, line.width);
+            let tools = controls.then_some((tb.x - r.x, tb.bottom() - r.y, false));
+            let (line, [bx, by, bw, bh]) =
+                session::trace_bubble((sx - r.x, sy - r.y), (r.w, r.h), tools, |room| {
+                    let line =
+                        f.cut_line(&text, SMALL, SMALL.size, room, appcore::cut::Keep::Point);
+                    let width = line.width;
+                    (line, width)
+                });
             let bubble = Rect::new(r.x + bx, r.y + by, bw, bh);
             f.surface(bubble, shape::BUBBLE_RADIUS);
             f.draw_line(&line, bubble, Align::Center, t.fg);
@@ -2032,12 +2040,6 @@ impl GraphPage {
             n.focusable = true;
         }
         // Toolbar.
-        let tb = Rect::new(
-            r.right() - mg::TOOLBAR_RIGHT,
-            r.y + mg::TOOLBAR_TOP,
-            mg::TOOLBAR_W,
-            mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + mg::TOOLBAR_PAD_Y * 2.0,
-        );
         f.cv.rounded(
             tb,
             shape::TOOLBAR_RADIUS,

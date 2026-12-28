@@ -255,10 +255,22 @@ impl TraceKeys {
     }
 }
 
-/// Fit a traced point's label inside the graph. Prefer the space above
-/// and to the right of the point, then the opposite sides.
-pub fn trace_bubble(x: f32, y: f32, w: f32, h: f32, text: f32) -> [f32; 4] {
-    let (bw, bh) = ((text + mg::BUBBLE_PAD).min(w), mg::BUBBLE_H);
+/// Lay out a traced point in the room beside or below the toolbar.
+/// `tools` gives its inner edge, bottom and side (left in a mirrored
+/// window), or is absent in a copy of the graph.
+pub fn trace_bubble<T>(
+    (x, y): (f32, f32),
+    (w, h): (f32, f32),
+    tools: Option<(f32, f32, bool)>,
+    layout: impl FnOnce(f32) -> (T, f32),
+) -> (T, [f32; 4]) {
+    let (edge, bottom, mirrored) = tools.unwrap_or((w, 0.0, false));
+    let beside = if mirrored { w - edge } else { edge };
+    let bh = mg::BUBBLE_H;
+    let last = (h - bh).max(0.0);
+    let room = if last < bottom { beside } else { w };
+    let (line, text) = layout(room - mg::BUBBLE_PAD);
+    let bw = (text + mg::BUBBLE_PAD).min(room);
     let mut left = x + mg::BUBBLE_OFFSET;
     let mut top = y - bh - mg::BUBBLE_OFFSET;
     if left + bw > w - mg::BUBBLE_EDGE {
@@ -267,12 +279,22 @@ pub fn trace_bubble(x: f32, y: f32, w: f32, h: f32, text: f32) -> [f32; 4] {
     if top < mg::BUBBLE_EDGE {
         top = y + mg::BUBBLE_OFFSET;
     }
-    [
-        left.clamp(0.0, w - bw),
-        top.clamp(0.0, (h - bh).max(0.0)),
-        bw,
-        bh,
-    ]
+    left = left.clamp(0.0, w - bw);
+    top = top.clamp(0.0, last);
+    if top < bottom {
+        if bw > beside {
+            top = bottom;
+            // Just below the tools may be on the point itself.
+            if top <= y && y < top + bh {
+                top = (y + mg::BUBBLE_OFFSET).min(last);
+            }
+        } else if mirrored {
+            left = left.max(edge);
+        } else {
+            left = left.min(edge - bw);
+        }
+    }
+    (line, [left, top, bw, bh])
 }
 
 /// The trace cursor on a graph of `size`: `at` while that is inside it,
@@ -792,10 +814,34 @@ mod tests {
 
     #[test]
     fn a_trace_label_stays_inside_the_graph() {
-        for x in [0.0, 150.0, 300.0] {
-            let [left, _, width, _] = trace_bubble(x, 50.0, 300.0, 100.0, 240.0);
-            assert!(left >= 0.0 && left + width <= 300.0);
+        // "(1.234567, 2.345678)" and a point too long even for the graph.
+        for w in [284.0, 344.0] {
+            for h in [240.0, 340.0, 540.0] {
+                for left in [false, true] {
+                    let edge = if left { 46.0 } else { w - 46.0 };
+                    for width in [120.0_f32, 462.0] {
+                        for x in (0..w as i32).step_by(8) {
+                            for y in (0..h as i32).step_by(5) {
+                                let (x, y) = (x as f32, y as f32);
+                                let (_, [l, t, bw, bh]) = trace_bubble(
+                                    (x, y),
+                                    (w, h),
+                                    Some((edge, 232.0, left)),
+                                    |room| ((), width.min(room)),
+                                );
+                                assert!(l >= 0.0 && l + bw <= w && t >= 0.0 && t + bh <= h);
+                                assert!(
+                                    t >= 232.0 || if left { l >= edge } else { l + bw <= edge }
+                                );
+                                assert!(x <= l || x >= l + bw || y <= t || y >= t + bh);
+                            }
+                        }
+                    }
+                }
+            }
         }
+        let (_, copied) = trace_bubble((30.0, 150.0), (284.0, 240.0), None, |room| ((), room));
+        assert_eq!(copied, [0.0, 108.0, 284.0, 28.0]);
     }
 
     /// The held arrows move the trace cursor together, 5 pixels a tick, 1

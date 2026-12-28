@@ -1011,10 +1011,20 @@ impl GraphView {
 
             let bubble = &look.bubble;
             let text = tp.text();
-            let layout = self.label_layout(&text, &bubble.font);
-            super::fit::cut_line(&layout, w - mg::BUBBLE_PAD, appcore::cut::Keep::Point);
-            let tw = layout_width(&layout);
-            let [bx, by, bw, bh] = appcore::graph::trace_bubble(sx, sy, w, h, tw);
+            // The sibling above the graph is the toolbar. A copy omits it.
+            let tools = self.next_sibling().filter(|_| on_screen).and_then(|tools| {
+                let b = tools.compute_bounds(self)?;
+                let left = self.direction() == gtk::TextDirection::Rtl;
+                let edge = if left { b.x() + b.width() } else { b.x() };
+                Some((edge, b.y() + b.height(), left))
+            });
+            let ((layout, tw), [bx, by, bw, bh]) =
+                appcore::graph::trace_bubble((sx, sy), (w, h), tools, |room| {
+                    let layout = self.label_layout(&text, &bubble.font);
+                    super::fit::cut_line(&layout, room, appcore::cut::Keep::Point);
+                    let tw = layout_width(&layout);
+                    ((layout, tw), tw)
+                });
             bubble.draw(s, &graphene::Rect::new(bx, by, bw, bh));
             let cap = self.cap(&bubble.font);
             let tx = bx + (bw - tw) / 2.0;
