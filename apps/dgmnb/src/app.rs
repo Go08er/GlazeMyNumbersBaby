@@ -605,6 +605,7 @@ impl App {
         if self.compact == on {
             return;
         }
+        self.note_size();
         self.compact = on;
         self.land();
         if let Some(g) = &self.gfx {
@@ -632,6 +633,13 @@ impl App {
                 .set_page_state(appcore::settings::GRAPHING_PAGE, p.save());
             self.store.data.borrow_mut().angle_unit = p.angle_unit();
         }
+        self.note_size();
+        persist(&self.store);
+    }
+
+    /// Notes the window's size, the one it has again after keep on top and
+    /// at the next start: not keep on top's own, nor a maximized one.
+    fn note_size(&self) {
         if let Some(g) = &self.gfx
             && !self.compact
             && !g.window.is_maximized()
@@ -644,7 +652,6 @@ impl App {
             d.width = s.width.round() as i32;
             d.height = s.height.round() as i32;
         }
-        persist(&self.store);
     }
 
     fn redraw(&self) {
