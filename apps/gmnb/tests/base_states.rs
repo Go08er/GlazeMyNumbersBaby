@@ -1836,8 +1836,8 @@ fn a_function_key_reads_over_a_background_whose_style_failed() {
 }
 
 /// In a large window the labels and icons on the keys are larger: as large as
-/// DGMNB's (calc.rs has the same sizes), and back at their own size in a small
-/// one.
+/// DGMNB's (calc.rs has the same sizes), and back at their own size as it is
+/// small again.
 #[test]
 fn labels_grow_with_their_keys() {
     let Some(display) = display() else {
@@ -1845,7 +1845,7 @@ fn labels_grow_with_their_keys() {
         return;
     };
     let ids = [Button::Seven, Button::Clear, Button::Add].map(Button::id);
-    let steps = "laidout;signs;size:1707x1067;signs;size:300x400;signs";
+    let steps = "laidout;signs;size:1707x1067;signs;size:360x600;signs";
     let more = [("GMNB_MODE", "standard"), ("GMNB_SIZE", "360x600")];
     let said = stepped(&display, "signs", steps, &more);
     let sizes: Vec<Vec<&str>> = (said.lines())
