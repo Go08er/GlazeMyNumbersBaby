@@ -390,12 +390,12 @@ impl Text {
             .variations(vars)
             .build();
         shaper.add_str(s);
-        // (source offset, glyphs as (id, x, y, advance))
-        type Cluster = (usize, Vec<(u16, f32, f32, f32)>);
+        // (source bytes, glyphs as (id, x, y, advance))
+        type Cluster = (std::ops::Range<usize>, Vec<(u16, f32, f32, f32)>);
         let mut clusters: Vec<Cluster> = Vec::new();
         shaper.shape_with(|c| {
             clusters.push((
-                c.source.start as usize,
+                c.source.to_range(),
                 c.glyphs
                     .iter()
                     .map(|g| (g.id, g.x, g.y, g.advance))
@@ -405,23 +405,26 @@ impl Text {
         if rtl
             && clusters
                 .first()
-                .is_some_and(|f| f.0 < clusters.last().map_or(0, |l| l.0))
+                .is_some_and(|f| f.0.start < clusters.last().map_or(0, |l| l.0.start))
         {
             clusters.reverse();
         }
-        for (start, glyphs) in clusters {
+        for (source, glyphs) in clusters {
             if !rtl {
-                line.carets.push((base + start, line.width));
+                line.carets.push((base + source.start, line.width));
             }
-            let first = s[start..].chars().next().unwrap_or_default();
-            // One box for the whole cluster: a mark on the letter, or the rest
-            // of a joined emoji, adds neither a box nor room.
-            let mut lacking = !is_mark(first) && fref.charmap().map(first) == MISSING;
+            // One box says that something in the cluster can't be drawn: the
+            // letter, a mark on it, or an emoji joined of several.
+            let signs = &s[source];
+            let space = signs.contains(char::is_whitespace);
+            let lacking = |c| is_visible(c) && fref.charmap().map(c) == MISSING;
+            let mut boxed = signs.chars().any(lacking);
             for (id, gx, gy, adv) in glyphs {
-                if id == MISSING && !std::mem::take(&mut lacking) {
+                let shown = id != MISSING || std::mem::take(&mut boxed);
+                if !shown && !space {
                     continue;
                 }
-                if id != MISSING || is_visible(first) {
+                if shown {
                     line.glyphs.push(Glyph {
                         font,
                         id,
@@ -519,15 +522,12 @@ fn unicode_mark(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x064B..=0x065F | 0x0670 | 0x20D0..=0x20FF)
 }
 
-fn is_mark(c: char) -> bool {
-    use Category::*;
-    matches!(c.category(), SpacingMark | EnclosingMark | NonspacingMark)
-}
-
 /// Whether a reader misses `c` when it isn't drawn: not a space, nor a sign
-/// that only steers the text around it.
+/// that only steers the text around it (a variation selector counts as a mark).
 fn is_visible(c: char) -> bool {
-    !c.is_whitespace() && !matches!(c.category(), Category::Control | Category::Format)
+    let selector = matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+    let steers = matches!(c.category(), Category::Control | Category::Format);
+    !c.is_whitespace() && !selector && !steers
 }
 
 /// An outlined box on the baseline, `cap` high, in a letter `advance` wide. Its
@@ -585,9 +585,23 @@ mod tests {
                 assert_eq!((joined.glyphs.len(), joined.width), (1, line.width));
             }
         }
-        // Joiner, variation selector, direction marks, spaces, a mark alone.
-        for c in "\u{200d}\u{fe0f}\u{200f}\u{2067}\u{3000}\u{1680}\t\u{5b4}".chars() {
-            let (ink, _) = drawn(&mut t, &c.to_string(), Style::new(14.0, 400.0), 1.0);
+        let st = Style::new(14.0, 400.0);
+        // A mark no font has, on a letter one has: the box is behind the
+        // letter. An arrow, a line above, a keycap without and with its
+        // variation selector.
+        for s in ["x\u{20d7}", "x\u{305}", "1\u{20e3}", "1\u{fe0f}\u{20e3}"] {
+            let line = t.layout(s, st);
+            let boxes: Vec<bool> = line.glyphs.iter().map(|g| g.id == MISSING).collect();
+            assert_eq!(boxes, [false, true], "{s:?}");
+            assert_eq!(line.glyphs[1].x, t.width(&s[..1], st), "{s:?}");
+        }
+        for s in ["x\u{302}", "x\u{304}", "x\u{307}", "x\u{303}", "x\u{fe0f}"] {
+            let line = t.layout(s, st);
+            assert!(line.glyphs.iter().all(|g| g.id != MISSING), "{s:?}");
+        }
+        // Joiner, variation selector, direction marks, spaces.
+        for c in "\u{200d}\u{fe0f}\u{200f}\u{2067}\u{3000}\u{1680}\t".chars() {
+            let (ink, _) = drawn(&mut t, &c.to_string(), st, 1.0);
             assert_eq!(ink, None, "{c:?}");
         }
     }
