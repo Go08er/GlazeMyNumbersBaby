@@ -432,7 +432,7 @@ const SWIRLS_0_4_0: BuiltIn = BuiltIn {
 /// chosen), with the Swirls 0.4.0 wrote still as it wrote it and recorded:
 /// GMNB starts with its last Swirls in its place, though it no longer comes
 /// with it, and shows it, and saves the file's settings as they were but for
-/// that record and 0.2's palette. (The other themes, recorded there with no
+/// that record, 0.2's palette and a setting 0.4 didn't have. (The other themes, recorded there with no
 /// folder, were deleted: they stay so.)
 #[test]
 fn settings_and_a_built_in_theme_from_0_4_are_upgraded_at_start() {
@@ -469,6 +469,7 @@ fn settings_and_a_built_in_theme_from_0_4_are_upgraded_at_start() {
     ] {
         settings.as_object_mut().unwrap().remove(old);
     }
+    settings["angle_unit"] = "radians".into();
     assert_eq!(saved, settings);
     let folder = |sub: &str| std::fs::read_dir(profile.path(sub)).unwrap().count();
     assert_eq!((folder("config/gmnb"), folder("data/gmnb/themes")), (1, 1));

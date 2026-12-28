@@ -303,7 +303,7 @@ mod tests {
     /// (`tests/data/settings-written-by-0.4.2.json`). Loaded and recorded as
     /// GMNB starts, then saved: everything in it is there as it was, but for
     /// 0.2's palette, which 0.4.2 wrote back and only 0.2 read, and no copy
-    /// is made.
+    /// is made. A setting 0.4.2 didn't have is added.
     #[test]
     fn a_file_0_4_2_wrote_is_saved_back_as_it_was() {
         let text = include_str!("../tests/data/settings-written-by-0.4.2.json");
@@ -326,6 +326,7 @@ mod tests {
         ] {
             assert!(before.as_object_mut().unwrap().remove(old).is_some());
         }
+        before["angle_unit"] = "radians".into();
         let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(after, before);
         let names: Vec<_> = std::fs::read_dir(&dir)
