@@ -332,12 +332,13 @@ pub fn striped(plot: &Plot) -> &[Polyline] {
 }
 
 /// Polygons to paint together. Without verification the dense part of a
-/// curve gets its full colour. In an inequality it meets the ordinary
+/// curve gets its full colour, also where samples miss it
+/// ([`graphing::plot::Guess::missed`]). In an inequality it meets the ordinary
 /// fill, so use one translucent path to avoid seams along shared edges.
 pub struct Areas<'a> {
     pub fill: [&'a [Polyline]; 3],
     pub guess: &'a [Polyline],
-    pub dense: &'a [Polyline],
+    pub dense: [&'a [Polyline]; 2],
 }
 
 impl<'a> Areas<'a> {
@@ -348,13 +349,13 @@ impl<'a> Areas<'a> {
             Self {
                 fill: [&plot.fill, &plot.guess.fill, dense],
                 guess: &[],
-                dense: &[],
+                dense: [&[], &[]],
             }
         } else {
             Self {
                 fill: [&plot.fill, &[], &[]],
                 guess: &plot.guess.fill,
-                dense,
+                dense: [dense, &plot.guess.missed],
             }
         }
     }

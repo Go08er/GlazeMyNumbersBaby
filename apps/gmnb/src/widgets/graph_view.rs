@@ -1457,7 +1457,7 @@ impl Paths {
                     fill: path(vp, areas.guess, true),
                     curve: curve(vp, &plot.guess.curves, *most),
                 },
-                dense: path(vp, areas.dense, true),
+                dense: path(vp, areas.dense.into_iter().flatten(), true),
                 length: OnceCell::new(),
                 // A line of one point is a point alone (x² + y² = 0).
                 points: circles(

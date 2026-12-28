@@ -100,6 +100,9 @@ pub struct PlotOptions {
     /// [`crate::Graph`] share [`crate::graph::MAX_RELATION_WORK`], and none
     /// gets more than this.
     pub relation_max_work: usize,
+    /// Look for what a guess at a curve doesn't show of it
+    /// ([`Guess::missed`]).
+    pub find_missed: bool,
 }
 
 /// How a relation in x and y is plotted.
@@ -124,6 +127,7 @@ impl Default for PlotOptions {
             implicit_max_refined: 4.0e6,
             relations: Relations::Proven,
             relation_max_work: crate::graph::MAX_RELATION_WORK,
+            find_missed: false,
         }
     }
 }

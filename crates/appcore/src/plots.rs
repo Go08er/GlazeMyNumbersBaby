@@ -795,7 +795,7 @@ mod tests {
             (job, _) = worker(jobs.request(&graph, &vp));
             let areas = Areas::of(graph.quick_plot(), &jobs.plots[0]);
             assert_eq!(!areas.fill[2].is_empty(), was_region);
-            assert_eq!(areas.dense.is_empty(), was_region);
+            assert_eq!(areas.dense[0].is_empty(), was_region);
         }
     }
 

@@ -28,6 +28,11 @@ pub struct Guess {
     /// make of it would be a pattern of their own; or the area itself is, and
     /// a curve may run along it (`y² = x!`); or samples find nothing in it.
     pub unclear: Vec<Polyline>,
+    /// Closed polygons that a curve passes through and `curves` don't show:
+    /// it is finer there than samples are apart, but covers too little for it
+    /// to be `unclear` (the tips of `y² = 25sin(4/x)`). Only looked for with
+    /// [`PlotOptions::find_missed`].
+    pub missed: Vec<Polyline>,
     /// The work it took, in the units of [`PlotOptions::max_work`]: the
     /// proof's budget doesn't pay for it.
     pub work: usize,
@@ -134,6 +139,7 @@ fn of_lines(
         out.curves.extend(found.curves);
         out.fill.extend(found.fill);
         out.unclear.extend(found.unclear);
+        out.missed.extend(found.missed);
     }
     out
 }
@@ -347,6 +353,7 @@ impl From<ContourResult> for Guess {
             curves: found.curves,
             fill: found.fill,
             unclear: found.unclear,
+            missed: found.missed,
             work: 0,
         }
     }
@@ -1094,6 +1101,34 @@ mod tests {
         ] {
             let guess = guess_in(text, &[whole()], &opts());
             assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");
+        }
+    }
+
+    /// Where a curve is finer than samples but covers little, they show scraps
+    /// of it. If asked, the guess has the cells they miss it in. That adds
+    /// nothing to a curve they do show, nor to a region, and changes nothing
+    /// else.
+    #[test]
+    fn a_guess_has_what_samples_miss_of_a_curve_if_asked() {
+        let ask = PlotOptions {
+            find_missed: true,
+            ..opts()
+        };
+        for (text, least, most) in [
+            // (A quarter of the cells have the curve between their corners,
+            // and in three tenths the points asked for miss it as well.)
+            ("sin(997x+1013y)=0.95", 0.4, 0.5),
+            ("x^2+y^2=9", 0.0, 0.0),
+            ("(y-x)*(y+x)=0", 0.0, 0.0),
+            ("sin(997x+1013y)<-0.95", 0.0, 0.0),
+        ] {
+            let plain = guess_in(text, &[whole()], &opts());
+            let asked = guess_in(text, &[whole()], &ask);
+            let share = crate::plot::total_area(&asked.missed) / 256.0;
+            assert!((least..=most).contains(&share), "{text}: {share}");
+            assert!(plain.missed.is_empty(), "{text}");
+            let rest = |guess: Guess| (guess.curves, guess.fill, guess.unclear);
+            assert_eq!(rest(plain), rest(asked), "{text}");
         }
     }
 

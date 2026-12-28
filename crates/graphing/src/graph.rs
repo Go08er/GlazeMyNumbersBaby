@@ -683,6 +683,7 @@ impl Graph {
             // Removing the other equations before plotting would give
             // these relations a different share of the first pass.
             graph.quick_plot = false;
+            graph.plot_options.find_missed = true;
             let mut plots = graph.plot_parallel_cancellable(vp, cancel)?;
             plots.retain(|p| ids.contains(&p.id));
             return Some(plots);

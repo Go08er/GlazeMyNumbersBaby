@@ -1855,7 +1855,7 @@ impl GraphPage {
             if let Some(p) = path(&[areas.guess], true) {
                 cv.fill_path(&p, tint.alpha(alpha));
             }
-            if let Some(p) = path(&[areas.dense], true) {
+            if let Some(p) = path(&areas.dense, true) {
                 if self.graph.quick_plot() {
                     cv.fill_path(&p, color);
                 } else {
