@@ -286,7 +286,8 @@ An option is made by its type's constructor, then what differs:
 `Opt::choice(id, label, default, &[(id, label), …])`,
 `Opt::color(id, label, "#rrggbb")`, `Opt::toggle(id, label, true)`,
 `Opt::slider(id, label, min, max, step, default)` (`.percent()` for
-`format = "percent"`), `Opt::note(id, label)`; then `.group(g)`,
+`format = "percent"`, `.fine(0.01)` for `fine`, the smallest change a
+number typed beside it may make), `Opt::note(id, label)`; then `.group(g)`,
 `.description(d)`, `.preview()` and `.visible()` (the `preview` and
 `visible` exports serve it) and `.actions(&[Action::new(label).tooltip(t)])`
 (the `action` export runs them). The hooks are told an option and a choice
