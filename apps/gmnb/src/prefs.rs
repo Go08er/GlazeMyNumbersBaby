@@ -186,7 +186,8 @@ pub fn show(win: &Rc<Window>) {
             gtk::accessible::Property::Label("Background opacity"),
             gtk::accessible::Property::ValueText(&percent(saved)),
         ]);
-        let (field, entry) = percent_field(&ctx, &scale, "Background opacity", &percent(saved));
+        let (field, entry, place) =
+            percent_field(&ctx, &scale, "Background opacity", &percent(saved));
         // (GMNB_STEPS' `focus:` finds each field by a class of its own.)
         entry.add_css_class("wc-opacity-field");
         let opacity = adw::ActionRow::builder()
@@ -194,7 +195,7 @@ pub fn show(win: &Rc<Window>) {
             .subtitle("Lower lets your desktop show through, frosted if your compositor blurs translucent windows")
             .build();
         opacity.add_suffix(&scale);
-        opacity.add_suffix(&entry);
+        opacity.add_suffix(&place);
         {
             // The window follows the slider once a frame, at the value it
             // has then: the toolkit sends a step for every move it is told
@@ -1601,17 +1602,15 @@ impl ThemeSettings {
                     }))
                     .unwrap();
                 }
-                // As wide as its longest end, and never wider than a row
-                // can be (a range of 1e300 shows 300 digits).
-                let chars = [min, max].map(|v| show(v).chars().count());
-                let chars = chars[0].max(chars[1]).clamp(4, 12);
+                // Room for either end, and for a few digits to be typed.
+                let ends = [min, max].map(show);
                 let building = Rc::downgrade(self);
-                let (field, entry) = NumberField::new(
+                let (field, entry, place) = NumberField::new(
                     &scale,
                     Beside {
                         name: &def.label,
                         shown: &show(now),
-                        chars,
+                        widest: &[&ends[0], &ends[1], "0000"],
                         layers: self.ctx.layers.clone(),
                     },
                     move |text| {
@@ -1654,7 +1653,7 @@ impl ThemeSettings {
                     .subtitle(subtitle)
                     .build();
                 row.add_suffix(&scale);
-                row.add_suffix(&entry);
+                row.add_suffix(&place);
                 row.upcast()
             }
         };
@@ -1820,7 +1819,7 @@ fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         gtk::accessible::Property::Label("Volume"),
         gtk::accessible::Property::ValueText(&percent(saved)),
     ]);
-    let (field, entry) = percent_field(ctx, &scale, "Volume", &percent(saved));
+    let (field, entry, place) = percent_field(ctx, &scale, "Volume", &percent(saved));
     entry.add_css_class("wc-sound-volume-field");
     {
         // Typed, it plays the key sound once, as letting go of the slider.
@@ -1832,7 +1831,7 @@ fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         .subtitle("Let go, it plays the theme's key sound")
         .build();
     volume.add_suffix(&scale);
-    volume.add_suffix(&entry);
+    volume.add_suffix(&place);
     volume.set_sensitive(on);
     // (GMNB_FOCUS=wc-sound-volume: Settings scrolled to these rows.)
     volume.add_css_class("wc-sound-volume");
@@ -1935,12 +1934,12 @@ fn percent_field(
     scale: &gtk::Scale,
     name: &str,
     shown: &str,
-) -> (Rc<NumberField>, gtk::Entry) {
+) -> (Rc<NumberField>, gtk::Entry, gtk::Widget) {
     let separator = ctx.language_separator;
     let beside = Beside {
         name,
         shown,
-        chars: 4,
+        widest: &["100%"],
         layers: ctx.layers.clone(),
     };
     NumberField::new(
@@ -2027,12 +2026,12 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         scale.add_mark(f64::from(position), side, Some(&label));
     }
     let separator = ctx.language_separator;
-    let (field, entry) = NumberField::new(
+    let (field, entry, place) = NumberField::new(
         &scale,
         Beside {
             name: "Number precision",
             shown: &now.shown(),
-            chars: 3,
+            widest: &["20", "Off"],
             layers: ctx.layers.clone(),
         },
         move |text| Some(f64::from(P::typed(text, separator)?.position())),
@@ -2041,7 +2040,7 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
     // (The words under the slider: "14 digits (TI-84 Plus CE)".)
     entry.update_property(&[gtk::accessible::Property::Description(&now.describe())]);
     entry.add_css_class("wc-precision-field");
-    title.add_suffix(&entry);
+    title.add_suffix(&place);
     let shown = gtk::Label::new(Some(&now.describe()));
     shown.add_css_class("caption");
     shown.add_css_class("numeric");
