@@ -612,19 +612,40 @@ pub mod date {
     pub const OFFSET_NARROW_PAD_X: f32 = 4.0;
     pub const OFFSET_NUMBER_W: f32 = 30.0;
 
-    /// The width of each box in a row `row` wide.
-    pub fn offset_field_w(row: f32) -> f32 {
-        (row - 2.0 * OFFSETS_GAP) / 3.0 - 2.0 * (OFFSET_STEP_W + OFFSET_FIELD_INSET)
+    /// Horizontal sizes for the three [−][number][+] cells.
+    #[derive(Clone, Copy)]
+    pub struct Offsets {
+        pub gap: f32,
+        pub step: f32,
+        pub step_inset: f32,
+        pub field_inset: f32,
+        pub pad: f32,
     }
 
-    /// The left and right padding of a box `field` wide: "365" cut to "65"
-    /// would read as another number.
-    pub fn offset_pad_x(field: f32) -> f32 {
+    /// Keep three digits and the caret in view. When reducing the padding
+    /// alone won't do, bring the controls closer and keep 24 px per button.
+    pub fn offsets(row: f32) -> Offsets {
+        let field = (row - 2.0 * OFFSETS_GAP) / 3.0 - 2.0 * (OFFSET_STEP_W + OFFSET_FIELD_INSET);
+        if field < OFFSET_NUMBER_W + 2.0 * OFFSET_NARROW_PAD_X {
+            return Offsets {
+                gap: 4.0,
+                step: 24.0,
+                step_inset: 0.0,
+                field_inset: 1.0,
+                pad: 2.0,
+            };
+        }
         let usual = super::controls::FIELD_PAD_X;
-        if field - 2.0 * usual < OFFSET_NUMBER_W {
-            OFFSET_NARROW_PAD_X
-        } else {
-            usual
+        Offsets {
+            gap: OFFSETS_GAP,
+            step: OFFSET_STEP_W,
+            step_inset: OFFSET_STEP_INSET,
+            field_inset: OFFSET_FIELD_INSET,
+            pad: if field - 2.0 * usual < OFFSET_NUMBER_W {
+                OFFSET_NARROW_PAD_X
+            } else {
+                usual
+            },
         }
     }
 
@@ -904,14 +925,23 @@ pub mod graph {
 mod tests {
     use super::*;
 
-    /// At 360, the default width, a box of "Add or subtract days" has room
-    /// for three digits; from 394 on its padding is every field's.
+    /// Even at the least width, every box of "Add or subtract days" has
+    /// room for three digits and its two buttons.
     #[test]
     fn an_offset_has_room_for_three_digits() {
-        for (window, pad) in [(360.0, 4.0), (393.0, 4.0), (394.0, 10.0), (900.0, 10.0)] {
-            let field = date::offset_field_w(window - 2.0 * date::MARGIN_X);
-            assert_eq!(date::offset_pad_x(field), pad, "{window}");
-            assert!(field - 2.0 * pad >= date::OFFSET_NUMBER_W, "{window}");
+        for window in (300..=400).chain([900]) {
+            let row = window as f32 - 2.0 * date::MARGIN_X;
+            let m = date::offsets(row);
+            let cell = ((row - 2.0 * m.gap) / 3.0).floor();
+            assert!(m.step - 2.0 * m.step_inset >= 24.0, "{window}");
+            assert!(
+                cell - 2.0 * (m.step + m.field_inset + m.pad) >= date::OFFSET_NUMBER_W,
+                "{window}"
+            );
+            if window >= 360 {
+                assert_eq!((m.gap, m.step, m.field_inset), (10.0, 30.0, 2.0));
+                assert_eq!(m.pad, if window < 394 { 4.0 } else { 10.0 });
+            }
         }
     }
 
