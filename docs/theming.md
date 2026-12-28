@@ -1023,6 +1023,7 @@ The canvas, drawn on screen and again for *Copy image*:
 | `graph.canvas.grid_major` | Color | `fg` at 0.11 dark / 0.13 light |
 | `graph.canvas.axis` | `{ color, width }` | `fg` at 0.55, 1.3 |
 | `graph.canvas.label` | Text | 11 / 400, `fg_dim` |
+| `graph.canvas.outline` | Border or `false` | `false`. A soft edge under the curves and a fainter one under the axes. The same colour backs the numbers and stripes. All outlines go under all curves. |
 | `graph.canvas.fill_opacity` | number | 0.18 (shaded inequalities) |
 | `graph.canvas.glow` | `{ blur, width, opacity }` or `false` | `false`. Under each curve, a copy `width` × as thick, blurred by `blur` px, at `opacity`. |
 | `graph.canvas.trace.hair_opacity` | number | 0.45: the cross-hair, in the curve's colour |

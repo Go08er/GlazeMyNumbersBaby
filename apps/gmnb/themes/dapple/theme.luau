@@ -229,11 +229,6 @@ local function style(ctx: Ctx): Style
 	local faint = mix(ink, wall, 0.48)
 
 	local surface = if dark then mix(wall, black, 0.16) else mix(wall, white, 0.62)
-	-- Let the tree show through the graph. As the wall thins, keep
-	-- enough paper under the small numbers, even over a black desktop
-	-- by day or a white one at night.
-	local plane = if dark then alpha(black, 1 - 0.8 / (1 + 3.4 * see)) else alpha(white, 1 - 0.4 / (1 + 5.5 * see))
-	local axis = alpha(ink, if dark then 0.70 else 0.81)
 	local second = if dark then mix(wall, white, 0.07) else mix(wall, white, 0.25)
 	local line = if dark then mix(wall, white, 0.20) else mix(wall, here.shade, 0.32)
 	local danger = legible(if dark then "#ffab9c" else "#a3281c", if dark then second else under, 4.6)
@@ -284,6 +279,10 @@ local function style(ctx: Ctx): Style
 	-- often the thinner the wall is, as one blurred copy of thin letters is
 	-- faint.
 	local glow = if dark then mix(wall, here.shade, 0.8) else mix(wall, white, 0.6)
+	-- On a nearly clear wall, white grid lines disappear over white
+	-- and black ones over black. Bring them towards a middle tone.
+	local thin = math.max(0, 0.4 - ctx.opacity)
+	local grid = mix(ink, wall, 1.6 * thin)
 	local function halo(close: number, wide: number, much: number): { Shadow }
 		local list: { Shadow } = {}
 		if see <= 0 then return list end
@@ -434,11 +433,17 @@ local function style(ctx: Ctx): Style
 			toolbar = { background = alpha(surface, 0.94), radius = 16 },
 			analysis = { card = { background = second, border = false, radius = 16 } },
 			canvas = {
-				background = plane,
+				-- Keep the wash the same as the window thins. Give the ink
+				-- a little more of the wall's colour instead.
+				background = alpha(if dark then black else white, 0.10),
+				grid_minor = alpha(grid, (if dark then 0.085 else 0.075) + thin * 0.2),
+				grid_major = alpha(grid, (if dark then 0.18 else 0.16) + thin * 0.3),
 				radius = 18,
 				border = false,
-				axis = { color = axis, width = 1.3 },
-				label = { color = axis },
+				axis = { color = alpha(ink, 0.94), width = 1.65 },
+				label = { color = ink, font = face(11, 600) },
+				outline = { color = alpha(glow, 0.86 + 0.45 * thin), width = 1.75 },
+				fill_opacity = 0.18 + 0.10 * see,
 				trace = { bubble = { background = second, border = false, radius = 12, shadow = afloat } },
 			},
 		},

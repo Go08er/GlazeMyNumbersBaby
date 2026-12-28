@@ -502,6 +502,8 @@ export type CanvasStyle = {
 	grid_major: Color?,
 	axis: { color: Color?, width: number? }?,
 	label: Text?,
+	-- Behind axes, curves, stripes and the numbers on the axes.
+	outline: (Border | false)?,
 	-- Shaded regions (inequalities): the curve's colour at this opacity.
 	fill_opacity: number?,
 	-- A blurred copy under each curve: `width` times the line's width.

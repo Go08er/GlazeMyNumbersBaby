@@ -1603,6 +1603,9 @@ pub static ROWS: &[Row] = &[
     row("graph.canvas.label", Kind::Text, |s| {
         s.text(&s.sized(metrics::text::CANVAS_LABEL), s.t.colors.fg_dim)
     }),
+    row("graph.canvas.outline", Kind::Opt(Optional::Border), |_| {
+        Value::Absent
+    }),
     row("graph.canvas.fill_opacity", UNIT, |_| {
         px(metrics::graph::FILL_OPACITY)
     }),
