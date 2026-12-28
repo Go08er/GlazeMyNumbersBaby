@@ -908,7 +908,9 @@ local function style(ctx: Ctx): Style
 	-- of this wall and not a hole in it. `thin`: how much its ink needs help;
 	-- the desktop takes most of the contrast before half opacity.
 	local thin = 1 - ctx.opacity ^ 2
-	local scored = if dark then gmnb.color(g.rim) else mix(g.deep, g.slip, 0.5)
+	-- (Over a desktop as pale or as dark as the glaze its lines would vanish:
+	-- there they are drawn in slip.)
+	local scored = mix(if dark then g.rim else mix(g.deep, slip, 0.5), slip, thin)
 
 	return {
 		colors = {
@@ -1058,14 +1060,13 @@ local function style(ctx: Ctx): Style
 				background = alpha(if dark then black else white, 0.10),
 				radius = 14,
 				border = line(seam),
-				-- (Where the desktop is as pale or as dark as the grid, it would vanish.)
-				grid_minor = alpha(scored, 0.07 + 0.03 * thin),
-				grid_major = alpha(scored, 0.15 + 0.07 * thin),
-				axis = { color = alpha(slip, 0.68 + 0.26 * thin), width = 1.65 },
+				grid_minor = alpha(scored, if dark then 0.065 + 0.025 * thin else 0.09),
+				grid_major = alpha(scored, if dark then 0.13 + 0.07 * thin else 0.20),
+				axis = { color = alpha(slip, 0.68 + 0.28 * thin), width = 1.65 },
 				label = { color = mix(dim, slip, 0.25 + 0.75 * thin) },
 				-- No stronger than the curves need it over a white desktop at
 				-- night and a black one by day; on solid clay there is none.
-				outline = line(alpha(clay, (if dark then 0.55 else 0.80) * thin), 1.75),
+				outline = line(alpha(clay, (if dark then 0.55 else 0.85) * thin), 1.75),
 				fill_opacity = 0.18 + 0.10 * see,
 				trace = { halo = { grow = 5, color = "series", opacity = 0.28 }, bubble = { background = second, border = line(seam), radius = 9, shadow = raised } },
 			},
