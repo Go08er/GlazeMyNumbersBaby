@@ -52,7 +52,9 @@ pub const MAX_RELATION_WORK_AGAIN: usize = 8 * MAX_RELATION_WORK;
 /// everywhere is drawn on a coarser lattice instead of costing the whole
 /// fine one; 14 of them together then cost about what a few did alone.
 /// The guesses at what proven plots leave unknown ([`Plot::guess`]) share it
-/// too: [`MAX_RELATION_WORK`] doesn't count them.
+/// too: [`MAX_RELATION_WORK`] doesn't count them. For those it is the number
+/// of cells that this bounds, not what [`PlotOptions::find_missed`] asks in
+/// each.
 pub const MAX_IMPLICIT_WORK: f64 = 1.2e7;
 
 /// Line width of the selected equation (`Grapher::UpdateGraphOptions`).

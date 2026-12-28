@@ -49,8 +49,9 @@ impl Guess {
 /// ([`Plot::leaves_out`]). If it is cancelled on the way, there is none.
 ///
 /// Its work is told to `cancel` and to [`Guess::work`], but isn't part of
-/// [`PlotOptions::relation_max_work`]: what bounds it is
-/// [`PlotOptions::implicit_max_refined`].
+/// [`PlotOptions::relation_max_work`]. [`PlotOptions::implicit_max_refined`]
+/// bounds its cells, but not what [`PlotOptions::find_missed`] asks in each:
+/// only `cancel` stops that.
 pub(crate) fn with_guess(
     mut plot: Plot,
     eq: &CompiledEquation,
