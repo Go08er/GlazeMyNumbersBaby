@@ -1964,7 +1964,14 @@ impl GraphingPage {
             gv.set_line_width(graphing::graph::LINE_WIDTHS[i.min(3)]);
         });
         let gv = self.graph_view.clone();
-        reset.connect_clicked(move |_| gv.reset_view());
+        reset.connect_clicked(move |_| {
+            gv.reset_view();
+            // Written even if the view was this one: a range that was
+            // refused stays typed otherwise.
+            if let Some(vp) = gv.viewport() {
+                fill(&vp);
+            }
+        });
         pop
     }
 
