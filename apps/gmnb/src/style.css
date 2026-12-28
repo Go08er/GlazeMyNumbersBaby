@@ -4337,6 +4337,11 @@ window.gmnb.own-field .wc-narrow-offsets spinbutton.wc-spin > text {
   padding-left: 4px;
   padding-right: 4px;
 }
+window.gmnb .wc-tight-offsets spinbutton.wc-spin > text,
+window.gmnb.own-field .wc-tight-offsets spinbutton.wc-spin > text {
+  padding-left: 2px;
+  padding-right: 2px;
+}
 
 /* control icon_button spinbutton.wc-spin>button scope=window.gmnb */
 window.gmnb spinbutton.wc-spin>button {
@@ -6337,8 +6342,12 @@ window.gmnb .wc-eq-rest.wc-error > fitlabel {
 window.gmnb .wc-eq-rest > fitlabel.wc-placeholder {
   color: var(--gmnb-graph-entry-placeholder);
 }
-window.gmnb .wc-spin-rest > fitlabel {
+window.gmnb .wc-spin-rest > fitlabel,
+window.gmnb .wc-value-rest > fitlabel {
   color: var(--gmnb-field-color);
+}
+window.gmnb .wc-value-rest > entry.error + fitlabel {
+  color: var(--gmnb-field-error-color);
 }
 window.gmnb .wc-spin-rest > fitlabel.wc-placeholder {
   color: var(--gmnb-field-placeholder);

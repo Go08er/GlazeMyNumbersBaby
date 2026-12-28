@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use accesskit::Role;
+use appcore::cut::{self, Keep};
 use appcore::input::{self, Focus, FocusKey};
 use appcore::keys::{KeyKind, Plate};
 use appcore::metrics::{controls as ctl, focus, shape, text as txt};
@@ -327,13 +328,39 @@ pub enum KeyLook {
     Toggle(bool),
 }
 
-/// What a text field shows while it hasn't the focus.
-pub struct AtRest<'a> {
-    pub text: &'a str,
-    /// In place of an empty text.
-    pub placeholder: &'a str,
-    /// Shrunk to the field, down to this size.
-    pub min_size: Option<f32>,
+/// The part of a long line to draw, also used to place the first click.
+fn cut_text(text: &mut Text, s: &str, line: &Line, st: Style, room: f32, keep: Keep) -> String {
+    use swash::text::{Category::*, Codepoint};
+    let mark = text.width("…", st);
+    cut::text(
+        s,
+        &line.carets,
+        room,
+        mark,
+        keep,
+        |c| matches!(c.category(), SpacingMark | EnclosingMark | NonspacingMark),
+        |part| text.width(part, st),
+    )
+}
+
+/// The field as it stood before the click. A long exponent can leave
+/// only the sign before the ellipsis. Give the first digit room too.
+pub fn field_line(text: &mut Text, s: &str, room: f32) -> (Line, String) {
+    let mut st = BODY;
+    let line = text.layout(s, st);
+    if line.width <= room + cut::ROUNDING {
+        return (line, s.to_owned());
+    }
+    let mut shown = cut_text(text, s, &line, st, room, Keep::Field);
+    if let Some((start, end)) = shown.split_once('…')
+        && end.starts_with(['e', 'E'])
+        && !start.contains(|c: char| c.is_ascii_digit())
+    {
+        st.size = txt::BOUND_MIN_SIZE;
+        let smaller = text.layout(s, st);
+        shown = cut_text(text, s, &smaller, st, room, Keep::Field);
+    }
+    (text.layout(&shown, st), shown)
 }
 
 pub struct Frame<'a, 'p> {
@@ -390,14 +417,6 @@ pub fn focus_gone(hits: &[Hit], focus: Option<Id>, landing: Option<Id>) -> Optio
         .filter(|&f| !shown(f))
         .and(landing)
         .filter(|&l| shown(l))
-}
-
-/// The longest end of `s` that `fits` behind an "…".
-fn cut_start(s: &str, mut fits: impl FnMut(&str) -> bool) -> String {
-    let cut = |at: usize| format!("…{}", &s[at..]);
-    let starts: Vec<usize> = s.char_indices().map(|(at, _)| at).collect();
-    let first = starts.partition_point(|&at| !fits(&cut(at)));
-    cut(starts.get(first).copied().unwrap_or(s.len()))
 }
 
 /// The controls Tab goes through in a layer, `focus` having the focus: each
@@ -790,17 +809,30 @@ impl<'a, 'p> Frame<'a, 'p> {
         self.draw_line(&line, r, align, color);
     }
 
-    /// [`label_fit`](Self::label_fit) for a calculation, at the right: one too
-    /// long even at `min` px loses its start, with an "…" in its place.
-    pub fn expression_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color) {
-        let line = self.layout_fit(s, st, min, r.w);
-        // A line shrunk to fit may be a hair wider than its room.
-        if line.width <= r.w + 0.5 {
-            return self.draw_line(&line, r, Align::End, color);
+    /// A calculation or value must say where it was cut. Other labels
+    /// still use [`label_fit`](Self::label_fit).
+    pub fn cut_line(&mut self, s: &str, st: Style, min: f32, room: f32, keep: Keep) -> Line {
+        let mut line = Line::default();
+        let size = cut::fit(st.size, min, room, |size| {
+            line = self.layout(s, Style { size, ..st });
+            line.width
+        });
+        if line.width <= room + cut::ROUNDING {
+            return line;
         }
-        let st = Style { size: min, ..st };
-        let cut = cut_start(s, |s| self.text.width(s, st) <= r.w);
-        self.label(r, &cut, st, color, Align::End);
+        let st = Style { size, ..st };
+        let shown = cut_text(self.text, s, &line, st, room, keep);
+        self.layout(&shown, st)
+    }
+
+    pub fn value_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color, align: Align) {
+        let line = self.cut_line(s, st, min, r.w, Keep::Start);
+        self.draw_line(&line, r, align, color);
+    }
+
+    pub fn expression_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color) {
+        let line = self.cut_line(s, st, min, r.w, Keep::End);
+        self.draw_line(&line, r, Align::End, color);
     }
 
     /// [`label_fit`](Self::label_fit) for a number that may be too long even
@@ -816,15 +848,18 @@ impl<'a, 'p> Frame<'a, 'p> {
     ) {
         let too_long = self.text.width(s, Style { size: min, ..st }) > r.w;
         let Some((first, second)) = txt::halves(s).filter(|_| too_long) else {
-            return self.label_fit(r, s, st, min, color, align);
+            return self.value_fit(r, s, st, min, color, align);
         };
         // The second is the longer one: both are set at its size.
         let most = st.size.min(r.h * txt::HALVES_SIZE);
-        let wide = self.text.width(second, Style { size: most, ..st });
-        let size = (most * (r.w / wide).min(1.0)).max(min);
+        let size = cut::fit(most, min, r.w, |size| {
+            self.text.width(second, Style { size, ..st })
+        });
         let (upper, lower) = r.take_top(r.h / 2.0);
-        self.label(upper, first, Style { size, ..st }, color, align);
-        self.label(lower, second, Style { size, ..st }, color, align);
+        for (row, half) in [(upper, first), (lower, second)] {
+            let line = self.cut_line(half, Style { size, ..st }, size, row.w, Keep::Start);
+            self.draw_line(&line, row, align, color);
+        }
     }
 
     /// Word-wrap `text` to `w`; returns the lines.
@@ -1167,18 +1202,6 @@ impl<'a, 'p> Frame<'a, 'p> {
         }
     }
 
-    /// `number`, or as many of its characters as `w` has room for with an "…":
-    /// part of a number reads as another one.
-    fn number_at_rest(&mut self, number: &str, w: f32) -> String {
-        if self.text.width(number, BODY) <= w {
-            return number.to_string();
-        }
-        let cut = |n| number.chars().take(n).chain(['…']).collect::<String>();
-        let fits = |s: &String| self.text.width(s, BODY) <= w;
-        let cuts = (1..number.chars().count()).map(cut).take_while(fits);
-        cuts.last().unwrap_or_else(|| "…".into())
-    }
-
     /// A single-line text field.
     pub fn text_field(
         &mut self,
@@ -1186,27 +1209,6 @@ impl<'a, 'p> Frame<'a, 'p> {
         r: Rect,
         e: &TextEdit,
         placeholder: &str,
-        error: bool,
-        name: &str,
-    ) {
-        let room = r.w - 2.0 * field_pad_x(r.w);
-        let short = (e.number && !self.focused(id)).then(|| self.number_at_rest(&e.text, room));
-        let rest = AtRest {
-            text: short.as_deref().unwrap_or(&e.text),
-            placeholder,
-            min_size: None,
-        };
-        self.text_field_at_rest(id, r, e, rest, error, name);
-    }
-
-    /// A text field that shows `rest` while it hasn't the focus, a number from
-    /// its start.
-    pub fn text_field_at_rest(
-        &mut self,
-        id: Id,
-        r: Rect,
-        e: &TextEdit,
-        rest: AtRest,
         error: bool,
         name: &str,
     ) {
@@ -1233,23 +1235,18 @@ impl<'a, 'p> Frame<'a, 'p> {
         let preedit = composing
             .filter(|c| focused && c.field == id)
             .map_or("", |c| &c.text);
-        let shown = if !focused {
-            rest.text.to_string()
-        } else if preedit.is_empty() {
-            e.text.clone()
+        let at_rest = e.mark_cut && !focused;
+        let mut shown = e.text.clone();
+        if !preedit.is_empty() {
+            shown.insert_str(e.cursor, preedit);
+        }
+        let line = if at_rest {
+            field_line(self.text, &shown, inner.w).0
         } else {
-            let mut s = e.text.clone();
-            s.insert_str(e.cursor, preedit);
-            s
+            self.layout(&shown, BODY)
         };
-        let min_size = rest.min_size.filter(|_| !focused);
-        let line = match min_size {
-            Some(min) => self.layout_fit(&shown, BODY, min, inner.w),
-            None => self.text.layout(&shown, BODY),
-        };
-        // Keep the caret in view.
         let caret = line.caret_x(e.cursor + preedit.len());
-        let scroll = if e.number && !focused {
+        let scroll = if at_rest {
             0.0
         } else {
             (caret - inner.w + ctl::CARET_MARGIN).max(0.0)
@@ -1270,7 +1267,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             );
         }
         if shown.is_empty() {
-            self.label(inner, rest.placeholder, BODY, t.fg_faint, Align::Start);
+            self.label(inner, placeholder, BODY, t.fg_faint, Align::Start);
         } else {
             self.text.draw(&mut self.cv, &line, x0, base, t.fg);
         }
@@ -1489,14 +1486,84 @@ impl<'a, 'p> Frame<'a, 'p> {
 mod tests {
     use super::*;
 
-    /// A calculation too long for its room keeps its end, and its start is
-    /// seen to be missing: "…34 + 5" isn't 34 + 5.
     #[test]
-    fn a_calculation_is_cut_at_its_start() {
-        let fits = |most: usize| move |s: &str| s.chars().count() <= most;
-        assert_eq!(cut_start("1234 × 5", fits(7)), "…34 × 5");
-        assert_eq!(cut_start("1234 × 5", fits(4)), "…× 5");
-        assert_eq!(cut_start("1234 × 5", fits(0)), "…");
+    fn marks_every_cut_in_readouts() {
+        let mut pm = tiny_skia::Pixmap::new(200, 40).unwrap();
+        let (mut text, mut icons) = (Text::new(), Icons::default());
+        let input = Input::default();
+        let mut scrolls = HashMap::new();
+        text.record_boxes(true);
+        let mut frame = Frame::new(
+            Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            false,
+        );
+        for s in [
+            "Tuesday, December 28, 2027",
+            "199 years, 10 months, 4 weeks, 2 days",
+        ] {
+            for width in [328.0, 268.0] {
+                let line = frame.cut_line(s, style(txt::DATE_RESULT), 14.0, width, Keep::Start);
+                assert_eq!(line.text, s);
+                assert!(line.width <= width + cut::ROUNDING, "{}", line.width);
+            }
+        }
+        let mut paint = |s: &str, keep, width| {
+            let line = frame.cut_line(s, BODY, BODY.size, width, keep);
+            assert!(line.width <= width + cut::ROUNDING, "{}", line.text);
+            line.text
+        };
+        for s in [
+            "y=x+س+123+س+456+x+12345678+12345678+12345678+12345678+12345678",
+            "سَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَ",
+            "سَسَسَسَسَسَ+12345678901234567890",
+            "12345678901234567890+سَسَسَسَسَسَ",
+        ] {
+            for width in [49.0, 90.0, 128.0] {
+                for keep in [Keep::Start, Keep::End] {
+                    let shown = paint(s, keep, width);
+                    assert_eq!(shown.matches('…').count(), 1, "{shown}");
+                    let part = shown.trim_matches('…');
+                    assert!(!part.is_empty() && !part.starts_with('َ'), "{shown}");
+                    if keep == Keep::Start {
+                        assert!(
+                            s.starts_with(part) && !s[part.len()..].starts_with('َ'),
+                            "{shown}"
+                        );
+                    } else {
+                        assert!(s.ends_with(part), "{shown}");
+                    }
+                }
+            }
+        }
+        for (s, keep) in [
+            ("1234567890 × 2345678901 + 9999 =", Keep::End),
+            ("1,267,650,600,228,229,401,496,703,205,376", Keep::Start),
+            ("1010 1111 1010 1111 1010 1111 1010 1111", Keep::Start),
+            ("199 years, 10 months, 4 weeks, 2 days", Keep::Start),
+            ("y=123456789012*x+0.123456789", Keep::Start),
+            ("−1.234567890123456789e-7", Keep::Field),
+            // y=x, both axes from −2e25 to −1e25. Even one coordinate
+            // can be wider than half of the graph.
+            (
+                "(−15000000000000000000000000, ≈−15000000000000000000000000)",
+                Keep::Point,
+            ),
+        ] {
+            let shown = paint(s, keep, if keep == Keep::Point { 284.0 } else { 114.0 });
+            assert!(shown.contains('…'), "{shown}");
+            match keep {
+                Keep::Start => assert!(shown.ends_with('…')),
+                Keep::Field => assert!(shown.ends_with("…e-7")),
+                Keep::End => assert!(shown.starts_with('…')),
+                Keep::Point => assert!(shown.contains("…, ≈−15") && shown.ends_with("…)")),
+            }
+            assert_eq!(paint(s, keep, 1000.0), s);
+        }
     }
 
     /// What a field `w` wide draws of `e`, and where, its left edge at 0.
@@ -1533,13 +1600,13 @@ mod tests {
     fn a_number_cut_in_its_field_says_so() {
         for (typed, shown) in [
             ("-10.93284", "-10.93…"),
-            ("1.23456789e-7", "1.2345…"),
+            ("1.23456789e-7", "1.23…e-7"),
             ("1234567890", "123456…"),
             ("-1234.5", "-1234.5"),
         ] {
             let mut e = TextEdit::new(typed, 24);
             for (number, focused) in [(false, false), (false, true), (true, true)] {
-                e.number = number;
+                e.mark_cut = number;
                 let ink = field_drawn(86.0, &e, focused);
                 assert_eq!(ink.text, typed);
                 let from_start = field_drawn(200.0, &e, focused).x;
@@ -1552,15 +1619,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_first_click_on_the_exponent_reaches_the_original_digit() {
+        let mut text = Text::new();
+        for full in [
+            "-1.234567890123456e-108",
+            "-1.234567890123456e-7 ",
+            "-123456789012345.e-14",
+            "-1.234567890123456e-7\u{a0}",
+            "-123456789012345,e-14",
+        ] {
+            let (line, shown) = field_line(&mut text, full, 66.0);
+            let at = full.find('e').unwrap();
+            assert!(
+                shown.ends_with(&format!("…{}", full[at..].trim_end())),
+                "{shown}"
+            );
+            let x = line.caret_x(shown.find('e').unwrap() + 2);
+            assert_eq!(cut::original_byte(full, &shown, line.offset_at(x)), at + 2);
+        }
+    }
+
     /// One that just fits stands whole.
     #[test]
     fn a_number_that_just_fits_is_whole() {
         let mut e = TextEdit::new("-10.93284", 24);
-        e.number = true;
+        e.mark_cut = true;
         let room = Text::new().width(&e.text, BODY);
         let w = room + 2.0 * ctl::FIELD_PAD_X;
         assert_eq!(field_drawn(w, &e, false).text, e.text);
-        assert!(field_drawn(w - 0.5, &e, false).text.ends_with('…'));
+        assert_eq!(field_drawn(w - 0.5, &e, false).text, e.text);
+        assert!(field_drawn(w - 0.51, &e, false).text.ends_with('…'));
     }
 
     /// A control is brought into view from where it is now, not from where

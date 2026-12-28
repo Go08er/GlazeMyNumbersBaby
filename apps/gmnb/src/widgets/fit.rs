@@ -19,6 +19,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use appcore::cut::{self, Keep};
 use appcore::metrics::controls::{KeyGrowth, key_label_most};
 use gmnb_theme::types::Font;
 use gtk::prelude::*;
@@ -280,6 +281,22 @@ pub fn fitted_size(
     }
 }
 
+/// A value or calculation: fit it again before deciding it needs an ellipsis.
+pub fn readout_size(
+    context: &pango::Context,
+    text: &str,
+    font: &Font,
+    width: f32,
+    min: f32,
+) -> f32 {
+    cut::fit(font.size, min, width, |size| {
+        px(line_layout(context, text, font, size, false)
+            .extents()
+            .1
+            .width())
+    })
+}
+
 /// The height of `font`'s capitals at `size`: the ink of an `H`. DGMNB
 /// centres a line on it.
 pub fn cap_height(context: &pango::Context, font: &Font, size: f32) -> f32 {
@@ -290,6 +307,36 @@ pub fn cap_height(context: &pango::Context, font: &Font, size: f32) -> f32 {
 /// Pixels from Pango units.
 fn px(units: i32) -> f32 {
     units as f32 / pango::SCALE as f32
+}
+
+/// Change only the layout being painted. The widget and assistive
+/// technology keep the original text.
+pub fn cut_line(layout: &pango::Layout, room: f32, keep: Keep) {
+    let width = px(layout.extents().1.width());
+    if width <= room + cut::ROUNDING {
+        return;
+    }
+    let text = layout.text();
+    let mut carets: Vec<_> = text
+        .char_indices()
+        .map(|(i, _)| (i, px(layout.index_to_pos(i as i32).x())))
+        .collect();
+    carets.push((text.len(), width));
+    layout.set_text("…");
+    let mark = px(layout.extents().1.width());
+    let shown = cut::text(
+        &text,
+        &carets,
+        room,
+        mark,
+        keep,
+        glib::Unichar::is_mark,
+        |part| {
+            layout.set_text(part);
+            px(layout.extents().1.width())
+        },
+    );
+    layout.set_text(&shown);
 }
 
 mod imp {
@@ -318,16 +365,11 @@ mod imp {
         /// How far its line is moved from where its alignment puts it
         /// ([`super::FitLabel::set_shift`]), worked out as it is drawn.
         pub shift: RefCell<Option<ShiftFn>>,
-        /// A text field's line ([`super::FitLabel::set_field`]): never
-        /// shrunk, cut at its box, and moved left to keep this byte of
-        /// the text (the caret) in view.
-        pub field: Cell<Option<usize>>,
         /// A binary number, set in two lines where it is too long for one
         /// ([`super::FitLabel::set_number`]).
         pub number: Cell<bool>,
-        /// A calculation, cut at its start where it is too long
-        /// ([`super::FitLabel::set_cut_start`]).
-        pub cut_start: Cell<bool>,
+        /// Which part of a long line to keep, if cuts are marked.
+        pub keep: Cell<Option<Keep>>,
     }
 
     impl Default for FitLabel {
@@ -345,9 +387,8 @@ mod imp {
                 own_size: Cell::new(false),
                 growth: Cell::new(KeyGrowth::NONE),
                 shift: RefCell::default(),
-                field: Cell::new(None),
                 number: Cell::new(false),
-                cut_start: Cell::new(false),
+                keep: Cell::new(None),
             }
         }
     }
@@ -387,10 +428,10 @@ mod imp {
             let lead = obj.prefix_width();
             let size = obj.drawn_size();
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
-            // A line shrunk to fit may be a hair wider than its room.
-            if self.cut_start.get() && px(layout.extents().1.width()) > w - lead + 0.5 {
-                layout.set_ellipsize(pango::EllipsizeMode::Start);
-                layout.set_width(((w - lead) * pango::SCALE as f32) as i32);
+            if let Some(keep) = self.keep.get()
+                && !obj.has_css_class("wc-placeholder")
+            {
+                cut_line(&layout, w - lead, keep);
             }
             // The capitals centred, on a whole pixel, as DGMNB sets a line
             // (`H`'s ink is the cap height).
@@ -428,13 +469,8 @@ mod imp {
                 }
             };
             let mut x = across(&layout);
-            let field = self.field.get();
-            if let Some(caret) = field {
-                // DGMNB's `text_field`: the caret kept in view, a margin
-                // before the box's end; the line cut at the box.
-                let byte = caret.min(self.text.borrow().len()) as i32;
-                let at = px(layout.index_to_pos(byte).x());
-                x -= (at - (w - lead) + appcore::metrics::controls::CARET_MARGIN).max(0.0);
+            let field = self.keep.get() == Some(Keep::Field);
+            if field {
                 s.push_clip(&gtk::graphene::Rect::new(0.0, 0.0, w, h));
             }
             s.save();
@@ -461,6 +497,7 @@ mod imp {
             if let Some((size, lines)) = obj.halves(w, h) {
                 for (line, middle) in lines.iter().zip([-0.25, 0.25]) {
                     let layout = obj.layout_at_size(size, line, None);
+                    cut_line(&layout, w - lead, Keep::Start);
                     let baseline = baseline(None, size) + middle * h;
                     draw_line(s, &layout, across(&layout) + fx, baseline, &obj.color());
                 }
@@ -471,7 +508,7 @@ mod imp {
                 s.pop();
             }
             s.restore();
-            if field.is_some() {
+            if field {
                 s.pop();
             }
         }
@@ -684,28 +721,19 @@ impl FitLabel {
         self.queue_draw();
     }
 
-    /// A text field's line, set as DGMNB's `text_field` sets it: never
-    /// shrunk, cut at the label's box, and moved left as far as keeps
-    /// `caret` (a byte of the text) in view; `None`: a plain line.
-    pub fn set_field(&self, caret: Option<usize>) {
-        if self.imp().field.replace(caret) != caret {
-            self.queue_draw();
-        }
-    }
-
     /// A number that may be a long binary one: too long for its width even at
     /// the least size, it is set in two lines
     /// ([`appcore::metrics::text::halves`]).
     pub fn set_number(&self, number: bool) {
+        self.keep(Keep::Start);
         if self.imp().number.replace(number) != number {
             self.queue_draw();
         }
     }
 
-    /// The text is a calculation: one too long at its least size loses its
-    /// start, with an "…" in its place, as the display's.
-    pub fn set_cut_start(&self, cut: bool) {
-        if self.imp().cut_start.replace(cut) != cut {
+    /// Mark a calculation or value too long for its place with an ellipsis.
+    pub fn keep(&self, keep: Keep) {
+        if self.imp().keep.replace(Some(keep)) != Some(keep) {
             self.queue_draw();
         }
     }
@@ -727,7 +755,7 @@ impl FitLabel {
             size: font.size.min(height * text::HALVES_SIZE),
             ..font.clone()
         };
-        let size = fitted_size(&context, second, &most, width, min, false);
+        let size = readout_size(&context, second, &most, width, min);
         Some((size, [first.to_string(), second.to_string()]))
     }
 
@@ -781,8 +809,17 @@ impl FitLabel {
         let Some(font) = font.as_ref() else {
             return 15.0;
         };
-        if imp.field.get().is_some() {
+        if imp.keep.get() == Some(Keep::Field) {
             return font.size;
+        }
+        if imp.keep.get().is_some() {
+            return readout_size(
+                &unhinted(self),
+                &imp.text.borrow(),
+                font,
+                width,
+                imp.min_size.get(),
+            );
         }
         let mut font = font.clone();
         if !imp.own_size.get() {
@@ -850,7 +887,7 @@ pub struct RestLine {
 /// its text, while it doesn't have the focus, as DGMNB's `text_field`
 /// does: in `area`'s box less `pad` each side (DGMNB's field and its
 /// inner box), its capitals centred, unhinted, each glyph on a quarter
-/// pixel, cut at the box and moved left to keep the caret in view; the
+/// pixel, showing the start and marking a cut at the end. It shows the
 /// placeholder when there is no text, in the `wc-placeholder` colour.
 ///
 /// The toolkit's own text (`text`, the field's `GtkText`) stays where it
@@ -873,7 +910,9 @@ pub fn rest_line(
     overlay.set_child(Some(field));
     overlay.add_css_class("wc-rest");
     overlay.add_css_class(class);
+    let raw = class == "wc-value-rest";
     let line = FitLabel::drawn();
+    line.keep(Keep::Field);
     line.set_can_target(false);
     line.set_focusable(false);
     overlay.add_overlay(&line);
@@ -887,6 +926,30 @@ pub fn rest_line(
             let (area, line) = (area.upgrade()?, line.upgrade()?);
             if child != line.upcast_ref::<gtk::Widget>() {
                 return None;
+            }
+            if raw {
+                // Keep GTK's own rendering when the text fits. Its content
+                // box excludes the spin button's border and padding.
+                let at = area.compute_point(o, &gtk::graphene::Point::new(0.0, 0.0))?;
+                let width = area.width();
+                let native = area.create_pango_layout(Some(&line.text()));
+                // GtkText adds the CSS spacing and features to its layout.
+                if let Some(font) = line.imp().font.borrow().as_ref() {
+                    native.set_attributes(Some(&pango_font(font, font.size).1));
+                }
+                let cut = px(native.extents().1.width()) > width as f32 + cut::ROUNDING;
+                if cut {
+                    o.add_css_class("wc-rest");
+                } else {
+                    o.remove_css_class("wc-rest");
+                }
+                line.set_opacity(if cut { 1.0 } else { 0.0 });
+                return Some(gtk::gdk::Rectangle::new(
+                    at.x().round() as i32,
+                    at.y().round() as i32,
+                    width,
+                    area.height(),
+                ));
             }
             let b = area.compute_bounds(o)?;
             let pad = pad();
@@ -907,25 +970,108 @@ pub fn rest_line(
             let shown = t.text();
             if shown.is_empty() {
                 line.set_text(placeholder);
-                line.set_field(Some(0));
                 line.add_css_class("wc-placeholder");
             } else {
-                // GTK counts the caret in characters; DGMNB's in bytes.
-                let at = usize::try_from(t.position()).unwrap_or(0);
-                let byte = shown.char_indices().nth(at).map_or(shown.len(), |(b, _)| b);
                 line.set_text(&shown);
-                line.set_field(Some(byte));
                 line.remove_css_class("wc-placeholder");
             }
         }
     };
     show(text);
-    let show = Rc::new(show);
-    for property in ["text", "cursor-position"] {
-        let show = show.clone();
-        text.connect_notify_local(Some(property), move |t, _| show(t));
+    text.connect_text_notify(show);
+    // A variable keeps its usual select-all on entry.
+    if !field.has_css_class("wc-var-value") {
+        first_click(text, &line);
     }
     RestLine { overlay, line }
+}
+
+/// The first click counts from the line that is visible. GTK can still
+/// have the full text scrolled to its far end. Let it take focus and
+/// handle the press, then place the caret before the next event.
+fn first_click(text: &gtk::Text, line: &FitLabel) {
+    let click = gtk::GestureClick::new();
+    click.set_button(1);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let line = line.downgrade();
+    click.connect_pressed(move |click, n, x, _| {
+        let Some(text) = click.widget().and_downcast::<gtk::Text>() else {
+            return;
+        };
+        let Some(line) = line.upgrade() else { return };
+        if n != 1 || text.has_focus() || line.opacity() == 0.0 || text.text().is_empty() {
+            return;
+        }
+        // A theme can leave fields to GTK. CSS then hides the resting
+        // line without changing the widget's own opacity.
+        if !text
+            .root()
+            .is_some_and(|root| root.has_css_class("own-field"))
+        {
+            return;
+        }
+        let Some(at) = text.compute_point(&line, &gtk::graphene::Point::new(x as f32, 0.0)) else {
+            return;
+        };
+        let full = text.text();
+        let layout = line.layout_at(None);
+        let width = line.width() as f32;
+        cut_line(&layout, width, Keep::Field);
+        if layout.text() == full && text.scroll_offset() == 0 {
+            return;
+        }
+        let dx = line
+            .imp()
+            .shift
+            .borrow()
+            .as_ref()
+            .map_or(0.0, |shift| shift(&line).0);
+        let pos = field_position(&layout, &full, line.imp().align.get(), width, at.x() - dx);
+        let anchor = if click
+            .current_event_state()
+            .contains(gtk::gdk::ModifierType::SHIFT_MASK)
+        {
+            text.selection_bound()
+        } else {
+            pos
+        };
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            if text.has_focus() && text.text() == full {
+                text.select_region(anchor, pos);
+            }
+            glib::ControlFlow::Break
+        });
+    });
+    text.add_controller(click);
+}
+
+/// The line is aligned at the right in a mirrored range field. GTK
+/// counts characters, while Pango and the cut use byte indices.
+fn field_position(layout: &pango::Layout, full: &str, align: Align, width: f32, x: f32) -> i32 {
+    let dx = if align == Align::End {
+        width - px(layout.extents().1.width())
+    } else {
+        0.0
+    };
+    let (_, byte, trailing) = layout.xy_to_index(((x - dx) * pango::SCALE as f32) as i32, 0);
+    let shown = layout.text();
+    let end = shown[byte as usize..]
+        .char_indices()
+        .nth(trailing as usize)
+        .map_or(shown.len(), |(i, _)| byte as usize + i);
+    let byte = cut::original_byte(full, &shown, end);
+    full[..byte].chars().count() as i32
+}
+
+/// A graph bound or variable. Leave a fitting value to GTK.
+pub fn value_field(field: &(impl IsA<gtk::Widget> + IsA<gtk::Editable>)) -> gtk::Widget {
+    let Some(text) = field.delegate().and_downcast::<gtk::Text>() else {
+        return field.upcast_ref::<gtk::Widget>().clone();
+    };
+    let rest = rest_line(field, &text, &text, "", || 0.0, "wc-value-rest");
+    rest.line.align_as_read();
+    follow(&rest.line, "field", 1.0, None);
+    rest.overlay.upcast()
 }
 
 type SizeFn = Box<dyn Fn(i32, i32)>;
@@ -1197,6 +1343,151 @@ pub fn follow(label: &FitLabel, path: &'static str, min: f32, halo: Option<&'sta
 #[cfg(test)]
 mod tests {
     use super::{cell_middle, parse_markup};
+
+    #[test]
+    fn a_first_click_reaches_the_exponent_on_either_side() {
+        use super::{Align, Keep, cut_line, field_position, px};
+        use pango::prelude::*;
+        let context = pangocairo::FontMap::default().create_context();
+        let layout = pango::Layout::new(&context);
+        let width = 114.0;
+        for full in [
+            "−1.23456789012345678e-7",
+            "-1.234567890123456e-7 ",
+            "-123456789012345.e-14",
+            "-1.234567890123456e-7\u{a0}",
+            "-123456789012345,e-14",
+        ] {
+            layout.set_text(full);
+            cut_line(&layout, width, Keep::Field);
+            let shown = layout.text();
+            let at = full.find('e').unwrap();
+            assert!(
+                shown.ends_with(&format!("…{}", full[at..].trim_end())),
+                "{shown}"
+            );
+            let x = px(layout.index_to_pos(shown.find('e').unwrap() as i32 + 2).x());
+            let gap = width - px(layout.extents().1.width());
+            for (align, x) in [(Align::Start, x), (Align::End, x + gap)] {
+                assert_eq!(
+                    field_position(&layout, full, align, width, x),
+                    full[..at + 2].chars().count() as i32
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn marks_every_cut_in_readouts() {
+        use super::{Keep, cut_line, px};
+        use pango::prelude::*;
+        let map = pangocairo::FontMap::default();
+        map.add_font_file("../dgmnb/assets/fonts/Inter.ttf")
+            .unwrap();
+        map.add_font_file("../dgmnb/assets/fonts/NotoSansArabic-subset.ttf")
+            .unwrap();
+        let context = map.create_context();
+        super::set_unhinted(&context);
+        // Letter spacing on either side of the ellipsis used to push
+        // the last digit of the exponent past the edge of the field.
+        let mut spaced = super::Font::new(&[gmnb_theme::types::INTER.into()], 15.0, 400.0);
+        spaced.spacing = 0.2;
+        for (s, keep) in [
+            ("-1.1111111111111111e-3", Keep::Field),
+            ("-1.111111111111111111e-7", Keep::Field),
+            ("12345678901234567890", Keep::Start),
+            ("12345678901234567890", Keep::End),
+            ("(1234567890123, 1234567890123)", Keep::Point),
+        ] {
+            let layout = super::line_layout(&context, s, &spaced, spaced.size, false);
+            cut_line(&layout, 150.0, keep);
+            let shown = layout.text();
+            assert!(
+                px(layout.extents().1.width()) <= 150.0 + appcore::cut::ROUNDING,
+                "{shown}"
+            );
+            match keep {
+                Keep::Field => assert!(
+                    shown.ends_with(&format!("…{}", &s[s.len() - 3..])),
+                    "{shown}"
+                ),
+                Keep::Start => assert!(shown.ends_with('…')),
+                Keep::End => assert!(shown.starts_with('…')),
+                Keep::Point => assert!(shown.contains("…, ") && shown.ends_with("…)")),
+            }
+        }
+        let font = super::Font::new(&[gmnb_theme::types::INTER.into()], 28.0, 400.0);
+        for s in [
+            "Tuesday, December 28, 2027",
+            "199 years, 10 months, 4 weeks, 2 days",
+        ] {
+            for width in [328.0, 268.0] {
+                let size = super::readout_size(&context, s, &font, width, 14.0);
+                let layout = super::line_layout(&context, s, &font, size, false);
+                cut_line(&layout, width, Keep::Start);
+                assert_eq!(layout.text().as_str(), s);
+                assert!(px(layout.extents().1.width()) <= width + appcore::cut::ROUNDING);
+            }
+        }
+        let paint = |s: &str, keep, width| {
+            let layout = pango::Layout::new(&context);
+            layout.set_text(s);
+            cut_line(&layout, width, keep);
+            assert!(
+                px(layout.extents().1.width()) <= width + appcore::cut::ROUNDING,
+                "{}",
+                layout.text()
+            );
+            layout.text().to_string()
+        };
+        for s in [
+            "y=x+س+123+س+456+x+12345678+12345678+12345678+12345678+12345678",
+            "سَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَسَ",
+            "سَسَسَسَسَسَ+12345678901234567890",
+            "12345678901234567890+سَسَسَسَسَسَ",
+        ] {
+            for width in [49.0, 90.0, 128.0] {
+                for keep in [Keep::Start, Keep::End] {
+                    let shown = paint(s, keep, width);
+                    assert_eq!(shown.matches('…').count(), 1, "{shown}");
+                    let part = shown.trim_matches('…');
+                    assert!(!part.is_empty() && !part.starts_with('َ'), "{shown}");
+                    if keep == Keep::Start {
+                        assert!(
+                            s.starts_with(part) && !s[part.len()..].starts_with('َ'),
+                            "{shown}"
+                        );
+                    } else {
+                        assert!(s.ends_with(part), "{shown}");
+                    }
+                }
+            }
+        }
+        for (s, keep) in [
+            ("1234567890 × 2345678901 + 9999 =", Keep::End),
+            ("1,267,650,600,228,229,401,496,703,205,376", Keep::Start),
+            ("1010 1111 1010 1111 1010 1111 1010 1111", Keep::Start),
+            ("199 years, 10 months, 4 weeks, 2 days", Keep::Start),
+            ("y=123456789012*x+0.123456789", Keep::Start),
+            ("−1.234567890123456789e-7", Keep::Field),
+            // y=x, both axes from −2e25 to −1e25. Even one coordinate
+            // can be wider than half of the graph.
+            (
+                "(−15000000000000000000000000, ≈−15000000000000000000000000)",
+                Keep::Point,
+            ),
+        ] {
+            let shown = paint(s, keep, if keep == Keep::Point { 284.0 } else { 114.0 });
+            assert!(shown.contains('…'), "{shown}");
+            match keep {
+                Keep::Start => assert!(shown.ends_with('…')),
+                Keep::Field => assert!(shown.ends_with("…e-7")),
+                Keep::End => assert!(shown.starts_with('…')),
+                Keep::Point => assert!(shown.contains("…, ≈−15") && shown.ends_with("…)")),
+            }
+            assert_eq!(paint(s, keep, 1000.0), s);
+        }
+    }
 
     /// A key's markup is read as DGMNB reads it (`text.rs`
     /// `layout_markup`): only `<sup>` and `<sub>` are markup, any other

@@ -204,8 +204,9 @@ struct Laid {
     full: pango::Layout,
     /// Draw the individual glyphs instead where they mark a cut.
     marked: bool,
-    /// Two ellipses and the widest character, for Left and Right.
-    overlap: f32,
+    /// Widths of an ellipsis and the widest character, for Left and Right.
+    mark: f32,
+    widest: f32,
     /// Where its baseline goes.
     baseline: f32,
     /// A line's prefix: its layout, its left edge, its baseline and its
@@ -768,29 +769,34 @@ impl Display {
 
     /// How wide the value is and the room it has, if it is too long for
     /// the readout at its smallest size.
-    fn overflow(&self) -> Option<(f32, f32, f32)> {
+    fn overflow(&self) -> Option<(f32, f32, f32, f32)> {
         let imp = self.imp();
         let laid = imp.laid.borrow().clone();
         let laid = laid.unwrap_or_else(|| Rc::new(self.lay()));
         let room = self.width() as f32 - imp.look.borrow().pad_x * 2.0;
         let [_, _, content, _] = laid.told.rect;
-        (imp.line.borrow().is_none() && content > room).then_some((content, room, laid.overlap))
+        (imp.line.borrow().is_none() && content > room).then_some((
+            content,
+            room,
+            laid.mark,
+            laid.widest,
+        ))
     }
 
     /// How far a value too long for the readout is scrolled from its start.
     pub fn scrolled(&self) -> Option<f32> {
-        let (content, room, _) = self.overflow()?;
+        let (content, room, _, _) = self.overflow()?;
         Some(self.imp().scrolled.get().min(content - room))
     }
 
     /// Scrolls a value too long for the readout to the left or the right
     /// ([`appcore::input::scrolled`]); false if all of it shows.
     pub fn scroll(&self, right: bool) -> bool {
-        let (Some((content, room, overlap)), Some(from)) = (self.overflow(), self.scrolled())
+        let (Some((content, room, mark, widest)), Some(from)) = (self.overflow(), self.scrolled())
         else {
             return false;
         };
-        let to = appcore::input::scrolled_with_overlap(from, room, content, right, overlap);
+        let to = appcore::input::scrolled_with_overlap(from, room, content, right, mark, widest);
         self.imp().scrolled.set(to);
         self.relayout();
         true
@@ -818,7 +824,7 @@ impl Display {
         // The font it is set in, where it starts, the space kept at its
         // end, and the height its capitals are centred on.
         let mut prefix = None;
-        let (font, start, pad, middle) = match imp.line.borrow().as_ref() {
+        let (font, start, pad, middle, min_size) = match imp.line.borrow().as_ref() {
             Some(line) => {
                 let mut lead = 0.0;
                 if let Some(p) = &line.prefix {
@@ -827,13 +833,12 @@ impl Display {
                     let cap = fit::cap_height(&context, &p.font, p.font.size);
                     prefix = Some((layout, lead, h / 2.0 + cap / 2.0, rgba(p.color)));
                 }
-                let size =
-                    fit::fitted_size(&context, &text, &line.font, w - lead, line.min_size, false);
+                let size = fit::readout_size(&context, &text, &line.font, w - lead, line.min_size);
                 let font = Font {
                     size,
                     ..line.font.clone()
                 };
-                (font, lead, 0.0, h / 2.0)
+                (font, lead, 0.0, h / 2.0, line.min_size)
             }
             None => {
                 let avail = (w - look.pad_x * 2.0).max(10.0);
@@ -846,7 +851,13 @@ impl Display {
                 font.size = max;
                 font.size = fit::fitted_size(&context, &text, &font, avail, look.min_size, false);
                 let top = self.expression_height();
-                (font, look.pad_x, look.pad_x, top + (h - top) / 2.0)
+                (
+                    font,
+                    look.pad_x,
+                    look.pad_x,
+                    top + (h - top) / 2.0,
+                    look.min_size,
+                )
             }
         };
         let size = font.size;
@@ -855,7 +866,8 @@ impl Display {
         // its end is set against the readout's.
         let (_, logical) = full.extents();
         let (fw, fh) = (px(logical.width()), px(logical.height()));
-        let hidden = fw - (w - start - pad);
+        let room = w - start - pad;
+        let hidden = fw - room;
         let x = if imp.align_end.get() && hidden > 0.0 {
             start - imp.scrolled.get().min(hidden)
         } else if imp.align_end.get() {
@@ -871,20 +883,17 @@ impl Display {
         let y = baseline - px(full.baseline());
         // Above the minimum, a line shrunk to fit can run a little wide
         // as the font's optical size changes.
-        let room = w - pad * 2.0;
         let too_wide = || {
-            let min = fit::line_layout(&context, &text, &font, look.min_size, false);
+            let min = fit::line_layout(&context, &text, &font, min_size, false);
             px(min.extents().1.width()) > room + appcore::cut::ROUNDING
         };
         let mut mark = 0.0;
-        let visible =
-            if imp.line.borrow().is_none() && hidden > 0.0 && (size == look.min_size || too_wide())
-            {
-                mark = px(replay::layout(&context, "…", &font).extents().1.width());
-                appcore::cut::glyphs(imp.scrolled.get(), room, hidden, mark, "…")
-            } else {
-                None
-            };
+        let visible = if hidden > 0.0 && (size == min_size || too_wide()) {
+            mark = px(replay::layout(&context, "…", &font).extents().1.width());
+            appcore::cut::glyphs(imp.scrolled.get(), room, hidden, mark, "…")
+        } else {
+            None
+        };
         let mut glyphs = Vec::new();
         let mut boxes = Vec::new();
         let mut widest = 0.0_f32;
@@ -913,7 +922,8 @@ impl Display {
         Laid {
             full,
             marked: visible.is_some(),
-            overlap: 2.0 * mark + widest,
+            mark,
+            widest,
             baseline,
             prefix,
             glyphs,
@@ -938,10 +948,10 @@ impl Display {
         let context = text_context(self);
         let avail = (self.width() as f32 - look.pad_x * 2.0).max(10.0);
         let mut font = look.expression.clone();
-        font.size = fit::fitted_size(&context, &expr, &font, avail, look.expression_min, false);
+        font.size = fit::readout_size(&context, &expr, &font, avail, look.expression_min);
         let layout = replay::layout(&context, &expr, &font);
-        layout.set_ellipsize(pango::EllipsizeMode::Start);
-        layout.set_width((avail * pango::SCALE as f32) as i32);
+        fit::cut_line(&layout, avail, appcore::cut::Keep::End);
+        layout.set_width(((avail * pango::SCALE as f32) as i32).max(layout.extents().1.width()));
         layout.set_alignment(if imp.align_end.get() {
             pango::Alignment::Right
         } else {

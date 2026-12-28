@@ -1371,14 +1371,8 @@ impl App {
                         .is_some_and(|g| g.is_value_field(hit.id)) => {}
             Sense::Text => {
                 let shift = self.mods.shift_key();
-                // Without the focus a number stood from its start.
-                if let Some(e) = self.field(hit.id)
-                    && before != Some(hit.id)
-                    && e.number
-                {
-                    e.home(shift);
-                }
-                self.click_field(hit.id, x, hit.rect, shift, double);
+                let first = before != Some(hit.id);
+                self.click_field(hit.id, x, hit.rect, shift, double, first);
                 self.drag = Some((hit.id, x, y));
             }
             Sense::Drag => {
@@ -1423,7 +1417,7 @@ impl App {
         if let Some((id, x0, y0)) = self.drag {
             if self.field(id).is_some() {
                 if let Some(h) = self.hits.iter().find(|h| h.id == id).map(|h| h.rect) {
-                    self.click_field(id, x, h, true, false);
+                    self.click_field(id, x, h, true, false, false);
                 }
             } else {
                 self.page_drag(id, x, y, x - x0, y - y0, true);
@@ -1516,16 +1510,28 @@ impl App {
         }
     }
 
-    fn click_field(&mut self, id: ui::Id, x: f32, rect: Rect, extend: bool, double: bool) {
-        let Some(text) = self.field(id).map(|e| e.text.clone()) else {
-            return;
-        };
-        let line = self.text.layout(&text, BODY);
+    fn click_field(
+        &mut self,
+        id: ui::Id,
+        x: f32,
+        rect: Rect,
+        extend: bool,
+        double: bool,
+        first: bool,
+    ) {
+        let Some(e) = self.field(id) else { return };
+        let (text, cursor, rest) = (e.text.clone(), e.cursor, first && e.mark_cut);
         let pad = ui::field_pad_x(rect.w);
-        let inner_x = rect.x + pad;
-        let cursor = self.field(id).map_or(0, |e| e.cursor);
-        let scroll = (line.caret_x(cursor) - (rect.w - 2.0 * pad) + ctl::CARET_MARGIN).max(0.0);
-        let off = line.offset_at(x - inner_x + scroll);
+        let width = rect.w - 2.0 * pad;
+        let x = x - rect.x - pad;
+        let off = if rest {
+            let (line, shown) = ui::field_line(&mut self.text, &text, width);
+            appcore::cut::original_byte(&text, &shown, line.offset_at(x))
+        } else {
+            let line = self.text.layout(&text, BODY);
+            let scroll = (line.caret_x(cursor) - width + ctl::CARET_MARGIN).max(0.0);
+            line.offset_at(x + scroll)
+        };
         if let Some(e) = self.field(id) {
             if double {
                 e.select_word(off);

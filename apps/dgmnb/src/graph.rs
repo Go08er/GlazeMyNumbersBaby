@@ -10,7 +10,7 @@ use appcore::KeyPress;
 use appcore::graph::{self as session, AngleUnit, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
-use appcore::metrics::{controls as ctl, graph as mg, shape, text as txt};
+use appcore::metrics::{graph as mg, shape, text as txt};
 use appcore::plots::{LeftOut, Pass, Plan, PlotJobs};
 use appcore::variable;
 use graphing::analysis::KeyGraphFeatures;
@@ -26,7 +26,7 @@ use crate::app::{Cx, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::{Canvas, Color, Rect};
 use crate::menu::Item;
-use crate::ui::{self, Align, AtRest, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
+use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
 
 pub const WIDE: f32 = mg::WIDE;
 const SIDE_W: f32 = mg::SIDE_W;
@@ -158,10 +158,10 @@ fn msg(m: Msg) -> AppMsg {
     AppMsg::Graph(m)
 }
 
-/// A bound's or a variable's text, not filled yet ([`TextEdit::max_chars`]).
-fn number_edit(max_chars: usize) -> TextEdit {
-    let mut e = TextEdit::new("", max_chars);
-    e.number = true;
+/// A graph field shows its start and marks a cut while it is at rest.
+fn graph_edit(text: &str, max_chars: usize) -> TextEdit {
+    let mut e = TextEdit::new(text, max_chars);
+    e.mark_cut = true;
     e
 }
 
@@ -171,59 +171,6 @@ fn eq_field(eq: EquationId) -> ui::Id {
 
 fn range_field(i: usize) -> ui::Id {
     id(("range", i))
-}
-
-/// What a bound's field shows at rest, where `fits` tells what it has room
-/// for. Too long as it was typed, a number is written the usual way, and then
-/// digits after its point give way (`-10.93…`). Where its size wouldn't show
-/// so, or it was typed with an exponent, it has one (`1.23…e9`): the sign, the
-/// digit before the point and the exponent always stay. Text that is no number
-/// loses its end.
-fn bound_at_rest(text: &str, point: char, mut fits: impl FnMut(&str) -> bool) -> String {
-    if fits(text) {
-        return text.to_string();
-    }
-    let Some(value) = variable::parse_bound(text, point) else {
-        let start = |kept| text.chars().take(kept).chain(['…']).collect::<String>();
-        let starts = (0..text.chars().count()).map(start);
-        return starts.take_while(|s| fits(s)).last().unwrap_or_default();
-    };
-    if !text.contains(['e', 'E']) {
-        let plain = variable::bound_shown(&value.to_string(), point);
-        let shorter = with_fewer_decimals(&plain, "", point, &mut fits);
-        // `0.000…` doesn't tell its size.
-        let tells = |s: &String| value == 0.0 || s.contains(|c| matches!(c, '1'..='9'));
-        if let Some(shorter) = shorter.filter(tells) {
-            return shorter;
-        }
-    }
-    let usual = variable::bound_shown(&format!("{value:e}"), point);
-    let (number, exponent) = usual.split_at(usual.find('e').unwrap_or(usual.len()));
-    with_fewer_decimals(number, exponent, point, fits).unwrap_or_else(|| {
-        match number.split_once(point) {
-            Some((whole, _)) => format!("{whole}…{exponent}"),
-            None => usual.clone(),
-        }
-    })
-}
-
-/// `number` and its `exponent` with as many decimals as fit, one at the least,
-/// and an "…" for the others.
-fn with_fewer_decimals(
-    number: &str,
-    exponent: &str,
-    point: char,
-    mut fits: impl FnMut(&str) -> bool,
-) -> Option<String> {
-    let all = format!("{number}{exponent}");
-    if fits(&all) {
-        return Some(all);
-    }
-    let (whole, decimals) = number.split_once(point)?;
-    (1..decimals.len())
-        .map(|kept| format!("{whole}{point}{}…{exponent}", &decimals[..kept]))
-        .take_while(|shorter| fits(shorter))
-        .last()
 }
 
 fn var_field(name: &str) -> ui::Id {
@@ -389,7 +336,7 @@ impl GraphPage {
             show_graph: false,
             side: Side::Equations,
             popup: None,
-            ranges: std::array::from_fn(|_| number_edit(24)),
+            ranges: std::array::from_fn(|_| graph_edit("", 24)),
             range_error: false,
             line_width: graphing::graph::DEFAULT_LINE_WIDTH,
             canvas: Rect::default(),
@@ -409,7 +356,7 @@ impl GraphPage {
             }
             page.rows.push(Row {
                 id,
-                edit: TextEdit::new(&eq.text, session::MAX_EQUATION_CHARS),
+                edit: graph_edit(&eq.text, session::MAX_EQUATION_CHARS),
                 color: eq.color,
             });
         }
@@ -443,7 +390,7 @@ impl GraphPage {
         let id = self.graph_mut().add_equation(text);
         self.rows.push(Row {
             id,
-            edit: TextEdit::new(text, session::MAX_EQUATION_CHARS),
+            edit: graph_edit(text, session::MAX_EQUATION_CHARS),
             color: self.next_color,
         });
         self.next_color += 1;
@@ -457,7 +404,7 @@ impl GraphPage {
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
-            let e = e.or_insert_with(|| number_edit(0));
+            let e = e.or_insert_with(|| graph_edit("", 0));
             if variable::committed(&e.text, separator) != Some(v.value()) {
                 e.set_text(&variable::shown(v.value(), separator));
             }
@@ -738,8 +685,6 @@ impl GraphPage {
             ]) {
                 let text = graphing::viewport::range_text(v, span);
                 e.set_text(&variable::bound_shown(&text, self.language_separator));
-                // Shown from its start: a long one lost its minus.
-                e.home(false);
             }
         }
         self.range_error = false;
@@ -1516,13 +1461,15 @@ impl GraphPage {
         let sid = id("an-scroll");
         let off = f.scroll_begin(sid, body, "Function analysis");
         let mut y = body.y - off;
-        f.label_fit(
-            Rect::new(
-                body.x + mg::ANALYSIS_TITLE_X,
-                y,
-                body.w - mg::ANALYSIS_TITLE_X * 2.0,
-                mg::ANALYSIS_TITLE_H,
-            ),
+        let heading = Rect::new(
+            body.x + mg::ANALYSIS_TITLE_X,
+            y,
+            body.w - mg::ANALYSIS_TITLE_X * 2.0,
+            mg::ANALYSIS_TITLE_H,
+        );
+        f.node(id("an-title"), accesskit::Role::Label, title, heading);
+        f.value_fit(
+            heading,
             title,
             style(txt::ANALYSIS_TITLE),
             txt::ANALYSIS_TITLE_MIN_SIZE,
@@ -1878,6 +1825,12 @@ impl GraphPage {
 
     /// Draw the graph canvas into `r` (also used to render "copy image").
     pub fn draw_canvas(&mut self, f: &mut Frame, r: Rect, controls: bool) {
+        let tb = Rect::new(
+            r.right() - mg::TOOLBAR_RIGHT,
+            r.y + mg::TOOLBAR_TOP,
+            mg::TOOLBAR_W,
+            mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + mg::TOOLBAR_PAD_Y * 2.0,
+        );
         let t = f.t;
         self.canvas = r;
         let (w, h) = (r.w as f64, r.h as f64);
@@ -2002,17 +1955,15 @@ impl GraphPage {
             f.cv.circle(sx, sy, rad + mg::TRACE_HALO_GROW, t.surface);
             f.cv.circle(sx, sy, rad, color);
             let text = tp.text();
-            let line = f.layout(&text, SMALL);
-            let (bw, bh) = (line.width + mg::BUBBLE_PAD, mg::BUBBLE_H);
-            let mut bx = sx + mg::BUBBLE_OFFSET;
-            let mut by = sy - bh - mg::BUBBLE_OFFSET;
-            if bx + bw > r.right() - mg::BUBBLE_EDGE {
-                bx = sx - bw - mg::BUBBLE_OFFSET;
-            }
-            if by < r.y + mg::BUBBLE_EDGE {
-                by = sy + mg::BUBBLE_OFFSET;
-            }
-            let bubble = Rect::new(bx, by, bw, bh);
+            let tools = controls.then_some((tb.x - r.x, tb.bottom() - r.y, false));
+            let (line, [bx, by, bw, bh]) =
+                session::trace_bubble((sx - r.x, sy - r.y), (r.w, r.h), tools, |room| {
+                    let line =
+                        f.cut_line(&text, SMALL, SMALL.size, room, appcore::cut::Keep::Point);
+                    let width = line.width;
+                    (line, width)
+                });
+            let bubble = Rect::new(r.x + bx, r.y + by, bw, bh);
             f.surface(bubble, shape::BUBBLE_RADIUS);
             f.draw_line(&line, bubble, Align::Center, t.fg);
             // Read as a screen reader should: "≈" as "approximately"; and
@@ -2034,12 +1985,6 @@ impl GraphPage {
             n.focusable = true;
         }
         // Toolbar.
-        let tb = Rect::new(
-            r.right() - mg::TOOLBAR_RIGHT,
-            r.y + mg::TOOLBAR_TOP,
-            mg::TOOLBAR_W,
-            mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + mg::TOOLBAR_PAD_Y * 2.0,
-        );
         f.cv.rounded(
             tb,
             shape::TOOLBAR_RADIUS,
@@ -2299,17 +2244,14 @@ impl GraphPage {
                     );
                     let (l, e) = c.take_left(48.0);
                     f.label(l, label, SMALL, t.fg, Align::Start);
-                    let edit = &self.ranges[i];
-                    let room = e.w - 2.0 * ctl::FIELD_PAD_X;
-                    let short = bound_at_rest(&edit.text, self.language_separator, |text| {
-                        f.text.width(text, BODY) <= room
-                    });
-                    let rest = AtRest {
-                        text: &short,
-                        placeholder: "",
-                        min_size: Some(txt::BOUND_MIN_SIZE),
-                    };
-                    f.text_field_at_rest(range_field(i), e, edit, rest, self.range_error, label);
+                    f.text_field(
+                        range_field(i),
+                        e,
+                        &self.ranges[i],
+                        "",
+                        self.range_error,
+                        label,
+                    );
                 }
                 f.button(
                     id("ranges-apply"),
@@ -2395,19 +2337,18 @@ fn release_free_memory() {
 mod tests {
     use super::*;
     use crate::text::Ink;
+    use appcore::metrics::controls as ctl;
 
-    /// The bounds' fields and the variables' hold numbers, an equation's
-    /// doesn't.
     #[test]
-    fn bounds_and_variables_are_numbers() {
+    fn all_graph_fields_mark_cuts() {
         let mut g = GraphPage::for_test(session::from_list("y=a*x"));
         g.popup = Some(Popup::Settings);
         let equation = eq_field(g.rows[0].id);
-        assert!(!g.field(equation).unwrap().number);
+        assert!(g.field(equation).unwrap().mark_cut);
         for i in 0..4 {
-            assert!(g.field(range_field(i)).unwrap().number);
+            assert!(g.field(range_field(i)).unwrap().mark_cut);
         }
-        assert!(g.field(var_field("a")).unwrap().number);
+        assert!(g.field(var_field("a")).unwrap().mark_cut);
     }
 
     /// Pre-review: a variable's slider works from the keyboard (and says
@@ -4035,41 +3976,22 @@ mod tests {
             assert!(bound.ends_with("1.2345678e-8"), "{bound}");
             assert!(drawn.text.ends_with("…e-8"), "{}", drawn.text);
             let start = drawn.text.split('…').next().unwrap();
-            assert!(bound.starts_with(start) && start.len() > 3, "{start}");
+            assert!(
+                bound.starts_with(start) && start.trim_start_matches('-').len() >= 3,
+                "{start}"
+            );
             let end = field.right() - ctl::FIELD_PAD_X;
             assert!((drawn.x + drawn.w) as f32 <= end + 1.0, "{}", drawn.text);
         }
     }
 
-    /// Only digits after the point give way, however the bound was typed, and
-    /// a number whose whole part is too long, or whose size wouldn't show, has
-    /// an exponent.
     #[test]
-    fn a_long_bound_keeps_its_size_in_sight() {
-        for (typed, shown) in [
-            ("1.5E-7", "1.5E-7"),
-            ("-1.2345678e-108", "-1…e-108"),
-            ("-123456789e-8", "-1.234…e0"),
-            ("-12.3456789e-8", "-1.23…e-7"),
-            ("-1.2345678e-0000000008", "-1.23…e-8"),
-            ("-0.000000000001234e13", "-1.234e1"),
-            ("\u{2212}1.2345678e8", "-1.234…e8"),
-            ("-9.411764705", "-9.41176…"),
-            ("-10.93284", "-10.93284"),
-            ("-1234567.25", "-1.234…e6"),
-            ("1234567890", "1.2345…e9"),
-            ("-100000000", "-1e8"),
-            ("0.0000000000", "0"),
-            ("-0.0000000012", "-1.2e-9"),
-            ("-00000000012", "-12"),
-            ("-1.2.3456789e-8", "-1.2.345…"),
-            ("1234567890e400", "12345678…"),
-        ] {
-            let nine = |text: &str| text.chars().count() <= 9;
-            assert_eq!(bound_at_rest(typed, '.', nine), shown, "{typed}");
-            let (typed, shown) = (typed.replace('.', ","), shown.replace('.', ","));
-            assert_eq!(bound_at_rest(&typed, ',', nine), shown, "{typed}");
-        }
+    fn opening_options_leaves_the_caret_at_the_end() {
+        let mut g = GraphPage::for_test(session::from_list("x"));
+        g.vp = Some(Viewport::new(-10.0, 10.0, -10.0, 10.0, 300.0, 300.0));
+        g.fill_ranges();
+        g.ranges[0].type_in("2");
+        assert_eq!(g.ranges[0].text, "-102");
     }
 
     /// Typed and applied, and once the options are opened again, a bound too
@@ -4077,7 +3999,7 @@ mod tests {
     #[test]
     fn a_long_bound_applied_shows_that_it_is_cut() {
         let typed = ["-1234567,25", "1234567890", "-100000000", "10,93284756"];
-        let shown = ["-1,23…e6", "1,23…e9", "-1e8", "10,932…"];
+        let shown = ["-12345…", "123456…", "-10000…", "10,932…"];
         let mut g = GraphPage::build(session::from_list("x"), None, ',');
         let apply = |g: &mut GraphPage| {
             for (i, typed) in typed.into_iter().enumerate() {
@@ -4100,20 +4022,25 @@ mod tests {
         assert_eq!(bounds, [-1234567.25, 1234567890.0, -1e8, 10.93284756]);
     }
 
-    /// As it was left after typing, the caret at its end, it is drawn whole
-    /// within its field; the text itself stays.
+    /// The first digit and an exponent stay in sight. An exponent too long
+    /// even on its own marks missing zeros as well.
     #[test]
     fn a_long_bound_typed_is_drawn_within_its_field() {
-        for (typed, shown) in [
-            ("-1,2345678e-108", "-1…e-108"),
-            ("-9,87654321e-300", "-9…e-300"),
-            ("-4e-0000000000300", "-4e-300"),
-            ("-1,2345678e-0000000008", "-1,2…e-8"),
+        for (typed, start, end) in [
+            ("-1,2345678e-108", "-1", "…e-108"),
+            ("-9,87654321e-300", "-9", "…e-300"),
+            ("-4e-0000000000300", "…e-…", "300"),
+            ("-1,2345678e-0000000008", "…e-…", "008"),
         ] {
             let mut g = GraphPage::build(session::from_list("x"), None, ',');
             let bounds = bounds_drawn(&mut g, |g| g.ranges[0].set_text(typed));
             let (field, bound, drawn) = &bounds[0];
-            assert_eq!((bound.as_str(), drawn.text.as_str()), (typed, shown));
+            assert_eq!(bound, typed);
+            assert!(
+                drawn.text.starts_with(start) && drawn.text.ends_with(end),
+                "{typed}: {}",
+                drawn.text
+            );
             let (from, to) = (field.x + ctl::FIELD_PAD_X, field.right() - ctl::FIELD_PAD_X);
             assert!(drawn.x as f32 >= from - 1.0, "{typed}: {drawn:?}");
             assert!((drawn.x + drawn.w) as f32 <= to + 1.0, "{typed}: {drawn:?}");
