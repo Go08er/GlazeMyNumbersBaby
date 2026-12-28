@@ -1075,7 +1075,7 @@ impl CalcPage {
         };
         let shown = self.vm.display_value();
         let st = Style::new(max, txt::DISPLAY_VALUE.weight).tabular();
-        let line = f.layout_fit(&shown, st, txt::DISPLAY_MIN_SIZE, value.w);
+        let mut line = f.layout_fit(&shown, st, txt::DISPLAY_MIN_SIZE, value.w);
         self.shown_width = (value.w, line.width);
         if self.shown != shown {
             // One too long shows its end as it is typed, its start as an
@@ -1091,6 +1091,28 @@ impl CalcPage {
         let hidden = line.width - value.w;
         if hidden > 0.0 {
             let x = value.x - self.scrolled.min(hidden);
+            let min = txt::DISPLAY_MIN_SIZE;
+            let size = line.glyphs.first().map_or(min, |g| g.size);
+            // Optical sizing can leave a fitted line a little wide.
+            if size == min
+                || f.text.width(&shown, Style { size: min, ..st })
+                    > value.w + input::RESULT_ROUNDING
+            {
+                let mark = f.layout("…", Style { size, ..st });
+                if let Some(&dots) = mark.glyphs.first()
+                    && let Some(show) =
+                        input::result_glyphs(self.scrolled, value.w, hidden, mark.width, dots)
+                {
+                    let glyphs = std::mem::take(&mut line.glyphs);
+                    for (i, g) in glyphs.iter().enumerate() {
+                        let end = glyphs.get(i + 1).map_or(line.width, |next| next.x);
+                        if let Some((mut glyph, at)) = show(*g, g.x, end) {
+                            glyph.x = at;
+                            line.glyphs.push(glyph);
+                        }
+                    }
+                }
+            }
             f.push_clip(value);
             f.draw_line(&line, Rect { x, ..value }, Align::Start, t.fg);
             f.pop_clip();

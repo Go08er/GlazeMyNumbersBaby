@@ -158,6 +158,13 @@ fn msg(m: Msg) -> AppMsg {
     AppMsg::Graph(m)
 }
 
+/// A bound's or a variable's text, not filled yet ([`TextEdit::max_chars`]).
+fn number_edit(max_chars: usize) -> TextEdit {
+    let mut e = TextEdit::new("", max_chars);
+    e.number = true;
+    e
+}
+
 fn eq_field(eq: EquationId) -> ui::Id {
     id(("eq", eq))
 }
@@ -382,7 +389,7 @@ impl GraphPage {
             show_graph: false,
             side: Side::Equations,
             popup: None,
-            ranges: std::array::from_fn(|_| TextEdit::new("", 24)),
+            ranges: std::array::from_fn(|_| number_edit(24)),
             range_error: false,
             line_width: graphing::graph::DEFAULT_LINE_WIDTH,
             canvas: Rect::default(),
@@ -450,7 +457,7 @@ impl GraphPage {
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
-            let e = e.or_insert_with(|| TextEdit::new("", 0));
+            let e = e.or_insert_with(|| number_edit(0));
             if variable::committed(&e.text, separator) != Some(v.value()) {
                 e.set_text(&variable::shown(v.value(), separator));
             }
@@ -2301,7 +2308,6 @@ impl GraphPage {
                         text: &short,
                         placeholder: "",
                         min_size: Some(txt::BOUND_MIN_SIZE),
-                        pad_x: ctl::FIELD_PAD_X,
                     };
                     f.text_field_at_rest(range_field(i), e, edit, rest, self.range_error, label);
                 }
@@ -2389,6 +2395,20 @@ fn release_free_memory() {
 mod tests {
     use super::*;
     use crate::text::Ink;
+
+    /// The bounds' fields and the variables' hold numbers, an equation's
+    /// doesn't.
+    #[test]
+    fn bounds_and_variables_are_numbers() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        g.popup = Some(Popup::Settings);
+        let equation = eq_field(g.rows[0].id);
+        assert!(!g.field(equation).unwrap().number);
+        for i in 0..4 {
+            assert!(g.field(range_field(i)).unwrap().number);
+        }
+        assert!(g.field(var_field("a")).unwrap().number);
+    }
 
     /// Pre-review: a variable's slider works from the keyboard (and says
     /// its number).

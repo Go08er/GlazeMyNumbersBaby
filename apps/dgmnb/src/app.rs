@@ -12,7 +12,7 @@ use appcore::graph::{AngleUnit, NumberPrecision};
 use appcore::history;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
 use appcore::metrics::{
-    controls as ctl, date as md, nav as mnav, shape, text as txt, toast as mtoast, window as wm,
+    controls as ctl, nav as mnav, shape, text as txt, toast as mtoast, window as wm,
 };
 use appcore::modes::{Group, PageKind, ViewMode};
 use appcore::settings::{HasPages, PageStates};
@@ -1371,8 +1371,12 @@ impl App {
                         .is_some_and(|g| g.is_value_field(hit.id)) => {}
             Sense::Text => {
                 let shift = self.mods.shift_key();
-                if let Some(e) = self.field(hit.id) {
-                    let _ = (e, shift);
+                // Without the focus a number stood from its start.
+                if let Some(e) = self.field(hit.id)
+                    && before != Some(hit.id)
+                    && e.number
+                {
+                    e.home(shift);
                 }
                 self.click_field(hit.id, x, hit.rect, shift, double);
                 self.drag = Some((hit.id, x, y));
@@ -1517,10 +1521,7 @@ impl App {
             return;
         };
         let line = self.text.layout(&text, BODY);
-        let pad = match self.mode.page() {
-            PageKind::Date => md::offset_pad_x(rect.w),
-            _ => ctl::FIELD_PAD_X,
-        };
+        let pad = ui::field_pad_x(rect.w);
         let inner_x = rect.x + pad;
         let cursor = self.field(id).map_or(0, |e| e.cursor);
         let scroll = (line.caret_x(cursor) - (rect.w - 2.0 * pad) + ctl::CARET_MARGIN).max(0.0);
