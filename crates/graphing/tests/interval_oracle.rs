@@ -16,7 +16,7 @@
 use graphing::Equation;
 use graphing::ast::{BinOp, Constant, Func, Lit};
 use graphing::compile::CompileOptions;
-use graphing::flat::{Expr, Part, View, What};
+use graphing::flat::{Expr, Part, View};
 use graphing::functions::TrigUnit;
 use graphing::interval::{Ctx, Dec, DecInterval, Interval, derivs_valid, elem, taylor};
 use graphing::plot::relation_probe;
@@ -2770,7 +2770,7 @@ fn written_ratios_of_any_size_are_enclosed() {
     // which the enclosure holds, possibly undefined.
     let digits = format!("1{}1", "0".repeat(4998));
     let long = Lit::Decimal(digits.as_str().into());
-    let long = Expr::leaf(What::Num(f64::INFINITY, long));
+    let long = Expr::number(f64::INFINITY, long);
     let power = Expr::join(BinOp::Div, long, Expr::exact(3.0));
     let f = Expr::join(BinOp::Pow, Expr::x(), power);
     let f = &f;

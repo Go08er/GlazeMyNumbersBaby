@@ -7,7 +7,7 @@
 use graphing::analysis::truth::{R, bind_variables, reval_typed};
 use graphing::ast::{Func, Lit};
 use graphing::compile::{CompileOptions, Program, Sliders};
-use graphing::flat::{Expr, What};
+use graphing::flat::Expr;
 use graphing::interval::{Ctx, Dec, Interval, enclose};
 use graphing::lexer::ParseOptions;
 use graphing::plot::{PlotOptions, plot};
@@ -235,7 +235,7 @@ fn a_step_of_a_value_beyond_the_doubles_is_decided_by_where_it_lies() {
     // on isn't known, so its step isn't either (its double is 1, and the
     // step of that would be 1 for the 2 it is).
     let digits = format!("1.{}1", "0".repeat(5000));
-    let long = Expr::leaf(What::Num(1.0, Lit::Decimal(digits.as_str().into())));
+    let long = Expr::number(1.0, Lit::Decimal(digits.as_str().into()));
     for f in [Func::Ceil, Func::Floor, Func::Round] {
         for e in [
             Expr::call(f, long.part()),

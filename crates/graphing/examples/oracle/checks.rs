@@ -18,7 +18,7 @@ use graphing::analysis::{
 };
 use graphing::ast::{BinOp, Func};
 use graphing::compile::{CompileOptions, Program, Sliders, VariableValues};
-use graphing::flat::{Down, Expr, Part, View, What};
+use graphing::flat::{Down, Expr, Part, View};
 use graphing::lexer::ParseOptions;
 use graphing::{Equation, TrigUnit};
 
@@ -431,7 +431,7 @@ impl F {
         let at = |t: f64| {
             let mut a2 = args.clone();
             a2[i] = Expr::exact(t);
-            match reval(&Expr::over(What::Call(func), a2), x, self.unit) {
+            match reval(&Expr::call_with(func, a2), x, self.unit) {
                 R::V(xf) => xf.f(),
                 _ => f64::NAN,
             }

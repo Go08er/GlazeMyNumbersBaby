@@ -4163,9 +4163,12 @@ fn replace_with(t: Part<'_>, path: &[u8], new: Expr) -> Expr {
         at = below;
     }
     way.into_iter().rev().fold(new, |new, (e, i)| {
-        let mut of: Vec<Expr> = operands(e).into_iter().map(Part::to_expr).collect();
-        of[i] = new;
-        e.with_operands(of)
+        let mut new = Some(new);
+        let of = operands(e).into_iter().enumerate().map(|(n, a)| {
+            let here = new.take_if(|_| n == i);
+            here.unwrap_or_else(|| a.to_expr())
+        });
+        e.with_operands(of.collect())
     })
 }
 

@@ -223,7 +223,7 @@ impl<'e> Part<'e> {
         let node = |e: Part<'_>, of: Vec<String>| {
             let name = match e.what() {
                 What::Num(v, lit) => {
-                    let n = flat::Expr::leaf(flat::What::Num(*v, lit.clone()));
+                    let n = flat::Expr::number(*v, lit.clone());
                     return Some(n.part().formula());
                 }
                 What::Const(Constant::Pi) => return Some("pi".into()),

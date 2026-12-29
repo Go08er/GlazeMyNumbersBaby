@@ -44,7 +44,7 @@ pub(crate) struct Node {
 
 /// What a node is. Its children are the subexpressions right before it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum What {
+pub(crate) enum What {
     Num(f64, Lit),
     Const(Constant),
     X,
@@ -365,15 +365,20 @@ impl Expr {
     }
 
     /// `what` over these operands, the first one first.
-    pub fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
+    pub(crate) fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
         let mut nodes: Vec<Node> = operands.into_iter().flat_map(|a| a.nodes).collect();
         cover(&mut nodes, what, 0);
         Expr { nodes }
     }
 
     /// `what`, a node without operands.
-    pub fn leaf(what: What) -> Expr {
+    pub(crate) fn leaf(what: What) -> Expr {
         Expr::over(what, [])
+    }
+
+    /// A number: the double it is evaluated as, and what it stands for exactly.
+    pub fn number(v: f64, lit: Lit) -> Expr {
+        Expr::leaf(What::Num(v, lit))
     }
 
     /// The double `v` itself, exactly (a slider's value).
@@ -407,7 +412,12 @@ impl Expr {
 
     /// `f(a)`.
     pub fn call(f: Func, a: Part<'_>) -> Expr {
-        Expr::over(What::Call(f), [a.to_expr()])
+        Expr::call_with(f, [a.to_expr()])
+    }
+
+    /// `f` of these arguments, the first one first.
+    pub fn call_with(f: Func, args: impl IntoIterator<Item = Expr>) -> Expr {
+        Expr::over(What::Call(f), args)
     }
 
     /// `-a`.
