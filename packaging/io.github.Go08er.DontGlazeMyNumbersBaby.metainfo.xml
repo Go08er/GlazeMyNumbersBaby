@@ -70,15 +70,15 @@
   <releases>
     <release version="0.5.1" date="2026-12-30">
       <description>
-        <p>Released with GMNB 0.5.1. Checking graphs that can be turned off, and a field to type the number precision in.</p>
+        <p>Released with GMNB 0.5.1. Graph checking you can turn off, and a field to type Number precision.</p>
         <ul>
-          <li>Graphing: the shield between Trace and Copy turns the checking of graphs off and on. With it off, a graph that takes time to draw can move more smoothly, but is only approximate: fine detail can be missing, and a note says "Approximate". Checking is on at the start, and your choice is kept.</li>
-          <li>The plotter now draws or marks thin strips of inequalities, single points at the end of where a function is defined, and lines along a logarithm's edge, which 0.5.0 could leave out without a mark. The angle unit is kept over a restart.</li>
-          <li>Settings' Number precision has a number field beside its slider.</li>
-          <li>In a large window the signs on the keys grow with the keys.</li>
-          <li>A letter or mark DGMNB's fonts don't have shows as a thin box; it left an empty gap.</li>
-          <li>A long value or calculation that is cut shows "…" where something is missing, and a long binary number stands in two lines.</li>
-          <li>Currency keeps the two currencies chosen, and no longer takes rates that lack one of them.</li>
+          <li>Graphing: the shield between Trace and Copy turns graph checking off and on. With it off, slow graphs can move more smoothly, but the picture is only approximate: fine detail can be missing, and a note says "Approximate". Checking starts on and remembers your choice.</li>
+          <li>Graphing remembers the angle unit across restarts. The plotter also draws or marks thin inequality strips, single points at the end of where a function is defined, and lines along a logarithm's edge, which 0.5.0 could leave out without a mark.</li>
+          <li>Number precision in Settings now has a number field beside its slider.</li>
+          <li>In a large window, the signs on the keys grow with the keys.</li>
+          <li>A letter or mark missing from DGMNB's fonts now shows as a thin box instead of an empty gap.</li>
+          <li>Long values and calculations that are cut now show "…" where something is missing, and long binary numbers wrap onto two lines.</li>
+          <li>Currency keeps both chosen currencies and ignores rates that are missing either one.</li>
         </ul>
         <p>Everything else that changed is on GMNB's release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
       </description>
