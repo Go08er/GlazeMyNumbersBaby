@@ -2032,7 +2032,7 @@ impl GraphPage {
         } else {
             self.jobs.left_out(&vp)
         };
-        self.key_to_plots(f, r, &left_out, &colors);
+        let key = self.key_to_plots(f, r, &left_out, &colors);
         // Trace.
         if let Some((eid, tp)) = &self.trace {
             let color = colors
@@ -2064,7 +2064,7 @@ impl GraphPage {
             let text = tp.text();
             let tools = controls.then_some((tb.x - r.x, tb.bottom() - r.y, false));
             let (line, [bx, by, bw, bh]) =
-                session::trace_bubble((sx - r.x, sy - r.y), (r.w, r.h), tools, |room| {
+                session::trace_bubble((sx - r.x, sy - r.y), (r.w, r.h), tools, key, |room| {
                     let line =
                         f.cut_line(&text, SMALL, SMALL.size, room, appcore::cut::Keep::Point);
                     let width = line.width;
@@ -2180,23 +2180,24 @@ impl GraphPage {
     }
 
     /// The key to `left_out` in the corner of the canvas `r`, while not all it
-    /// shows is certain.
+    /// shows is certain: its bubble on the canvas, if there is room for it.
     fn key_to_plots(
         &self,
         f: &mut Frame,
         r: Rect,
         left_out: &LeftOut,
         colors: &[(EquationId, Color)],
-    ) {
+    ) -> Option<[f32; 4]> {
         if left_out.is_empty() {
-            return;
+            return None;
         }
         let t = f.t;
         if self.graph.quick_plot() {
             let note = left_out.quick_note();
             let text = f.layout(note, SMALL);
             let mut area = r;
-            if let Some(key) = session::KeyLayout::new(1, 0, text.width, (r.w, r.h)) {
+            let key = session::KeyLayout::new(1, 0, text.width, (r.w, r.h));
+            if let Some(key) = &key {
                 let [x, y, w, h] = key.bubble;
                 area = Rect::new(r.x + x, r.y + y, w, h);
                 f.surface(area, shape::BUBBLE_RADIUS);
@@ -2206,7 +2207,7 @@ impl GraphPage {
                 n.live = self.noted.1;
                 n.value = Some(note.into());
             }
-            return;
+            return key.map(|key| key.bubble);
         }
         let rows: Vec<_> = left_out
             .key()
@@ -2218,7 +2219,7 @@ impl GraphPage {
         let key = session::KeyLayout::new(rows.len(), equations, words, (r.w, r.h));
         // (Where there is no room for it, it is still told.)
         let mut bubble = r;
-        if let Some(key) = key {
+        if let Some(key) = &key {
             let [x, y, w, h] = key.bubble;
             bubble = Rect::new(r.x + x, r.y + y, w, h);
             f.surface(bubble, shape::BUBBLE_RADIUS);
@@ -2253,6 +2254,7 @@ impl GraphPage {
             n.live = self.noted.1;
             n.value = Some(spoken);
         }
+        key.map(|key| key.bubble)
     }
 
     /// A piece of the `i`th plot, in `area` on a row of the key, as the canvas

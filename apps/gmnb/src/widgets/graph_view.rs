@@ -1135,6 +1135,7 @@ impl GraphView {
             imp.jobs.borrow().left_out(&vp)
         };
         let key = self.draw_key(s, &style, &look, &paths, &left_out);
+        let key_at = key.as_ref().map(|(key, _)| key.bubble);
         if on_screen {
             imp.key.replace(key);
         }
@@ -1194,7 +1195,7 @@ impl GraphView {
                 Some((edge, b.y() + b.height(), left))
             });
             let ((layout, tw), [bx, by, bw, bh]) =
-                appcore::graph::trace_bubble((sx, sy), (w, h), tools, |room| {
+                appcore::graph::trace_bubble((sx, sy), (w, h), tools, key_at, |room| {
                     let layout = self.label_layout(&text, &bubble.font);
                     super::fit::cut_line(&layout, room, appcore::cut::Keep::Point);
                     let tw = layout_width(&layout);
@@ -1473,7 +1474,8 @@ impl GraphView {
     }
 
     /// The key to `left_out` in the corner of the canvas, while not all it
-    /// shows is certain: where it is, and what its rows are about.
+    /// shows is certain: where it is, and what its rows are about. (With
+    /// verification off it is a note, which has none.)
     fn draw_key(
         &self,
         s: &gtk::Snapshot,
@@ -1485,17 +1487,17 @@ impl GraphView {
         let bubble = &look.key;
         if self.quick_plot() {
             let note = left_out.quick_note();
-            if !note.is_empty() {
-                let text = self.label_layout(note, &bubble.font);
-                let canvas = (self.width() as f32, self.height() as f32);
-                if let Some(key) = KeyLayout::new(1, 0, layout_width(&text), canvas) {
-                    let [x, y, w, h] = key.bubble;
-                    bubble.draw(s, &graphene::Rect::new(x, y, w, h));
-                    let base = (key.middle(0) + self.cap(&bubble.font) / 2.0).round();
-                    draw_line(s, &text, key.words, base, &rgba(bubble.color));
-                }
+            if note.is_empty() {
+                return None;
             }
-            return None;
+            let text = self.label_layout(note, &bubble.font);
+            let canvas = (self.width() as f32, self.height() as f32);
+            let key = KeyLayout::new(1, 0, layout_width(&text), canvas)?;
+            let [x, y, w, h] = key.bubble;
+            bubble.draw(s, &graphene::Rect::new(x, y, w, h));
+            let base = (key.middle(0) + self.cap(&bubble.font) / 2.0).round();
+            draw_line(s, &text, key.words, base, &rgba(bubble.color));
+            return Some((key, Vec::new()));
         }
         if paths.of.is_empty() {
             return None;
