@@ -184,6 +184,42 @@ fn a_caret_put_in_a_numbers_field_stays() {
     }
 }
 
+/// A click on the number precision's slider counts, not the number half
+/// typed in its field before it, on the notch the slider is at too: the
+/// setting stays 14, where the 9 was taken as the field lost the focus.
+#[test]
+fn a_click_on_the_sliders_own_notch_drops_what_is_typed() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let settings = [("DGMNB_PREFS", "1"), ("DGMNB_CARET", "0")];
+    let run = |name: &str, more: &[(&str, &str)]| {
+        texts(&display, "810x720", "x", "{ctrl+a}9", name, more)
+    };
+    let typed = run("typed", &settings);
+    let middle = |text: &str| {
+        let found = typed.iter().find(|b| b["text"] == text);
+        let b = found.unwrap_or_else(|| panic!("{text} isn't drawn: {typed:?}"));
+        let at =
+            |from: &str, size: &str| b[from].as_f64().unwrap() + b[size].as_f64().unwrap() / 2.0;
+        (at("x", "w"), at("y", "h"))
+    };
+    middle("9");
+    // The slider is between its labels, one above it and one below.
+    let y = (middle("HP").1 + middle("TI-84").1) / 2.0;
+    let click = format!("{},{y}", middle("TI-84").0);
+    let clicked = run(
+        "clicked",
+        &[settings[0], settings[1], ("DGMNB_CLICK_AFTER", &click)],
+    );
+    let shows = |text: &str| clicked.iter().any(|b| b["text"] == text);
+    assert!(
+        shows("14 digits (TI-84 Plus CE)") && !shows("9"),
+        "{clicked:?}"
+    );
+}
+
 /// A window made smaller keeps the row in use above the keypad: the last
 /// equation, in view before.
 #[test]

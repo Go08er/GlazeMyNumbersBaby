@@ -361,6 +361,9 @@ struct Dev {
     /// `DGMNB_RESIZE=WxH`: the size the window is made once the keys are
     /// typed and drawn.
     resize: Option<(f64, f64)>,
+    /// `DGMNB_CLICK_AFTER="x,y"`: a click like those of `DGMNB_CLICKS`, once
+    /// the keys are typed and drawn.
+    click_after: Option<(f32, f32)>,
     frames: u64,
     clicked_at: u64,
     deadline: Option<Instant>,
@@ -454,6 +457,10 @@ impl App {
                 resize: env("RESIZE").and_then(|s| {
                     let (w, h) = s.split_once('x')?;
                     Some((w.parse().ok()?, h.parse().ok()?))
+                }),
+                click_after: env("CLICK_AFTER").and_then(|p| {
+                    let (x, y) = p.split_once(',')?;
+                    Some((x.parse().ok()?, y.parse().ok()?))
                 }),
                 ..Dev::default()
             },
@@ -2276,11 +2283,12 @@ impl App {
     /// Settings' number precision: saved, and the graph re-plotted and
     /// re-analysed at once.
     fn set_precision(&mut self, p: NumberPrecision) {
+        // In place of what is being typed, the same setting too.
+        self.precision.show(&p.shown());
         if self.store.data.borrow().literal_digits == p {
             return;
         }
         self.store.data.borrow_mut().literal_digits = p;
-        self.precision.show(&p.shown());
         persist(&self.store);
         if let Some(g) = self.graph.as_mut() {
             g.set_number_precision(p);
@@ -2663,6 +2671,15 @@ impl ApplicationHandler<UserEvent> for App {
             && let Some(g) = &self.gfx
         {
             let _ = g.window.request_inner_size(LogicalSize::new(w, h));
+            self.redraw();
+        }
+        if self.dev.started
+            && !self.hits_stale.get()
+            && let Some((x, y)) = self.dev.click_after.take()
+        {
+            self.pointer_moved(x, y);
+            self.pointer_pressed(el, x, y);
+            self.pointer_released(el);
             self.redraw();
         }
         // Keys go in once the clicks are done and their result is drawn.

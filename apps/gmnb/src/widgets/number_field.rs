@@ -42,7 +42,8 @@ pub struct Beside<'a> {
 pub struct Typing {
     /// The text, if the user has changed it.
     text: Option<String>,
-    selection: Option<(i32, i32)>,
+    /// Where the selection began, and the caret, its other end.
+    selection: (i32, i32),
 }
 
 /// The number field beside one slider. (It holds its widgets weakly: their
@@ -154,7 +155,7 @@ impl NumberField {
         let entry = self.entry.upgrade().filter(|_| self.has_focus())?;
         Some(Typing {
             text: self.typed(),
-            selection: entry.selection_bounds(),
+            selection: (entry.selection_bound(), entry.position()),
         })
     }
 
@@ -171,9 +172,8 @@ impl NumberField {
         self.leave_selection.set(true);
         entry.grab_focus();
         self.undo.write(&text);
-        let end = i32::try_from(text.chars().count()).unwrap_or(i32::MAX);
-        let (from, to) = was.selection.unwrap_or((end, end));
-        entry.select_region(from, to);
+        let (from, caret) = was.selection;
+        entry.select_region(from, caret);
     }
 
     /// Whether the window's focus is in the field, the window in use or not.
