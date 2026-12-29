@@ -242,13 +242,20 @@ mod tests {
     use crate::Equation;
 
     #[test]
-    fn exact_at_declines_the_most_negative_exponent_and_its_neighbour() {
-        for text in ["y=x^(-9223372036854775808)", "y=x^(-9223372036854775807)"] {
+    fn exact_at_checks_the_power_limit_even_at_the_most_negative_exponent() {
+        for (text, at_one, at_two) in [
+            ("y=x^(-64)", Some(Q::ONE), Q::new(1, 1 << 64)),
+            ("y=x^(-65)", None, None),
+            ("y=x^(-9223372036854775808)", None, None),
+            // This literal rounds to 2⁶³. Exact evaluation stops at the
+            // decimal itself, before it reaches the power.
+            ("y=x^(-9223372036854775807)", None, None),
+        ] {
             let eq = Equation::parse(text).expect("it parses");
             let (_, f) = eq.explicit().expect("a curve");
             let curve = IntervalFn::new(f.clone(), &CompileOptions::default());
-            for x in [1, -1, 2] {
-                assert_eq!(curve.exact_at(Q::int(x)), None, "{text} at x = {x}");
+            for (x, expected) in [(1, at_one), (-1, at_one), (2, at_two)] {
+                assert_eq!(curve.exact_at(Q::int(x)), expected, "{text} at x = {x}");
             }
         }
     }
