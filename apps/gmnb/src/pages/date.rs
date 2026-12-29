@@ -554,7 +554,7 @@ impl DatePage {
                 col.set_margin_bottom(bottom);
                 col.set_margin_start(start);
                 let max = style.number("layout.date.max_width").round() as i32;
-                column.set_max(max + start + end);
+                column.set_max(max.saturating_add(start + end));
                 let gap = style.number("layout.date.gap");
                 below(
                     &from_bin,
