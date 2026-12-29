@@ -6,6 +6,15 @@
 # reason stands at the function; `modify_ends_after_one_step` there counts.
 calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
 #
+# The library walks; ours is asked once for each thing it holds.
+# GTK measures and allocates each widget in its tree. The layout fixes
+# both depths at two. The calls through GTK aren't in the compiler output.
+# WidthBin (apps/gmnb/src/widgets/width_bin.rs): the window holds one
+# around the drawer and its content, with one more around the Calculator
+# or Graphing page.
+# MaxWidth (apps/gmnb/src/widgets/fit.rs): Date's column holds a second
+# one around each date button and the Add or Subtract switch.
+#
 # Functions that call themselves, directly or through others.
 calls crates/graphing/src/old/lexer.rs tokenize_with
 calls crates/graphing/src/old/parser.rs Parser::nested
@@ -25,52 +34,42 @@ calls crates/graphing/src/old/parser.rs Parser::parse_product
 calls crates/graphing/src/old/parser.rs Parser::parse_sum
 calls crates/graphing/src/old/parser.rs Parser::parse_unary
 calls crates/graphing/src/old/parser.rs Parser::parse_unary_inner
-calls crates/graphing/src/plot/relation/rewrite.rs Rewriter::deeper
-calls crates/graphing/src/plot/relation/rewrite/cancel.rs is_divided
-calls crates/graphing/src/plot/relation/rewrite/domain.rs Rewriter::domain
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_by_rule
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_atom
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_exponential
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_max
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_power
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::high
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::low
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::low_by_terms
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::factor
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::opaque
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::read
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::without_squares
-calls crates/graphing/src/plot/relation/rewrite/settle.rs Rewriter::piece_may_fill
-calls crates/graphing/src/plot/relation/rewrite/settle.rs Rewriter::settle
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_by_rule
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_atom
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_choice
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_sum
 
 # Types that contain themselves.
 type graphing::ast::Expr
 
-# Functions that make a closure which leads back to them, and hold it or hand it to
-# a library. A handler or a timer isn't recursion when the call that set it up has
-# returned before it runs; one that sets off its own signal while it is still
-# running is. Those in crates/graphing are recursion. Those in apps/gmnb are to be
-# looked at one by one; what is fine stays here, with a word on why.
+# The check sees a way back through a closure. These calls don't nest.
+# After the paint, a timer starts the next step.
 may apps/gmnb/src/bench.rs Bench::next
+# Both callers are fresh workers. The app owns the main context while it
+# runs, so invoke queues the result. Off the loop a worker has no Hub or
+# waiting job of its own, even if invoke runs the closure there and then.
 may apps/gmnb/src/compile.rs arrived
+# Both retries set a timer and return.
 may apps/gmnb/src/main.rs focus_now
+# On each retry the timer is the last thing set up before returning.
 may apps/gmnb/src/main.rs take_screenshot
+# Attaching a controller sends no key or click. The menu acts on idle.
 may apps/gmnb/src/menu.rs attach_to
+# Making the row neither activates its entry nor clicks Remove.
 may apps/gmnb/src/pages/graphing.rs GraphingPage::add_equation
+# Giving the next entry focus doesn't activate it.
 may apps/gmnb/src/pages/graphing.rs GraphingPage::entered
+# Connecting the button doesn't click it. A click asks for a rebuild on idle.
 may apps/gmnb/src/prefs.rs ThemeSettings::action_button
+# The values are set before the handlers. A stale row is replaced on idle.
 may apps/gmnb/src/prefs.rs ThemeSettings::option_row
+# Each button's state and group are set before connecting toggled.
 may apps/gmnb/src/prefs.rs ThemeSettings::rebuild_list
+# An idle source runs the rebuild on a later turn of the main loop.
 may apps/gmnb/src/prefs.rs ThemeSettings::rebuild_soon
+# Even on map, even with zero delay, the next step runs from a timer.
 may apps/gmnb/src/steps.rs next
+# The timer runs sync later, with the pending timer still marked.
 may apps/gmnb/src/watch.rs Watch::settle
+# Folder changes reach the next sync only through the settle timer.
 may apps/gmnb/src/watch.rs Watch::sync
+# The main loop polls the future later. Only then can it update the trace.
 may apps/gmnb/src/widgets/graph_view.rs GraphView::replot_if_dirty
+# The worker may finish before spawn returns, always on a separate stack.
 may crates/gmnb-theme/src/module.rs Job::spawn
