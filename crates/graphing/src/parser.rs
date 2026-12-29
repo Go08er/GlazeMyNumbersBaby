@@ -14,7 +14,7 @@
 //! primary   := number | variable | x | y | π | e | '(' sum ')' | '{' sum '}'
 //!            | '|' sum '|' | '√' power | '∛' power | '∜' power | function
 //! function  := (name ('^' signs power)? | 'log_' base) arguments
-//! arguments := '(' sum (',' sum)* ')' | ('-' | '+')? factors-up-to-a-function
+//! arguments := '(' sum ((',' | ';') sum)* ')' | ('-' | '+')? factors-up-to-a-function
 //! ```
 //!
 //! Implicit multiplication binds tighter than explicit `*` and `/`, matching
@@ -229,6 +229,8 @@ struct Call {
     func: Func,
     name: Range<usize>,
     arguments: usize,
+    /// Direct list marks only, never those in nested arguments.
+    marks: Vec<usize>,
     exponent: Option<Vec<Node>>,
 }
 
@@ -495,6 +497,7 @@ impl<'a> Parser<'a> {
             func,
             name: name.span.clone(),
             arguments: 0,
+            marks: Vec::new(),
             exponent: None,
         };
         if self.skip(&Tok::Caret) {
@@ -510,6 +513,7 @@ impl<'a> Parser<'a> {
             func: Func::LogBase,
             name: name.span.clone(),
             arguments: 1,
+            marks: Vec::new(),
             exponent: None,
         };
         let t = self.expect_more()?;
@@ -657,6 +661,9 @@ impl<'a> Parser<'a> {
             Open::Argument(mut call, opened) => {
                 call.arguments += 1;
                 if self.skip(&Tok::Comma) {
+                    if self.scan.is_some() {
+                        call.marks.push(self.pos - 1);
+                    }
                     return self.argument(call, opened);
                 }
                 self.close(opened)?;
@@ -687,6 +694,9 @@ impl<'a> Parser<'a> {
 
     /// Writes a call whose arguments are all there, and its exponent.
     fn call(&mut self, call: Call) -> PResult<()> {
+        if self.scan.is_some() && !call.marks.is_empty() {
+            self.list(&call)?;
+        }
         let func = match (call.func, call.arguments) {
             (Func::Log, 2) => Func::LogBase,
             (func, _) => func,

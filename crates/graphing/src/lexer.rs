@@ -362,7 +362,7 @@ pub(crate) fn tokenize(input: &str, opts: ParseOptions) -> Result<Vec<Token>, Eq
                 }
                 _ => single(Tok::Rel(RelOp::Eq)),
             },
-            c if c == list_sep => single(Tok::Comma),
+            c if c == list_sep || c == ';' => single(Tok::Comma),
             _ => {
                 return Err(EquationError::syntax(
                     SyntaxErrorCode::InvalidToken,

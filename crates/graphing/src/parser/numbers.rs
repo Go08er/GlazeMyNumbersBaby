@@ -1,7 +1,7 @@
 //! Number boundaries in the original text. Only an implicit product can
 //! be a thousands gap: the space in log_2 000 starts the argument instead.
 
-use super::{PResult, ParseOptions, Parser, Range, Tok, Token};
+use super::{Call, PResult, ParseOptions, Parser, Range, SyntaxErrorCode, Tok, Token, err};
 use crate::lexer::literal;
 
 /// How the numbers on a line were read, in character offsets.
@@ -27,6 +27,18 @@ pub(super) struct Scan {
 }
 
 impl Parser<'_> {
+    /// A semicolon makes it the only list separator for this call.
+    pub(super) fn list(&self, call: &Call) -> PResult<()> {
+        let mark = |i: usize| self.text[self.toks[i].span.start];
+        if call.marks.iter().any(|&i| mark(i) == ';')
+            && let Some(&comma) = call.marks.iter().find(|&&i| mark(i) == ',')
+        {
+            return err(SyntaxErrorCode::InvalidToken, self.toks[comma].span.clone());
+        }
+        Ok(())
+    }
+
+
     pub(super) fn gap(&mut self) {
         if let Some(scan) = &mut self.scan
             && let [a, b] = &self.toks[self.pos - 1..=self.pos]
@@ -45,7 +57,7 @@ pub(super) fn resolve(
     opts: ParseOptions,
 ) -> PResult<Reading> {
     let numbers = |ts: &[Token]| ts.iter().all(|t| matches!(t.tok, Tok::Num(..)));
-    if !toks.windows(2).any(numbers) {
+    if !text.contains(&';') && !toks.windows(2).any(numbers) {
         return Ok(Reading::default());
     }
     let mut parser = Parser::new(text, toks);
