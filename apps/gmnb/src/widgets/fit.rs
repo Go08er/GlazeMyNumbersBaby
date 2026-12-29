@@ -821,14 +821,19 @@ impl FitLabel {
                 imp.min_size.get(),
             );
         }
-        let mut font = font.clone();
-        if !imp.own_size.get() {
-            font.size = imp.growth.get().label(font.size);
-        }
+        let size = if imp.own_size.get() {
+            font.size
+        } else {
+            imp.growth.get().label(font.size)
+        };
+        let grown = (size != font.size).then(|| Font {
+            size,
+            ..font.clone()
+        });
         fitted_size(
             &unhinted(self),
             &imp.text.borrow(),
-            &font,
+            grown.as_ref().unwrap_or(font),
             width,
             imp.min_size.get(),
             imp.markup.get(),

@@ -322,8 +322,10 @@ pub mod controls {
         (height * 0.8).max(super::text::BUTTON_MIN_SIZE)
     }
 
-    /// `keys.grow`: the most a keypad's labels and icons grow with its keys,
-    /// times their own size.
+    /// `keys.grow`: the most a keypad's numbers grow with its keys, times their
+    /// own size. The other labels and the icons grow by the numbers' factor and
+    /// are then rounded ([`KeyGrowth::label`], [`KeyGrowth::icon`]), so that one
+    /// may grow more: by up to half a step.
     pub const KEY_GROW: f32 = 1.6;
     /// `keys.grow_step`: labels grow to whole pixels, so that they aren't
     /// shaped again at every step of a resize.
