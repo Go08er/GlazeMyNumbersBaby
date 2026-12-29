@@ -213,6 +213,42 @@ fn probe_saved_appearance() {
     assert!(shown.ends_with("appearance system"), "{shown}\n{err}");
 }
 
+/// Existing rows are read again on each start. A reading isn't written
+/// in place of what was typed, even for an equation that isn't drawn.
+#[test]
+fn graph_readings_survive_a_restart_without_rewriting_equations() {
+    let display = display_or_skip!();
+    let profile = Profile::new("readings");
+    std::fs::create_dir_all(profile.path("config/gmnb")).unwrap();
+    let settings = profile.path("config/gmnb/settings.json");
+    let long = format!("1{}x+2 500", " 000".repeat(24));
+    let rows = serde_json::json!([
+        {"text":"2\u{202f}500", "color":5, "style":"dot", "hidden":true},
+        {"text":"log(2,8)", "color":2, "style":"solid", "hidden":false},
+        {"text":"x+", "color":7, "style":"solid", "hidden":false},
+        {"text":long, "color":6, "style":"dash", "hidden":false}
+    ]);
+    let data = serde_json::json!({"pages":{"graphing":rows}});
+    std::fs::write(&settings, data.to_string()).unwrap();
+    for size in ["360x640", "900x700"] {
+        let app = Running::start(&display, &profile, &[
+            ("GMNB_MODE", "graphing"),
+            ("GMNB_SIZE", size),
+            ("GMNB_STILL", "1"),
+            ("LC_ALL", "C"),
+            ("GMNB_STEPS", "landed;laidout;eqlines;quit"),
+        ]);
+        let err = app.finish();
+        assert!(err.contains("GMNB_STEPS: reading Read as 2500. For a product type 2*500"), "{err}");
+        assert!(err.contains("(+1 more)"), "{err}");
+        assert!(!err.contains("GMNB_STEPS: cut "), "{err}");
+        assert_eq!(err.matches("GMNB_STEPS: error ").count(), 1, "{err}");
+        assert_eq!(err.matches("GMNB_STEPS: reading ").count(), 2, "{err}");
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(saved["pages"]["graphing"], rows);
+    }
+}
+
 /// 17-D1's other side: settings.json is read as it is, so what a page
 /// hands the toolkit is made safe as it is restored. A NUL in a saved
 /// History item, the calculator's display or an equation (the user's file:

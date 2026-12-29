@@ -3461,6 +3461,24 @@ mod tests {
     }
 
     #[test]
+    fn a_long_reading_fits_between_the_fields_and_is_announced_in_full() {
+        let text = format!("1{}x+min(1,5);x", " 000".repeat(24));
+        let mut g = GraphPage::build(session::from_list(&text), None, ',');
+        let [first, next] = [g.rows[0].id, g.rows[1].id];
+        for width in [360, 900] {
+            let nodes = draw_into(&mut g, &mut tiny_skia::Pixmap::new(width, 700).unwrap());
+            let find = |key| nodes.iter().find(|n| n.id == key).unwrap();
+            let field = find(eq_field(first));
+            let note = find(id(("eq-error", first)));
+            assert!(field.rect.bottom() <= note.rect.y);
+            assert!(note.rect.bottom() <= find(eq_field(next)).rect.y);
+            assert!(note.label.contains("For a product type 1*000"));
+            assert!(note.label.contains("\nRead as min(1;5). Try min((1,5))"));
+            assert_eq!(field.description.as_ref().unwrap().0, note.label);
+        }
+    }
+
+    #[test]
     fn the_row_follows_typed_pasted_and_undone_text() {
         let mut g = GraphPage::build(Vec::new(), None, ',');
         let eq = g.rows[0].id;
