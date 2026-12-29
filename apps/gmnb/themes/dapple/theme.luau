@@ -332,6 +332,9 @@ local function style(ctx: Ctx): Style
 		chosen_leaf, on_chosen = legible(mix(here.leaf, if dark then here.shade else white, if dark then 0.52 else 0.5), ink, 4.7), ink
 	end
 	local picked: State = { background = chosen_leaf, color = on_chosen }
+	-- By night what can be chosen sinks when it is pressed, as a key does: more
+	-- light on the leaf would come too near to its label.
+	local tap: State = { overlay = if dark then weight else alpha(ink, 0.13) }
 	local trace = alpha(leaf, if dark then 0.20 else 0.18)
 	local chosen_fill = laid(trace, alpha(patch, needs(trace, mix(here.leaf, ink, 0.5), DRAWN)))
 	local chosen_sign = reads(leaf_text, chosen_fill, 4.6)
@@ -421,9 +424,9 @@ local function style(ctx: Ctx): Style
 			row = { checked = chosen },
 		},
 		icon_button = { checked = chosen, radius = LOW_CORNER },
-		text_button = { font = face(13.5, 640), padding = { 0, 4 }, checked = picked },
+		text_button = { font = face(13.5, 640), padding = { 0, 4 }, checked = picked, active = tap },
 		flyout_button = { font = face(13.5, 640) },
-		segmented = { gap = 4, item = { background = stone, checked = picked, font = face(14, 640) } },
+		segmented = { gap = 4, item = { background = stone, checked = picked, active = tap, font = face(14, 640) } },
 		button = { background = second, padding = { 0, 12 } },
 		field = { background = if dark then mix(wall, black, 0.3) else white, border = { width = 1, color = line }, focus = { border = { width = 2, color = leaf_text } }, selection = alpha(leaf, 0.34) },
 		switch = { off = legible(line, surface, 1.9), on = leaf, knob = white, knob_on = on_leaf },
@@ -480,7 +483,7 @@ local function style(ctx: Ctx): Style
 			background = stone,
 			radius = 22,
 			padding = 10,
-			tabs = { gap = 4, item = { checked = picked } },
+			tabs = { gap = 4, item = { checked = picked, active = tap } },
 			sheet = { background = surface, border = false, shadow = afloat, radius = 22, padding = { 24, 10, 10, 10 } },
 			row = { radius = CORNER },
 			expression = { color = dim_sign, shadow = raised },
@@ -490,19 +493,19 @@ local function style(ctx: Ctx): Style
 		},
 		programmer = {
 			radix = { row = { checked = chosen }, name_checked = chosen_sign, value = { font = face(15.5, 520) } },
-			bit = { radius = 8, checked = picked, font = face(17, 520) },
+			bit = { radius = 8, checked = picked, active = tap, font = face(17, 520) },
 			bit_index = { font = { size = 11.5 } },
 		},
 		date = {
-			field = { background = stone, min_height = 42, shadow = proud, checked = picked },
+			field = { background = stone, min_height = 42, shadow = proud, checked = picked, active = tap },
 			result = { size = 32, font = face(32, 440) },
 			add_result = { size = 32, font = face(32, 440) },
-			calendar = { day = { checked = picked }, today = { width = 1.5, color = leaf_text } },
+			calendar = { day = { checked = picked, active = tap }, today = { width = 1.5, color = leaf_text } },
 		},
 		converter = {
 			marker = { color = leaf, width = 28, height = 4 },
 			value = { size = 50, font = { weight = 380 }, checked_weight = 480 },
-			unit = { background = stone, font = face(15, 600), shadow = proud, checked = picked },
+			unit = { background = stone, font = face(15, 600), shadow = proud, checked = picked, active = tap },
 			chip = { background = stone, radius = LOW_CORNER },
 			whimsy = chosen,
 		},
