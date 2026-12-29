@@ -67,18 +67,18 @@ TMPDIR=/tmp GMNB_SOUND=null nix develop -c cargo test --workspace --locked
 kill "$weston"
 ```
 
-GMNB's app tests run the base look (the least window, 300×400, on every
-page, Settings, the focus ring, states of the base look, keys and the
-layers over the page, saved state, *Open themes folder*:
-`themes_folder.rs`, which hides the desktop's apps in a mount namespace
-and skips where it can't make one, and `nesting.rs`, which goes through
-every page in a narrow and a wide window and fails where GMNB's two bins
-that measure their child, `WidthBin` and `MaxWidth`, lie more than two
-deep), and the theme contract in the running app (`theme_contract.rs`, and
-nine of `layer_keys.rs`'s 29 tests, each with a theme of its own; below).
-They start GMNB with `GTK_A11Y=test`, which gives GTK's stand-in for a
-missing accessibility service. DGMNB's app test checks that what has the
-focus is scrolled into view (`focus_in_view.rs`).
+GMNB's app tests cover the base look and the theme contract. The base-look
+tests check the least window (300×400) on every page, Settings, the focus
+ring, states of the base look, keys and the layers over the page, saved
+state, *Open themes folder* (`themes_folder.rs`, which hides the desktop's
+apps in a mount namespace and skips where it can't make one), and
+`nesting.rs` (which visits every page in a narrow and a wide window and
+fails if GMNB's two child-measuring bins, `WidthBin` and `MaxWidth`, lie
+more than two deep). The theme-contract tests run in the app
+(`theme_contract.rs`, and nine of `layer_keys.rs`'s 29 tests, each with a
+theme of its own; below). They start GMNB with `GTK_A11Y=test`, which
+gives GTK's stand-in for a missing accessibility service. DGMNB's app test
+checks that what has the focus is scrolled into view (`focus_in_view.rs`).
 
 CI makes that run with two more things, so that `themes_folder.rs` runs:
 the runner's AppArmor told to let it make the namespace
