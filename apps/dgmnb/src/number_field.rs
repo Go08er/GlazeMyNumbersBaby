@@ -69,10 +69,12 @@ mod tests {
         f.edit.type_in("9");
         assert!(f.focus_moved(false));
         assert_eq!(f.take().as_deref(), Some("9"));
-        assert_eq!((f.edit.text.as_str(), f.take()), ("14", None));
+        assert_eq!(f.edit.text, "14");
+        assert_eq!(f.take(), None);
         f.edit.replace("");
         assert_eq!(f.take().as_deref(), Some(""));
         f.show("Off");
-        assert_eq!((f.edit.text.as_str(), f.take()), ("Off", None));
+        assert_eq!(f.edit.text, "Off");
+        assert_eq!(f.take(), None);
     }
 }
