@@ -410,7 +410,6 @@ fn reduce(p: i128, q: i128) -> (i128, i128) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::Expr;
     use crate::compile::{CompileOptions, Program};
     use crate::parser::parse_expression;
 
@@ -421,8 +420,8 @@ mod tests {
             trig_unit: unit,
             variables: &(),
         };
-        let f = Program::compile(&e.part().tree(), &opts).unwrap();
-        let df = Program::compile(&de.part().tree(), &opts).unwrap();
+        let f = Program::compile(&e, &opts).unwrap();
+        let df = Program::compile(&de, &opts).unwrap();
         for &x in xs {
             let h = 1e-6 * x.abs().max(1.0);
             let numeric = (f.eval_x(x + h) - f.eval_x(x - h)) / (2.0 * h);
@@ -491,23 +490,23 @@ mod tests {
     /// their coefficients reduce to 1, 2/(1 + 2^-51), and -1.
     #[test]
     fn tiny_rounding_residuals_are_not_exact_coefficients() {
-        let mul = |a, b| Expr::bin(BinOp::Mul, a, b);
+        let mul = |a, b| Expr::join(BinOp::Mul, a, b);
         let a = f64::from_bits(23u64 << 52).next_up(); // 2^-1000 (1 + 2^-52)
         let b = 1.0f64.next_up();
         let c = 2f64.powi(1000);
         let opts = CompileOptions::default();
         for (inner, factor, leading, scale, expected) in [
             (
-                mul(Expr::exact(a), mul(Expr::exact(b), Expr::X)),
+                mul(Expr::exact(a), mul(Expr::exact(b), Expr::x())),
                 c,
                 1.0 + 2f64.powi(-51),
                 2f64.powi(104),
                 1.0,
             ),
             (
-                Expr::bin(
+                Expr::join(
                     BinOp::Div,
-                    mul(Expr::exact(a), Expr::X),
+                    mul(Expr::exact(a), Expr::x()),
                     Expr::exact(b.next_up()),
                 ),
                 c,
@@ -518,7 +517,7 @@ mod tests {
             (
                 mul(
                     Expr::exact(f64::MIN_POSITIVE),
-                    mul(Expr::exact(1.0 - 2f64.powi(-53)), Expr::X),
+                    mul(Expr::exact(1.0 - 2f64.powi(-53)), Expr::x()),
                 ),
                 2f64.powi(1022),
                 1.0,
@@ -527,15 +526,15 @@ mod tests {
             ),
         ] {
             let f = mul(
-                Expr::bin(
+                Expr::join(
                     BinOp::Sub,
                     mul(Expr::exact(factor), inner),
-                    mul(Expr::exact(leading), Expr::X),
+                    mul(Expr::exact(leading), Expr::x()),
                 ),
                 Expr::exact(scale),
             );
-            let df = derivative(f.flat().part(), TrigUnit::Radians).expect("finite derivative");
-            let p = Program::compile_typed(&df.part().tree(), &opts).unwrap();
+            let df = derivative(f.part(), TrigUnit::Radians).expect("finite derivative");
+            let p = Program::compile_typed(&df, &opts).unwrap();
             assert_eq!(p.eval_x(0.0), expected, "{}", df.part().formula());
         }
     }

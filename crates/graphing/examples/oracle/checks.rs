@@ -16,9 +16,9 @@ use graphing::analysis::{
     AnalysisError, Family, Interval, KeyGraphFeatures, Monotonicity, Parity, Periodicity, analyze,
     flags,
 };
-use graphing::ast::{BinOp, Expr, Func};
+use graphing::ast::{BinOp, Func};
 use graphing::compile::{CompileOptions, Program, Sliders, VariableValues};
-use graphing::flat::{Down, Part, View};
+use graphing::flat::{Down, Expr, Part, View, What};
 use graphing::lexer::ParseOptions;
 use graphing::{Equation, TrigUnit};
 
@@ -86,7 +86,6 @@ pub fn load(expr: &str, set: &Setting<'_>) -> Result<(Equation, F, Sliders), NoF
     let Some((_, ast)) = eq.explicit() else {
         return Err(NoFunction::NotCompiled);
     };
-    let ast = &ast.part().tree();
     let Ok(prog) = Program::compile_typed(ast, &opts) else {
         return Err(NoFunction::NotCompiled);
     };
@@ -366,7 +365,6 @@ impl F {
     /// over the error at twelve points of it if that is more). x and the
     /// literals are exact.
     pub fn error(&self, e: &Expr, x: f64) -> (f64, f64) {
-        let e = e.flat();
         // The parts whose node is still to come, each with its value.
         let mut open: Vec<(Part<'_>, f64, f64)> = Vec::new();
         for part in e.part().all() {
@@ -382,7 +380,7 @@ impl F {
     /// theirs.
     fn error_over(&self, e: Part<'_>, operands: &[(Part<'_>, f64, f64)], x: f64) -> (f64, f64) {
         let eps = f64::EPSILON;
-        let v = match reval_typed(&e.tree(), x, self.unit) {
+        let v = match reval_typed(&e.to_expr(), x, self.unit) {
             R::V(xf) => xf.f(),
             _ => return (f64::NAN, 0.0),
         };
@@ -428,12 +426,12 @@ impl F {
         if ea == 0.0 || !va.is_finite() {
             return 0.0;
         }
-        let args: Vec<Expr> = operands.iter().map(|(a, ..)| a.tree()).collect();
+        let args: Vec<Expr> = operands.iter().map(|(a, ..)| a.to_expr()).collect();
         let h = ea.max(1e-8 * va.abs().max(1.0));
         let at = |t: f64| {
             let mut a2 = args.clone();
             a2[i] = Expr::exact(t);
-            match reval(&Expr::Call(func, a2), x, self.unit) {
+            match reval(&Expr::over(What::Call(func), a2), x, self.unit) {
                 R::V(xf) => xf.f(),
                 _ => f64::NAN,
             }
@@ -801,9 +799,11 @@ pub fn guarded(e: Part<'_>) -> Vec<Expr> {
             && let Some(a) = args.last()
         {
             match func {
-                Func::Tan | Func::Sec => out.push(Expr::call1(Func::Cos, a.tree())),
-                Func::Cot | Func::Csc => out.push(Expr::call1(Func::Sin, a.tree())),
-                Func::LogBase => out.push(Expr::bin(BinOp::Sub, a.tree(), Expr::exact(1.0))),
+                Func::Tan | Func::Sec => out.push(Expr::call(Func::Cos, a)),
+                Func::Cot | Func::Csc => out.push(Expr::call(Func::Sin, a)),
+                Func::LogBase => {
+                    out.push(Expr::bin(BinOp::Sub, a.to_expr(), Expr::exact(1.0).part()))
+                }
                 _ => {}
             }
         }
@@ -811,9 +811,9 @@ pub fn guarded(e: Part<'_>) -> Vec<Expr> {
             return Down::<()>::Past;
         }
         match e.view() {
-            View::Bin(BinOp::Div, _, b) => out.push(b.tree()),
-            View::Bin(BinOp::Pow, a, b) if !whole(b) => out.push(a.tree()),
-            View::Call(_, args) => out.extend(args.map(Part::tree)),
+            View::Bin(BinOp::Div, _, b) => out.push(b.to_expr()),
+            View::Bin(BinOp::Pow, a, b) if !whole(b) => out.push(a.to_expr()),
+            View::Call(_, args) => out.extend(args.map(Part::to_expr)),
             _ => {}
         }
         Down::Into
@@ -857,7 +857,7 @@ pub fn exclusion_unsupported(f: &F, e: f64, slack: i64) -> Option<Val> {
             return None;
         }
     }
-    for sub in &guarded(f.ast.flat().part()) {
+    for sub in &guarded(f.ast.part()) {
         let mut sign = None;
         for &y in &pts {
             match reval_typed(sub, y, f.unit) {
@@ -963,9 +963,9 @@ impl Ctx<'_> {
 
 /// Every x-free subtree's value.
 pub fn constants(e: &Expr, unit: TrigUnit, out: &mut Vec<f64>) {
-    e.flat().part().down(|e| {
+    e.part().down(|e| {
         if !e.contains_x()
-            && let R::V(xf) = reval(&e.tree(), 0.0, unit)
+            && let R::V(xf) = reval(&e.to_expr(), 0.0, unit)
         {
             let v = xf.f();
             if v.is_finite() && v != 0.0 {

@@ -14,27 +14,27 @@
 
 use std::f64::consts::LN_2;
 
-use crate::ast::{BinOp, Expr, Func};
+use crate::ast::{BinOp, Func};
 use crate::compile::{
     CompileOptions, DEFAULT_VARIABLE_VALUE, PowKind, TypedValue, exact_calls, face_pow_kind,
     past_pole_factors, typed_odd_root_power, typed_pow_kind, typed_root_power, typed_value,
 };
 use crate::dd::{self, Dd};
-use crate::flat::{Asks, Below, Part, View};
+use crate::flat::{Asks, Below, Expr, Part, Put, View, What};
 use crate::functions::{self as fns, TrigUnit};
 use crate::wide::Wide;
 use std::convert::Infallible;
 
 /// `e` with every slider variable replaced by its value in `opts`.
 pub fn bind_variables(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
-    e.map(&|e| match e {
+    e.part().map(|e| match e.view() {
         // (A slider's value is its double, or under a digit limit the
         // decimal it was rounded to: `compile::Sliders`.)
-        Expr::Var(n) => {
+        View::Var(n) => {
             let (v, lit) = crate::compile::slider(opts.variables, n);
-            Some(Expr::Num(v, lit))
+            Put::Other(Expr::leaf(What::Num(v, lit)))
         }
-        _ => None,
+        _ => Put::Node,
     })
 }
 
@@ -376,9 +376,9 @@ fn reval_in(e: &Expr, x: f64, u: TrigUnit, typed: bool) -> R {
     // turns on (off, tan(90.00000000000000000001) in degrees): from the
     // value's exact distance to that number, as the program computes it.
     let e = if typed {
-        exact_calls(e.flat(), &opts)
+        exact_calls(e.clone(), &opts)
     } else {
-        e.flat()
+        e.clone()
     };
     let at = At { x, opts, typed };
     let value = |e, below: Below<'_, R>| Ok(at.combine(e, below));

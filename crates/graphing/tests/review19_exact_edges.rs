@@ -5,8 +5,9 @@
 //! the compiled program, the reference evaluator and the interval form.
 
 use graphing::analysis::truth::{R, bind_variables, reval_typed};
-use graphing::ast::{Expr, Func, Lit};
+use graphing::ast::{Func, Lit};
 use graphing::compile::{CompileOptions, Program, Sliders};
+use graphing::flat::{Expr, What};
 use graphing::interval::{Ctx, Dec, Interval, enclose};
 use graphing::lexer::ParseOptions;
 use graphing::plot::{PlotOptions, plot};
@@ -53,7 +54,7 @@ fn views_at(text: &str, digits: Option<u8>, unit: TrigUnit, x: f64, a: f64) -> V
         trig_unit: unit,
         variables: &sliders,
     };
-    let ast = &eq.explicit().expect("y = f(x)").1.part().tree();
+    let ast = eq.explicit().expect("y = f(x)").1;
     let compiled = match Program::compile_typed(ast, &opts) {
         Err(_) => V::Refused,
         Ok(p) => {
@@ -234,11 +235,11 @@ fn a_step_of_a_value_beyond_the_doubles_is_decided_by_where_it_lies() {
     // on isn't known, so its step isn't either (its double is 1, and the
     // step of that would be 1 for the 2 it is).
     let digits = format!("1.{}1", "0".repeat(5000));
-    let long = Expr::Num(1.0, Lit::Decimal(digits.as_str().into()));
+    let long = Expr::leaf(What::Num(1.0, Lit::Decimal(digits.as_str().into())));
     for f in [Func::Ceil, Func::Floor, Func::Round] {
         for e in [
-            Expr::call1(f, long.clone()),
-            Expr::call1(f, Expr::Neg(Box::new(long.clone()))),
+            Expr::call(f, long.part()),
+            Expr::call(f, Expr::minus(long.clone()).part()),
         ] {
             let p = Program::compile_typed(&e, &CompileOptions::default()).expect("compiles");
             assert!(p.eval(0.0, 0.0).is_nan() && p.undecided(0.0, 0.0), "{f:?}");

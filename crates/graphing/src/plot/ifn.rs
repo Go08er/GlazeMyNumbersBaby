@@ -250,7 +250,7 @@ mod tests {
         };
         let cube = of("(x - 1)^3 + 2");
         let turned = cube.swapped();
-        assert_eq!(turned.part().tree(), cube.part().tree().swap_xy());
+        assert_eq!(*turned.whole(), cube.part().swap_xy());
         // (x is in it no more: a constant's slope is 0.)
         assert_eq!(turned.series(2.0, 2.0, 1)[1].iv, Interval::point(0.0));
         assert_eq!(

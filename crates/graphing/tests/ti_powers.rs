@@ -27,11 +27,7 @@ fn all(src: &str, x: f64) -> Option<f64> {
     let one = p.eval_x(x);
     let mut out = [0.0];
     p.eval_batch(Input::Slice(&[x]), Input::Scalar(0.0), &mut out);
-    let reference = match reval(
-        &parse_expression(src).unwrap().part().tree(),
-        x,
-        TrigUnit::Radians,
-    ) {
+    let reference = match reval(&parse_expression(src).unwrap(), x, TrigUnit::Radians) {
         R::V(v) => Some(v.f()),
         R::Undef => None,
         R::Unknown => panic!("{src} at {x}: reference unknown"),

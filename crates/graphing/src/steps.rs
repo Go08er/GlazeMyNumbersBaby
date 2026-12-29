@@ -13,11 +13,11 @@
 //! It goes when the last function that calls itself does.
 
 use crate::analysis::{exact, truth};
-use crate::ast::Expr;
 use crate::certify::cert::{R, Toward};
 use crate::certify::{self, Fun, expand, fun, growth, pole, side};
 use crate::compile::{self, CompileOptions, Program};
 use crate::equation::{Axis, CompiledForm};
+use crate::flat::{Expr, Part, Put, View};
 use crate::interval::{Ctx, DecInterval, Interval, taylor};
 use crate::lexer::ParseOptions;
 use crate::parser::parse_input;
@@ -74,15 +74,6 @@ fn boxes() -> [Interval; 8] {
     .map(|(a, b)| Interval::new(a, b))
 }
 
-/// As the old form is printed.
-fn old(e: crate::flat::Expr) -> Expr {
-    e.part().tree()
-}
-
-fn all_old(all: Vec<crate::flat::Expr>) -> Vec<Expr> {
-    all.into_iter().map(old).collect()
-}
-
 /// Writes one more result.
 fn put(out: &mut String, result: impl std::fmt::Debug) {
     writeln!(out, "{result:?}").unwrap();
@@ -93,7 +84,7 @@ fn put(out: &mut String, result: impl std::fmt::Debug) {
 /// cut that decides alone, and the work of it all.
 fn cells(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    let field = match Field::new(&e.flat(), &opts) {
+    let field = match Field::new(e, &opts) {
         Ok(field) => field,
         Err(error) => return format!("{error:?}"),
     };
@@ -142,18 +133,18 @@ fn cells(e: &Expr, opts: CompileOptions<'_>) -> String {
 
 fn tree(e: &Expr, _: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    put(&mut out, (e.formula(), e.to_string(), e.depth_and_size()));
+    let e = e.part();
+    let measured = |e: Part<'_>| (e.depth(), e.size());
+    put(&mut out, (e.formula(), e.to_string(), measured(e)));
     put(&mut out, (e.contains_x(), e.contains_y(), e.variables()));
-    let mut visited = Vec::new();
-    e.visit(&mut |n| visited.push(n.depth_and_size()));
-    put(&mut out, visited);
+    put(&mut out, e.top_down().map(measured).collect::<Vec<_>>());
     put(&mut out, e.swap_xy());
     // A sum is replaced and what it is replaced by isn't entered.
-    let sums = |n: &Expr| match n {
-        Expr::Bin(crate::ast::BinOp::Add, a, _) => Some(Expr::Neg(a.clone())),
-        _ => None,
+    let sums = |e: Part<'_>| match e.view() {
+        View::Bin(crate::ast::BinOp::Add, a, _) => Put::Other(Expr::minus(a.to_expr())),
+        _ => Put::Node,
     };
-    put(&mut out, e.map(&sums));
+    put(&mut out, e.map(sums));
     out
 }
 
@@ -161,11 +152,8 @@ fn programs(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     put(&mut out, Program::compile(e, &opts));
     put(&mut out, Program::compile_typed(e, &opts));
-    put(
-        &mut out,
-        old(compile::fold_literals(e.flat().part(), &opts)),
-    );
-    put(&mut out, compile::typed_enclosure(e.flat().part(), &opts));
+    put(&mut out, compile::fold_literals(e.part(), &opts));
+    put(&mut out, compile::typed_enclosure(e.part(), &opts));
     out
 }
 
@@ -188,7 +176,7 @@ fn values(e: &Expr, opts: CompileOptions<'_>) -> String {
 fn derivatives(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let within = |e: &Expr, budget| {
-        let (d, left) = diff::derivative_counted(e.flat().part(), opts.trig_unit, budget);
+        let (d, left) = diff::derivative_counted(e.part(), opts.trig_unit, budget);
         d.map(|d| (d, left))
     };
     let first = within(e, diff::DEFAULT_MAX_NODES);
@@ -196,7 +184,7 @@ fn derivatives(e: &Expr, opts: CompileOptions<'_>) -> String {
     let Some((d, left)) = first else {
         return out;
     };
-    put(&mut out, within(&d.part().tree(), 20_000));
+    put(&mut out, within(&d, 20_000));
     let spent = diff::DEFAULT_MAX_NODES - left;
     for budget in (0..spent.min(40)).chain(spent.saturating_sub(3)..=spent) {
         put(&mut out, within(e, budget));
@@ -211,7 +199,7 @@ fn exactly(e: &Expr, opts: CompileOptions<'_>) -> String {
     for x in points.into_iter().chain([exact::Ex::q(half)]) {
         put(
             &mut out,
-            exact::eval(e.flat().part(), x, opts.trig_unit, opts.variables),
+            exact::eval(e.part(), x, opts.trig_unit, opts.variables),
         );
     }
     out
@@ -272,7 +260,7 @@ fn simplified(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     put(
         &mut out,
-        simplify::simplify(e.flat().part(), &Settings::new(&opts)),
+        simplify::simplify(e.part(), &Settings::new(&opts)),
     );
     out
 }
@@ -280,45 +268,32 @@ fn simplified(e: &Expr, opts: CompileOptions<'_>) -> String {
 fn proofs(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     let s = Settings::new(&opts);
-    put(&mut out, simplify::prove_parity(e.flat().part(), &s));
-    put(&mut out, simplify::prove_period(e.flat().part(), &s));
+    put(&mut out, simplify::prove_parity(e.part(), &s));
+    put(&mut out, simplify::prove_period(e.part(), &s));
     for dir in [Dir::PosInf, Dir::NegInf] {
-        put(&mut out, simplify::limit_at(e.flat().part(), dir, &s));
+        put(&mut out, simplify::limit_at(e.part(), dir, &s));
     }
-    put(&mut out, simplify::limit::centres(e.flat().part()));
-    put(&mut out, simplify::rational_form(e.flat().part()));
-    put(&mut out, simplify::period::affine(e.flat().part()));
-    put(&mut out, simplify::period::exact_constant(e.flat().part()));
+    put(&mut out, simplify::limit::centres(e.part()));
+    put(&mut out, simplify::rational_form(e.part()));
+    put(&mut out, simplify::period::affine(e.part()));
+    put(&mut out, simplify::period::exact_constant(e.part()));
     out
 }
 
 fn forms(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    let f = Fun::new(&e.flat(), opts, 1000, None);
-    put(
-        &mut out,
-        (f.expr.part().tree(), old(fun::recentre(f.expr.part()))),
-    );
+    let f = Fun::new(e, opts, 1000, None);
+    put(&mut out, (&f.expr, fun::recentre(f.expr.part())));
     put(&mut out, (fun::affine(f.expr.part()), fun::centres(&f)));
-    put(&mut out, all_old(fun::zero_factors(f.expr.part())));
-    put(&mut out, all_old(f.factors(f.expr.part())));
-    put(
-        &mut out,
-        fun::rational_derivs(f.expr.part()).map(|d| d.map(old)),
-    );
-    put(
-        &mut out,
-        fun::rational_numerators(f.expr.part()).map(|d| d.map(old)),
-    );
-    let singular = f.singular_args().into_iter().map(|(u, r)| (old(u), r));
-    put(
-        &mut out,
-        (singular.collect::<Vec<_>>(), all_old(f.kink_args())),
-    );
+    put(&mut out, fun::zero_factors(f.expr.part()));
+    put(&mut out, f.factors(f.expr.part()));
+    put(&mut out, fun::rational_derivs(f.expr.part()));
+    put(&mut out, fun::rational_numerators(f.expr.part()));
+    put(&mut out, (f.singular_args(), f.kink_args()));
     let kinks = f.kink_args().into_iter().map(|a| (a, true, false));
     let kinks: Vec<_> = kinks.collect();
     for left in [true, false] {
-        put(&mut out, old(fun::one_sided(f.expr.part(), &kinks, left)));
+        put(&mut out, fun::one_sided(f.expr.part(), &kinks, left));
     }
     put(&mut out, f.evals());
     out
@@ -330,14 +305,14 @@ fn poles(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
     for x in &boxes()[..6] {
         for budget in [0, 1, 2, 3, 4, 6, 9, 1000] {
-            let f = Fun::new(&e.flat(), opts, budget, None);
+            let f = Fun::new(e, opts, budget, None);
             put(&mut out, (pole::pole(&f, f.expr.part(), *x), f.evals()));
-            let f = Fun::new(&e.flat(), opts, budget, None);
+            let f = Fun::new(e, opts, budget, None);
             put(
                 &mut out,
                 (pole::pole_free(&f, f.expr.part(), *x), f.evals()),
             );
-            let f = Fun::new(&e.flat(), opts, budget, None);
+            let f = Fun::new(e, opts, budget, None);
             let end = pole::end_pole(&f, f.expr.part(), *x, x.lo());
             put(&mut out, (end, f.evals()));
         }
@@ -347,7 +322,7 @@ fn poles(e: &Expr, opts: CompileOptions<'_>) -> String {
 
 fn tails(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    let f = Fun::new(&e.flat(), opts, 1000, None);
+    let f = Fun::new(e, opts, 1000, None);
     for right in [true, false] {
         for m in [16.0, 1e6] {
             put(&mut out, expand::Ex::new(&f, right, m).of(f.expr.part()));
@@ -371,7 +346,7 @@ fn tails(e: &Expr, opts: CompileOptions<'_>) -> String {
 
 fn sides(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    let f = Fun::new(&e.flat(), opts, 5000, None);
+    let f = Fun::new(e, opts, 5000, None);
     put(&mut out, side::sides(&f));
     put(&mut out, simplify::side_conditions(f.expr.part()));
     put(&mut out, side::domain(&f).row);
@@ -383,22 +358,19 @@ fn sides(e: &Expr, opts: CompileOptions<'_>) -> String {
 /// unknown, and what the plotter reads off the tree.
 fn places(e: &Expr, opts: CompileOptions<'_>) -> String {
     let mut out = String::new();
-    let f = Fun::new(&e.flat(), opts, 1000, None);
+    let f = Fun::new(e, opts, 1000, None);
     put(
         &mut out,
-        (
-            old(fun::exact_exponents(e.flat().part())),
-            all_old(fun::zero_factors(e.flat().part())),
-        ),
+        (fun::exact_exponents(e.part()), fun::zero_factors(e.part())),
     );
     for skip in [0, 1] {
         let kinks = f.kink_args().into_iter().skip(skip).step_by(2);
         let kinks: Vec<_> = kinks.map(|a| (a, false, true)).collect();
         for left in [true, false] {
-            put(&mut out, old(fun::one_sided(e.flat().part(), &kinks, left)));
+            put(&mut out, fun::one_sided(e.part(), &kinks, left));
         }
     }
-    let curve = IntervalFn::new(e.flat(), &opts);
+    let curve = IntervalFn::new(e.clone(), &opts);
     put(&mut out, (curve.has_loose_sum(), curve.cost()));
     let q = |n, d| simplify::Q::new(n, d).unwrap();
     for x in [q(0, 1), q(1, 1), q(-1, 2), q(3, 1), q(-7, 3)] {
@@ -414,7 +386,7 @@ fn curve(e: &Expr, opts: CompileOptions<'_>) -> String {
     let Ok(f) = Program::compile_typed(e, &opts) else {
         return "doesn't compile".into();
     };
-    let iv = IntervalFn::new(e.flat(), &opts);
+    let iv = IntervalFn::new(e.clone(), &opts);
     draw(&mut out, &f, &iv, Axis::X, false);
     draw(&mut out, &f, &iv, Axis::Y, true);
     out
@@ -503,23 +475,20 @@ fn with_sliders(
 
 /// Each of the relation rewriter's rules by itself.
 fn rules(e: &Expr, opts: CompileOptions<'_>) -> String {
-    let letters = !e.variables().is_empty();
+    let letters = !e.part().variables().is_empty();
     with_sliders(letters, opts, |opts| rewriting::rules(e, opts))
 }
 
 /// What the equation is solved for, and the programs its values come from.
 fn form(eq: &Equation, opts: &CompileOptions<'_>) -> String {
     let mut out = String::new();
-    put(
-        &mut out,
-        eq.explicit().map(|(axis, f)| (axis, f.part().tree())),
-    );
-    put(&mut out, eq.implicit().map(|f| f.part().tree()));
+    put(&mut out, eq.explicit());
+    put(&mut out, eq.implicit());
     for c in eq.conditions().unwrap_or_default() {
-        put(&mut out, (c.g.part().tree(), c.strict));
+        put(&mut out, (&c.g, c.strict));
     }
     if let Some(b) = eq.explicit_bound() {
-        put(&mut out, (b.axis, b.f.part().tree(), b.greater, b.strict));
+        put(&mut out, (b.axis, &b.f, b.greater, b.strict));
     }
     match eq.compile(opts).map(|compiled| compiled.form) {
         Ok(CompiledForm::Explicit { axis, f, .. }) => put(&mut out, (axis, f)),
@@ -573,10 +542,9 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
     };
     let parsed = parse_input(text, eq.parse_options()).unwrap();
     let plotted = eq.explicit().map(|(_, f)| f).or(eq.implicit());
-    let plotted = plotted.map(|f| f.part().tree());
-    let sides = all_old(parsed.sides);
+    let plotted = plotted.cloned();
     let mut asked: Vec<&Expr> = Vec::new();
-    for e in sides.iter().chain(&plotted) {
+    for e in parsed.sides.iter().chain(&plotted) {
         if !asked.contains(&e) {
             asked.push(e);
         }
@@ -699,7 +667,7 @@ fn equations(extra: usize) -> Vec<String> {
         let parsed = parse_input(t, ParseOptions::default()).ok()?;
         Some(format!(
             "{:?} {:?}",
-            all_old(parsed.sides),
+            parsed.sides,
             Equation::parse(t).ok()?.relations()
         ))
     };

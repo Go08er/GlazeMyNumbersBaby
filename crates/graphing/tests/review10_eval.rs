@@ -104,11 +104,7 @@ fn genuinely_undefined_and_ordinary_values_stay() {
 }
 
 fn reference(src: &str, x: f64) -> R {
-    reval(
-        &parse_expression(src).unwrap().part().tree(),
-        x,
-        TrigUnit::Radians,
-    )
+    reval(&parse_expression(src).unwrap(), x, TrigUnit::Radians)
 }
 
 /// ln of the reference value, if it has one.

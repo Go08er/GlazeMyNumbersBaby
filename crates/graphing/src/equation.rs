@@ -261,12 +261,12 @@ impl Equation {
                 };
                 CompiledForm::Explicit {
                     axis: *axis,
-                    f: Program::of_flat(expr.clone(), opts).map_err(fix)?,
+                    f: Program::compile_typed(&expr, opts).map_err(fix)?,
                     iv: interval(expr),
                 }
             }
             Form::Implicit { f } => CompiledForm::Implicit {
-                f: Program::of_flat(f.clone(), opts).map_err(fix)?,
+                f: Program::compile_typed(f, opts).map_err(fix)?,
                 rel: Arc::new(RelationFn::curve(f, opts).map_err(fix)?),
             },
             Form::Inequality {
@@ -281,7 +281,7 @@ impl Equation {
                         conditions.iter().map(|c| c.g.clone()),
                     )
                 };
-                let field = Program::of_flat(field_expr, opts).map_err(fix)?;
+                let field = Program::compile_typed(&field_expr, opts).map_err(fix)?;
                 let bound = match explicit {
                     Some(b) => {
                         let expr = if b.axis == Axis::Y {
@@ -291,7 +291,7 @@ impl Equation {
                         };
                         Some(CompiledBound {
                             axis: b.axis,
-                            f: Program::of_flat(expr.clone(), opts).map_err(fix)?,
+                            f: Program::compile_typed(&expr, opts).map_err(fix)?,
                             iv: interval(expr),
                             greater: b.greater,
                         })
@@ -303,7 +303,7 @@ impl Equation {
                 } else {
                     conditions
                         .iter()
-                        .map(|c| Ok((Program::of_flat(c.g.clone(), opts).map_err(fix)?, c.strict)))
+                        .map(|c| Ok((Program::compile_typed(&c.g, opts).map_err(fix)?, c.strict)))
                         .collect::<Result<Vec<_>, EquationError>>()?
                 };
                 let rel = match bound {
