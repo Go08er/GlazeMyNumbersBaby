@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use calcvm::Button;
+use appcore::keys::conv;
 use gtk::gdk_pixbuf::Pixbuf;
 
 /// The compositor to run on, as an absolute path (each run has its own
@@ -1954,18 +1954,18 @@ fn a_function_key_reads_over_a_background_whose_style_failed() {
     ));
 }
 
-/// In a large window the labels and icons on the keys are larger: as large as
-/// DGMNB's (calc.rs has the same sizes), and back at their own size as it is
-/// small again.
+/// On large keys the labels and icons are larger, and back at their own size
+/// as the keys are small again: a number, CE and Backspace's icon. (Length's
+/// keypad has large keys in a window that fits a small screen.)
 #[test]
 fn labels_grow_with_their_keys() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    let ids = [Button::Seven, Button::Clear, Button::Add].map(Button::id);
-    let steps = "laidout;signs;size:1707x1067;signs;size:360x600;signs";
-    let more = [("GMNB_MODE", "standard"), ("GMNB_SIZE", "360x600")];
+    let ids = [conv::DIGIT0 + 7, conv::CLEAR, conv::BACK];
+    let steps = "laidout;signs;size:900x600;signs;size:360x600;signs";
+    let more = [("GMNB_MODE", "length"), ("GMNB_SIZE", "360x600")];
     let said = stepped(&display, "signs", steps, &more);
     let sizes: Vec<Vec<&str>> = (said.lines())
         .filter_map(|l| l.strip_prefix("GMNB_STEPS: signs "))
@@ -1978,5 +1978,5 @@ fn labels_grow_with_their_keys() {
         })
         .collect();
     let own = ["24.0", "17.0", "24.0"];
-    assert_eq!(sizes, [own, ["38.0", "27.0", "38.0"], own], "{said}");
+    assert_eq!(sizes, [own, ["27.0", "19.0", "27.0"], own], "{said}");
 }
