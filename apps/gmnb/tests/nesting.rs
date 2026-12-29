@@ -211,12 +211,26 @@ fn run(display: &Path, size: &str, theme: &str, steps: &str) -> String {
         .spawn()
         .expect("GMNB started");
     let deadline = Instant::now() + Duration::from_secs(180);
-    while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    std::fs::read_to_string(&log).unwrap()
+    };
+    let said = std::fs::read_to_string(&log).unwrap();
+    let Some(status) = status else {
+        panic!("{theme}, {size}: GMNB had to be killed after three minutes\n{said}");
+    };
+    assert!(
+        status.success(),
+        "{theme}, {size}: GMNB failed ({status})\n{said}"
+    );
+    said
 }
 
 /// Every page, and what is made as it is opened: a menu, the History and
