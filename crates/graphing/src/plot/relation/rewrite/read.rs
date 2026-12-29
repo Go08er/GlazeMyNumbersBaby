@@ -24,8 +24,8 @@ pub(super) enum Read {
     Under(Shared),
     /// A sum in which squares of |·| and √ are to be replaced.
     Squares(Squares),
-    /// One that is no polynomial of its operands.
-    Atom(Shared),
+    /// One that is no polynomial of its operands, which come second.
+    Atom(Shared, Vec<Shared>),
 }
 
 /// A sum, term by term, with what is in place of the squares in it.
@@ -61,6 +61,12 @@ fn as_factor(e: Shared, deep: bool) -> Read {
     }
 }
 
+/// `e` as one atom.
+fn as_atom(e: Shared) -> Read {
+    let operands = e.operands();
+    Read::Atom(e, operands)
+}
+
 fn found(p: Option<Poly>) -> Option<Next<Read>> {
     p.map(|p| Is(Some(p)))
 }
@@ -94,7 +100,7 @@ impl Rewriter<'_> {
 
     /// `e` as one atom.
     pub(super) fn opaque(&mut self, e: Part<'_>) -> Option<Poly> {
-        self.answer(Read::Atom(e.to_expr().into()), Self::reading)
+        self.answer(as_atom(e.to_expr().into()), Self::reading)
     }
 
     /// One step of reading: the rules of this layer.
@@ -107,7 +113,7 @@ impl Rewriter<'_> {
                 Some(p) => p.and_then(|p| found(p.powi(-1, &self.work))),
             },
             Read::Squares(squares) => self.read_squares(squares, read),
-            Read::Atom(e) => Some(self.read_atom(e, read)),
+            Read::Atom(e, operands) => Some(self.read_atom(e, operands, read)),
         };
         next.unwrap_or(Is(None))
     }
@@ -147,9 +153,9 @@ impl Rewriter<'_> {
                 (None, _) if self.rational(a) == Some(Rat::int(1)) => {
                     found(Some(Poly::constant(Rat::int(1))))
                 }
-                (None, _) => Some(As(Read::Atom(e.clone()))),
+                (None, _) => Some(As(as_atom(e.clone()))),
             },
-            _ => Some(As(Read::Atom(e.clone()))),
+            _ => Some(As(as_atom(e.clone()))),
         }
     }
 
@@ -303,8 +309,13 @@ impl Rewriter<'_> {
 
     /// `e` as one atom, given its arguments multiplied out. One that can't be
     /// makes it an atom that is only itself, as written.
-    fn read_atom(&mut self, e: &Shared, read: &mut Vec<Option<Poly>>) -> Next<Read> {
-        let (head, arguments) = match e.part().view() {
+    fn read_atom(
+        &mut self,
+        e: &Shared,
+        operands: &[Shared],
+        read: &mut Vec<Option<Poly>>,
+    ) -> Next<Read> {
+        let head = match e.part().view() {
             // (exp(u) and e^u are one atom.)
             View::Call(Func::Exp, _) => {
                 if read.is_empty() {
@@ -312,20 +323,19 @@ impl Rewriter<'_> {
                     read.push(Some(self.atom(base.part(), Head::Leaf, Vec::new())));
                 }
                 return match read.len() {
-                    1 => Ask(Read::Sum(e.operand(0), true)),
+                    1 => Ask(Read::Sum(operands[0].clone(), true)),
                     _ => self.made_atom(e.part(), Head::Pow, read),
                 };
             }
             // (Both are read, whatever the first comes to.)
-            View::Bin(BinOp::Pow, ..) => (Head::Pow, 2),
-            View::Call(..) if matches!(read.last(), Some(None)) => (Head::Leaf, 0),
-            View::Call(f, args) => (Head::Call(f), args.count()),
-            _ => (Head::Leaf, 0),
+            View::Bin(BinOp::Pow, ..) => Head::Pow,
+            View::Call(f, _) if !matches!(read.last(), Some(None)) => Head::Call(f),
+            _ => return self.made_atom(e.part(), Head::Leaf, read),
         };
-        if read.len() < arguments {
-            return Ask(Read::Sum(e.operand(read.len()), true));
+        match operands.get(read.len()) {
+            Some(operand) => Ask(Read::Sum(operand.clone(), true)),
+            None => self.made_atom(e.part(), head, read),
         }
-        self.made_atom(e.part(), head, read)
     }
 
     fn made_atom(&mut self, e: Part<'_>, head: Head, args: &mut Vec<Option<Poly>>) -> Next<Read> {

@@ -216,6 +216,22 @@ impl Shared {
             root: self.root - 1 - after,
         }
     }
+
+    /// Its operands, the first one first.
+    pub(crate) fn operands(&self) -> Vec<Shared> {
+        let mut end = self.root;
+        let before = |a: Part<'_>| {
+            let root = end - 1;
+            end -= a.size();
+            Shared {
+                whole: self.whole.clone(),
+                root,
+            }
+        };
+        let mut all: Vec<Shared> = self.part().children().map(before).collect();
+        all.reverse();
+        all
+    }
 }
 
 /// What a copy has for a part, see [`Part::map`].
@@ -793,6 +809,8 @@ mod tests {
         let e = Shared::from(read("max(x*2,sin(y),3)-1"));
         let max = e.operand(0);
         let args = [0, 1, 2].map(|n| text(max.operand(n).part()));
+        let all: Vec<String> = max.operands().iter().map(|a| text(a.part())).collect();
+        assert_eq!(all, args);
         assert_eq!(args, ["x*2", "sin(y)", "3"]);
         assert_eq!(text(max.operand(1).operand(0).part()), "y");
         assert_eq!(text(e.operand(1).part()), "1");
