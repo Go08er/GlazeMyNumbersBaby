@@ -356,6 +356,8 @@ fn narrow_in_least_window(dialog: &adw::PreferencesDialog, scale: &gtk::Scale) {
 /// What libadwaita's bottom sheet, which Settings is shown in when the
 /// window is narrow, puts around a dialog: 6 px each side (measured, 1.9).
 const SHEET_EDGES: i32 = 12;
+/// The width the least window leaves a dialog in a bottom sheet.
+const LEAST_DIALOG: i32 = appcore::metrics::window::MIN_SIZE.0 as i32 - SHEET_EDGES;
 
 /// libadwaita's preferences dialog asks for 360 px however narrow its
 /// page could be (the width request of the breakpoint bin in its
@@ -365,13 +367,12 @@ const SHEET_EDGES: i32 = 12;
 /// window leaves instead, and its rows for no more than that; wider, it
 /// is laid out as before.
 fn fit_least_window(dialog: &adw::PreferencesDialog) {
-    let least = appcore::metrics::window::MIN_SIZE.0 as i32 - SHEET_EDGES;
     // As high as it asked to be (150 px in libadwaita 1.9).
     let mut height = -1;
     let mut todo = vec![dialog.clone().upcast::<gtk::Widget>()];
     while let Some(w) = todo.pop() {
-        if w.is::<adw::BreakpointBin>() && w.width_request() > least {
-            w.set_width_request(least);
+        if w.is::<adw::BreakpointBin>() && w.width_request() > LEAST_DIALOG {
+            w.set_width_request(LEAST_DIALOG);
             height = height.max(w.height_request());
         }
         let mut child = w.first_child();
@@ -381,7 +382,7 @@ fn fit_least_window(dialog: &adw::PreferencesDialog) {
         }
     }
     // A dialog with breakpoints of its own (`show`) needs a least size.
-    dialog.set_size_request(least, height.max(150));
+    dialog.set_size_request(LEAST_DIALOG, height.max(150));
 }
 
 /// Settings' Theme group and the chosen theme's options under it.
@@ -2196,6 +2197,8 @@ pub fn about(parent: &adw::ApplicationWindow, credits: &[(String, String)]) {
         }
         ours
     });
+    // libadwaita's asks for 360 px, as Settings does ([`fit_least_window`]).
+    about.set_width_request(LEAST_DIALOG);
     crate::window::own_keys(&about);
     about.present(Some(parent));
 }
