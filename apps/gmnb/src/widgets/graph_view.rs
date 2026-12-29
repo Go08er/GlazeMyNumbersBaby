@@ -920,7 +920,11 @@ impl GraphView {
         let Some(style) = imp.style.borrow().clone() else {
             return;
         };
-        let look = Look::of(&style);
+        let mut look = Look::of(&style);
+        if !on_screen {
+            // A copied picture has no window behind it to show through.
+            look.background = on_ground(look.background, style.tokens.colors.bg);
+        }
         let (w, h) = (self.width() as f32, self.height() as f32);
         if w <= 1.0 || h <= 1.0 {
             return;
@@ -1904,6 +1908,18 @@ fn layout_width(layout: &pango::Layout) -> f32 {
     logical.width() as f32 / pango::SCALE as f32
 }
 
+/// `paint` as it looks on `ground`, which is taken as opaque. Mixed into the
+/// paint, not laid under it: two layers would thicken the edge of a round
+/// corner, also where the paint is solid.
+fn on_ground(mut paint: Paint, [r, g, b, _]: Rgba) -> Paint {
+    let ground = [r, g, b, 1.0];
+    match &mut paint {
+        Paint::Color(c) => *c = over(*c, ground),
+        Paint::Gradient(g) => g.colors.iter_mut().for_each(|c| *c = over(*c, ground)),
+    }
+    paint
+}
+
 /// A paint over `rect`: a colour, or a gradient along the rect.
 fn paint_rect(s: &gtk::Snapshot, paint: &Paint, rect: &graphene::Rect) {
     match paint {
@@ -1978,6 +1994,22 @@ impl WheelLine for Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dapple's canvas is a tint of 10 %: copied alone, it left light lines on
+    /// nothing. A solid canvas is copied in its own colour.
+    #[test]
+    fn a_copied_canvas_is_solid() {
+        let half_blue = [0.0, 0.0, 1.0, 0.5];
+        let solid = [0.2, 0.4, 0.6, 1.0];
+        for (canvas, copied) in [
+            ([1.0, 1.0, 1.0, 0.25], [0.25, 0.25, 1.0, 1.0]),
+            (TRANSPARENT, [0.0, 0.0, 1.0, 1.0]),
+            (solid, solid),
+        ] {
+            let paint = on_ground(Paint::Color(canvas), half_blue);
+            assert_eq!(paint, Paint::Color(copied));
+        }
+    }
 
     /// Every line is in the groups, in order and with no point missing; one
     /// too long for a group goes on from the point where a part of it ends.
