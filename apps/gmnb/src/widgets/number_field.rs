@@ -164,22 +164,26 @@ impl NumberField {
         })
     }
 
-    /// Goes on where a field that was built again was left ([`Self::typing`]).
-    pub fn take_over(&self, was: Typing) {
-        let Some(entry) = self.entry.upgrade() else {
+    /// Has the focus in place of a field that was built again, and goes on
+    /// where that one was left ([`Self::typing`]); with `None`, or another
+    /// value than was shown, as a field that has just been given the focus.
+    /// One that isn't shown stays as it is: GTK would give it the focus, and
+    /// what is typed would go where nobody sees it.
+    pub fn take_over(&self, was: Option<Typing>) {
+        let Some(entry) = self.entry.upgrade().filter(WidgetExt::is_visible) else {
             return;
         };
-        // Another value than was shown: a field that has just been given the
-        // focus.
-        if !was.typed && entry.text() != was.text {
-            entry.grab_focus();
+        let was = was.filter(|was| was.typed || entry.text() == was.text);
+        self.leave_selection.set(was.is_some());
+        if !entry.grab_focus() {
+            self.leave_selection.set(false);
             return;
         }
-        self.leave_selection.set(true);
-        entry.grab_focus();
-        self.undo.write(&was.text);
-        let (from, caret) = was.selection;
-        entry.select_region(from, caret);
+        if let Some(was) = was {
+            self.undo.write(&was.text);
+            let (from, caret) = was.selection;
+            entry.select_region(from, caret);
+        }
     }
 
     /// Whether the window's focus is in the field, the window in use or not.

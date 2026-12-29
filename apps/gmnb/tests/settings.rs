@@ -469,6 +469,69 @@ fn a_number_typed_between_the_steps_of_a_themes_slider() {
     assert_eq!(shows(&err), ["43%"], "after a restart: {err}");
 }
 
+/// A number half typed as the theme's file changes and is loaded again. For
+/// a slider that is another one now (in percent before, a plain number
+/// after) it is gone, and the field shows its value: 7 meant 7%. In a row
+/// that the theme now hides nothing is typed, nor saved.
+#[test]
+fn a_number_half_typed_as_its_slider_becomes_another() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new("changes");
+    let file = theme.path("theme.luau");
+    let write = |file: &Path, more: &str| {
+        let luau = format!(
+            r#"return {{ api = 1, name = "Changes", options = {{
+	{{ id = "shade", type = "slider", label = "Shade", min = 0, max = 1,
+	  step = 0.05, fine = 0.01, default = 0.6{more} }},
+}} }}"#
+        );
+        std::fs::write(file, luau).unwrap();
+    };
+    write(&file, r#", format = "percent""#);
+    let profile = Profile::new("half-typed");
+    let settings = profile.path("config/gmnb/settings.json");
+    let saved = |value: &str| {
+        let text = std::fs::read_to_string(&settings).unwrap_or_default();
+        text.contains(value)
+    };
+    let steps = "settings;wait:1500;focus:wc-option-field;\
+         focuskeys:43{enter};focuskeys:7;wait:2500;press:wc-reload-theme;wait:1500;fieldtext;\
+         focuskeys:0.52{enter};focuskeys:0.7;wait:2500;press:wc-reload-theme;wait:1500;\
+         fieldtext:wc-option-field;focused;wait:800;quit";
+    let env = [
+        ("GMNB_THEME", ""),
+        ("GMNB_THEME_DIR", theme.0.to_str().unwrap()),
+        ("GMNB_SIZE", "500x700"),
+        ("GMNB_STEPS", steps),
+    ];
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let err = std::thread::scope(|s| {
+        // The file changes a second after each number is saved, once the
+        // next one is half typed.
+        s.spawn(|| {
+            for (number, more) in [
+                ("0.43", ""),
+                ("0.52", ", visible = function() return false end"),
+            ] {
+                while !saved(number) && !over.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                std::thread::sleep(Duration::from_secs(1));
+                write(&file, more);
+            }
+        });
+        let err = run_in(&profile, &display, &env, 60_000, None);
+        over.store(true, Ordering::Relaxed);
+        err
+    });
+    assert_eq!(field_texts(&err), ["0.43", "0.52"], "{err}");
+    assert!(!err.contains("GMNB_STEPS: focus none"), "{err}");
+    assert!(saved("0.52"), "{err}");
+}
+
 /// In a narrow window the open History sheet keeps the keyboard's focus:
 /// Tab went first to the header's buttons under it (menu, keep on top,
 /// History, minimize, maximize, close), where Enter would have minimized

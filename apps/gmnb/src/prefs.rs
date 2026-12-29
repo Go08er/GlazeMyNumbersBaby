@@ -407,10 +407,10 @@ struct ThemeSettings {
     options_box: gtk::Box,
     /// Each option row and its option, to show or hide as `visible` says.
     rows: RefCell<Vec<(gtk::Widget, Rc<OptionDef>)>>,
-    /// Each slider's number field and its option's id, and the theme they
-    /// are of: one being typed in as the rows are built again gives what is
+    /// Each slider's number field and its option, and the theme they are
+    /// of: one being typed in as the rows are built again gives what is
     /// typed, and the focus, to the one in its place.
-    fields: RefCell<Vec<(String, Rc<NumberField>)>>,
+    fields: RefCell<Vec<(Rc<OptionDef>, Rc<NumberField>)>>,
     fields_of: RefCell<String>,
     /// Each tile a `preview` draws, with its option (the one its row and
     /// its other tiles hold) and its choice: they are drawn again when
@@ -1216,7 +1216,7 @@ impl ThemeSettings {
         let typing = fields
             .iter()
             .filter(|_| same)
-            .find_map(|(id, field)| Some((id.clone(), field.typing()?)));
+            .find_map(|(def, field)| Some((def.clone(), field.typing()?)));
         self.building.set(true);
         // Out of that field first. The window keeps it alive until the next
         // one has the focus; gone only then, the dialog, which goes by its
@@ -1270,10 +1270,18 @@ impl ThemeSettings {
         self.want_ctx();
         self.ask();
         self.sync_report();
-        if let Some((id, typed)) = typing
-            && let Some((_, field)) = self.fields.borrow().iter().find(|(of, _)| *of == id)
-        {
-            field.take_over(typed);
+        if let Some((was, typed)) = typing {
+            let fields = self.fields.borrow().clone();
+            if let Some((def, field)) = fields.iter().find(|(def, _)| def.id == was.id) {
+                // What is typed counts only for the slider it was typed for:
+                // `43` for one in percent is another number in the next one.
+                field.take_over(Some(typed).filter(|_| same_slider(&def.kind, &was.kind)));
+            }
+            // Its row is gone, or not shown: the first place there is.
+            if self.options_box.root().is_some_and(|r| r.focus().is_none()) {
+                let forward = gtk::DirectionType::TabForward;
+                let _ = self.options.child_focus(forward) || self.group.child_focus(forward);
+            }
         }
     }
 
@@ -1655,7 +1663,7 @@ impl ThemeSettings {
                 );
                 entry.add_css_class("wc-option-field");
                 let _ = shows.set(Rc::downgrade(&field));
-                self.fields.borrow_mut().push((def.id.clone(), field));
+                self.fields.borrow_mut().push((def.clone(), field));
                 let row = adw::ActionRow::builder()
                     .title(title)
                     .subtitle(subtitle)
@@ -2306,6 +2314,22 @@ fn asks_for_ctx(
     rows.map(|(n, _)| Ask::Visible(n))
         .chain((0..tiles).map(Ask::Tile))
         .collect()
+}
+
+/// Whether `a` and `b` are sliders of the same numbers: what is typed for
+/// the one means the same for the other.
+fn same_slider(a: &OptionKind, b: &OptionKind) -> bool {
+    let of = |kind: &OptionKind| match *kind {
+        OptionKind::Slider {
+            min,
+            max,
+            step,
+            fine,
+            percent,
+        } => Some(([min, max, step, fine], percent)),
+        _ => None,
+    };
+    of(a) == of(b)
 }
 
 /// What a theme's slider moved to `raw` does, `saved` being the value the
