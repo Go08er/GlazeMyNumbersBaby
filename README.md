@@ -19,8 +19,8 @@ currency rates), with history, memory, keep-on-top, copy and paste, and
 Windows Calculator's keyboard shortcuts. The arithmetic is the
 original's: its arbitrary-precision engine (`Ratpack` and `CalcManager`)
 was ported function for function and is checked against the real C++
-engine. Graphing draws what interval arithmetic proves as certain and
-marks the rest as a guess, apart from a few exceptions
+engine. Graphing draws what interval arithmetic proves as certain and,
+by default, marks the rest as a guess, apart from a few exceptions
 ([differences.md](docs/differences.md)).
 
 > Not affiliated with or endorsed by Microsoft. Based on
@@ -171,6 +171,10 @@ everywhere. What still differs is in [differences.md](docs/differences.md).
   line's style, its removal) and the graph (copying its image) have one.
 - **A long result:** with the focus on it, Left and Right scroll a result
   that is too long for its place.
+- **Settings' sliders:** type a value in the field beside a slider; Enter
+  or leaving the field takes it, Up and Down step on from it, and Escape
+  discards what you typed. A number outside the slider's range goes to its
+  nearest end. For Number precision, type `Off`.
 - **Graphing:** Ctrl with plus and minus zoom. Ctrl+0 fits the view to
   the equations, and it is fitted again as you edit them; in that view,
   Ctrl+0 leaves it where it is from then on. Enter in an equation goes to

@@ -67,6 +67,13 @@ and why.
   Windows-parity of the analysis is not claimed; the
   conventions it follows where Windows' choice isn't known are in
   [docs/ti-conventions.md](ti-conventions.md).
+- **In an equation the point is the decimal sign, in every language,** and
+  a comma separates arguments: `log(2,8)` is the logarithm of 8 to base 2.
+  With German or French number settings Windows asks its engine for a
+  comma between decimal digits and a semicolon between arguments
+  (`log(2;8)`). Outside the equations the language's own sign counts: a
+  variable's value and the bounds in Graph options read and show `1,5` in
+  German, and the number fields beside Settings' sliders take either sign.
 - **Curves y = f(x) and x = g(y): what is joined is proven.** Two plotted
   points are joined only when interval arithmetic proves f defined and
   continuous between them, and the line between them within about a pixel
@@ -104,14 +111,14 @@ and why.
     break can be drawn too low, and isn't marked as a guess.
     `y=(1-cos(x))/x^2+1/(1+10^18*x^2)` rises to almost 1.5 just beside
     its hole at x = 0, and is drawn at 1.0 there.
-- **Other equations and inequalities: proven, or marked as guesses, but
-  for what follows.** An equation or inequality that can't be put as y =
-  f(x) or x = g(y) (`x^2+y^2=4`, `sin(x*y)<0`) is drawn by one plotter.
-  It divides the view into cells until interval arithmetic proves each
-  cell inside, outside, or crossed by a single arc of the line, and
-  draws that arc in it. The work is shared out among these equations,
-  and counted rather than timed, so a view is drawn the same on any
-  machine. What it leaves unknown is drawn from samples, as a guess.
+- **Other equations and inequalities: proven, or by default marked as
+  guesses, but for what follows.** An equation or inequality that can't be
+  put as y = f(x) or x = g(y) (`x^2+y^2=4`, `sin(x*y)<0`) is drawn by one
+  plotter. It divides the view into cells until interval arithmetic proves
+  each cell inside, outside, or crossed by a single arc of the line, and
+  draws that arc in it. The work is shared out among these equations, and
+  counted rather than timed, so a view is drawn the same on any machine.
+  What it leaves unknown is drawn from samples, as a guess.
 
   - **Crossings, junctions and sharp turns:** where lines cross, meet or
     turn too sharply for the smallest cells, they are drawn across a
@@ -123,70 +130,62 @@ and why.
     outside the region is found in it (`x^3-x^2<=0` at x = 0, `x+1/x>=2`
     at x = 1, `e^x>=x+1`). A real gap narrower than that can be missed,
     and shows when zoomed in. With `<`, the same strip between two empty
-    sides is left empty (a wider band can be lost with squared factors,
-    below). Curves (`=`) have no such exception.
+    sides is left empty. Curves (`=`) have no such exception.
   - **Thin pieces at an edge:** where the edge of an inequality's region
-    crosses the same pixel more than once, a piece of the region less than
-    a pixel wide, right beside the drawn line, can be missing, or a piece
-    that size filled that shouldn't be; lines of solutions less than a
-    pixel apart can be drawn as one filled strip (`x*abs((x-1)*(x-2))<=0`,
-    zoomed far out). None of this is marked, and such a piece can be long:
-    zoomed out, `(y-0.3)*(y-0.4)*(y-0.5)<=0.0000005*x` misses one beside
-    its line for hundreds of pixels. Zoomed in, both are drawn correctly,
-    and curves (`=`) have neither.
+    crosses the same pixel more than once, the plotter looks between the
+    crossings, also where a squared factor is 0 again and again, so a
+    strip there that is longer than a pixel and more than about a third of
+    a pixel from every line is drawn or marked as unknown, not lost.
+    Thinner parts right beside a line can still be missing, or filled
+    where they shouldn't be, without a mark; zoom in to see a very thin
+    strip. Curves (`=`) have no such pieces.
   - **Single-point graphs:** a graph that is a single point is drawn as
-    a dot where the plotter can prove the point. In some spellings,
-    however, it finds nothing, so nothing is drawn and nothing is
-    marked. That happens where an `arcsin` or a quotient has its domain
-    end just at the point (`arcsin(x)+arcsin(y)=pi` at (1, 1),
-    `1/(1+sqrt(1-x))=1+y^2` at (1, 0)), which 0.5.1 is to repair. It
-    also happens where y is equal to, above or below f(x) at single
-    values of x only (`y=sqrt(-x^2)` at (0, 0), and the short upright
-    lines of `ceil(x)-floor(x)<=y` at whole x). Written otherwise, the
-    point is often there (`1+y^2=1/(1+sqrt(1-x))` is drawn), so an empty
-    graph doesn't prove that there is no solution.
-  - **Bands left empty with `<` and `>`:** a strict inequality with
-    several squared factors (absolute values too: `x*abs((x-1)*(x-2))>0`),
-    zoomed out until the places where those factors are 0 lie less than
-    about a pixel apart, can leave the band they lie in empty, though
-    nearly all of it belongs to the solution. Usually nothing marks it,
-    and there is no key. The band is up to about 5 pixels wide in graphs
-    one might type (`(4-x^2)*(x^2-1)^2*x^2>0` loses up to 3 pixels, from
-    about 28 times zoomed out), and wider in formulas built for it. Zoomed
-    in until those places lie more than about a pixel apart, it is drawn
-    correctly. With `<=` and `>=` none has been found. 0.5.1 is to repair
-    it.
+    a dot where the plotter can prove the point. That includes a point
+    where an `arcsin` or a quotient has its domain end
+    (`arcsin(x)+arcsin(y)=pi` at (1, 1), `1/(1+sqrt(1-x))=1+y^2` at
+    (1, 0)), which 0.5.0 left empty. Where y is equal to, above or below
+    f(x) at single values of x only, however, it finds nothing, so
+    nothing is drawn and nothing is marked (`y=sqrt(-x^2)` at (0, 0), and
+    the short upright lines of `ceil(x)-floor(x)<=y` at whole x). Written
+    otherwise, the point is often there, so an empty graph doesn't prove
+    that there is no solution.
+  - **Bands of repeated zeros with `<` and `>`:** a strict inequality
+    with several squared factors (absolute values too:
+    `x*abs((x-1)*(x-2))>0`), zoomed out until the places where those
+    factors are 0 lie less than about a pixel apart, could leave the band
+    they lie in empty and unmarked in 0.5.0, though nearly all of it
+    belongs to the solution. The plotter now looks between those places
+    (thin pieces, above), and the band is filled or marked.
   - **Lines along the edge of where a function is defined:** a line that
     runs closer than about half a pixel to such an edge, mostly that of a
-    logarithm, can simply stop, with nothing to mark it and usually no
-    key, so an open end there doesn't mean that the curve ends.
-    `ln(x+y)=x` stops at about x = −4 in the opening view, though it goes
-    on to the edge of the graph; `log(x+y)=x`, `ln(x*y)=x`, `ln(x+y)=2*x`
-    and the edges of inequalities such as `ln(x+y)<x` do the same. Zooming
-    in brings back little of it (at 16 times, more than half is still
-    missing), and moving the graph doesn't help. `y^2<tan(x)` loses short
-    pieces of its edge line in the same way, beside the steep branches of
-    `tan` where it jumps to infinity; the key is shown there, but the
-    missing pieces themselves aren't marked, and zoomed in 4 times they're
-    back. The roots and fractions tried there, such as `sqrt(x+y)=e^x` and
-    `1/(x+y)=e^(-x)`, were drawn whole. 0.4.2 has the same fault and
-    usually loses more, though not in every view. 0.5.1 is to show at
-    least that something is missing.
-  - **Unsettled areas without a mark:** an area that neither the proof nor
-    the samples settle can stay unmarked where the samples find nothing
-    there; the area missing in such cases was a strip up to about 1.25
-    pixels wide in ordinary graphs (`sin(x)/x<1` at x = 0, `abs(x)^y>1`),
-    though it can be hundreds of pixels long (800 for `log(x)<y^2`), and
-    up to 3 pixels wide with squared factors as above. 0.5.1 is to repair
-    this too.
+    logarithm, may be drawn as a best guess there. `ln(x+y)=x`, which
+    0.5.0 stopped at about x = −4 in the opening view, is now followed to
+    x = −6.8 within a pixel, drawn or guessed, as are `ln(x-y)=x` and
+    `log(x+y)=y/4`. Not every gap is gone: nearer to the edge than a
+    computer's numbers can tell, a line can still be missing
+    (`ln(x+y)=-x^2` lacks 239 of its 568 pixels in the opening view), and
+    `y^2<tan(x)` can lose short pieces of its edge line beside the steep
+    branches of `tan` where it jumps to infinity; the key is shown there,
+    but the missing pieces themselves aren't marked, and zoomed in 4 times
+    they're back. Gaps narrower than a pixel aren't ruled out either.
+  - **Unsettled areas without a mark:** with checking on, an area that
+    neither the proof nor the samples settle is striped, now also where
+    the samples find nothing there. Some still go without a mark: in
+    ordinary graphs, strips up to about 1.25 pixels wide, though such a
+    strip can be hundreds of pixels long; and in very dense graphs, beside
+    a striped area, a band up to about 9 pixels wide where the curve is
+    missing and nothing at the place says so, though the key names *Best
+    guess* and *Too fine to draw*
+    (`exp(sin(x)+cos(y))=sin(exp(x+y))` in the opening view). With
+    checking off, these places are drawn.
 
-  To be sure of an inequality zoomed far out, zoom in; along the edge of a
-  logarithm (above) that brings back little.
-- **What the plotter knows it hasn't proven is shown as such.** Windows'
+  To be sure of an inequality zoomed far out, zoom in.
+- **By default, what the plotter knows it hasn't proven is shown as
+  such.** Windows'
   engine reports missing data too (`hasSomeMissingDataOut`,
   `IGraphRenderer.h:25`), but its app ignores it both when drawing
   (`RenderMain.cpp:257`) and when copying the image (`Grapher.cpp:803`).
-  Here, with verification on, a guessed line is thinner and in a less vivid
+  Here, with checking on, a guessed line is thinner and in a less vivid
   shade of the equation's colour (lighter on a dark graph, darker on a
   light one), a guessed area has a fainter fill, and an area not even
   samples can tell is striped in the equation's colour.
@@ -199,17 +198,22 @@ and why.
   the view, not nearly all of it), a second picture with eight times the
   work is made in the background and replaces it; whatever would start a
   new picture cancels it.
-- **The shield between Trace and Copy** turns verification on or off.
-  Both apps start with it on and remember the choice. With it off, the
-  plotter spends less time checking relations while the graph moves. A
-  point or a narrow band may disappear until the view stops. The plotter
-  then gives unfinished relations the usual first pass. Very dense graphs
-  can still lack detail.
+- **The shield between Trace and Copy,** *Check graphs*, turns checking
+  on or off. Both apps start with it on and remember the choice. With it
+  off, the plotter spends less time checking relations while the graph
+  moves; a graph that is quick to draw moves as before. A point or a
+  narrow band may disappear until the view stops. The plotter then gives
+  unfinished relations the usual first pass. Very dense graphs can still
+  lack detail.
 
-  Where a picture is approximate, *Approximate* replaces the key, also
-  in a copy. Sampled lines have the usual colour and width. Where even
-  samples leave a gap, a curve uses solid colour and an inequality uses
-  its usual fill.
+  With checking off, guesses use the usual colour and width, and where
+  even samples leave a gap, a curve uses solid colour and an inequality
+  its usual fill. Where the picture has anything unproven, *Approximate*
+  replaces the key; a copy has the key of the picture copied.
+  *Approximate* describes the picture at rest: while the view moves, or
+  after an edit, a note already there stays and none appears until the
+  new picture is drawn. A click on the shield shows it at once if the
+  picture already there had something unproven.
 - **Tracing shows only what is determined.** On y = f(x) the traced x is
   the decimal shown, and y comes from f's interval enclosure there, to the
   digits it fixes: the view's precision, as in Windows; up to three more
@@ -228,12 +232,31 @@ and why.
   runs steep), and the other is proven where the equation changes sign
   along it, to the digits that fixes. Where the line only touches 0,
   crosses itself or has a sharp point, the point is found in floating
-  point, and both coordinates are marked "≈". With verification on, a
+  point, and both coordinates are marked "≈". With checking on, a
   guessed line is traced the same way as a proven one. With it off,
   tracing a sampled line marks both coordinates "≈".
+- **The signs on the keys grow with the keys, without Windows' jumps.**
+  Windows Calculator gives its key labels a few fixed sizes, by the size
+  of the keypad or of the window; the figures here are calculated from its
+  source files, not measured on a running Windows, and a share is of a
+  key's height, gaps left out. In Standard, by the keypad's own size:
+  ordinary sizes have 18 px numbers and 14 px functions; from 468×500,
+  24 px (29 %) and 20 px (24 %), with +/- at 24 px; from 780×814, 38 px
+  (28 %) and 34 px (25 %). In the converters, by the window's size: 18 px
+  numbers, and 14 px for CE and backspace with +/- at 16 px; from 640
+  wide, 28 and 20 px; from 1280×768, 46 and 24 px. Here, in the
+  calculators, the numbers are 28 % of a key's shorter side, from 24 up to
+  38 px, and the other labels and the icons grow in proportion to them:
+  the functions go from 17 up to 27 px, about 20 % of the side where
+  Windows has 25 %. The converters' keys follow the same rule, so the
+  numbers there are 24 px at 640 wide, and from 700 wide, where the keypad
+  stands beside the values and is 300 px wide, they stop at 27 px, also at
+  1280×768, where Windows has 46. A theme can set how far they may grow
+  (`keys.grow`, [docs/theming.md](theming.md)).
 - **Keep on top** switches to the design's compact overlay, but Wayland
   has no client-side "always on top": pin it with your compositor (e.g. a
-  niri window rule for the app ID).
+  niri window rule for the app ID). Leaving it, the window has its size
+  again, the one from before it was maximised if it was.
 - **The graphing keypad can be used from the keyboard.** The original
   marks every key of its graphing keypad `IsTabStop="False"`: none of them
   can take the keyboard focus, by Tab, the arrows or otherwise, so that
@@ -242,6 +265,8 @@ and why.
   gives it the focus back. A click still leaves the focus in the equation,
   and Enter on a key does nothing, both as in the original. Nothing
   depends on the pad: everything it inserts can be typed (`pi` for π).
+  While an equation's analysis is shown, the pad is off: the original's
+  analysis covers it.
 - **Keys on a focused control: three small differences.** As in the
   original, whose controls read the key alone (`ButtonBase`'s `IsPress`,
   `ListViewBase::OnKeyDown`, `Slider`'s `KeyDown` in
@@ -286,7 +311,16 @@ and why.
   nothing else; in the original the calculator gets that Escape too, and
   clears.
 - **Escape closes Settings** in GMNB, where Settings is a dialog. In DGMNB
-  it is a page, and only its Back button closes it.
+  it is a page, and only its Back button closes it. In a number field
+  beside a slider, Escape first puts back the value an edit replaced.
+- **Each of Settings' sliders has a number field beside it**, to read the
+  value and to type one. Enter, or leaving the field, takes what is
+  typed; Up and Down step on from it; Escape discards it. The point and
+  the comma are both the decimal sign there, in every language, and
+  nothing groups digits; in a percentage, `40` and `40%` are the same. A
+  text that isn't a number leaves the old value, and a number outside the
+  slider's range goes to its nearest end. For Number precision, type
+  `Off`: `21` gives 20 digits.
 - **Graphing's keys** are the original's: Ctrl with plus and minus zoom,
   Ctrl+0 goes between the automatic and the manual view, Enter goes to the
   next equation or range field, and tracing lasts while the graph has the
@@ -358,7 +392,8 @@ and why.
   design's equation box is a rich edit box with its own undo. Both
   twins keep one model of it (`appcore::history`) in every field typed
   into: the equations, the graph range fields, a variable's value, Date's
-  offsets and the converter's unit search (GMNB instead of GtkText's own
+  offsets, the converter's unit search and the number fields beside
+  Settings' sliders (GMNB instead of GtkText's own
   history, which an assistive technology's `SetTextContents` clears, and
   which takes the first character typed over a selection back apart from
   the rest). Each edit is taken back whole, and what it replaced is
@@ -386,7 +421,11 @@ and why.
   Windows' way. Date's offsets take digits alone, and refuse a whole
   insertion with anything else in it, as GTK's numeric spin buttons do
   (which also let a sign in at the start, and take a negative offset as
-  0). In GMNB an equation's menu has the design's Undo, off when there is
+  0). The number fields beside Settings' sliders aren't spin buttons, in
+  either app: undo works in them while one types, and once a value is
+  taken the app writes it as the slider shows it (`40` as `40%`), which,
+  like any text the app writes, can end the field's history. In GMNB an
+  equation's menu has the design's Undo, off when there is
   nothing to undo; GMNB's other fields have Undo after the entries of
   GTK's own menu, which GTK leaves out of the accessibility tree. Of
   DGMNB's text fields, only an equation has a menu.
