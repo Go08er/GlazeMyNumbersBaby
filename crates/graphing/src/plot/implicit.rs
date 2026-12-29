@@ -824,23 +824,51 @@ impl<'a> Drawing<'a> {
     }
 
     /// Adds the cells of the `k`th block, just drawn, that a line passes
-    /// through with nothing to show for it at the corners.
+    /// through with nothing to show for it at the corners. If that is so in
+    /// more than two thirds of the cells asked, from the first to the last,
+    /// the line is as fine in between: they are one rectangle then, which is
+    /// far less to paint. Not so if the field isn't defined in some of it.
     fn missed(&mut self, k: usize, area: &Area) {
         let (lat, n) = (self.lat, self.n);
         let (i, j) = lat.node(k);
-        for row in 0..n - 1 {
-            for column in 0..n - 1 {
-                let k = row * n + column;
-                // (One where the field isn't defined says nothing: 1/x at 0.)
-                let corners = [k, k + 1, k + n + 1, k + n];
-                let mut known = corners.into_iter().filter(|&k| self.vals[k].is_finite());
-                let Some(first) = known.next() else { continue };
-                let from = ((self.xs[first], self.ys[first]), self.vals[first]);
-                let alike = |k: usize| self.vals[k] * from.1.signum() > 0.0;
-                let (i, j) = (i + column as i64, j + row as i64);
-                if alike(first) && known.all(alike) && lat.missed(i, j, from) {
-                    add_parts(&mut self.missed, &area.parts(lat.square(i, j, 1)));
+        let (mut asked, mut found, mut undefined) = (Vec::new(), Vec::new(), Vec::new());
+        for (row, column) in (0..n - 1).flat_map(|r| (0..n - 1).map(move |c| (r, c))) {
+            let k = row * n + column;
+            let cell = (i + column as i64, j + row as i64);
+            // (One where the field isn't defined says nothing: 1/x at 0.)
+            let corners = [k, k + 1, k + n + 1, k + n];
+            let mut known = corners.into_iter().filter(|&k| self.vals[k].is_finite());
+            let Some(first) = known.next() else {
+                undefined.push(cell);
+                continue;
+            };
+            let from = ((self.xs[first], self.ys[first]), self.vals[first]);
+            let alike = |k: usize| self.vals[k] * from.1.signum() > 0.0;
+            if alike(first) && known.all(alike) {
+                asked.push(cell);
+                if lat.missed(cell.0, cell.1, from) {
+                    found.push(cell);
                 }
+            }
+        }
+        // (Row by row: the first and the last are the lowest and the highest.)
+        let (Some(low), Some(high)) = (found.first(), found.last()) else {
+            return;
+        };
+        let columns = found.iter().map(|c| c.0);
+        let (from, to) = columns.fold((low.0, low.0), |(a, b), c| (a.min(c), b.max(c)));
+        let within =
+            |c: &&(i64, i64)| (from..=to).contains(&c.0) && (low.1..=high.1).contains(&c.1);
+        let is_dense = 3 * found.len() > 2 * asked.iter().filter(within).count();
+        if is_dense && !undefined.iter().any(|c| within(&c)) {
+            let rectangle = Part {
+                x: (lat.x(from), lat.x(to + 1)),
+                y: (lat.y(low.1), lat.y(high.1 + 1)),
+            };
+            add_parts(&mut self.missed, &area.parts(rectangle));
+        } else {
+            for (i, j) in found {
+                add_parts(&mut self.missed, &area.parts(lat.square(i, j, 1)));
             }
         }
     }

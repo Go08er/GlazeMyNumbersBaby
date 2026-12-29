@@ -1117,9 +1117,10 @@ mod tests {
             ..opts()
         };
         for (text, least, most) in [
-            // (A quarter of the cells have the curve between their corners,
-            // and in three tenths the points asked for miss it as well.)
-            ("sin(997x+1013y)=0.95", 0.4, 0.5),
+            // (It passes through every cell, though a quarter have corners of
+            // both signs, which aren't asked, and in some that are the points
+            // miss it: the rectangles are over those too, 0.44 without them.)
+            ("sin(997x+1013y)=0.95", 0.9, 1.0),
             ("x^2+y^2=9", 0.0, 0.0),
             ("(y-x)*(y+x)=0", 0.0, 0.0),
             ("sin(997x+1013y)<-0.95", 0.0, 0.0),
@@ -1143,6 +1144,29 @@ mod tests {
             let rest = |guess: Guess| (guess.curves, guess.fill, guess.unclear);
             assert_eq!(rest(plain), rest(asked), "{text}");
         }
+    }
+
+    /// Where samples miss most cells of a dense curve, what is missed is a few
+    /// rectangles and not each cell, which would be slow to paint. There is
+    /// none where the field only jumps, nor over the end of its domain.
+    #[test]
+    fn a_dense_curve_is_missed_in_few_shapes() {
+        let ask = PlotOptions {
+            find_missed: true,
+            ..opts()
+        };
+        let missed = |text: &str| guess_in(text, &[whole()], &ask).missed;
+        let dense = missed("sin(997x+1013y)=0.95");
+        assert!((1..2000).contains(&dense.len()), "{}", dense.len());
+        assert_eq!(missed("floor(sin(997x+1013y))=-0.5").len(), 0);
+        let ends = missed("sin(997x+1013y)=0.95+0*sqrt(x+y)");
+        assert!(!ends.is_empty());
+        // (A cell at the end may reach over it, by two sides at most: they
+        // are twice the smallest ones'.)
+        let reach = 2.0 * 2.0 * smallest_cell(&view()).0;
+        let beyond = ends.iter().flatten().map(|p| -(p.x + p.y));
+        let beyond = beyond.fold(0.0, f64::max);
+        assert!(beyond <= reach, "{beyond} of {reach}");
     }
 
     /// A field that is 0 because its terms cancel is an area; one that is so by
