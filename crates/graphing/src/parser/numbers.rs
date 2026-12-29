@@ -293,7 +293,11 @@ fn merge(
     let mut compact = Vec::with_capacity(toks.len());
     let mut tokens = std::mem::take(toks).into_iter();
     while let Some(mut token) = tokens.next() {
-        if let Some(span) = spans.next_if(|s| s.start == token.span.start) {
+        // A raised power ends with a synthetic ')' at the same offset
+        // as the following digit in x²1,5.
+        if matches!(token.tok, Tok::Num(..))
+            && let Some(span) = spans.next_if(|s| s.start == token.span.start)
+        {
             while token.span.end < span.end {
                 token = tokens.next().unwrap();
             }

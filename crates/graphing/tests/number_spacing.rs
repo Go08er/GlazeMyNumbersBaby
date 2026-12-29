@@ -82,6 +82,7 @@ fn mixed_gaps_and_rounding() {
             ),
             ("1 234\u{2009} 567", "1*234*567"),
             ("π+1 234+2 500", "π+1234+2500"),
+            ("x²1 000", "x^2*1000"),
         ] {
             assert_eq!(
                 parse_input(text, opts).unwrap().sides,
