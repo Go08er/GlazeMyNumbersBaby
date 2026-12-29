@@ -754,6 +754,13 @@ pub(crate) fn count_exact_big(n: &Nat, r: &Nat, perm: bool) -> Option<Nat> {
     let rest = n.sub(r);
     let r = if rest < *r { rest } else { r.clone() };
     let r = small(&r).filter(|&r| r <= cap)?;
+    // For a long run of machine integers, cancel r! before multiplying.
+    // This avoids thousands of divisions of the growing coefficient.
+    if r >= 64
+        && let Some(n) = n.to_u128().and_then(|n| u64::try_from(n).ok())
+    {
+        return cancelled_count(n, r as usize);
+    }
     // acc = C(n − r′ + i, i), increasing in i: multiplied, then divided
     // exactly.
     let base = n.sub(&Nat::from_u64(r));
@@ -765,6 +772,42 @@ pub(crate) fn count_exact_big(n: &Nat, r: &Nat, perm: bool) -> Option<Nat> {
         debug_assert_eq!(rem, 0);
         acc = q;
         if acc.bits() > cap {
+            return None;
+        }
+    }
+    Some(acc)
+}
+
+/// C(n, r), r ≤ n/2 and r ≤ MAX_BITS. Each power pᵏ of a prime p
+/// contributes floor(r/pᵏ) factors p to r!. Take one p from each
+/// multiple of pᵏ in the first floor(r/pᵏ) complete blocks of length
+/// pᵏ in the numerator. Those blocks lie inside the ones for pᵏ⁻¹,
+/// so a multiple used again always has another p left.
+fn cancelled_count(n: u64, r: usize) -> Option<Nat> {
+    let base = n - r as u64;
+    let mut factors: Vec<_> = (base + 1..=n).collect();
+    let mut composite = vec![false; r + 1];
+    for p in 2..=r {
+        if composite[p] {
+            continue;
+        }
+        for multiple in (2 * p..=r).step_by(p) {
+            composite[multiple] = true;
+        }
+        let mut power = p;
+        while power <= r {
+            let first = power - 1 - (base % power as u64) as usize;
+            for factor in factors[first..].iter_mut().step_by(power).take(r / power) {
+                debug_assert!(factor.is_multiple_of(p as u64));
+                *factor /= p as u64;
+            }
+            power *= p;
+        }
+    }
+    let mut acc = Nat::from_u64(1);
+    for factor in factors.into_iter().filter(|&v| v != 1) {
+        acc = acc.mul(&Nat::from_u64(factor));
+        if acc.bits() > crate::big::MAX_BITS {
             return None;
         }
     }
@@ -1536,6 +1579,28 @@ mod tests {
         assert_eq!(double_factorial(7.0), 105.0);
         assert_eq!(ncr(5.0, 2.0), 10.0);
         assert_eq!(npr(5.0, 2.0), 20.0);
+    }
+
+    #[test]
+    fn a_large_combination_avoids_dividing_every_partial_product() {
+        use crate::big::LIMBS;
+        let choose = |n, r| count_exact_big(&Nat::from_u64(n), &Nat::from_u64(r), false);
+        for (n, r) in [(4096, 2048), (9991, 117), (u64::MAX, 65)] {
+            LIMBS.set(0);
+            let got = choose(n, r).unwrap();
+            let work = LIMBS.replace(0);
+            // C(n-r+i, i), with an exact division at each step.
+            let mut expected = Nat::from_u64(1);
+            for i in 1..=r {
+                let product = expected.mul(&Nat::from_u64(n - r + i));
+                expected = product.div_rem_small(i as u32).0;
+            }
+            assert_eq!(got, expected);
+            if n == 4096 {
+                assert!(work < LIMBS.get() / 2);
+            }
+        }
+        assert!(choose(32768, 16384).is_none());
     }
 
     #[test]
