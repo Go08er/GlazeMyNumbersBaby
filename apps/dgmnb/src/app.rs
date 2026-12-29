@@ -348,6 +348,9 @@ struct Dev {
     /// `DGMNB_KEYS`: a key script (`input::parse_key_script`), typed once
     /// the clicks are done.
     keys: Option<String>,
+    /// `DGMNB_CARET`: before them, an assistive technology puts the caret
+    /// after so many characters of the last text field drawn.
+    caret: Option<usize>,
     /// `DGMNB_PREEDIT`: a text the input method has under way as they are
     /// typed.
     preedit: Option<String>,
@@ -435,6 +438,7 @@ impl App {
             toasts: Vec::new(),
             dev: Dev {
                 keys: env("KEYS").map(|k| k.replace("\\n", "\n")),
+                caret: env("CARET").and_then(|n| n.parse().ok()),
                 preedit: env("PREEDIT"),
                 commit: env("COMMIT"),
                 clicks: env("CLICKS")
@@ -2361,21 +2365,25 @@ impl App {
             // them (positions are in characters).
             accesskit::Action::SetTextSelection => {
                 if let Some(accesskit::ActionData::SetTextSelection(sel)) = req.data
-                    && let Some(e) = self.field(target)
+                    && self.field(target).is_some()
                 {
-                    let byte = |chars: usize| {
-                        e.text
-                            .char_indices()
-                            .nth(chars)
-                            .map_or(e.text.len(), |(i, _)| i)
-                    };
-                    let (anchor, cursor) = (
-                        byte(sel.anchor.character_index),
-                        byte(sel.focus.character_index),
-                    );
-                    (e.anchor, e.cursor) = (anchor, cursor);
+                    // The focus first: a number's field selects all its text
+                    // as it gets it.
                     self.input.focus = Some(target);
                     self.sync_ime();
+                    if let Some(e) = self.field(target) {
+                        let byte = |chars: usize| {
+                            e.text
+                                .char_indices()
+                                .nth(chars)
+                                .map_or(e.text.len(), |(i, _)| i)
+                        };
+                        let (anchor, cursor) = (
+                            byte(sel.anchor.character_index),
+                            byte(sel.focus.character_index),
+                        );
+                        (e.anchor, e.cursor) = (anchor, cursor);
+                    }
                 }
             }
             // Sliders (graph variables) first; SetValue may also be a text field's.
@@ -2661,6 +2669,25 @@ impl ApplicationHandler<UserEvent> for App {
         if !self.dev.started && self.dev.clicks.is_empty() && self.dev.frames > self.dev.clicked_at
         {
             self.dev.started = true;
+            let field = self.hits.iter().rev().find(|h| h.sense == Sense::Text);
+            if let (Some(field), Some(character_index)) = (field.map(|h| h.id), self.dev.caret) {
+                let node = accesskit::NodeId(field);
+                let at = accesskit::TextPosition {
+                    node,
+                    character_index,
+                };
+                let caret = accesskit::TextSelection {
+                    anchor: at,
+                    focus: at,
+                };
+                let req = accesskit::ActionRequest {
+                    action: accesskit::Action::SetTextSelection,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: node,
+                    data: Some(accesskit::ActionData::SetTextSelection(caret)),
+                };
+                self.a11y_action(el, req);
+            }
             if let Some(text) = self.dev.preedit.take() {
                 self.ime_event(Ime::Preedit(text, None));
             }
