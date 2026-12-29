@@ -261,18 +261,11 @@ mod tests {
 
     #[test]
     fn a_deep_curve_is_swapped_on_a_small_stack() {
-        let mut deep = Expr::X;
-        for _ in 0..50_000 {
-            deep = Expr::Neg(Box::new(deep));
-        }
+        let deep = (0..50_000).fold(flat::Expr::x(), |e, _| flat::Expr::minus(e));
         let small = std::thread::Builder::new().stack_size(1 << 21);
         let swapping = small.spawn(|| {
             let curve = IntervalFn::new(deep, &CompileOptions::default());
-            let turned = curve.swapped();
-            let nodes = turned.part().size();
-            // (Dropping the old form goes down it by calls.)
-            std::mem::forget((curve, turned));
-            nodes
+            curve.swapped().part().size()
         });
         assert_eq!(swapping.unwrap().join().unwrap(), 50_001);
     }

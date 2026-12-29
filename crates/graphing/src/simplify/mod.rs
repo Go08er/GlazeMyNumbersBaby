@@ -2,10 +2,10 @@
 //!
 //! Two layers live here:
 //!
-//! * At the top, smart constructors that keep generated expression trees
-//!   small (constant folding and identity elimination), used by the
-//!   equation solver and the symbolic differentiator.
-//! * The submodules: the certified engine's simplifier. [`simplify`]
+//! * `build`: smart constructors that keep generated expressions small
+//!   (constant folding and identity elimination), used by the equation
+//!   solver, the symbolic differentiator and the relation rewriter.
+//! * The other submodules: the certified engine's simplifier. [`simplify`]
 //!   rewrites a function of x by equality saturation ([`egg`]) with a
 //!   vetted rule set ([`rules`]: each rule states where it holds and is
 //!   checked against MPFR in `tests/simplify_rules.rs`), keeping the
@@ -46,7 +46,6 @@ pub fn limit_at(e: Part<'_>, dir: Dir, settings: &Settings<'_>) -> Limit {
     limit::limit(e, dir, settings.unit, settings.variables)
 }
 
-use crate::ast::{BinOp, Expr, Lit};
 use crate::flat::Part;
 
 // The smart constructors fold numbers only where that is exact: each
@@ -55,24 +54,6 @@ use crate::flat::Part;
 // 1.0000000000000001) or a number not known exactly is kept as written, so
 // that the derivative of 1.0000000000000001·x − 1·x is not 1 − 1 = 0
 // (review 13, R13-M-01).
-
-/// The double `v` as a number, exactly (−v under a sign when negative).
-/// Only for a value known to be exactly `v`: an integer written, or a
-/// result these constructors computed exactly.
-pub(crate) fn num(v: f64) -> Expr {
-    if v < 0.0 {
-        Expr::Neg(Box::new(Expr::exact(-v)))
-    } else {
-        Expr::exact(v)
-    }
-}
-
-/// The value of a number that is exactly its double (or of its negation).
-pub(crate) fn as_num(e: &Expr) -> Option<f64> {
-    let (number, negative) = e.past_signs();
-    let v = number.exact_value()?;
-    Some(if negative { -v } else { v })
-}
 
 /// x + y when the double sum is exact (its rounding error, by Knuth's
 /// two-sum, is 0).
@@ -122,124 +103,4 @@ fn exact_div(x: f64, y: f64) -> Option<f64> {
     let q = x / y;
     let normal = q == 0.0 && x == 0.0 || q.is_normal();
     (normal && exact_mul(q, y) == Some(x)).then_some(q)
-}
-
-pub(crate) fn neg(a: Expr) -> Expr {
-    match a {
-        Expr::Num(v, Lit::Exact) if v == 0.0 => num(0.0),
-        Expr::Neg(inner) => *inner,
-        a => Expr::Neg(Box::new(a)),
-    }
-}
-
-pub(crate) fn add(a: Expr, b: Expr) -> Expr {
-    let (x, y) = (as_num(&a), as_num(&b));
-    if let (Some(x), Some(y)) = (x, y)
-        && let Some(s) = exact_add(x, y)
-    {
-        return num(s);
-    }
-    match (x, y) {
-        (Some(x), _) if x == 0.0 => b,
-        (_, Some(y)) if y == 0.0 => a,
-        (_, Some(y)) if y < 0.0 => Expr::bin(BinOp::Sub, a, num(-y)),
-        _ => match b {
-            Expr::Neg(nb) => Expr::bin(BinOp::Sub, a, *nb),
-            b => Expr::bin(BinOp::Add, a, b),
-        },
-    }
-}
-
-pub(crate) fn sub(a: Expr, b: Expr) -> Expr {
-    let (x, y) = (as_num(&a), as_num(&b));
-    if let (Some(x), Some(y)) = (x, y)
-        && let Some(s) = exact_add(x, -y)
-    {
-        return num(s);
-    }
-    match (x, y) {
-        (Some(x), _) if x == 0.0 => neg(b),
-        (_, Some(y)) if y == 0.0 => a,
-        _ => match b {
-            Expr::Neg(nb) => Expr::bin(BinOp::Add, a, *nb),
-            b => Expr::bin(BinOp::Sub, a, b),
-        },
-    }
-}
-
-pub(crate) fn mul(mut a: Expr, mut b: Expr) -> Expr {
-    loop {
-        let (x, y) = (as_num(&a), as_num(&b));
-        if let (Some(x), Some(y)) = (x, y)
-            && let Some(p) = exact_mul(x, y)
-        {
-            return num(p);
-        }
-        match (x, y) {
-            (Some(x), _) if x == 0.0 => return num(0.0),
-            (_, Some(y)) if y == 0.0 => return num(0.0),
-            (Some(x), _) if x == 1.0 => return b,
-            (_, Some(y)) if y == 1.0 => return a,
-            (Some(x), _) if x == -1.0 => return neg(b),
-            (_, Some(y)) if y == -1.0 => return neg(a),
-            // Keep numbers in front.
-            (None, Some(_)) => (a, b) = (b, a),
-            (Some(x), None) => match b {
-                // c·(d·e) → (c·d)·e, when c·d is exact.
-                Expr::Bin(BinOp::Mul, l, r)
-                    if as_num(&l).and_then(|d| exact_mul(x, d)).is_some() =>
-                {
-                    let d = as_num(&l).unwrap_or(1.0);
-                    (a, b) = (num(x * d), *r);
-                }
-                b => return Expr::bin(BinOp::Mul, a, b),
-            },
-            _ => return Expr::bin(BinOp::Mul, a, b),
-        }
-    }
-}
-
-pub(crate) fn div(a: Expr, b: Expr) -> Expr {
-    let (x, y) = (as_num(&a), as_num(&b));
-    if let (Some(x), Some(y)) = (x, y)
-        && let Some(q) = exact_div(x, y)
-    {
-        return num(q);
-    }
-    match (x, y) {
-        (Some(x), _) if x == 0.0 => num(0.0),
-        (_, Some(y)) if y == 1.0 => a,
-        (_, Some(y)) if y == -1.0 => neg(a),
-        _ => Expr::bin(BinOp::Div, a, b),
-    }
-}
-
-/// The integer `v` exactly: its double, and past 2⁵³ its digits
-/// ([`Expr::int`]).
-pub(crate) fn int(v: i128) -> Expr {
-    let n = Expr::int(v.unsigned_abs());
-    if v < 0 { Expr::Neg(Box::new(n)) } else { n }
-}
-
-/// `a^k` for an integer or rational exponent written as `p/q`, keeping the
-/// syntactic-rational form the compiler recognises: each part exactly, so
-/// past 2⁵³ too (its double would be no written integer, and the power
-/// the positive-base rule's: review 15, R15-M-01).
-pub(crate) fn pow_rat(a: Expr, p: i128, q: i128) -> Expr {
-    if q == 1 {
-        if p == 0 {
-            return num(1.0);
-        }
-        if p == 1 {
-            return a;
-        }
-        return Expr::bin(BinOp::Pow, a, int(p));
-    }
-    let e = Expr::bin(
-        BinOp::Div,
-        Expr::int(p.unsigned_abs()),
-        Expr::int(q.unsigned_abs()),
-    );
-    let e = if p < 0 { Expr::Neg(Box::new(e)) } else { e };
-    Expr::bin(BinOp::Pow, a, e)
 }

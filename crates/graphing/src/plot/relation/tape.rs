@@ -1975,7 +1975,10 @@ mod tests {
     #[test]
     fn there_is_no_gradient_across_a_jump() {
         let opts = CompileOptions::default();
-        let tape = Tape::new(&field("floor(x) + y = 0", &opts), &opts);
+        // (As an equation it would be solved for y.)
+        let steps = Expr::call(Func::Floor, Expr::x().part());
+        let y = Expr::leaf(What::Y);
+        let tape = Tape::new(&Expr::join(BinOp::Add, steps, y), &opts);
         let i = Interval::new;
         let (across, beside) = (i(0.5, 1.5), i(0.5, 0.75));
         let gradient = |x| {

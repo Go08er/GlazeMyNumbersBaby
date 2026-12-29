@@ -97,10 +97,13 @@ fn cells(e: &Expr, opts: CompileOptions<'_>) -> String {
         Ok(field) => field,
         Err(error) => return format!("{error:?}"),
     };
-    // (The cuts hold expressions, which a rewrite may keep in another form.)
-    let all = format!("{field:?}");
-    put(&mut out, all.split(", cuts: ").next());
+    // (Not the field itself: how its parts are laid out isn't a result.)
+    put(&mut out, field.computed_by());
     put(&mut out, field.costs());
+    let q = |n, d| simplify::Q::new(n, d).unwrap();
+    for x in [q(0, 1), q(-1, 2), q(3, 1)] {
+        put(&mut out, [q(1, 1), q(-7, 3)].map(|y| field.exact_at(x, y)));
+    }
     let sides = [
         (-8.0, 8.0),
         (-1.0, 0.0),

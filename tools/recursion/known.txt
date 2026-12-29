@@ -40,12 +40,10 @@ calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::low
 calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::low_by_terms
 calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::factor
 calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::opaque
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::rational
 calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::read
 calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::without_squares
 calls crates/graphing/src/plot/relation/rewrite/settle.rs Rewriter::piece_may_fill
 calls crates/graphing/src/plot/relation/rewrite/settle.rs Rewriter::settle
-calls crates/graphing/src/plot/relation/rewrite/tests.rs At::value
 calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero
 calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_by_rule
 calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_atom

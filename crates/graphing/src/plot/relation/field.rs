@@ -203,6 +203,13 @@ impl Field {
         &self.all.f
     }
 
+    /// What F's values come from, and the variable it is of, to be compared
+    /// (`crate::steps`).
+    #[cfg(test)]
+    pub(crate) fn computed_by(&self) -> impl std::fmt::Debug {
+        (&self.all.f, &self.all.tape, self.all.alone)
+    }
+
     pub(super) fn analytic(&self) -> bool {
         self.all.tape.analytic()
     }
