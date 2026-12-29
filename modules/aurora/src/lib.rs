@@ -341,11 +341,7 @@ fn grain_of(s: &mut State, which: usize) -> Option<Picture> {
     let g = &mut s.grains[which];
     if !g.filled {
         let c = g.color;
-        #[cfg(feature = "trace")]
-        let filling = clock();
         let from = grain::fill(GRAIN, GRAIN_SEED, c.r, c.g, c.b, c.a, g.opacity as f32);
-        #[cfg(feature = "trace")]
-        trace(format_args!("FILL {}", clock() - filling));
         g.filled = from != 0
             && g.picture.is_some_and(|p| {
                 // SAFETY: the grain's picture, 192 × 192 pixels, in this memory.
@@ -502,18 +498,6 @@ fn background_frame(s: &mut State) -> f64 {
     }
 }
 
-/// The guard's threshold (a measurement build may be given another).
-fn slow_frame() -> f64 {
-    #[cfg(feature = "trace")]
-    {
-        let ms = ctx::option_number("m1_slow_frame");
-        if !ms.is_nan() {
-            return ms / 1000.0;
-        }
-    }
-    SLOW_FRAME
-}
-
 /// The background's draw hook.
 #[unsafe(no_mangle)]
 pub extern "C" fn draw_background() -> f64 {
@@ -527,15 +511,11 @@ pub extern "C" fn draw_background() -> f64 {
     let now = s.size;
     if frame::motion() && before == now {
         let spent = clock() - started;
-        #[cfg(feature = "trace")]
-        trace(format_args!("SEEN {}", spent));
-        if spent > slow_frame() && spent < STALLED {
+        if spent > SLOW_FRAME && spent < STALLED {
             s.calm_frames = 0;
             s.slow_frames += 1;
             if s.slow_frames >= SLOW_FRAMES && s.thin < 16.0 {
                 s.thin = clamp(s.thin * COARSER, 1.0, 16.0);
-                #[cfg(feature = "trace")]
-                trace(format_args!("TRIP"));
                 s.slow_frames = 0;
             }
         } else {

@@ -314,7 +314,7 @@ pub fn own_handler() -> (Rc<OwnHandler>, Rc<OwnHandler>) {
     (id.clone(), id)
 }
 
-type OwnHandler = OnceCell<glib::SignalHandlerId>;
+pub type OwnHandler = OnceCell<glib::SignalHandlerId>;
 
 /// Does `f`, which sets off on `object` the signal that the handler `own`
 /// is dealing with: without that handler, which would run within itself. (Not

@@ -153,7 +153,7 @@ fn settings_fits_a_new_window() {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    fits(&display, "360x600");
+    fits(&display, SETTINGS, "360x600");
 }
 
 /// Settings in the least window (300 × 400) too. The Theme group's
@@ -165,7 +165,19 @@ fn settings_fits_the_least_window() {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
-    fits(&display, "300x400");
+    fits(&display, SETTINGS, "300x400");
+}
+
+/// About asked for 360 px too: in a new window its close button was at the
+/// window's edge.
+#[test]
+fn about_fits_a_new_window_and_the_least_one() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    fits(&display, ABOUT, "360x600");
+    fits(&display, ABOUT, "300x400");
 }
 
 /// In the least window the "Light or dark" row says only its title and
@@ -272,16 +284,22 @@ fn a_sliders_row_changes_its_layout_with_the_window() {
     assert!(err.contains("GMNB_STEPS: focus GtkScale"), "{err}");
 }
 
-/// Settings opened at `size` in the base look, and nothing in it wider than
+/// A dialog: what `GMNB_PREFS` opens it with, and the class of a widget in it.
+const SETTINGS: (&str, &str) = ("1", "wc-light-dark");
+const ABOUT: (&str, &str) = ("about", "app-version");
+
+/// The dialog opened at `size` in the base look, and nothing in it wider than
 /// the window.
-fn fits(display: &Path, size: &str) {
-    // (The focus hook says when Settings is laid out.)
+fn fits(display: &Path, (opens, class): (&str, &str), size: &str) {
+    // (The focus hook says when it is laid out.)
     let env = [
-        ("GMNB_PREFS", "1"),
+        ("GMNB_PREFS", opens),
         ("GMNB_SIZE", size),
-        ("GMNB_FOCUS", "wc-light-dark"),
+        ("GMNB_FOCUS", class),
     ];
     let err = run_until(display, &env, 20_000, Some("GMNB_FOCUS:"));
+    let laid_out = format!("GMNB_FOCUS: {class} at ");
+    assert!(err.contains(&laid_out), "not laid out: {err}");
     if let Some(line) = err.lines().find(|l| l.contains("exceeds")) {
         panic!("{line}");
     }

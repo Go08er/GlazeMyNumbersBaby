@@ -199,15 +199,22 @@ impl Field for Gradient<'_> {
             GradientKind::Radial => "radial",
             GradientKind::Conic => "conic",
         };
-        e.table().field("kind", kind).field("colors", self.colors);
+        e.table();
+        e.key("kind");
+        kind.encode(e);
+        e.key("colors");
+        self.colors.encode(e);
         if let Some(stops) = self.stops {
-            e.field("stops", stops);
+            e.key("stops");
+            stops.encode(e);
         }
         if let Some(angle) = self.angle {
-            e.field("angle", angle);
+            e.key("angle");
+            angle.encode(e);
         }
         if let Some(at) = self.at {
-            e.field("at", at);
+            e.key("at");
+            at.encode(e);
         }
         e.end();
     }
@@ -224,22 +231,29 @@ mod module {
     /// `gmnb.base(dark, accent)`) has them: the 13 named, then `series`.
     impl Field for &Base {
         fn encode(self, e: &mut Encoder) {
-            e.table()
-                .field("bg", self.bg)
-                .field("surface", self.surface)
-                .field("surface2", self.surface2)
-                .field("border", self.border)
-                .field("fg", self.fg)
-                .field("fg_dim", self.fg_dim)
-                .field("fg_faint", self.fg_faint)
-                .field("accent", self.accent)
-                .field("on_accent", self.on_accent)
-                .field("accent_text", self.accent_text)
-                .field("hover", self.hover)
-                .field("press", self.press)
-                .field("danger", self.danger)
-                .field("series", self.series)
-                .end();
+            let named = [
+                ("bg", self.bg),
+                ("surface", self.surface),
+                ("surface2", self.surface2),
+                ("border", self.border),
+                ("fg", self.fg),
+                ("fg_dim", self.fg_dim),
+                ("fg_faint", self.fg_faint),
+                ("accent", self.accent),
+                ("on_accent", self.on_accent),
+                ("accent_text", self.accent_text),
+                ("hover", self.hover),
+                ("press", self.press),
+                ("danger", self.danger),
+            ];
+            e.table();
+            for (key, color) in named {
+                e.key(key);
+                color.encode(e);
+            }
+            e.key("series");
+            self.series.encode(e);
+            e.end();
         }
     }
 

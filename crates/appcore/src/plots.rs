@@ -933,6 +933,27 @@ mod tests {
         }
     }
 
+    /// Nor does it hang on those cells: they are none where they would be too
+    /// many to paint, as with a gap in the domain in each block.
+    #[test]
+    fn the_note_stays_without_what_samples_miss() {
+        let text = "cos(32*pi*x)+0.9=y^2/400+0*sqrt(cos(4*pi*x)+0.8)";
+        for px in [20.0, 17.0] {
+            let (x, y) = (638.0 / px, 408.0 / px);
+            let vp = Viewport::new(-x, x, -y, y, 1276.0, 816.0);
+            let mut graph = Graph::new();
+            graph.add_equation(text);
+            let mut jobs = PlotJobs::default();
+            jobs.set_verification(&mut graph, false);
+            let (job, cancel) = worker(jobs.request(&graph, &vp));
+            assert!(jobs.finish(job, graph.plot_parallel_cancellable(&vp, &cancel)));
+            let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+            assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+            assert_eq!(jobs.plots[0].plot.guess.missed.len(), 0, "{px}");
+            assert_eq!(jobs.left_out(&vp).quick_note(), "Approximate", "{px}");
+        }
+    }
+
     /// An edit's first picture doesn't bring the note either. What is certain
     /// at once, or no equation at all, takes it away without delay.
     #[test]

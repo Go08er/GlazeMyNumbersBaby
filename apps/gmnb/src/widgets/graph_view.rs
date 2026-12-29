@@ -16,7 +16,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
@@ -87,6 +87,10 @@ mod imp {
         pub trace: RefCell<Option<(EquationId, TracePoint)>>,
         pub draw_in: RefCell<HashMap<EquationId, Instant>>,
         pub drag_origin: Cell<Option<Viewport>>,
+        /// A wheel step or a slider change has no matching release here.
+        pub step_end: RefCell<Option<glib::SourceId>>,
+        pub halo_hidden: Cell<bool>,
+        pub halo_fade: Cell<Option<Instant>>,
         pub zoom_origin: Cell<Option<(Viewport, f64, f64)>>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         /// The window asked whether it can be seen.
@@ -123,6 +127,9 @@ mod imp {
                 trace: RefCell::new(None),
                 draw_in: RefCell::default(),
                 drag_origin: Cell::new(None),
+                step_end: RefCell::default(),
+                halo_hidden: Cell::new(false),
+                halo_fade: Cell::new(None),
                 zoom_origin: Cell::new(None),
                 tick: RefCell::new(None),
                 suspended: RefCell::default(),
@@ -167,6 +174,7 @@ mod imp {
                 id.remove();
             }
             self.obj().end_ticks();
+            self.obj().cancel_step_end();
             // Its menu, if it is open (the page's).
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
@@ -310,6 +318,9 @@ impl GraphView {
             .set(style.number("motion.graph_draw") / 1000.0);
         imp.zoom_secs
             .set(style.number("motion.graph_zoom") / 1000.0);
+        if outline(style).is_none() {
+            self.cancel_step_end();
+        }
         imp.style.replace(Some(style.clone()));
         self.queue_draw();
     }
@@ -362,6 +373,12 @@ impl GraphView {
         imp.key.take();
         self.set_key(left);
         self.discard_drawing();
+    }
+
+    /// A variable's slider moved, even by wheel without taking focus.
+    pub fn variable_changed(&self) {
+        self.step();
+        self.invalidate();
     }
 
     /// Re-sample everything (equations, variables or units changed).
@@ -637,7 +654,9 @@ impl GraphView {
                 .borrow_mut()
                 .retain(|_, t| t.elapsed().as_secs_f32() < draw);
             g.queue_draw();
-            if imp.anim.get().is_none() && imp.draw_in.borrow().is_empty() {
+            let fading = imp.halo_fade.get().is_some_and(|t| t.elapsed() < HALO_FADE);
+            if !fading && imp.anim.get().is_none() && imp.draw_in.borrow().is_empty() {
+                imp.halo_fade.set(None);
                 imp.tick.replace(None);
                 glib::ControlFlow::Break
             } else {
@@ -645,6 +664,36 @@ impl GraphView {
             }
         });
         self.imp().tick.replace(Some(id));
+    }
+
+    fn cancel_step_end(&self) {
+        if let Some(id) = self.imp().step_end.take() {
+            id.remove();
+        }
+    }
+
+    // Wheel and slider steps can be several frames apart. Keep the same
+    // outline until the last step, even when a plot finishes in between.
+    fn step(&self) {
+        self.cancel_step_end();
+        let style = self.imp().style.borrow();
+        if !self.is_mapped() || style.as_deref().and_then(outline).is_none() {
+            return;
+        }
+        let weak = self.downgrade();
+        let id = glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            if let Some(g) = weak.upgrade() {
+                g.imp().step_end.take();
+                g.end_move();
+            }
+        });
+        self.imp().step_end.replace(Some(id));
+    }
+
+    fn end_move(&self) {
+        if self.imp().halo_hidden.get() {
+            self.queue_draw();
+        }
     }
 
     fn setup_input(&self) {
@@ -667,6 +716,13 @@ impl GraphView {
                 g.set_vp(vp);
             }
         });
+        let weak = self.downgrade();
+        drag.connect_drag_end(move |_, _, _| {
+            if let Some(g) = weak.upgrade() {
+                g.imp().drag_origin.take();
+                g.end_move();
+            }
+        });
         self.add_controller(drag);
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -678,15 +734,15 @@ impl GraphView {
             let Some(mut vp) = g.imp().vp.get() else {
                 return glib::Propagation::Proceed;
             };
-            let (px, py) = g
-                .imp()
-                .pointer
-                .get()
-                .unwrap_or((vp.width / 2.0, vp.height / 2.0));
-            g.imp().anim.set(None);
+            let center = (vp.width / 2.0, vp.height / 2.0);
+            let (px, py) = g.imp().pointer.get().unwrap_or(center);
             vp.wheel_zoom(px, py, -dy * Viewport::WHEEL_DELTA_LINE);
-            g.set_manual(true);
-            g.set_vp(vp);
+            if Some(vp) != g.imp().vp.get() {
+                g.imp().anim.set(None);
+                g.step();
+                g.set_manual(true);
+                g.set_vp(vp);
+            }
             glib::Propagation::Stop
         });
         self.add_controller(scroll);
@@ -708,6 +764,13 @@ impl GraphView {
                 vp.zoom_about_pixel(cx, cy, 1.0 / scale.max(0.05));
                 g.set_manual(true);
                 g.set_vp(vp);
+            }
+        });
+        let weak = self.downgrade();
+        zoom.connect_end(move |_, _| {
+            if let Some(g) = weak.upgrade() {
+                g.imp().zoom_origin.take();
+                g.end_move();
             }
         });
         self.add_controller(zoom);
@@ -814,6 +877,9 @@ impl GraphView {
 
     /// Nobody sees it: the plot under way is made again when it is next drawn.
     fn stop_plotting(&self) {
+        self.cancel_step_end();
+        self.imp().halo_hidden.set(false);
+        self.imp().halo_fade.set(None);
         self.imp().picture.take();
         if self.imp().jobs.borrow_mut().cancel() {
             self.imp().dirty.set(true);
@@ -920,7 +986,11 @@ impl GraphView {
         let Some(style) = imp.style.borrow().clone() else {
             return;
         };
-        let look = Look::of(&style);
+        let mut look = Look::of(&style);
+        if !on_screen {
+            // A copied picture has no window behind it to show through.
+            look.background = on_ground(look.background, style.tokens.colors.bg);
+        }
         let (w, h) = (self.width() as f32, self.height() as f32);
         if w <= 1.0 || h <= 1.0 {
             return;
@@ -1030,11 +1100,31 @@ impl GraphView {
             label(&layout, x, (y + cap / 2.0).round());
         }
 
+        // Copies and a heavy plot's texture keep the full halo.
+        let was_hidden = on_screen && imp.halo_hidden.take();
         let paths = if on_screen && let Some(paths) = self.draw_picture(s, &style, &look, &vp) {
             paths
         } else {
+            let mut halo = look.outline;
+            if on_screen && let Some(edge) = &mut halo {
+                if imp.step_end.borrow().is_some()
+                    || imp.drag_origin.get().is_some()
+                    || imp.zoom_origin.get().is_some()
+                    || imp.anim.get().is_some()
+                {
+                    imp.halo_hidden.set(true);
+                    imp.halo_fade.set(None);
+                    halo = None;
+                } else if was_hidden && animations_enabled() {
+                    imp.halo_fade.set(Some(Instant::now()));
+                    self.ensure_ticking();
+                    halo = None;
+                } else if let Some(t) = imp.halo_fade.get() {
+                    edge.color[3] *= t.elapsed().div_duration_f32(HALO_FADE).min(1.0);
+                }
+            }
             let paths = self.paths(&vp);
-            self.draw_plots(s, &style, &look, &vp, &paths);
+            self.draw_plots(s, &style, &look, &vp, &paths, halo);
             paths
         };
         // The screen's key can wait for the second picture. A copy has the key
@@ -1205,7 +1295,7 @@ impl GraphView {
             let layer = gtk::Snapshot::new();
             layer.translate(&graphene::Point::new(begins[0] as f32, begins[1] as f32));
             layer.scale(scale as f32, scale as f32);
-            self.draw_plots(&layer, style, look, &from, &paths);
+            self.draw_plots(&layer, style, look, &from, &paths, look.outline);
             let size = |from: f64, length: f64| (from + length * scale).ceil() as f32;
             let (w, h) = (size(begins[0], vp.width), size(begins[1], vp.height));
             let bounds = graphene::Rect::new(0.0, 0.0, w, h);
@@ -1237,6 +1327,7 @@ impl GraphView {
         look: &Look,
         vp: &Viewport,
         paths: &Paths,
+        halo: Option<Border>,
     ) {
         let mut curves = Vec::new();
         for (i, p) in paths.of.iter().enumerate() {
@@ -1281,19 +1372,27 @@ impl GraphView {
         }
         // A later curve's outline mustn't cut an earlier curve in two.
         // Keep both passes at the same instant as the lines grow.
-        if let Some(edge) = look.outline {
-            for outline in [Some(edge), None] {
-                for &(p, color, drawn) in &curves {
-                    // Solid, so that no outline shows inside it.
-                    if outline.is_none()
-                        && self.quick_plot()
-                        && let Some(area) = &p.dense
-                    {
-                        s.append_fill(area, gsk::FillRule::Winding, &rgba3(color, drawn));
-                    }
-                    self.draw_curve(s, look, p, color, drawn, outline);
+        if let Some(edge) = halo {
+            let mut shared = Vec::new();
+            for &(p, color, drawn) in &curves {
+                self.draw_curve(s, look, p, color, drawn, Some((edge, &mut shared)));
+            }
+            if let Some(path) = paths.outline(shared) {
+                for &(grow, opacity) in HALO_STROKES {
+                    let width = self.line_width() as f32 + grow * edge.width;
+                    let ink = rgba(alpha(edge.color, opacity));
+                    s.append_stroke(&path, &stroke(width, &[]), &ink);
                 }
             }
+        }
+        for (p, color, drawn) in curves {
+            // Solid, so that no outline shows inside it.
+            if self.quick_plot()
+                && let Some(area) = &p.dense
+            {
+                s.append_fill(area, gsk::FillRule::Winding, &rgba3(color, drawn));
+            }
+            self.draw_curve(s, look, p, color, drawn, None);
         }
     }
 
@@ -1305,7 +1404,7 @@ impl GraphView {
         p: &PlotPaths,
         color: [f32; 3],
         drawn: f32,
-        outline: Option<Border>,
+        mut outline: Option<(Border, &mut Vec<gsk::Path>)>,
     ) {
         let width = self.imp().line_width.get() as f32;
         // The curve is cut away inside its holes ((x²−1)/(x−1) at 1).
@@ -1331,10 +1430,17 @@ impl GraphView {
             if part.curve.is_empty() {
                 continue;
             }
-            if let Some(edge) = outline {
-                // Fade out in three strokes. A blur would have to be
-                // recomputed over the whole plot on each drag.
-                for (grow, opacity) in [(5.0, 0.16), (3.2, 0.42), (2.0, 0.75)] {
+            if let Some((edge, shared)) = &mut outline {
+                // Keep Cairo's opacity across the groups of a long line.
+                if dash.is_empty()
+                    && p.holes.is_none()
+                    && width == self.line_width() as f32
+                    && let [(path, _)] = part.curve.as_slice()
+                {
+                    shared.push(path.clone());
+                    continue;
+                }
+                for &(grow, opacity) in HALO_STROKES {
                     let width = width + grow * edge.width;
                     part.stroke(s, width, dash, rgb3(edge.color), edge.color[3] * opacity);
                 }
@@ -1348,8 +1454,8 @@ impl GraphView {
             }
             part.stroke(s, width, dash, color, 1.0);
         }
-        let (extra, ink) = match outline {
-            Some(edge) => (2.0 * edge.width, rgba(alpha(edge.color, drawn))),
+        let (extra, ink) = match &outline {
+            Some((edge, _)) => (2.0 * edge.width, rgba(alpha(edge.color, drawn))),
             None => (0.0, rgba3(color, drawn)),
         };
         if let Some(points) = &p.points {
@@ -1502,6 +1608,8 @@ struct Paths {
     /// Of what view, for lines how wide, and in groups of how many points.
     made_from: (Viewport, f64, usize),
     of: Vec<PlotPaths>,
+    /// Which paths share an outline, and the path GTK knows them by.
+    outline: RefCell<Option<(Vec<gsk::Path>, gsk::Path)>>,
 }
 
 /// An equation's plot, each part `None` where it has none.
@@ -1557,7 +1665,35 @@ impl Paths {
             }
         });
         let of = of.collect();
-        Paths { made_from, of }
+        Paths {
+            made_from,
+            of,
+            outline: RefCell::default(),
+        }
+    }
+
+    fn outline(&self, mut parts: Vec<gsk::Path>) -> Option<gsk::Path> {
+        if parts.len() <= 1 {
+            return parts.pop();
+        }
+        // A curve can join the others when it finishes drawing itself in.
+        // As long as the members are the same, tracing reuses the path.
+        let mut kept = self.outline.borrow_mut();
+        if let Some((before, path)) = &*kept
+            && before
+                .iter()
+                .map(gsk::Path::as_ptr)
+                .eq(parts.iter().map(gsk::Path::as_ptr))
+        {
+            return Some(path.clone());
+        }
+        let shared = gsk::PathBuilder::new();
+        for part in &parts {
+            shared.add_path(part);
+        }
+        let path = shared.to_path();
+        *kept = Some((parts, path.clone()));
+        Some(path)
     }
 }
 
@@ -1729,6 +1865,10 @@ fn append_striped(
     s.pop();
 }
 
+const HALO_FADE: Duration = Duration::from_millis(150);
+// Extra widths of the outline and the fraction of its colour at each.
+const HALO_STROKES: &[(f32, f32)] = &[(5.0, 0.16), (3.2, 0.42), (2.0, 0.75)];
+
 /// What the canvas is drawn with, from the style (`graph.canvas`).
 struct Look {
     background: Paint,
@@ -1796,6 +1936,10 @@ fn border(v: Option<&Value>) -> Option<Border> {
         Some(Value::Border(b)) => Some(*b),
         _ => None,
     }
+}
+
+fn outline(style: &Style) -> Option<Border> {
+    border(style.get("graph.canvas.outline")).filter(|edge| edge.width > 0.0 && edge.color[3] > 0.0)
 }
 
 impl Look {
@@ -1873,8 +2017,7 @@ impl Look {
                     margin: Default::default(),
                 },
             },
-            outline: border(style.get("graph.canvas.outline"))
-                .filter(|edge| edge.width > 0.0 && edge.color[3] > 0.0),
+            outline: outline(style),
             fill_opacity: style.number("graph.canvas.fill_opacity"),
             glow,
             hair_opacity: style.number("graph.canvas.trace.hair_opacity"),
@@ -1902,6 +2045,18 @@ fn rgb3(c: Rgba) -> [f32; 3] {
 fn layout_width(layout: &pango::Layout) -> f32 {
     let (_, logical) = layout.extents();
     logical.width() as f32 / pango::SCALE as f32
+}
+
+/// `paint` as it looks on `ground`, which is taken as opaque. Mixed into the
+/// paint, not laid under it: two layers would thicken the edge of a round
+/// corner, also where the paint is solid.
+fn on_ground(mut paint: Paint, [r, g, b, _]: Rgba) -> Paint {
+    let ground = [r, g, b, 1.0];
+    match &mut paint {
+        Paint::Color(c) => *c = over(*c, ground),
+        Paint::Gradient(g) => g.colors.iter_mut().for_each(|c| *c = over(*c, ground)),
+    }
+    paint
 }
 
 /// A paint over `rect`: a colour, or a gradient along the rect.
@@ -1978,6 +2133,22 @@ impl WheelLine for Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dapple's canvas is a tint of 10 %: copied alone, it left light lines on
+    /// nothing. A solid canvas is copied in its own colour.
+    #[test]
+    fn a_copied_canvas_is_solid() {
+        let half_blue = [0.0, 0.0, 1.0, 0.5];
+        let solid = [0.2, 0.4, 0.6, 1.0];
+        for (canvas, copied) in [
+            ([1.0, 1.0, 1.0, 0.25], [0.25, 0.25, 1.0, 1.0]),
+            (TRANSPARENT, [0.0, 0.0, 1.0, 1.0]),
+            (solid, solid),
+        ] {
+            let paint = on_ground(Paint::Color(canvas), half_blue);
+            assert_eq!(paint, Paint::Color(copied));
+        }
+    }
 
     /// Every line is in the groups, in order and with no point missing; one
     /// too long for a group goes on from the point where a part of it ends.

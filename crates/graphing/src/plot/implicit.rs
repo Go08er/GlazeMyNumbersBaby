@@ -36,6 +36,9 @@ pub(crate) struct ContourResult {
     /// Cells of a line within an area that it passes through, but not at the
     /// nodes ([`PlotOptions::find_missed`]).
     pub missed: Vec<Polyline>,
+    /// The same with those of each block as one rectangle, for when they are
+    /// too many ([`PX_EACH`]).
+    pub crowded: Vec<Polyline>,
     pub missing: bool,
 }
 
@@ -90,6 +93,17 @@ const UNCLEAR: f64 = 0.25;
 /// is looked at then ([`Lattice::missed`]): this only saves that where they
 /// show it well.
 const DOUBTFUL: f64 = 1.0 / 16.0;
+
+/// Pixels of the view for each outline of missed cells, at least: there may be
+/// two to a square of 16. With more of them, those of each block are one
+/// rectangle, however few they are. Each takes some 3.5 µs to paint, so in a
+/// view of 1276x816 they take up to 28 ms; the rest of a picture takes up to 70
+/// of the 100 that a frame may.
+pub(crate) const PX_EACH: f64 = 128.0;
+
+/// A smaller view may have as many as one of this size. A curve needs about as
+/// many there, joined or not, and they take no longer to paint.
+pub(crate) const LEAST_PX: f64 = 1276.0 * 816.0;
 
 /// Points of a cell at which [`Lattice::missed`] asks for the field.
 const CELL_PROBES: usize = 16;
@@ -732,6 +746,7 @@ struct Drawing<'a> {
     fill: Vec<Polyline>,
     unclear: Vec<Polyline>,
     missed: Vec<Polyline>,
+    crowded: Vec<Polyline>,
     /// What cells cost to cut, and areas to ask about, since the last block was
     /// told of.
     work: usize,
@@ -754,6 +769,7 @@ impl<'a> Drawing<'a> {
             fill: Vec::new(),
             unclear: Vec::new(),
             missed: Vec::new(),
+            crowded: Vec::new(),
             work: 0,
         }
     }
@@ -824,23 +840,61 @@ impl<'a> Drawing<'a> {
     }
 
     /// Adds the cells of the `k`th block, just drawn, that a line passes
-    /// through with nothing to show for it at the corners.
+    /// through with nothing to show for it at the corners. If that is so in
+    /// more than two thirds of the cells asked, from the first to the last,
+    /// the line is as fine in between: they are one rectangle then, which is
+    /// far less to paint. Not so if the field isn't defined at a corner in
+    /// it: if that is in a narrow strip, each of its cells has others.
+    ///
+    /// Adds them to [`Drawing::crowded`] too, there as one rectangle however
+    /// few they are, but for that.
     fn missed(&mut self, k: usize, area: &Area) {
         let (lat, n) = (self.lat, self.n);
         let (i, j) = lat.node(k);
-        for row in 0..n - 1 {
-            for column in 0..n - 1 {
-                let k = row * n + column;
-                // (One where the field isn't defined says nothing: 1/x at 0.)
-                let corners = [k, k + 1, k + n + 1, k + n];
-                let mut known = corners.into_iter().filter(|&k| self.vals[k].is_finite());
-                let Some(first) = known.next() else { continue };
-                let from = ((self.xs[first], self.ys[first]), self.vals[first]);
-                let alike = |k: usize| self.vals[k] * from.1.signum() > 0.0;
-                let (i, j) = (i + column as i64, j + row as i64);
-                if alike(first) && known.all(alike) && lat.missed(i, j, from) {
-                    add_parts(&mut self.missed, &area.parts(lat.square(i, j, 1)));
+        let (mut asked, mut found, mut undefined) = (Vec::new(), Vec::new(), Vec::new());
+        for (row, column) in (0..n - 1).flat_map(|r| (0..n - 1).map(move |c| (r, c))) {
+            let k = row * n + column;
+            let cell = (i + column as i64, j + row as i64);
+            // (One where the field isn't defined says nothing: 1/x at 0.)
+            let corners = [k, k + 1, k + n + 1, k + n];
+            let mut known = corners.into_iter().filter(|&k| self.vals[k].is_finite());
+            if known.clone().count() < corners.len() {
+                undefined.push(cell);
+            }
+            let Some(first) = known.next() else { continue };
+            let from = ((self.xs[first], self.ys[first]), self.vals[first]);
+            let alike = |k: usize| self.vals[k] * from.1.signum() > 0.0;
+            if alike(first) && known.all(alike) {
+                asked.push(cell);
+                if lat.missed(cell.0, cell.1, from) {
+                    found.push(cell);
                 }
+            }
+        }
+        // (Row by row: the first and the last are the lowest and the highest.)
+        let (Some(low), Some(high)) = (found.first(), found.last()) else {
+            return;
+        };
+        let columns = found.iter().map(|c| c.0);
+        let (from, to) = columns.fold((low.0, low.0), |(a, b), c| (a.min(c), b.max(c)));
+        let within =
+            |c: &&(i64, i64)| (from..=to).contains(&c.0) && (low.1..=high.1).contains(&c.1);
+        let is_dense = 3 * found.len() > 2 * asked.iter().filter(within).count();
+        let is_defined = !undefined.iter().any(|c| within(&c));
+        let rectangle = Part {
+            x: (lat.x(from), lat.x(to + 1)),
+            y: (lat.y(low.1), lat.y(high.1 + 1)),
+        };
+        for (outlines, as_one) in [
+            (&mut self.missed, is_dense && is_defined),
+            (&mut self.crowded, is_defined),
+        ] {
+            if as_one {
+                add_parts(outlines, &area.parts(rectangle));
+                continue;
+            }
+            for &(i, j) in &found {
+                add_parts(outlines, &area.parts(lat.square(i, j, 1)));
             }
         }
     }
@@ -1084,6 +1138,7 @@ impl<'a> Drawing<'a> {
             fill: self.fill,
             unclear: self.unclear,
             missed: self.missed,
+            crowded: self.crowded,
             missing: false,
         };
         if cancel.is_set() {

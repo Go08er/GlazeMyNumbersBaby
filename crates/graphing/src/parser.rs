@@ -38,10 +38,8 @@
 //! operand of its own, open it in [`Parser::operand`] and say in
 //! [`Parser::finish`] what becomes of it.
 //!
-//! As long as the parser before this one exists (`old/parser.rs`, built for
-//! tests only), `old/tests.rs` compares the two on every text in this crate's
-//! files and on made ones: the same expression, or the same error at the same
-//! place. A change to what is read, meant or not, fails there.
+//! `parser_cases.rs` checks each text in `parser.tsv` four ways. Each
+//! must give the recorded expression or the same error at the same place.
 
 use crate::ast::{self, BinOp, Func, Lit};
 use crate::error::{EquationError, EvaluationErrorCode, SyntaxErrorCode};

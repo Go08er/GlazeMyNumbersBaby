@@ -163,6 +163,8 @@ const REWRITTEN: &[(&str, &str)] = &[
     ("x^2+y^2-2x-4y+5=0", "y-2 = 0, x-1 = 0"),
     ("x^2+y^2+1=0", ""),
     ("e^(x*y)=0", ""),
+    ("exp(1+x^2)=1", ""),
+    ("0.5^(1+y^2)=1", ""),
     ("abs(x)+abs(y)+abs(x+y)=0", "x+y = 0, y = 0"),
     // Products and quotients.
     ("(x^2+y^2-1)*(y-x)=0", "x^2+y^2-1 = 0 or y-x = 0"),
@@ -343,6 +345,8 @@ const TYPED: &[&str] = &[
     "sign(x)*y=x*sign(y)",
     "x^2=y^2",
     "x^3=y^2",
+    // (No exponent whose parity is known.)
+    "x^ln(e)=0",
     "ln(x)=ln(y)",
     "sin(x)=2sin(y)",
     "sin(x)+sin(y)=1",

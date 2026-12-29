@@ -20,6 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use appcore::cut::{self, Keep};
+use appcore::metrics::controls::{KeyGrowth, key_label_most};
 use gmnb_theme::types::Font;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -359,6 +360,8 @@ mod imp {
         pub loose: Cell<bool>,
         /// Its size stands ([`super::FitLabel::set_own_size`]).
         pub own_size: Cell<bool>,
+        /// How it grows with its key ([`super::FitLabel::set_growth`]).
+        pub growth: Cell<KeyGrowth>,
         /// How far its line is moved from where its alignment puts it
         /// ([`super::FitLabel::set_shift`]), worked out as it is drawn.
         pub shift: RefCell<Option<ShiftFn>>,
@@ -382,6 +385,7 @@ mod imp {
                 cell: RefCell::default(),
                 loose: Cell::new(false),
                 own_size: Cell::new(false),
+                growth: Cell::new(KeyGrowth::NONE),
                 shift: RefCell::default(),
                 number: Cell::new(false),
                 keep: Cell::new(None),
@@ -422,10 +426,7 @@ mod imp {
             let obj = self.obj();
             let (w, h) = (obj.width() as f32, obj.height() as f32);
             let lead = obj.prefix_width();
-            let mut size = obj.fitted_size(w - lead);
-            if self.loose.get() && !self.own_size.get() {
-                size = size.min(appcore::metrics::controls::key_label_most(h));
-            }
+            let size = obj.drawn_size();
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
             if let Some(keep) = self.keep.get()
                 && !obj.has_css_class("wc-placeholder")
@@ -643,6 +644,15 @@ impl FitLabel {
         }
     }
 
+    /// It grows with its keypad's keys, unless its size stands. Only as it is
+    /// drawn: the room it asks for stays its own size's, or the keys would
+    /// grow with it.
+    pub fn set_growth(&self, growth: KeyGrowth) {
+        if self.imp().growth.replace(growth) != growth {
+            self.queue_draw();
+        }
+    }
+
     pub fn set_align(&self, align: Align) {
         if self.imp().align.replace(align) != align {
             self.queue_draw();
@@ -811,14 +821,33 @@ impl FitLabel {
                 imp.min_size.get(),
             );
         }
+        let size = if imp.own_size.get() {
+            font.size
+        } else {
+            imp.growth.get().label(font.size)
+        };
+        let grown = (size != font.size).then(|| Font {
+            size,
+            ..font.clone()
+        });
         fitted_size(
             &unhinted(self),
             &imp.text.borrow(),
-            font,
+            grown.as_ref().unwrap_or(font),
             width,
             imp.min_size.get(),
             imp.markup.get(),
         )
+    }
+
+    /// The size its line is drawn at in the room it has.
+    pub fn drawn_size(&self) -> f32 {
+        let size = self.fitted_size(self.width() as f32 - self.prefix_width());
+        if self.imp().loose.get() && !self.imp().own_size.get() {
+            size.min(key_label_most(self.height() as f32))
+        } else {
+            size
+        }
     }
 
     fn layout_at(&self, width: Option<f32>) -> pango::Layout {

@@ -49,7 +49,7 @@ pub const TRACE: &str = "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0
 pub const VERIFY: &str = "M12 2L20 5V11C20 16 16 20 12 22C8 20 4 16 4 11V5zM8 12l3 3 5-6";
 pub const CHECK_GRAPHS: &str = "Check graphs";
 pub const VERIFICATION_HELP: &str =
-    "When off, graphs move more smoothly but are only approximate: fine detail can be missing.";
+    "When off, a graph can move more smoothly but is only approximate: fine detail can be missing.";
 
 pub fn verification_tip(on: bool) -> &'static str {
     if on {

@@ -2016,7 +2016,7 @@ impl App {
                     && h.activated_by(&kp)
                     && let Some(m) = h.msg
                 {
-                    self.update(el, by_key(m));
+                    self.dispatch(el, by_key(m));
                     return;
                 }
                 // Enter in a text field submits it, by the same rule.
@@ -4460,5 +4460,32 @@ mod tests {
             popup_focus(true, false, Some(sine), None, &mut opener),
             Some(trig)
         );
+    }
+
+    /// Asked once about an event, [`popup_focus`] has said all there is to
+    /// say: asked again it changes neither the focus nor the opener. So a
+    /// key's event asks once for all it does ([`App::by_keys`]), and what
+    /// it presses only has to be done ([`App::dispatch`]).
+    #[test]
+    fn one_question_settles_the_focus_of_an_event() {
+        let ids = [None, Some(id("trig-btn")), Some(id(("trig", 1u32)))];
+        let openers = [None, Some(ids[0]), Some(ids[1]), Some(ids[2])];
+        for (was, now) in [(false, false), (false, true), (true, false), (true, true)] {
+            for before in ids {
+                for focus in ids {
+                    for kept in openers {
+                        let mut opener = kept;
+                        let once = popup_focus(was, now, before, focus, &mut opener);
+                        let after_once = opener;
+                        let twice = popup_focus(was, now, before, once, &mut opener);
+                        assert_eq!(
+                            (twice, opener),
+                            (once, after_once),
+                            "{was} {now} {before:?} {focus:?} {kept:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

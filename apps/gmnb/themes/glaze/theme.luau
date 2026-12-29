@@ -903,6 +903,11 @@ local function style(ctx: Ctx): Style
 		table.insert(series, legible(c, surface, 4))
 	end
 	local track = legible(seam, surface, 3)
+	-- The graph is a glazed tile on a solid window. On a see-through one it is
+	-- as clear as the clay round it, under a tenth of a wash: `solid` brings the
+	-- glaze back over the last tenth of the opacity. `thin`: how much the ink
+	-- needs help; the desktop takes most of its contrast before half opacity.
+	local solid, thin = ctx.opacity ^ 24, 1 - ctx.opacity ^ 2
 
 	return {
 		colors = {
@@ -1049,9 +1054,17 @@ local function style(ctx: Ctx): Style
 			toolbar = { background = alpha(second, 0.95), shadow = slab, radius = 12 },
 			analysis = { card = { background = surface, border = false, shadow = slab, radius = 12 } },
 			canvas = {
-				background = surface,
+				background = over(alpha(surface, solid), alpha(if dark then black else white, 0.10)),
 				radius = 14,
 				border = line(seam),
+				grid_minor = alpha(slip, (if dark then 0.05 else 0.06) + 0.04 * thin),
+				grid_major = alpha(slip, (if dark then 0.11 else 0.13) + 0.09 * thin),
+				axis = { color = alpha(slip, 0.68 + 0.28 * thin), width = 1.65 },
+				label = { color = mix(dim, slip, 0.25 + 0.75 * thin) },
+				-- No stronger than the curves need it over a white desktop at
+				-- night and a black one by day; on a solid window there is none.
+				outline = line(alpha(clay, (if dark then 0.55 else 0.85) * thin), 1.75),
+				fill_opacity = 0.18 + 0.10 * see,
 				trace = { halo = { grow = 5, color = "series", opacity = 0.28 }, bubble = { background = second, border = line(seam), radius = 9, shadow = raised } },
 			},
 		},
@@ -1209,7 +1222,7 @@ return {
 	name = "Glaze",
 	description = "Your numbers in wet ceramic glaze, thick as syrup. It gathers along the lip, draws a thread and lets it go, a little sooner while you type.",
 	author = "GMNB",
-	version = "4.2",
+	version = "4.3",
 	fonts = { "fonts/ZenMaruGothic-Medium.ttf", "fonts/ZenMaruGothic-Bold.ttf" },
 	credits = { { title = "Zen Maru Gothic typeface", file = "fonts/OFL-ZenMaruGothic.txt" } },
 	options = options,

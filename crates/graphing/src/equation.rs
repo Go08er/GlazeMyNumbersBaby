@@ -875,6 +875,15 @@ mod tests {
         assert_eq!(e.explicit_bound().unwrap().axis, Axis::Y);
     }
 
+    /// Nor is one solved for that is above 0 where it has a value, but not
+    /// proven to have one: this has none, as ln(e) − 1 − 10⁻³⁰ is below 0,
+    /// by less than its enclosure can tell.
+    #[test]
+    fn a_coefficient_that_may_have_no_value_is_not_solved_for() {
+        let e = Equation::parse("y*(1+sqrt(ln(e)-1-10^(-30)))=x^2").unwrap();
+        assert_eq!(e.kind(), EquationKind::Implicit);
+    }
+
     #[test]
     fn inequality_directions() {
         let e = Equation::parse("y > x^2").unwrap();

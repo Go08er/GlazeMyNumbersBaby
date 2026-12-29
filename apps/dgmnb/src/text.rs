@@ -1,13 +1,13 @@
 //! Text: embedded fonts, shaping (swash), per-character font fallback, bidi
 //! ordering for the few right-to-left currency symbols, the `<sup>`/`<sub>`
-//! label markup, and a bounded glyph cache.
+//! label markup, the box for a letter no font has, and a bounded glyph cache.
 
 use std::collections::HashMap;
 
 use appcore::metrics::text::{OPEN_DIGITS, VALUE_FEATURES};
 use swash::scale::{Render, ScaleContext, Source};
 use swash::shape::{Direction, ShapeContext};
-use swash::text::Script;
+use swash::text::{Category, Codepoint, Script};
 use swash::zeno::{Format, Vector};
 use swash::{FontRef, Setting};
 
@@ -22,6 +22,10 @@ static FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/NotoSansKhmer-subset.ttf"),
 ];
 const ARABIC: u8 = 2;
+
+/// The glyph of a letter the font lacks. Our fonts leave it empty; it is drawn
+/// as a box, so that a letter typed or pasted is seen to be there.
+const MISSING: u16 = 0;
 
 /// Glyphs kept rasterised before the cache is flushed.
 const CACHE_LIMIT: usize = 3000;
@@ -386,12 +390,12 @@ impl Text {
             .variations(vars)
             .build();
         shaper.add_str(s);
-        // (source offset, glyphs as (id, x, y, advance))
-        type Cluster = (usize, Vec<(u16, f32, f32, f32)>);
+        // (source bytes, glyphs as (id, x, y, advance))
+        type Cluster = (std::ops::Range<usize>, Vec<(u16, f32, f32, f32)>);
         let mut clusters: Vec<Cluster> = Vec::new();
         shaper.shape_with(|c| {
             clusters.push((
-                c.source.start as usize,
+                c.source.to_range(),
                 c.glyphs
                     .iter()
                     .map(|g| (g.id, g.x, g.y, g.advance))
@@ -401,23 +405,35 @@ impl Text {
         if rtl
             && clusters
                 .first()
-                .is_some_and(|f| f.0 < clusters.last().map_or(0, |l| l.0))
+                .is_some_and(|f| f.0.start < clusters.last().map_or(0, |l| l.0.start))
         {
             clusters.reverse();
         }
-        for (start, glyphs) in clusters {
+        for (source, glyphs) in clusters {
             if !rtl {
-                line.carets.push((base + start, line.width));
+                line.carets.push((base + source.start, line.width));
             }
+            // One box says that something in the cluster can't be drawn: the
+            // letter, a mark on it, or an emoji joined of several.
+            let signs = &s[source];
+            let space = signs.contains(char::is_whitespace);
+            let lacking = |c| is_visible(c) && fref.charmap().map(c) == MISSING;
+            let mut boxed = signs.chars().any(lacking);
             for (id, gx, gy, adv) in glyphs {
-                line.glyphs.push(Glyph {
-                    font,
-                    id,
-                    x: line.width + gx,
-                    y: dy - gy,
-                    size: style.size,
-                    weight: style.weight,
-                });
+                let shown = id != MISSING || std::mem::take(&mut boxed);
+                if !shown && !space {
+                    continue;
+                }
+                if shown {
+                    line.glyphs.push(Glyph {
+                        font,
+                        id,
+                        x: line.width + gx,
+                        y: dy - gy,
+                        size: style.size,
+                        weight: style.weight,
+                    });
+                }
                 line.width += adv;
             }
         }
@@ -474,6 +490,12 @@ impl Text {
         let weight = key.weight as f32 * 10.0;
         let vars = self.variations(key.font, ppem, weight);
         let fref = self.fonts[key.font as usize];
+        if key.id == MISSING {
+            let advance = fref.glyph_metrics(&[]).scale(ppem).advance_width(MISSING);
+            let cap = self.fonts[0].metrics(&[]).scale(ppem).cap_height;
+            let stroke = ppem * weight / 8000.0;
+            return Some(missing_box(advance, cap, stroke, key.subpx));
+        }
         let mut scaler = self
             .scale
             .builder(fref)
@@ -500,9 +522,89 @@ fn unicode_mark(c: char) -> bool {
     matches!(c as u32, 0x0300..=0x036F | 0x064B..=0x065F | 0x0670 | 0x20D0..=0x20FF)
 }
 
+/// Whether a reader misses `c` when it isn't drawn: not a space, nor a sign
+/// that only steers the text around it (a variation selector counts as a mark).
+fn is_visible(c: char) -> bool {
+    let selector = matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+    let steers = matches!(c.category(), Category::Control | Category::Format);
+    !c.is_whitespace() && !selector && !steers
+}
+
+/// An outlined box on the baseline, `cap` high, in a letter `advance` wide. Its
+/// edges are on whole pixels: a thin straight line blurs between them.
+fn missing_box(advance: f32, cap: f32, stroke: f32, subpx: u8) -> Raster {
+    let start = subpx as f32 / 4.0;
+    let left = (start + advance * 0.1).round().max(1.0) as u32;
+    let right = ((start + advance * 0.9).round() as u32).max(left + 1);
+    let (w, h) = (right - left, cap.round().max(1.0) as u32);
+    let stroke = stroke.round().max(1.0) as u32;
+    let on_edge = |at: u32, len: u32| at < stroke || at + stroke >= len;
+    let inked = |i: u32| on_edge(i % w, w) || on_edge(i / w, h);
+    Raster {
+        left: left as i32,
+        top: h as i32,
+        w,
+        h,
+        data: (0..w * h).map(|i| inked(i) as u8 * 255).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `s` inks at `scale`, its origin at (0, 80), and the line itself.
+    fn drawn(t: &mut Text, s: &str, style: Style, scale: f32) -> (Option<Ink>, Line) {
+        let mut pm = tiny_skia::Pixmap::new(300, 150).unwrap();
+        let mut canvas = Canvas::new(pm.as_mut(), scale, false);
+        t.record_boxes(true);
+        let line = t.layout(s, style);
+        t.draw(&mut canvas, &line, 0.0, 80.0, Color([0.0, 0.0, 0.0, 1.0]));
+        (t.take_boxes().pop(), line)
+    }
+
+    #[test]
+    fn a_letter_no_font_has_is_a_box() {
+        let mut t = Text::new();
+        for (size, weight, scale) in [
+            (12.0, 400.0, 1.0),
+            (14.0, 600.0, 1.5),
+            (46.0, 300.0, 1.0),
+            (46.0, 600.0, 1.5),
+        ] {
+            let st = Style::new(size, weight);
+            let (ink, line) = drawn(&mut t, "ש", st, scale);
+            let ink = ink.expect("a box");
+            assert_eq!(ink.h, (line.cap * scale).round() as i32);
+            assert_eq!(ink.y + ink.h, (80.0 * scale) as i32);
+            assert!(ink.x > 0 && (ink.x + ink.w) as f32 <= line.width * scale);
+            assert_eq!(line.text, "ש");
+            // A mark on it, or an emoji joined of two, is still one letter.
+            for one in ["ש\u{5b4}", "👩\u{200d}💻"] {
+                let (_, joined) = drawn(&mut t, one, st, scale);
+                assert_eq!((joined.glyphs.len(), joined.width), (1, line.width));
+            }
+        }
+        let st = Style::new(14.0, 400.0);
+        // A mark no font has, on a letter one has: the box is behind the
+        // letter. An arrow, a line above, a keycap without and with its
+        // variation selector.
+        for s in ["x\u{20d7}", "x\u{305}", "1\u{20e3}", "1\u{fe0f}\u{20e3}"] {
+            let line = t.layout(s, st);
+            let boxes: Vec<bool> = line.glyphs.iter().map(|g| g.id == MISSING).collect();
+            assert_eq!(boxes, [false, true], "{s:?}");
+            assert_eq!(line.glyphs[1].x, t.width(&s[..1], st), "{s:?}");
+        }
+        for s in ["x\u{302}", "x\u{304}", "x\u{307}", "x\u{303}", "x\u{fe0f}"] {
+            let line = t.layout(s, st);
+            assert!(line.glyphs.iter().all(|g| g.id != MISSING), "{s:?}");
+        }
+        // Joiner, variation selector, direction marks, spaces.
+        for c in "\u{200d}\u{fe0f}\u{200f}\u{2067}\u{3000}\u{1680}\t".chars() {
+            let (ink, _) = drawn(&mut t, &c.to_string(), st, 1.0);
+            assert_eq!(ink, None, "{c:?}");
+        }
+    }
 
     #[test]
     fn every_ui_glyph_has_a_font() {

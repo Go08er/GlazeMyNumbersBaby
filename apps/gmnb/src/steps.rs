@@ -173,6 +173,8 @@
 //!   (`base` for the base look): the theme showing, and the header bar's
 //!   and the first shown key's colour and least height, as GTK works them
 //!   out (from the main provider's properties; without them, its own);
+//! - `signs`: how large the labels and icons of the first keypad shown are
+//!   drawn, a line `GMNB_STEPS: signs <key id>=<px> …`;
 //! - `motion:<on|off>`: the desktop's reduced motion turned off, or on
 //!   (GTK's `gtk-enable-animations`);
 //! - `option:<id>=<on|off|number>`: that option of the theme set so, as its
@@ -282,6 +284,7 @@ enum Step {
     Windows,
     Report,
     Styled,
+    Signs,
     Appearance,
     Stats,
     Quit,
@@ -333,6 +336,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "windows" => return Some(Step::Windows),
                 "report" => return Some(Step::Report),
                 "styled" => return Some(Step::Styled),
+                "signs" => return Some(Step::Signs),
                 "appearance" => return Some(Step::Appearance),
                 "tiles" => return Some(Step::Tiles),
                 "options" => return Some(Step::Options),
@@ -1302,6 +1306,14 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 said(header),
                 said(key)
             );
+        }
+        Step::Signs => {
+            let pads = shown_keypads(&win.widget().upcast());
+            let sizes = pads.first().map(Keypad::sign_sizes).unwrap_or_default();
+            let said: Vec<String> = (sizes.iter())
+                .map(|(id, size)| format!("{id}={size:.1}"))
+                .collect();
+            eprintln!("GMNB_STEPS: signs {}", said.join(" "));
         }
         Step::Stats => eprintln!("theme: {:?}", win.ctx().hub.stats()),
         Step::Quit => {

@@ -11,7 +11,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{glib, graphene, gsk};
 
-use appcore::metrics::controls::{KEY_ICON_LINE_MIN, key_label_most};
+use appcore::metrics::controls::{KEY_ICON_LINE_MIN, KeyGrowth, key_label_most};
 
 use super::animations_enabled;
 
@@ -34,6 +34,8 @@ mod imp {
         pub loose: Cell<bool>,
         /// Its size stands ([`super::PathIcon::set_own_size`]).
         pub own_size: Cell<bool>,
+        /// How it grows with its key ([`super::PathIcon::set_growth`]).
+        pub growth: Cell<KeyGrowth>,
     }
 
     impl Default for PathIcon {
@@ -47,6 +49,7 @@ mod imp {
                 draw_start: Cell::new(None),
                 loose: Cell::new(false),
                 own_size: Cell::new(false),
+                growth: Cell::new(KeyGrowth::NONE),
             }
         }
     }
@@ -77,11 +80,7 @@ mod imp {
             };
             let obj = self.obj();
             let full = self.size.get() as f32;
-            let size = if self.loose.get() && !self.own_size.get() {
-                full.min(key_label_most(obj.height() as f32))
-            } else {
-                full
-            };
+            let size = obj.drawn_size();
             let k = size / 24.0;
             let ox = ((obj.width() as f32 - size) / 2.0).floor();
             let oy = ((obj.height() as f32 - size) / 2.0).floor();
@@ -155,6 +154,25 @@ impl PathIcon {
     pub fn set_own_size(&self, own: bool) {
         if self.imp().own_size.replace(own) != own {
             self.queue_draw();
+        }
+    }
+
+    /// It grows with its keypad's keys, unless its size stands.
+    pub fn set_growth(&self, growth: KeyGrowth) {
+        if self.imp().growth.replace(growth) != growth {
+            self.queue_draw();
+        }
+    }
+
+    /// The size it is drawn at in the room it has.
+    pub fn drawn_size(&self) -> f32 {
+        let imp = self.imp();
+        let own = imp.size.get() as f32;
+        if imp.loose.get() && !imp.own_size.get() {
+            let most = key_label_most(self.height() as f32);
+            imp.growth.get().icon(own).min(most)
+        } else {
+            own
         }
     }
 

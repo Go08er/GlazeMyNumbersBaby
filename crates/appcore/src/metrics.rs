@@ -322,6 +322,76 @@ pub mod controls {
         (height * 0.8).max(super::text::BUTTON_MIN_SIZE)
     }
 
+    /// `keys.grow`: the most a keypad's numbers grow with its keys, times their
+    /// own size. The other labels and the icons grow by the numbers' factor and
+    /// are then rounded ([`KeyGrowth::label`], [`KeyGrowth::icon`]), so that one
+    /// may grow more: by up to half a step.
+    pub const KEY_GROW: f32 = 1.6;
+    /// `keys.grow_step`: labels grow to whole pixels, so that they aren't
+    /// shaped again at every step of a resize.
+    pub const KEY_GROW_STEP: f32 = 1.0;
+    /// A number's size in a large key, times the key's shorter side: Windows
+    /// Calculator's at the start of its Medium and Large sizes
+    /// (CalculatorStandardOperators.xaml:52-98).
+    const NUMBER_SHARE: f32 = 0.28;
+
+    /// How much the labels and icons of a keypad grow with its keys: all by
+    /// one factor, the numbers', and so in proportion.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct KeyGrowth {
+        factor: f32,
+        step: f32,
+    }
+
+    /// `size` as a multiple of `step`, in f64: a size over a tiny step may be
+    /// more than an f32 holds.
+    fn rounded(size: f32, step: f32, to_whole: fn(f64) -> f64) -> f32 {
+        (to_whole(f64::from(size) / f64::from(step)) * f64::from(step)) as f32
+    }
+
+    impl KeyGrowth {
+        /// None: a keypad without numbers, as a flyout's.
+        pub const NONE: Self = Self {
+            factor: 1.0,
+            step: KEY_GROW_STEP,
+        };
+
+        /// For keys whose shorter side is `side` and numbers whose own size is
+        /// `number`; `most` is [`KEY_GROW`] and `step` [`KEY_GROW_STEP`], or a
+        /// theme's (0: any size).
+        pub fn new(side: f32, number: f32, most: f32, step: f32) -> Self {
+            let room = (NUMBER_SHARE * side).min(number * most);
+            let size = if step > 0.0 {
+                rounded(room, step, f64::floor)
+            } else {
+                room
+            };
+            Self {
+                factor: (size / number).max(1.0),
+                step,
+            }
+        }
+
+        /// The size of a label whose own is `own`.
+        pub fn label(&self, own: f32) -> f32 {
+            self.size(own, self.step)
+        }
+
+        /// The size of an icon whose own is `own`: whole pixels.
+        pub fn icon(&self, own: f32) -> f32 {
+            self.size(own, KEY_GROW_STEP)
+        }
+
+        fn size(&self, own: f32, step: f32) -> f32 {
+            let grown = own * self.factor;
+            if step > 0.0 && self.factor > 1.0 {
+                own.max(rounded(grown, step, f64::round))
+            } else {
+                grown
+            }
+        }
+    }
+
     /// `field` padding, left and right.
     pub const FIELD_PAD_X: f32 = 10.0;
     /// `field` height in a dialog-like place (the unit search).
@@ -959,6 +1029,36 @@ mod tests {
                 assert_eq!(m.pad, if window < 394 { 4.0 } else { 10.0 });
             }
         }
+    }
+
+    /// Labels and icons have their own size on the keys of a new window, and
+    /// on larger ones grow all in proportion, in whole pixels, to the most.
+    #[test]
+    fn labels_grow_with_their_keys() {
+        use super::controls::{KEY_GROW, KEY_GROW_STEP, KeyGrowth};
+        let sizes = |side| {
+            let growth = KeyGrowth::new(side, 24.0, KEY_GROW, KEY_GROW_STEP);
+            [growth.label(24.0), growth.label(17.0), growth.icon(24.0)]
+        };
+        assert_eq!(sizes(15.0), [24.0, 17.0, 24.0]);
+        assert_eq!(sizes(85.0), [24.0, 17.0, 24.0]);
+        assert_eq!(sizes(101.0), [28.0, 20.0, 28.0]);
+        assert_eq!(sizes(1000.0), [38.0, 27.0, 38.0]);
+        for side in 1..300 {
+            let (small, large) = (sizes(side as f32), sizes(side as f32 + 1.0));
+            assert!(small.iter().zip(large).all(|(s, l)| *s <= l), "{side}");
+        }
+
+        assert_eq!(KeyGrowth::new(200.0, 24.0, 1.0, 1.0).label(24.0), 24.0);
+        // A step so small that a size has more of them than an f32 can count.
+        assert_eq!(KeyGrowth::new(200.0, 24.0, 1.0, 5e-38).label(24.0), 24.0);
+        let grown = KeyGrowth::new(200.0, 24.0, KEY_GROW, 5e-38).label(17.0);
+        assert!((grown - 17.0 * KEY_GROW).abs() < 0.001, "{grown}");
+        // A pixel font, sharp at whole multiples of 16.
+        let pixels = |side| KeyGrowth::new(side, 32.0, KEY_GROW, 16.0);
+        assert_eq!(pixels(170.0).label(32.0), 32.0);
+        assert_eq!(pixels(180.0).label(32.0), 48.0);
+        assert_eq!(pixels(180.0).label(20.0), 32.0);
     }
 
     /// Calculator.xaml:489-523's sizes, with our own least width.
