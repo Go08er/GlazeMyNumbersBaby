@@ -14,7 +14,10 @@ use appcore::metrics::{controls as ctl, converter as mc, text as txt};
 use gmnb_theme::Style;
 use gmnb_theme::types::{Control, Font, Spacing, Value};
 use gtk::{gio, glib};
-use unitconv::{ConverterMode, NetworkAccessBehavior, SupplementaryResult, UnitConverterViewModel};
+use unitconv::{
+    ConverterMode, CurrencyError, CurrencySnapshot, NetworkAccessBehavior, SupplementaryResult,
+    UnitConverterViewModel,
+};
 
 use super::{Ctx, Page};
 use crate::menu;
@@ -40,6 +43,8 @@ struct Field {
     /// is one: a readout to a theme's `display` layer.
     value: Display,
     dropdown: gtk::DropDown,
+    /// What the drop-down opens: its search field and the units.
+    list: gtk::Popover,
 }
 
 pub struct ConverterPage {
@@ -72,6 +77,9 @@ pub struct ConverterPage {
     /// What the second value said when it was last told ([`Self::sync`]).
     told: RefCell<Option<String>>,
     unit_ids: RefCell<Vec<i32>>,
+    /// The drop-downs don't offer the currencies of the newest rates yet
+    /// ([`ConverterPage::take_new_units`]).
+    units_due: Cell<bool>,
     /// Each unit's spoken name by its shown one ("United States Dollar"
     /// for "United States - Dollar"), for the drop-downs' lists.
     spoken: Rc<RefCell<HashMap<String, String>>>,
@@ -125,10 +133,14 @@ fn field() -> Field {
     // No higher than that: the page's spare height is the last rows'.
     frame.set_vexpand(false);
     frame.append(&marker);
+    let list = std::iter::successors(dropdown.first_child(), |w| w.next_sibling())
+        .find_map(|w| w.downcast::<gtk::Popover>().ok())
+        .expect("a drop-down's popover");
     Field {
         frame,
         value,
         dropdown,
+        list,
     }
 }
 
@@ -259,10 +271,8 @@ fn name_units(dropdown: &gtk::DropDown, spoken: &Rc<RefCell<HashMap<String, Stri
 /// and Escape closes it at once. (GTK's search field takes the first
 /// Escape to clear a search, one that is empty too: gtkdropdown.c,
 /// `search_stop`.) `opened` is told of each opening and closing.
-fn combo_keys(dropdown: &gtk::DropDown, opened: impl Fn(bool) + 'static) {
-    let list = std::iter::successors(dropdown.first_child(), |w| w.next_sibling())
-        .find_map(|w| w.downcast::<gtk::Popover>().ok());
-    let Some(list) = list else { return };
+fn combo_keys(field: &Field, opened: impl Fn(bool) + 'static) {
+    let (dropdown, list) = (&field.dropdown, &field.list);
     list.connect_visible_notify(move |list| opened(list.get_visible()));
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -522,6 +532,7 @@ impl ConverterPage {
             syncing: Cell::new(false),
             told: RefCell::new(None),
             unit_ids: RefCell::default(),
+            units_due: Cell::new(false),
             spoken: Rc::default(),
             wide: Cell::new(true),
             showing: Cell::new(false),
@@ -563,9 +574,13 @@ impl ConverterPage {
             // (UnitConverter.xaml.cs:166-170): nothing clears the value
             // while a list is open.
             let weak = Rc::downgrade(&page);
-            combo_keys(&f.dropdown, move |open| {
-                if let Some(p) = weak.upgrade() {
-                    p.vm.borrow_mut().set_drop_down_open(open);
+            combo_keys(f, move |open| {
+                let Some(p) = weak.upgrade() else { return };
+                p.vm.borrow_mut().set_drop_down_open(open);
+                if !open {
+                    // GTK closes the list first and then chooses the unit, by
+                    // its place in it (gtkdropdown.c, `row_activated`).
+                    glib::idle_add_local_once(move || p.take_new_units());
                 }
             });
             let pick = {
@@ -814,22 +829,38 @@ impl ConverterPage {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(unitconv::currency::fetch_latest)
                 .await
-                .unwrap_or_else(|_| {
-                    Err(unitconv::CurrencyError::Http(
-                        "fetch thread panicked".into(),
-                    ))
-                });
+                .unwrap_or_else(|_| Err(CurrencyError::Http("fetch thread panicked".into())));
             if let Some(p) = weak.upgrade() {
-                p.vm.borrow_mut().finish_currency_fetch(result);
-                p.spinner.set_visible(false);
-                p.refresh.set_sensitive(true);
-                p.rebuild_units();
-                p.sync(Change::Replace, Change::Result);
+                p.currency_fetched(result);
             }
         });
     }
 
+    fn currency_fetched(&self, result: Result<CurrencySnapshot, CurrencyError>) {
+        self.vm.borrow_mut().finish_currency_fetch(result);
+        self.spinner.set_visible(false);
+        self.refresh.set_sensitive(true);
+        // First: a readout shows a change only as its text changes, and the
+        // lists' own `sync` brings the new text without one.
+        self.sync(Change::Replace, Change::Result);
+        self.units_due.set(true);
+        self.take_new_units();
+    }
+
+    /// Has the drop-downs offer the currencies of new rates, once neither's
+    /// list is open: an open one keeps its search and its focus, and its rows
+    /// are the currencies they were.
+    fn take_new_units(&self) {
+        let open = [&self.f1, &self.f2].iter().any(|f| f.list.get_visible());
+        if self.units_due.get() && !open {
+            self.rebuild_units();
+            self.sync(Change::None, Change::None);
+        }
+    }
+
+    /// Has the drop-downs offer the view model's units.
     fn rebuild_units(&self) {
+        self.units_due.set(false);
         let vm = self.vm.borrow();
         let units = vm.units();
         let names: Vec<String> = units.iter().map(|u| u.name.clone()).collect();
@@ -1111,5 +1142,235 @@ fn value_font(style: &Style) -> Option<(Font, f32)> {
 impl ConverterPage {
     pub fn handle(ctx: Rc<Ctx>) -> Rc<dyn Page> {
         Rc::new(ConverterHandle(Self::new(ctx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    /// New rates while a list of currencies is open and searched: the search
+    /// and the focus stay, and Enter chooses the currency that has the focus.
+    /// Both lists offer the new ones once it is closed. (In a process of its
+    /// own: GTK in this one would keep the main context other tests need.)
+    #[test]
+    fn new_rates_leave_an_open_list_as_it_is() {
+        let Some(display) = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
+            .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"))
+        else {
+            eprintln!("skipped: run on the test compositor");
+            return;
+        };
+        if std::env::var_os("GMNB_OPEN_LIST_CHILD").is_some() {
+            return refresh_with_a_list_open();
+        }
+        let name = "pages::converter::tests::new_rates_leave_an_open_list_as_it_is";
+        let home = std::env::temp_dir().join(format!("gmnb-open-list-{}", std::process::id()));
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        for dir in ["CONFIG", "DATA", "CACHE", "STATE"] {
+            child.env(format!("XDG_{dir}_HOME"), home.join(dir));
+        }
+        let status = child
+            .args(["--exact", name, "--nocapture"])
+            .env("GMNB_OPEN_LIST_CHILD", "1")
+            .env("WAYLAND_DISPLAY", display)
+            .env_remove("WAYLAND_SOCKET")
+            .env("GDK_BACKEND", "wayland")
+            .env("GSK_RENDERER", "cairo")
+            .env("GTK_A11Y", "none")
+            .env("GSETTINGS_BACKEND", "memory")
+            .env("GMNB_SOUND", "null")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .status()
+            .expect("the test run again");
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(status.success(), "the open list: {status}");
+    }
+
+    fn within<W: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> W {
+        let mut todo = vec![root.clone().upcast::<gtk::Widget>()];
+        while let Some(w) = todo.pop() {
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                todo.push(c);
+            }
+            if let Ok(found) = w.downcast::<W>() {
+                return found;
+            }
+        }
+        panic!("no {}", W::static_type());
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn rates_without(code: &str) -> CurrencySnapshot {
+        let mut rates = CurrencySnapshot::bundled();
+        rates.currencies.retain(|c| c.code != code);
+        rates
+    }
+
+    fn refreshed(page: &ConverterPage, rates: CurrencySnapshot) {
+        assert!(page.vm.borrow_mut().start_currency_refresh());
+        page.currency_fetched(Ok(rates));
+    }
+
+    /// The page in a window, as GMNB makes it, without the window's own parts.
+    fn shown_page() -> (adw::ApplicationWindow, Rc<ConverterPage>) {
+        use crate::theme::{Config, Hub};
+        adw::init().unwrap();
+        let store = Rc::new(crate::settings::Store::ephemeral());
+        let window = adw::ApplicationWindow::builder().build();
+        window.set_default_size(360, 600);
+        let page = ConverterPage::new(Rc::new(Ctx {
+            hub: Hub::new(Config {
+                theme: String::new(),
+                store: store.clone(),
+                run_options: Vec::new(),
+                opacity: 1.0,
+                system_accent: false,
+                accent: None,
+                dev_dir: None,
+                sound: false,
+                sound_volume: 0.0,
+                built_ins: Default::default(),
+            }),
+            backdrop: Default::default(),
+            toasts: adw::ToastOverlay::new(),
+            store,
+            compact: Default::default(),
+            flyouts: Default::default(),
+            switch_keys: Default::default(),
+            layers: crate::inert::Layers::new(&window),
+            precision: crate::pages::Followed::new(appcore::graph::NumberPrecision::DEFAULT),
+            language_separator: '.',
+        }));
+        window.set_content(Some(&page.root));
+        window.present();
+        gtk::test_widget_wait_for_draw(&window);
+        (window, page)
+    }
+
+    /// The page on Currency with every currency but Afghanistan's, from US
+    /// dollars to euros, `f`'s list open and "dollar" typed. The third row
+    /// found has the focus, as with the arrow keys: what it says.
+    fn search_open(page: &ConverterPage, f: &Field) -> (gtk::ListView, String) {
+        let config = unitconv::ViewModelConfig {
+            fallback_snapshot: Some(rates_without("AFN")),
+            ..Default::default()
+        };
+        let mut vm = UnitConverterViewModel::new(config);
+        vm.set_current_mode(ConverterMode::Currency);
+        page.vm.replace(vm);
+        page.rebuild_units();
+        page.sync(Change::None, Change::None);
+        assert_eq!(chosen(page), ["USD", "EUR"]);
+
+        f.dropdown.emit_activate();
+        let (search, list): (gtk::SearchEntry, gtk::ListView) = (within(&f.list), within(&f.list));
+        wait_until("open", || list.is_mapped());
+        let all = rows(&list);
+        search.set_text("dollar");
+        wait_until("searched", || rows(&list) < all);
+        list.scroll_to(2, gtk::ListScrollFlags::SELECT, None);
+        let third = list.model().unwrap().item(2);
+        let third: gtk::StringObject = third.and_downcast().expect("three currencies");
+        let says = |row: &gtk::Widget| within::<gtk::Label>(row).text() == third.string();
+        let row = || {
+            std::iter::successors(list.first_child(), |w| w.next_sibling())
+                .find(|w| w.is_mapped() && says(w))
+        };
+        wait_until("its row", || row().is_some());
+        assert!(row().unwrap().grab_focus());
+        (list, third.string().into())
+    }
+
+    fn rows(list: &gtk::ListView) -> u32 {
+        list.model().unwrap().n_items()
+    }
+
+    /// The codes of the currencies converted from and into.
+    fn chosen(page: &ConverterPage) -> [String; 2] {
+        let vm = page.vm.borrow();
+        [vm.unit1(), vm.unit2()].map(|u| u.unwrap().abbreviation.clone())
+    }
+
+    /// Both drop-downs come to offer the view model's units, and show the
+    /// chosen ones.
+    fn up_to_date(page: &ConverterPage) {
+        wait_until("the new units", || !page.units_due.get());
+        let vm = page.vm.borrow();
+        for (f, unit) in [(&page.f1, vm.unit1()), (&page.f2, vm.unit2())] {
+            let model = f.dropdown.model().unwrap();
+            let offered: Vec<String> = (0..model.n_items())
+                .filter_map(|i| model.item(i).and_downcast::<gtk::StringObject>())
+                .map(|unit| unit.string().into())
+                .collect();
+            let units: Vec<String> = vm.units().iter().map(|u| u.name.clone()).collect();
+            assert_eq!(offered, units);
+            assert_eq!(offered[f.dropdown.selected() as usize], unit.unwrap().name);
+        }
+    }
+
+    fn refresh_with_a_list_open() {
+        let (window, page) = shown_page();
+        // The same currencies again; one more, above the chosen one; and
+        // then, before the list is closed, without the one with the focus.
+        for (more, gone) in [(false, false), (true, false), (true, true)] {
+            for (which, f) in [&page.f1, &page.f2].into_iter().enumerate() {
+                let case = format!("list {which}, one more: {more}, gone: {gone}");
+                let (list, focused) = search_open(&page, f);
+                let code = {
+                    let vm = page.vm.borrow();
+                    let unit = vm.units().iter().find(|u| u.name == focused);
+                    unit.unwrap().abbreviation.clone()
+                };
+                let found = rows(&list);
+                refreshed(&page, rates_without(if more { "" } else { "AFN" }));
+                if gone {
+                    refreshed(&page, rates_without(&code));
+                }
+                gtk::test_widget_wait_for_draw(&window);
+                assert_eq!(rows(&list), found, "{case}: the search");
+                let row = list.focus_child().expect("the focus");
+                assert_eq!(within::<gtk::Label>(&row).text(), focused, "{case}");
+
+                let mut expected = chosen(&page);
+                if !gone {
+                    expected[which] = code;
+                }
+                assert!(row.activate());
+                assert_eq!(chosen(&page), expected, "{case}");
+                up_to_date(&page);
+            }
+        }
+
+        // The other list opened as the first closes: both wait for it too.
+        search_open(&page, &page.f1);
+        refreshed(&page, rates_without(""));
+        page.f1.list.popdown();
+        page.f2.dropdown.emit_activate();
+        gtk::test_widget_wait_for_draw(&window);
+        assert!(page.units_due.get(), "renewed under the second list");
+        page.f2.list.popdown();
+        up_to_date(&page);
+
+        // Another category while one is open: its units stay as it closes.
+        search_open(&page, &page.f1);
+        refreshed(&page, rates_without(""));
+        ConverterHandle(page.clone()).activate(ViewMode::Length);
+        up_to_date(&page);
+        page.f1.list.popdown();
+        gtk::test_widget_wait_for_draw(&window);
+        up_to_date(&page);
     }
 }

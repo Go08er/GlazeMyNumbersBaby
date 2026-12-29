@@ -220,6 +220,36 @@ fn ink(p: &Pixbuf, bg: [u8; 3], (x0, y0, x1, y1): (i32, i32, i32, i32)) -> (i32,
     found
 }
 
+/// The navigation leaves 40 px of a narrow window uncovered, the window's
+/// close button among them, however large the desktop's text is.
+#[test]
+fn the_navigation_leaves_the_window_its_strip() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let desktop = Profile::new("large-text");
+    let gtk = desktop.path("config/gtk-4.0");
+    std::fs::create_dir_all(&gtk).unwrap();
+    for factor in [1.0, 1.5] {
+        let dpi = 96.0 * 1024.0 * factor;
+        let ini = format!("[Settings]\ngtk-xft-dpi={dpi}\n");
+        std::fs::write(gtk.join("settings.ini"), ini).unwrap();
+        for (size, drawer) in [("360x640", 280), ("300x640", 260)] {
+            let config = desktop.path("config");
+            let more = [
+                ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+                ("GMNB_NAV", "1"),
+            ];
+            let p = pictured(&display, "nav", "standard", "", size, &more);
+            // Above the header's text, the drawer is one colour.
+            let covered = |x: &i32| pixel(&p, *x, 5) == pixel(&p, 100, 5);
+            let edge = (100..p.width()).find(|x| !covered(x)).unwrap_or(p.width());
+            assert!((edge - drawer).abs() <= 1, "{factor}, {size}: {edge} wide");
+        }
+    }
+}
+
 /// Currency's values, the line under the time included, have no scroll bar
 /// beside them where the keypad can give them the room, a theme's own gap
 /// and margins counted, however large its digits.
@@ -774,6 +804,27 @@ fn function_analysis_begins_where_reading_does() {
     let [first, last] = lines.map(|area| ink(&right, pixel(&right, area.0, area.1), area));
     assert!(last.0 > first.0 + 20, "one line: {first:?}, {last:?}");
     assert!((last.2 - first.2).abs() <= 3, "{first:?}, {last:?}");
+}
+
+/// A long equation has no spaces to break at, and still leaves the window as
+/// wide as it was when its function is analyzed.
+#[test]
+fn a_long_equation_analyzed_leaves_the_window_its_width() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let more = [
+        ("GMNB_SIZE", "360x640"),
+        ("GMNB_ANALYSIS", "1"),
+        (
+            "GMNB_EQUATIONS",
+            "y=x^3-1234567.891*x^2+12345678.912*x-0.123456789012",
+        ),
+    ];
+    let title = (9, 97, 340, 118);
+    let p = pictured_saying(&display, "wrapped", "graphing", "", &more, &[], &[title]);
+    assert_eq!(p.width(), 360);
 }
 
 /// The keys from `from.0` across the window left to right and `from.1` right
@@ -1427,7 +1478,9 @@ fn graphings_keys_are_windows_calculators() {
         "clicktip:Graph options;wait:300;state;keys:{ctrl+-};state",
     ]
     .join(";");
-    let more = [("GMNB_EQUATIONS", "x+1;x")];
+    // Level lines, which the arrow doesn't lose, however far it goes: that
+    // depends on the machine.
+    let more = [("GMNB_EQUATIONS", "y=2;y=1")];
     let said = stepped(&display, "graph-keys", &steps, &more);
     let menus: Vec<_> = said
         .lines()
@@ -1475,6 +1528,7 @@ fn graphings_keys_are_windows_calculators() {
     let (started, moved, ended) = (&got[6], &got[7], &got[8]);
     assert_eq!(started[..2], ["focus GmnbGraphView", "on Trace"]);
     assert_ne!(started[3], "traced nothing");
+    assert_ne!(moved[3], "traced nothing");
     assert_ne!(moved[3], started[3]);
     assert_eq!(ended[..2], ["focus Trace", "on "]);
     assert_eq!(ended[3], "traced nothing");
@@ -1491,10 +1545,12 @@ fn graphings_keys_are_windows_calculators() {
     assert_eq!(got[10][1], "on ");
 
     // The point traced follows the cursor as the window's size changes.
+    // A level line again, which is as near to it in the new size.
     let resized = "landed;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state;\
                    size:1200x720;wait:300;state";
-    let said = stepped(&display, "traced", resized, &[("GMNB_EQUATIONS", "x")]);
+    let said = stepped(&display, "traced", resized, &[("GMNB_EQUATIONS", "y=1")]);
     let (before, after) = (&states(&said)[0][3], &states(&said)[1][3]);
+    assert_ne!(before, "traced nothing");
     assert_ne!(after, "traced nothing");
     assert_ne!(before, after);
 

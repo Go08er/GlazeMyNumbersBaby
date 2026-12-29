@@ -1,12 +1,12 @@
 //! User-facing en-US strings used by the graphing feature.
 //!
-//! The strings listed in [`RESOURCES`] are copied verbatim (typos included,
-//! e.g. "aysmptotes") from the original application's
-//! `Calculator/Resources/en-US/Resources.resw` so that the port shows exactly
-//! the same text. Each of those constants is named after its resource key;
-//! [`resource`] looks a key up at runtime. The few strings GMNB adds (marked
-//! below: the analysis budget, and what is shown for a feature too complex
-//! to determine) are its own and have no resource key.
+//! The strings listed in [`RESOURCES`] are copied verbatim from the original
+//! application's `Calculator/Resources/en-US/Resources.resw` so that the port
+//! shows exactly the same text, but for one spelling mistake
+//! ([`KGF_OBLIQUE_ASYMPTOTES_NONE`]). Each of those constants is named after
+//! its resource key; [`resource`] looks a key up at runtime. The few strings
+//! GMNB adds (marked below: the analysis budget, and what is shown for a
+//! feature too complex to determine) are its own and have no resource key.
 
 /// Key graph feature panel titles.
 pub const DOMAIN: &str = "Domain";
@@ -43,7 +43,7 @@ pub const KGF_VERTICAL_ASYMPTOTES_NONE: &str =
     "The function does not have any vertical asymptotes.";
 pub const KGF_HORIZONTAL_ASYMPTOTES_NONE: &str =
     "The function does not have any horizontal asymptotes.";
-pub const KGF_OBLIQUE_ASYMPTOTES_NONE: &str = "The function does not have any oblique aysmptotes.";
+pub const KGF_OBLIQUE_ASYMPTOTES_NONE: &str = "The function does not have any oblique asymptotes.";
 pub const KGF_PARITY_ODD: &str = "The function is odd.";
 pub const KGF_PARITY_EVEN: &str = "The function is even.";
 pub const KGF_PARITY_NEITHER: &str = "The function is neither even nor odd.";

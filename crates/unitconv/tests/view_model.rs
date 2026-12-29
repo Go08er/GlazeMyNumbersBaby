@@ -6,9 +6,13 @@
 
 mod common;
 
+use std::collections::HashMap;
+
 use chrono::TimeDelta;
 use common::*;
-use unitconv::currency::{CurrencyDataSource, CurrencyError, NetworkAccessBehavior};
+use unitconv::currency::{
+    CurrencyDataSource, CurrencyError, CurrencyRate, CurrencySnapshot, NetworkAccessBehavior,
+};
 use unitconv::data_loader::unit_ids::*;
 use unitconv::view_model::PASTE_ERROR_STRING;
 use unitconv::{
@@ -593,6 +597,17 @@ fn switching_active_in_currency_updates_the_ratio_direction() {
     assert_eq!((vm.value1(), vm.value2()), ("11.32", "10"));
 }
 
+/// The original's planet currencies, and the two that are chosen: without a
+/// rate for these, new rates aren't taken.
+fn planets_and_the_pair() -> CurrencySnapshot {
+    let mut snapshot = planet_snapshot(fixture_time() + TimeDelta::hours(1));
+    let pair = fixture_snapshot().currencies.into_iter();
+    snapshot
+        .currencies
+        .extend(pair.filter(|c| ["USD", "EUR"].contains(&c.code.as_str())));
+    snapshot
+}
+
 #[test]
 fn entering_currency_after_background_load_uses_loaded_ratios() {
     let mut vm = vm();
@@ -600,7 +615,7 @@ fn entering_currency_after_background_load_uses_loaded_ratios() {
 
     // The background fetch returns the original's planet currencies.
     assert!(vm.start_automatic_currency_fetch());
-    vm.finish_currency_fetch(Ok(planet_snapshot(fixture_time() + TimeDelta::hours(1))));
+    vm.finish_currency_fetch(Ok(planets_and_the_pair()));
     assert!(vm.is_currency_data_loaded());
 
     vm.set_current_mode(ConverterMode::Currency);
@@ -624,7 +639,7 @@ fn entering_currency_after_background_load_uses_loaded_ratios() {
 fn currency_load_finishing_inside_currency_uses_loaded_ratios() {
     let mut vm = currency_vm();
     assert!(vm.start_automatic_currency_fetch());
-    vm.finish_currency_fetch(Ok(planet_snapshot(fixture_time() + TimeDelta::hours(1))));
+    vm.finish_currency_fetch(Ok(planets_and_the_pair()));
 
     let mars = unit_by_abbreviation(&vm, "MAR");
     let moon = unit_by_abbreviation(&vm, "MON");
@@ -784,6 +799,122 @@ fn an_update_of_the_rates_keeps_the_chosen_currencies() {
             let typed = if lower { vm.value2() } else { vm.value1() };
             assert_eq!(typed, "7", "{case}");
         }
+    }
+}
+
+/// New rates that also name a currency before all the others, so that every
+/// unit has another place in the list.
+fn rates_with_one_more() -> CurrencySnapshot {
+    let mut snapshot = snapshot_at(fixture_time() + TimeDelta::days(3));
+    for currency in &mut snapshot.currencies {
+        if currency.code == "EUR" {
+            currency.rate = 0.9;
+        }
+    }
+    snapshot.currencies.push(CurrencyRate {
+        code: "AFN".into(),
+        name: "Afghan Afghani".into(),
+        symbol: None,
+        rate: 64.5,
+        date: None,
+    });
+    snapshot
+}
+
+/// The ways a refresh can end: whether it was asked for, and its rates.
+fn refreshes() -> [(bool, Option<CurrencySnapshot>); 4] {
+    [
+        (true, None),
+        (false, None),
+        (true, Some(rates_with_one_more())),
+        (false, Some(rates_with_one_more())),
+    ]
+}
+
+fn refresh(vm: &mut UnitConverterViewModel, asked_for: bool, rates: Option<CurrencySnapshot>) {
+    let started = match asked_for {
+        true => vm.start_currency_refresh(),
+        false => vm.start_automatic_currency_fetch(),
+    };
+    assert!(started);
+    vm.finish_currency_fetch(rates.ok_or(CurrencyError::Http("no route to host".into())));
+}
+
+/// An amount taken over from the other field has more decimals than are
+/// shown. It is the same after a refresh, and the next digit begins a new one.
+#[test]
+fn an_update_of_the_rates_leaves_an_amount_taken_over() {
+    for (asked_for, rates) in refreshes() {
+        let case = format!("asked for: {asked_for}, new rates: {}", rates.is_some());
+        let result = if rates.is_some() { "10.19" } else { "10" };
+        let mut vm = currency_vm();
+        vm.activate_value2();
+        press(&mut vm, "10");
+        vm.activate_value1();
+        assert_eq!((vm.value1(), vm.value2()), ("11.32", "10"), "{case}");
+
+        refresh(&mut vm, asked_for, rates);
+        assert_eq!((vm.value1(), vm.value2()), ("11.32", result), "{case}");
+        press(&mut vm, "2");
+        assert_eq!(vm.value1(), "2", "{case}");
+    }
+}
+
+/// The message about a refused paste stays after a refresh. The next digit
+/// goes on with the amount from before it, at the rates there are now.
+#[test]
+fn an_update_of_the_rates_leaves_the_message_of_a_refused_paste() {
+    for (asked_for, rates) in refreshes() {
+        let case = format!("asked for: {asked_for}, new rates: {}", rates.is_some());
+        let result = if rates.is_some() { "478.80" } else { "470.05" };
+        let mut vm = currency_vm();
+        press(&mut vm, "53");
+        vm.paste(PASTE_ERROR_STRING);
+        refresh(&mut vm, asked_for, rates);
+        assert_eq!(vm.shown_copy_text(), "Invalid input", "{case}");
+        assert_eq!(vm.value2(), "Invalid input", "{case}");
+        press(&mut vm, "2");
+        assert_eq!((vm.value1(), vm.value2()), ("532", result), "{case}");
+    }
+}
+
+/// A currency keeps its id whatever rates arrive, and one that is gone leaves
+/// its id to no other: choosing it changes nothing.
+#[test]
+fn a_currency_keeps_its_id() {
+    let mut vm = currency_vm();
+    let ids = |vm: &UnitConverterViewModel| {
+        let units = vm.units().iter();
+        units.map(|u| (u.abbreviation.clone(), u.id)).collect()
+    };
+    let before: HashMap<String, i32> = ids(&vm);
+    refresh(&mut vm, true, Some(rates_with_one_more()));
+    let mut after: HashMap<String, i32> = ids(&vm);
+    let new = after.remove("AFN").unwrap();
+    assert_eq!(after, before);
+    assert!(!before.values().any(|&id| id == new));
+
+    refresh(&mut vm, true, Some(fixture_snapshot()));
+    vm.set_unit1(new);
+    assert_eq!(pair(&vm), ["USD", "EUR"]);
+}
+
+/// An amount being typed goes on after a refresh, in the same currency.
+#[test]
+fn an_update_of_the_rates_lets_the_typing_go_on() {
+    for (asked_for, rates) in refreshes() {
+        let case = format!("asked for: {asked_for}, new rates: {}", rates.is_some());
+        let (ratio, result) = match rates {
+            Some(_) => ("1 USD = 0.90 EUR", "50.62"),
+            None => ("1 USD = 0.8836 EUR", "49.70"),
+        };
+        let mut vm = currency_vm();
+        press(&mut vm, "56.");
+        refresh(&mut vm, asked_for, rates);
+        press(&mut vm, "25");
+        assert_eq!((vm.value1(), vm.value2()), ("56.25", result), "{case}");
+        assert_eq!(vm.currency_ratio_equality(), ratio, "{case}");
+        assert_eq!(pair(&vm), ["USD", "EUR"], "{case}");
     }
 }
 

@@ -840,6 +840,7 @@ impl ConvPage {
 mod tests {
     use super::*;
     use crate::ui::{Frame, Icons, Input};
+    use std::collections::HashMap;
     use unitconv::CurrencyStatus;
 
     /// The page on Weight, whose units come in no other order.
@@ -919,6 +920,68 @@ mod tests {
         assert_eq!(go(row(1), "end"), row(units.len() - 1));
         assert_eq!(go(row(units.len() - 1), "down"), row(units.len() - 1));
         assert_eq!(page.to_show, Some(units.len() - 1));
+    }
+
+    fn rates_without(code: &str) -> unitconv::CurrencySnapshot {
+        let mut rates = unitconv::CurrencySnapshot::bundled();
+        rates.currencies.retain(|c| c.code != code);
+        rates
+    }
+
+    /// The page with its list of currencies open, all but Afghanistan's.
+    fn currencies_open() -> ConvPage {
+        let mut page = ConvPage::new(None);
+        page.vm = UnitConverterViewModel::new(unitconv::ViewModelConfig {
+            fallback_snapshot: Some(rates_without("AFN")),
+            ..Default::default()
+        });
+        page.vm.set_current_mode(ConverterMode::Currency);
+        typed_at(&mut page, unit_button(1), "f4");
+        page
+    }
+
+    /// New rates while the list of currencies is open, one more above the row
+    /// with the focus: the row's currency is chosen all the same. One that has
+    /// no rate any more is not, nor another in its place.
+    #[test]
+    fn new_rates_leave_the_open_list_its_currencies() {
+        for (new, chosen) in [("XXX", "AUD"), ("AUD", "USD")] {
+            let mut page = currencies_open();
+            page.search.set_text("aud");
+            let australia = page.matches()[0].0;
+            page.search.set_text("");
+            assert!(page.vm.start_currency_refresh());
+            page.currency_fetched(Ok(rates_without(new)));
+
+            let (mut toasts, mut focus) = (Vec::new(), Some(id(("unit", 1u8, australia))));
+            let mut cx = Cx {
+                toasts: &mut toasts,
+                clipboard: None,
+                wide: false,
+                focus: &mut focus,
+                language_separator: '.',
+            };
+            page.update(Msg::Pick(1, australia), &mut cx);
+            assert_eq!(page.vm.unit1().unwrap().abbreviation, chosen);
+        }
+    }
+
+    /// The row the pointer holds down is known by its unit's id, and let go of
+    /// over a row of the same id, it chooses that one: with one currency more
+    /// or fewer, every id is still the same currency's.
+    #[test]
+    fn new_rates_leave_a_row_held_down_its_currency() {
+        for new in ["XXX", "AUD"] {
+            let mut page = currencies_open();
+            let before: HashMap<i32, String> =
+                page.matches().into_iter().map(|u| (u.0, u.1)).collect();
+            assert!(page.vm.start_currency_refresh());
+            page.currency_fetched(Ok(rates_without(new)));
+            for (unit, name, ..) in page.matches() {
+                let held = before.get(&unit).unwrap_or(&name);
+                assert_eq!(*held, name, "without {new}");
+            }
+        }
     }
 
     /// Escape's and Delete's Clear leaves the value alone while a unit list
