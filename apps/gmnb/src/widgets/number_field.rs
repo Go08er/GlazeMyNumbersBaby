@@ -47,6 +47,9 @@ pub struct Typing {
     selection: (i32, i32),
 }
 
+type ReadFn = Box<dyn Fn(&str) -> Option<f64>>;
+type SetFn = Box<dyn Fn(&gtk::Scale, f64)>;
+
 /// The number field beside one slider. (It holds its widgets weakly: their
 /// handlers hold it.)
 pub struct NumberField {
@@ -57,9 +60,9 @@ pub struct NumberField {
     /// The text the field was given last: any other is the user's.
     shown: RefCell<String>,
     /// The number a text is, `None` for one that is none.
-    read: Box<dyn Fn(&str) -> Option<f64>>,
+    read: ReadFn,
     /// Moves the slider to a number that was typed, in its range.
-    set: Box<dyn Fn(&gtk::Scale, f64)>,
+    set: SetFn,
     /// Told after the field has changed the slider's value.
     changed: RefCell<Option<Box<dyn Fn()>>>,
     /// The next focus selects nothing: it goes on with what is typed.
