@@ -1239,10 +1239,9 @@ mod tests {
             ..opts()
         };
         let text = "cos(32*pi*x)+0.9=y^2/400+0*sqrt(cos(4*pi*x)+0.8)";
-        let vp = Viewport::default_for_size(1276.0, 816.0);
-        let (x, y) = (vp.x_max, vp.y_max);
-        let all = vec![at(-x, -y), at(x, -y), at(x, y), at(-x, y)];
-        let guess = guess_at(text, &vp, &[all], &ask);
+        // (15 cells in each of 1024 blocks: at 20 pixels to a unit all nodes are
+        // at a crest of the cosine.)
+        let guess = guess_in(text, &[whole()], &ask);
         assert_eq!(guess.missed.len(), 0);
         assert!(!guess.is_empty());
     }
