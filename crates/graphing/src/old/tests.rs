@@ -6,31 +6,30 @@
 
 use super::parser as old;
 use crate::ast::Expr;
-use crate::error::ErrorCode;
 use crate::error::EvaluationErrorCode::EquationTooComplexToPlot;
+use crate::error::{EquationError, ErrorCode};
 use crate::flat::{self, Down};
 use crate::lexer::ParseOptions;
 use crate::parser as new;
 use crate::parser_cases::{self, WAYS};
 use crate::texts::{Random, in_the_files, made};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 const ROUNDS: usize = 5_000;
 const SEED: u64 = 20_261_226;
 
-/// Reads `text` with both, and says whether it is an equation.
-fn same(text: &str, opts: ParseOptions) -> bool {
+/// Compare the whole answer, returning any error so we can count it.
+fn same(text: &str, opts: ParseOptions) -> Result<(), EquationError> {
     let was = old::parse_input(text, opts);
     let is = new::parse_input(text, opts);
     assert_eq!(format!("{was:?}"), format!("{is:?}"), "{text:?} {opts:?}");
-    let (Ok(was), Ok(is)) = (was, new::parse_flat(text, opts)) else {
-        return false;
-    };
+    let was = was?;
+    let is = new::parse_flat(text, opts).unwrap();
     for (was, is) in was.sides.iter().zip(&is.sides) {
         same_form(was, is);
     }
-    true
+    Ok(())
 }
 
 /// Both forms hold the same expression, and the walks go the same way.
@@ -56,7 +55,7 @@ fn same_form(was: &Expr, is: &flat::Expr) {
 #[test]
 fn every_text_in_the_files() {
     let texts = in_the_files();
-    let read = |t: &&String| WAYS.map(|w| same(t, w))[0];
+    let read = |t: &&String| WAYS.map(|w| same(t, w).is_ok())[0];
     let equations = texts.iter().filter(read).count();
     println!("{} texts, {equations} of them equations", texts.len());
     assert!(equations > 3000, "{equations}");
@@ -66,15 +65,172 @@ fn every_text_in_the_files() {
 fn made_texts() {
     let rounds = std::env::var("FLAT_ROUNDS").map_or(ROUNDS, |n| n.parse().unwrap());
     let mut texts = in_the_files();
-    texts.retain(|t| same(t, WAYS[1]));
+    texts.retain(|t| same(t, WAYS[1]).is_ok());
     let mut r = Random(SEED);
     let mut equations = 0;
     for _ in 0..rounds {
         let text = made(&mut r, &texts);
-        equations += WAYS.iter().filter(|w| same(&text, **w)).count();
+        equations += WAYS.iter().filter(|w| same(&text, **w).is_ok()).count();
     }
     println!("{rounds} made texts, each in 4 ways: {equations} equations");
     assert!(equations > rounds, "{equations}");
+}
+
+/// The middle item of each equal share of a sorted list.
+fn spread<T>(items: &[T], n: usize) -> impl Iterator<Item = &T> {
+    let n = n.min(items.len());
+    (0..n).map(move |i| &items[(2 * i + 1) * items.len() / (2 * n)])
+}
+
+const BRACKETS: &str = "(){}|[]";
+const SPACES: &str = concat!(
+    "\t\u{a0}\u{202f}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}",
+    "\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{3000}"
+);
+const INVISIBLE: &str = "\u{200b}\u{200c}\u{200d}\u{2060}\u{ad}\u{feff}";
+const DIRECTION: &str = concat!(
+    "\u{200e}\u{200f}\u{61c}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}",
+    "\u{2066}\u{2067}\u{2068}\u{2069}"
+);
+
+type Groups = BTreeMap<&'static str, BTreeSet<String>>;
+
+fn edit_equation(text: &str, groups: &mut Groups) {
+    let mut add = |kind, s| groups.entry(kind).or_default().insert(s);
+    let mut wide = String::new();
+    for (at, c) in text.char_indices() {
+        let left = &text[..at];
+        let right = &text[at + c.len_utf8()..];
+        // All proper prefixes and suffixes. The whole text is already tested.
+        add("prefix:", left.to_owned());
+        add("suffix:", right.to_owned());
+        if BRACKETS.contains(c) {
+            add("missing:", format!("{left}{right}"));
+            add("doubled:", format!("{left}{c}{c}{right}"));
+            for other in BRACKETS.chars().filter(|&d| d != c) {
+                add("wrong:", format!("{left}{other}{right}"));
+            }
+        }
+        let (kind, signs) = match c {
+            '-' => ("minus:", "−–—－"),
+            '*' => ("times:", "×·⋅∙∗＊"),
+            '/' => ("divide:", "÷∕⁄／"),
+            '(' => ("wide brackets:", "（［"),
+            ')' => ("wide brackets:", "）］"),
+            _ => ("", ""),
+        };
+        for sign in signs.chars() {
+            add(kind, format!("{left}{sign}{right}"));
+        }
+        if !c.is_ascii_graphic() {
+            wide.push(c);
+            continue;
+        }
+        // U+FF01 through U+FF5E follow the order of ASCII ! through ~.
+        let full = char::from_u32(c as u32 + 0xfee0).unwrap();
+        wide.push(full);
+        let kind = match c {
+            '0'..='9' => "wide digits:",
+            'a'..='z' | 'A'..='Z' => "wide letters:",
+            '{' | '}' | '|' | '[' | ']' => "wide brackets:",
+            ',' | '.' | '=' => "wide punctuation:",
+            _ => continue,
+        };
+        add(kind, format!("{left}{full}{right}"));
+    }
+    let mixed = text
+        .replace('-', "−")
+        .replace('*', "×")
+        .replace('/', "÷")
+        .replace(' ', "\u{a0}");
+    add("mixed:", format!("\u{202f}{mixed}\r\n"));
+    add("mixed:", format!("{wide}\u{200b}\u{200e}\u{2028}"));
+}
+
+/// Every gap, including both ends. In the file keep all the characters
+/// at the start, middle and end of four of the same equations.
+fn insert_marks(text: &str, groups: &mut Groups, saving: bool) {
+    let middle = text.chars().count() / 2;
+    let gaps = text.char_indices().map(|(i, _)| i).chain([text.len()]);
+    for (n, at) in gaps.enumerate() {
+        if saving && at != 0 && at != text.len() && n != middle {
+            continue;
+        }
+        let (left, right) = text.split_at(at);
+        for (kind, marks) in [
+            ("space:", SPACES),
+            ("invisible:", INVISIBLE),
+            ("direction:", DIRECTION),
+        ] {
+            groups
+                .entry(kind)
+                .or_default()
+                .extend(marks.chars().map(|mark| format!("{left}{mark}{right}")));
+        }
+        groups
+            .entry("line end:")
+            .or_default()
+            .extend(["\n", "\r\n", "\u{2028}"].map(|end| format!("{left}{end}{right}")));
+    }
+}
+
+fn edits(pool: &[String], saving: bool) -> Groups {
+    let equations: Vec<_> = pool
+        .iter()
+        .filter(|t| {
+            t.trim() == t.as_str() && t.contains(['+', '-', '*', '/', '=', '(', '{', '|', '^'])
+        })
+        .collect();
+    let mut groups = Groups::new();
+    for text in spread(&equations, 192) {
+        edit_equation(text, &mut groups);
+    }
+    if saving {
+        for group in groups.values_mut() {
+            let all: Vec<_> = std::mem::take(group).into_iter().collect();
+            group.extend(spread(&all, 80).cloned());
+            // A rare bracket or wide digit might fall between the picks.
+            let mut seen: HashSet<_> = group.iter().flat_map(|s| s.chars()).collect();
+            group.extend(
+                all.into_iter()
+                    .filter(|s| s.chars().any(|c| seen.insert(c))),
+            );
+        }
+    }
+    let pasted: Vec<_> = spread(&equations, 24).collect();
+    for text in spread(&pasted, if saving { 4 } else { pasted.len() }) {
+        insert_marks(text, &mut groups, saving);
+    }
+    groups
+}
+
+#[test]
+fn unfinished_and_pasted() {
+    let mut pool = in_the_files();
+    pool.retain(|t| old::parse_input(t, WAYS[1]).is_ok());
+    let groups = edits(&pool, false);
+    assert_eq!(groups.len(), 17, "missing edit kind");
+    for (kind, texts) in groups {
+        let mut codes = BTreeMap::new();
+        let mut refused = 0;
+        let mut total = 0;
+        for text in &texts {
+            let mut errors = 0;
+            for way in WAYS {
+                if let Err(e) = same(text, way) {
+                    let code = format!("{:?} ({})", e.code, e.raw_code());
+                    *codes.entry(code).or_insert(0) += 1;
+                    errors += 1;
+                }
+            }
+            refused += usize::from(errors == WAYS.len());
+            total += errors;
+        }
+        println!(
+            "{kind} {} texts, {refused} refused all four ways, {total} errors by reading {codes:?}",
+            texts.len()
+        );
+    }
 }
 
 /// What can be put around an expression, before it and behind it.
@@ -127,7 +283,7 @@ fn nested(a: (&str, &str), b: (&str, &str), n: usize) -> [String; 3] {
 #[test]
 fn nested_texts() {
     for_nested(|text, _, _, _, _| {
-        same(&text, WAYS[1]);
+        let _ = same(&text, WAYS[1]);
     });
 }
 
@@ -208,6 +364,20 @@ fn from_files() -> (Vec<String>, Vec<String>) {
     (keep, pool)
 }
 
+/// Make space and direction changes visible in a diff. JSON already
+/// escapes tabs, carriage returns and newlines.
+fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    for c in serde_json::to_string(text).unwrap().chars() {
+        if !c.is_ascii() && (c.is_whitespace() || INVISIBLE.contains(c) || DIRECTION.contains(c)) {
+            write!(out, "\\u{:04x}", c as u32).unwrap();
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// `GRAPHING_RECORD_PARSER=parser.tsv cargo test -p graphing --lib old::tests::record -- --ignored`.
 /// An ordinary run of the ignored tests must leave the answers alone.
 #[test]
@@ -219,15 +389,16 @@ fn record() {
     let (mut texts, pool) = from_files();
     let mut r = Random(SEED);
     texts.extend((0..ROUNDS).map(|_| made(&mut r, &pool)));
+    texts.extend(edits(&pool, true).into_values().flatten());
     let mut cases = BTreeMap::new();
     for text in texts {
-        let source = serde_json::to_string(&text).unwrap();
+        let source = quoted(&text);
         cases.insert(text, source);
     }
     for_nested(|text, a, b, shape, n| {
         let recipe = recipe(a, b, shape, n);
         assert_eq!(parser_cases::expand(&recipe), text);
-        let literal = serde_json::to_string(&text).unwrap();
+        let literal = quoted(&text);
         cases.insert(
             text,
             if recipe.len() < literal.len() {
