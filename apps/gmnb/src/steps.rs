@@ -108,6 +108,7 @@
 //!   line `GMNB_STEPS: fieldtext <text> | <selected>` of the field that
 //!   has the focus, `fieldtext:<css class>`: of the field of that kind, the
 //!   focus in it or not;
+//!   `eqlines`: Graphing's visible messages, as shown and in full;
 //!   `menu`: the open menu's lines, a line `GMNB_STEPS: menu <line> |
 //!   <line>` (one that is off in brackets; `none` if none is open);
 //!   `menuline:<line>`: that line chosen, as a click on it;
@@ -292,6 +293,7 @@ enum Step {
     SetHeldSwitch(bool),
     Options,
     OptionText,
+    EquationLines,
     Tiles,
     HoldColour,
     OpenHeld,
@@ -356,6 +358,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "tiles" => return Some(Step::Tiles),
                 "options" => return Some(Step::Options),
                 "optiontext" => return Some(Step::OptionText),
+                "eqlines" => return Some(Step::EquationLines),
                 _ => {}
             }
             let (what, arg) = part.trim().split_once(':')?;
@@ -541,6 +544,19 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             };
             press_focused(&win, &kp, false);
             press_focused(&win, &kp, true);
+        }
+        Step::EquationLines => {
+            for w in widgets(&win.widget().upcast()) {
+                if w.has_css_class("wc-eq-message") && w.is_mapped()
+                    && let Some(label) = w.downcast_ref::<gtk::Label>()
+                {
+                    let kind = if label.has_css_class("wc-eq-error") { "error" } else { "reading" };
+                    let cut = if label.layout().is_ellipsized() { "cut " } else { "" };
+                    let full = label.tooltip_text().unwrap_or_default().replace('\n', " | ");
+                    eprintln!("GMNB_STEPS: {cut}{kind} {} | {full}", label.text());
+                }
+            }
+            eprintln!("GMNB_STEPS: end of equation lines");
         }
         Step::FieldText(class) => {
             let text = match class {

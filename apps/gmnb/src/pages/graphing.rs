@@ -45,7 +45,8 @@ struct Row {
     /// The colour picker's buttons, one per series colour; repainted with
     /// the swatch so they follow palette and theme changes.
     pickers: RefCell<Vec<(gtk::Button, gtk::CssProvider)>>,
-    error: gtk::Label,
+    message: gtk::Label,
+    line: RefCell<Option<session::EquationLine>>,
     /// Line color and style's button, whose popover its menu's item opens.
     style: gtk::MenuButton,
     /// Analysis's and removal's, which its menu has too.
@@ -56,6 +57,44 @@ struct Row {
     color: Cell<usize>,
     /// The field's text, waiting to be told to the graph ([`Deferred`]).
     edit: Deferred,
+}
+
+impl Row {
+    fn show_line(&self, graph: &Graph) {
+        let line = session::EquationLine::new(graph, self.id);
+        let full = line.as_ref().map(|l| l.full.as_str());
+        self.message.set_visible(full.is_some());
+        self.message.set_tooltip_text(full);
+        self.entry.update_property(&[
+            gtk::accessible::Property::Description(full.unwrap_or_default()),
+        ]);
+        self.message.set_css_classes(&["wc-eq-message", if graph.error(self.id).is_some() {
+            "wc-eq-error"
+        } else {
+            "wc-kgf-note"
+        }]);
+        self.line.replace(line);
+        self.fit_line();
+    }
+
+    /// Use the label's actual font and allocation. Keep the whole reading
+    /// available on focus and in the tooltip even on a narrow row.
+    fn fit_line(&self) {
+        let line = self.line.borrow();
+        let Some(line) = line.as_ref() else {
+            self.message.set_text("");
+            return;
+        };
+        let layout = self.message.layout().copy();
+        layout.set_width(-1);
+        layout.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        let shown = line.fit(self.entry.position() as usize, |s| {
+            layout.set_text(s);
+            layout.pixel_size().0 <= self.message.width()
+        });
+        self.message.set_text(&shown);
+        self.message.update_property(&[gtk::accessible::Property::Label(&line.full)]);
+    }
 }
 
 /// Runs an update once a toolkit operation is complete: on the next idle,
@@ -334,7 +373,7 @@ fn end_slide(row: &gtk::Revealer) {
 
 impl GraphingPage {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Self> {
-        let graph = Rc::new(RefCell::new(Graph::new()));
+        let graph = Rc::new(RefCell::new(session::new_graph(ctx.language_separator)));
         let verified = ctx.store.data.borrow().verify_graph;
         graph.borrow_mut().set_quick_plot(!verified);
         let graph_view = GraphView::default();
@@ -579,6 +618,7 @@ impl GraphingPage {
                 pad.set_size_request(-1, room.round().max(0.0) as i32);
                 for r in p.rows.borrow().iter() {
                     p.paint_swatch(r);
+                    r.fit_line();
                     gv.set_color(r.id, series(style, r.color.get()));
                 }
                 let m = margin(style);
@@ -1075,21 +1115,21 @@ impl GraphingPage {
             None => line.append(&entry),
         }
         line.append(&buttons);
-        let error = gtk::Label::new(None);
-        error.add_css_class("wc-eq-error");
-        error.set_xalign(0.0);
-        error.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        error.set_visible(false);
-        error.set_size_request(-1, mg::ERROR_H as i32);
-        error.set_margin_start(mg::ERROR_X as i32);
-        error.set_margin_end((mg::ERROR_TRIM - mg::ERROR_X) as i32);
+        let message = gtk::Label::new(None);
+        message.set_xalign(0.0);
+        message.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        message.set_visible(false);
+        message.set_size_request(-1, mg::ERROR_H as i32);
+        message.set_margin_start(mg::ERROR_X as i32);
+        message.set_margin_end((mg::ERROR_TRIM - mg::ERROR_X) as i32);
+        let sized = fit::SizeBin::new(&message);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("wc-eq-row");
         root.append(&line);
-        // The error line under the row (DGMNB's: no padding between).
+        // Error or reading under the row, with no padding between.
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         outer.append(&root);
-        outer.append(&error);
+        outer.append(&sized);
         let style_now = self.ctx.hub.style();
         let revealer = gtk::Revealer::builder()
             .child(&outer)
@@ -1105,13 +1145,26 @@ impl GraphingPage {
             dot,
             swatch_css,
             pickers: RefCell::default(),
-            error,
+            message,
+            line: RefCell::default(),
             style: style.clone(),
             analyze,
             remove,
             revealer: revealer.clone(),
             color: Cell::new(color),
             edit: Deferred::new(glib::MainContext::default()),
+        });
+        let weak = Rc::downgrade(&row);
+        sized.connect_size(move |_, _| {
+            if let Some(r) = weak.upgrade() {
+                r.fit_line();
+            }
+        });
+        let weak = Rc::downgrade(&row);
+        entry.connect_cursor_position_notify(move |_| {
+            if let Some(r) = weak.upgrade() {
+                r.fit_line();
+            }
         });
         // Undo from appcore's history, not GtkText's (R20-M-04, R20-M-05).
         let undo = crate::undo::attach(&entry);
@@ -1475,17 +1528,13 @@ impl GraphingPage {
         self.fit_after_edit(id);
     }
 
-    /// Shows the equation's error under its row, or none; returns it.
+    /// Show the error or reading under its row. Return only actual errors.
     fn show_error(&self, id: EquationId) -> Option<graphing::EquationError> {
         let err = self.graph.borrow().error(id).cloned();
         self.sync_actions();
         if let Some(row) = self.rows.borrow().iter().find(|r| r.id == id) {
-            let show = err.is_some() && !row.entry.text().trim().is_empty();
-            row.error.set_visible(show);
-            if let Some(e) = &err {
-                row.error.set_text(e.message());
-            }
-            if show {
+            row.show_line(&self.graph.borrow());
+            if err.is_some() {
                 row.root.add_css_class("wc-has-error");
                 row.entry.add_css_class("error");
                 if let Some(rest) = row.entry.parent() {

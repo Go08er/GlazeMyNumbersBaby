@@ -1981,3 +1981,46 @@ fn labels_grow_with_their_keys() {
     let own = ["24.0", "17.0", "24.0"];
     assert_eq!(sizes, [own, ["27.0", "19.0", "27.0"], own], "{said}");
 }
+
+#[test]
+fn graphing_explains_list_and_space_readings_without_marking_them_invalid() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    for (locale, name, comma) in [
+        (c"de_DE.UTF-8", "de_DE.UTF-8", true),
+        (c"fr_FR.UTF-8", "fr_FR.UTF-8", true),
+        (c"en_US.UTF-8", "en_US.UTF-8", false),
+        (c"C", "C", false),
+    ] {
+        if !has_locale(locale) {
+            eprintln!("skipped: no {name} locale on this machine");
+            continue;
+        }
+        let more = [
+            ("LANG", name),
+            ("GMNB_EQUATIONS", "log(2,8);2 500;log(2;8);1.5x;sin(1.5x);log(2.8);min(1.5,2);root(8.5,3)"),
+            ("GMNB_SIZE", "360x640"),
+        ];
+        let said = stepped(&display, "reading", "landed;laidout;eqlines;size:900x700;wait:300;eqlines", &more);
+        let log = "Log base 2 of 8. For 2,8 type log((2,8))";
+        let group = "Read as 2500. For a product type 2*500";
+        assert_eq!(said.matches(&format!("GMNB_STEPS: reading {group} | {group}")).count(), 2, "{said}");
+        assert_eq!(said.matches(&format!("GMNB_STEPS: reading {log} | {log}")).count(), if comma { 2 } else { 0 }, "{said}");
+        assert_eq!(said.matches("GMNB_STEPS: reading ").count(), if comma { 4 } else { 2 }, "{said}");
+        assert!(!said.contains("GMNB_STEPS: error ") && !said.contains("GMNB_STEPS: cut "), "{said}");
+    }
+}
+
+#[test]
+fn an_equation_reading_goes_away_and_returns_with_undo() {
+    let Some(display) = display() else { return };
+    let more = [("LANG", "C"), ("GMNB_EQUATIONS", "x")];
+    let said = stepped(&display, "undo-reading",
+        "landed;focus:wc-eq-entry;focuskeys:{enter}2 500;fieldtext;eqlines;focuskeys:{backspace};eqlines;focuskeys:{ctrl+z};eqlines;fieldtext",
+        &more);
+    assert_eq!(said.matches("GMNB_STEPS: fieldtext 2 500 |").count(), 2, "{said}");
+    assert_eq!(said.matches("GMNB_STEPS: reading Read as 2500.").count(), 2, "{said}");
+    assert!(said.contains("GMNB_STEPS: reading Read as 2 × 50."), "{said}");
+}
