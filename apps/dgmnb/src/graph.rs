@@ -65,6 +65,7 @@ pub enum Msg {
 struct Row {
     id: EquationId,
     edit: TextEdit,
+    line: Option<session::EquationLine>,
     color: usize,
 }
 
@@ -287,12 +288,15 @@ impl GraphPage {
 
     /// The graph read every equation afresh (Number precision, the trig
     /// unit): the variables, the plot and the analysis follow, as after an
-    /// edit (R14-M-01; errors are drawn from the graph each frame). An
+    /// edit (R14-M-01). Refresh the row messages here too. An
     /// equation can stop or start being drawn with no edit (14 digits make
     /// `1.0000000000000001-1` zero), and with it the variables the graph
     /// lists (`Graph::refresh` keeps a slider for an equation not drawn for
     /// now and lists it again as it was).
     fn equations_reread(&mut self) {
+        for row in &mut self.rows {
+            row.line = session::EquationLine::new(&self.graph, row.id);
+        }
         self.graph_changed();
         self.sync_vars();
         self.analysis_inputs_changed();
@@ -341,7 +345,7 @@ impl GraphPage {
         language_separator: char,
     ) -> GraphPage {
         let mut page = GraphPage {
-            graph: Graph::new(),
+            graph: session::new_graph(language_separator),
             rows: Vec::new(),
             next_color: session::next_color(&saved),
             vp: None,
@@ -385,6 +389,7 @@ impl GraphPage {
             page.rows.push(Row {
                 id,
                 edit: graph_edit(&eq.text, session::MAX_EQUATION_CHARS),
+                line: session::EquationLine::new(&page.graph, id),
                 color: eq.color,
             });
         }
@@ -419,6 +424,7 @@ impl GraphPage {
         self.rows.push(Row {
             id,
             edit: graph_edit(text, session::MAX_EQUATION_CHARS),
+            line: session::EquationLine::new(&self.graph, id),
             color: self.next_color,
         });
         self.next_color += 1;
@@ -557,11 +563,12 @@ impl GraphPage {
     }
 
     pub fn field_changed(&mut self, fid: ui::Id, _cx: &mut Cx) {
-        if let Some(r) = self.rows.iter().find(|r| eq_field(r.id) == fid) {
-            let (id, text) = (r.id, r.edit.text.clone());
+        if let Some(i) = self.rows.iter().position(|r| eq_field(r.id) == fid) {
+            let (id, text) = (self.rows[i].id, self.rows[i].edit.text.clone());
             // Every text on the way, each key typed: a slider the text
             // stops using for a while is remembered (Graph::refresh).
             self.graph_mut().set_equation_text(id, &text);
+            self.rows[i].line = session::EquationLine::new(&self.graph, id);
             self.graph_changed();
             self.sync_vars();
             self.analysis_inputs_changed();
@@ -1381,8 +1388,8 @@ impl GraphPage {
                 mg::ROW_FIELD_H,
             )
             .take_right(mg::ROW_BUTTONS_W);
-            let err = self.graph.error(eid).cloned();
-            let has_err = err.is_some() && !self.rows[i].edit.text.trim().is_empty();
+            let has_err = self.graph.error(eid).is_some();
+            let message_id = id(("eq-error", eid));
             f.text_field(
                 eq_field(eid),
                 field.take_left(field.w - mg::ROW_FIELD_TRIM).0,
@@ -1391,6 +1398,12 @@ impl GraphPage {
                 has_err,
                 "Equation",
             );
+            if let Some(line) = &self.rows[i].line
+                && let Some(n) = f.nodes.as_mut().and_then(|nodes| nodes.last_mut())
+                && n.id == eq_field(eid)
+            {
+                n.description = Some((line.full.clone(), Some(message_id)));
+            }
             // For the pointer: the keys have them in the equation's menu
             // (upstream's have IsTabStop="False", EquationInputArea.xaml).
             let can = self.actions(eid);
@@ -1435,28 +1448,27 @@ impl GraphPage {
                 f.no_tab_stop(bid);
             }
             y += mg::ROW_STEP;
-            if has_err && let Some(e) = err {
+            if let Some(message) = &self.rows[i].line {
                 let er = Rect::new(
                     r.x + mg::ERROR_X,
                     y - mg::ERROR_UP,
                     r.w - mg::ERROR_TRIM,
                     mg::ERROR_H,
                 );
+                let edit = &self.rows[i].edit;
+                let caret = edit.text[..edit.cursor].chars().count();
+                let shown = message.fit(caret, |s| f.text.width(s, CAPTION) <= er.w);
+                f.push_clip(er);
                 f.label_fit(
                     er,
-                    e.message(),
+                    &shown,
                     CAPTION,
                     txt::GRAPH_ERROR_MIN_SIZE,
-                    t.danger,
+                    if has_err { t.danger } else { t.fg_dim },
                     Align::Start,
                 );
-                // Read out as GMNB's error label is.
-                f.node(
-                    id(("eq-error", eid)),
-                    accesskit::Role::Label,
-                    e.message(),
-                    er,
-                );
+                f.pop_clip();
+                f.node(message_id, accesskit::Role::Label, &message.full, er);
                 y += mg::ERROR_H;
             }
         }
@@ -3400,6 +3412,79 @@ mod tests {
         );
         draw(&mut f);
         f.nodes.take().unwrap()
+    }
+
+    #[test]
+    fn saved_equations_keep_their_text_and_explain_their_reading() {
+        let saved = session::restore(Some(serde_json::json!([
+            {"text":"log(2,8)"},
+            {"text":"2 500", "color":3, "hidden":true, "style":"dot"},
+            {"text":"1\u{a0}000x"},
+            {"text":"1\u{202f}000"},
+            {"text":"1\u{2009}000"},
+            {"text":"root(8,5,3)"},
+            {"text":"1,5x"},
+            {"text":"log(2;8)"}
+        ])));
+        let mut g = GraphPage::build(saved, None, ',');
+        g.set_number_precision(session::NumberPrecision::DEFAULT);
+        let log = g.rows[0].id;
+        let hidden = g.rows[1].id;
+        assert!(g.actions(log).analyze && g.actions(log).style);
+        assert_eq!(g.graph.evaluate(log, 0.0), Some(3.0));
+        assert!(!g.graph.is_line_enabled(hidden));
+        assert_eq!(g.graph.line_style(hidden), LineStyle::Dot);
+        assert!(!g.actions(g.rows[5].id).analyze);
+        for width in [360, 760] {
+            let nodes = draw_into(&mut g, &mut tiny_skia::Pixmap::new(width, 700).unwrap());
+            let note = "Log base 2 of 8. For 2,8 type log((2,8))";
+            let entry = nodes.iter().find(|n| n.id == eq_field(log)).unwrap();
+            assert_eq!(entry.value.as_deref(), Some("log(2,8)"));
+            assert_eq!(entry.description.as_ref().unwrap().0, note);
+            for label in [note, "Read as 2500. For a product type 2*500", "Use root(8,5;3) or root(8;5,3)"] {
+                assert!(nodes.iter().any(|n| n.label == label), "{label}");
+            }
+        }
+        let state = g.save();
+        assert_eq!(state[1]["color"], 3);
+        assert_eq!(state[1]["text"], "2 500");
+        let restored = GraphPage::build(session::restore(Some(state.clone())), None, '.');
+        assert_eq!(restored.save(), state);
+        assert!(restored.rows[0].line.is_none());
+        assert_eq!(restored.graph.evaluate(restored.rows[0].id, 0.0), Some(3.0));
+        assert!(restored.graph.error(restored.rows[6].id).is_some());
+        for row in &restored.rows[1..5] {
+            assert!(row.line.is_some());
+            assert!(restored.graph.error(row.id).is_none());
+        }
+        assert!(restored.rows[7].line.is_none());
+    }
+
+    #[test]
+    fn the_row_follows_typed_pasted_and_undone_text() {
+        let mut g = GraphPage::build(Vec::new(), None, ',');
+        let eq = g.rows[0].id;
+        let field = eq_field(eq);
+        let mut focus = Some(field);
+        with_cx(&mut g, &mut focus, |g, cx| {
+            for key in ["log(", "2", ",", "8", ")"] {
+                g.update(Msg::Pad(key), cx);
+            }
+            let message = "Log base 2 of 8. For 2,8 type log((2,8))";
+            assert_eq!(g.rows[0].line.as_ref().unwrap().full, message);
+            let edit = g.field(field).unwrap();
+            edit.select_all();
+            assert_eq!(edit.selected_text(), "log(2,8)");
+            edit.insert("log((2,8))");
+            g.field_changed(field, cx);
+            assert!(g.rows[0].line.is_none());
+            assert!(g.field(field).unwrap().undo());
+            g.field_changed(field, cx);
+            assert_eq!(g.rows[0].line.as_ref().unwrap().full, message);
+            g.field_activate(field, cx);
+            assert_eq!(g.save()[0]["text"], "log(2,8)");
+            assert_eq!(*cx.focus, Some(eq_field(g.rows[1].id)));
+        });
     }
 
     /// R14-M-01: Number precision Off → 14 → Off, with an equation that
