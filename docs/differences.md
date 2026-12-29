@@ -67,6 +67,13 @@ and why.
   Windows-parity of the analysis is not claimed; the
   conventions it follows where Windows' choice isn't known are in
   [docs/ti-conventions.md](ti-conventions.md).
+- **In an equation the point is the decimal sign, in every language,** and
+  a comma separates arguments: `log(2,8)` is the logarithm of 8 to base 2.
+  With German or French number settings Windows asks its engine for a
+  comma between decimal digits and a semicolon between arguments
+  (`log(2;8)`). Outside the equations the language's own sign counts: a
+  variable's value and the bounds in Graph options read and show `1,5` in
+  German, and the number fields beside Settings' sliders take either sign.
 - **Curves y = f(x) and x = g(y): what is joined is proven.** Two plotted
   points are joined only when interval arithmetic proves f defined and
   continuous between them, and the line between them within about a pixel
@@ -228,9 +235,28 @@ and why.
   point, and both coordinates are marked "≈". With checking on, a
   guessed line is traced the same way as a proven one. With it off,
   tracing a sampled line marks both coordinates "≈".
+- **The signs on the keys grow with the keys, without Windows' jumps.**
+  Windows Calculator gives its key labels a few fixed sizes, by the size
+  of the keypad or of the window; the figures here are calculated from its
+  source files, not measured on a running Windows, and a share is of a
+  key's height, gaps left out. In Standard, by the keypad's own size:
+  ordinary sizes have 18 px numbers and 14 px functions; from 468×500,
+  24 px (29 %) and 20 px (24 %), with +/- at 24 px; from 780×814, 38 px
+  (28 %) and 34 px (25 %). In the converters, by the window's size: 18 px
+  numbers, and 14 px for CE and backspace with +/- at 16 px; from 640
+  wide, 28 and 20 px; from 1280×768, 46 and 24 px. Here, in the
+  calculators, the numbers are 28 % of a key's shorter side, from 24 up to
+  38 px, and the other labels and the icons grow in proportion to them:
+  the functions go from 17 up to 27 px, about 20 % of the side where
+  Windows has 25 %. The converters' keys follow the same rule, so the
+  numbers there are 24 px at 640 wide, and from 700 wide, where the keypad
+  stands beside the values and is 300 px wide, they stop at 27 px, also at
+  1280×768, where Windows has 46. A theme can set how far they may grow
+  (`keys.grow`, [docs/theming.md](theming.md)).
 - **Keep on top** switches to the design's compact overlay, but Wayland
   has no client-side "always on top": pin it with your compositor (e.g. a
-  niri window rule for the app ID).
+  niri window rule for the app ID). Leaving it, the window has its size
+  again, the one from before it was maximised if it was.
 - **The graphing keypad can be used from the keyboard.** The original
   marks every key of its graphing keypad `IsTabStop="False"`: none of them
   can take the keyboard focus, by Tab, the arrows or otherwise, so that
@@ -239,6 +265,8 @@ and why.
   gives it the focus back. A click still leaves the focus in the equation,
   and Enter on a key does nothing, both as in the original. Nothing
   depends on the pad: everything it inserts can be typed (`pi` for π).
+  While an equation's analysis is shown, the pad is off: the original's
+  analysis covers it.
 - **Keys on a focused control: three small differences.** As in the
   original, whose controls read the key alone (`ButtonBase`'s `IsPress`,
   `ListViewBase::OnKeyDown`, `Slider`'s `KeyDown` in
@@ -283,7 +311,16 @@ and why.
   nothing else; in the original the calculator gets that Escape too, and
   clears.
 - **Escape closes Settings** in GMNB, where Settings is a dialog. In DGMNB
-  it is a page, and only its Back button closes it.
+  it is a page, and only its Back button closes it. In a number field
+  beside a slider, Escape first puts back the value an edit replaced.
+- **Each of Settings' sliders has a number field beside it**, to read the
+  value and to type one. Enter, or leaving the field, takes what is
+  typed; Up and Down step on from it; Escape discards it. The point and
+  the comma are both the decimal sign there, in every language, and
+  nothing groups digits; in a percentage, `40` and `40%` are the same. A
+  text that isn't a number leaves the old value, and a number outside the
+  slider's range goes to its nearest end. For Number precision, type
+  `Off`: `21` gives 20 digits.
 - **Graphing's keys** are the original's: Ctrl with plus and minus zoom,
   Ctrl+0 goes between the automatic and the manual view, Enter goes to the
   next equation or range field, and tracing lasts while the graph has the
@@ -355,7 +392,8 @@ and why.
   design's equation box is a rich edit box with its own undo. Both
   twins keep one model of it (`appcore::history`) in every field typed
   into: the equations, the graph range fields, a variable's value, Date's
-  offsets and the converter's unit search (GMNB instead of GtkText's own
+  offsets, the converter's unit search and the number fields beside
+  Settings' sliders (GMNB instead of GtkText's own
   history, which an assistive technology's `SetTextContents` clears, and
   which takes the first character typed over a selection back apart from
   the rest). Each edit is taken back whole, and what it replaced is
@@ -383,7 +421,11 @@ and why.
   Windows' way. Date's offsets take digits alone, and refuse a whole
   insertion with anything else in it, as GTK's numeric spin buttons do
   (which also let a sign in at the start, and take a negative offset as
-  0). In GMNB an equation's menu has the design's Undo, off when there is
+  0). The number fields beside Settings' sliders aren't spin buttons, in
+  either app: undo works in them while one types, and once a value is
+  taken the app writes it as the slider shows it (`40` as `40%`), which,
+  like any text the app writes, can end the field's history. In GMNB an
+  equation's menu has the design's Undo, off when there is
   nothing to undo; GMNB's other fields have Undo after the entries of
   GTK's own menu, which GTK leaves out of the accessibility tree. Of
   DGMNB's text fields, only an equation has a menu.
