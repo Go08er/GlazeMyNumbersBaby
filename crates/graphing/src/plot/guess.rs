@@ -1169,6 +1169,24 @@ mod tests {
         assert!(beyond <= reach, "{beyond} of {reach}");
     }
 
+    /// Nor is what is missed one rectangle over a gap in the field's domain
+    /// with lines on both sides: here for x from 3/16 to 5/16, two cells. Each
+    /// has a corner on one of the edges, where the field is defined.
+    #[test]
+    fn a_gap_in_the_domain_is_not_missed() {
+        let ask = PlotOptions {
+            find_missed: true,
+            ..opts()
+        };
+        let text = "cos(32*pi*x)+0.9=y^2/16+0*sqrt((16x-4)^2-1)";
+        let missed = guess_in(text, &[whole()], &ask).missed;
+        assert!(!missed.is_empty());
+        let over = |shape: &&Polyline| {
+            shape.iter().any(|p| p.x < 5.0 / 16.0) && shape.iter().any(|p| p.x > 3.0 / 16.0)
+        };
+        assert_eq!(missed.iter().filter(over).count(), 0);
+    }
+
     /// A field that is 0 because its terms cancel is an area; one that is so by
     /// rounding alone, or because it is too small for a number, isn't.
     #[test]

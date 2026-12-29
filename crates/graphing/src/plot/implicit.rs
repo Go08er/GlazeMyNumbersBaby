@@ -827,7 +827,8 @@ impl<'a> Drawing<'a> {
     /// through with nothing to show for it at the corners. If that is so in
     /// more than two thirds of the cells asked, from the first to the last,
     /// the line is as fine in between: they are one rectangle then, which is
-    /// far less to paint. Not so if the field isn't defined in some of it.
+    /// far less to paint. Not so if the field isn't defined at a corner in
+    /// it: if that is in a narrow strip, each of its cells has others.
     fn missed(&mut self, k: usize, area: &Area) {
         let (lat, n) = (self.lat, self.n);
         let (i, j) = lat.node(k);
@@ -838,10 +839,10 @@ impl<'a> Drawing<'a> {
             // (One where the field isn't defined says nothing: 1/x at 0.)
             let corners = [k, k + 1, k + n + 1, k + n];
             let mut known = corners.into_iter().filter(|&k| self.vals[k].is_finite());
-            let Some(first) = known.next() else {
+            if known.clone().count() < corners.len() {
                 undefined.push(cell);
-                continue;
-            };
+            }
+            let Some(first) = known.next() else { continue };
             let from = ((self.xs[first], self.ys[first]), self.vals[first]);
             let alike = |k: usize| self.vals[k] * from.1.signum() > 0.0;
             if alike(first) && known.all(alike) {
