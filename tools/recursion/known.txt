@@ -6,6 +6,15 @@
 # reason stands at the function; `modify_ends_after_one_step` there counts.
 calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
 #
+# The library walks; ours is asked once for each thing it holds.
+# GTK measures and allocates each widget in its tree. The layout fixes
+# both depths at two. The calls through GTK aren't in the compiler output.
+# WidthBin (apps/gmnb/src/widgets/width_bin.rs): the window holds one
+# around the drawer and its content, with one more around the Calculator
+# or Graphing page.
+# MaxWidth (apps/gmnb/src/widgets/fit.rs): Date's column holds a second
+# one around each date button and the Add or Subtract switch.
+#
 # Functions that call themselves, directly or through others.
 calls crates/graphing/src/old/lexer.rs tokenize_with
 calls crates/graphing/src/old/parser.rs Parser::nested
