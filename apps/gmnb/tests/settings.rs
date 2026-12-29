@@ -417,7 +417,7 @@ fn a_number_typed_beside_a_slider() {
 /// itself keeps to its steps. A theme loaded
 /// again meanwhile builds the rows anew: the field typed in keeps its text,
 /// the focus and the caret (43 with the caret before the 3, then Backspace,
-/// was 4).
+/// was 4), and so does one with nothing typed (a 4 before its 3% was 4%).
 #[test]
 fn a_number_typed_between_the_steps_of_a_themes_slider() {
     let Some(display) = display() else {
@@ -457,12 +457,13 @@ fn a_number_typed_between_the_steps_of_a_themes_slider() {
          focuskeys:{up};fieldtext;focuskeys:{down}{down};fieldtext;focuskeys:{up};\
          focuskeys:7;press:wc-reload-theme;wait:1500;fieldtext;focuskeys:{escape};\
          focuskeys:43{left};press:wc-reload-theme;wait:1500;\
-         focuskeys:{backspace}{enter};fieldtext;wait:800;quit",
+         focuskeys:{backspace}{enter};fieldtext;focuskeys:{left};press:wc-reload-theme;\
+         wait:1500;focuskeys:4{enter};fieldtext;wait:800;quit",
     );
     assert_eq!(shows(&err), ["60%", "45%", "43%"], "{err}");
-    assert_eq!(field_texts(&err), ["48%", "38%", "7", "3%"], "{err}");
+    assert_eq!(field_texts(&err), ["48%", "38%", "7", "3%", "43%"], "{err}");
     let err = run("settings;wait:1500;optiontext;quit");
-    assert_eq!(shows(&err), ["3%"], "after a restart: {err}");
+    assert_eq!(shows(&err), ["43%"], "after a restart: {err}");
 }
 
 /// In a narrow window the open History sheet keeps the keyboard's focus:

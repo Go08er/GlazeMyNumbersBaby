@@ -40,8 +40,9 @@ pub struct Beside<'a> {
 
 /// How a field that has the focus was left ([`NumberField::typing`]).
 pub struct Typing {
-    /// The text, if the user has changed it.
-    text: Option<String>,
+    text: String,
+    /// The user has changed it.
+    typed: bool,
     /// Where the selection began, and the caret, its other end.
     selection: (i32, i32),
 }
@@ -154,7 +155,8 @@ impl NumberField {
     pub fn typing(&self) -> Option<Typing> {
         let entry = self.entry.upgrade().filter(|_| self.has_focus())?;
         Some(Typing {
-            text: self.typed(),
+            text: entry.text().into(),
+            typed: self.typed().is_some(),
             selection: (entry.selection_bound(), entry.position()),
         })
     }
@@ -164,14 +166,15 @@ impl NumberField {
         let Some(entry) = self.entry.upgrade() else {
             return;
         };
-        // Untouched, it is a field that has just been given the focus.
-        let Some(text) = was.text else {
+        // Another value than was shown: a field that has just been given the
+        // focus.
+        if !was.typed && entry.text() != was.text {
             entry.grab_focus();
             return;
-        };
+        }
         self.leave_selection.set(true);
         entry.grab_focus();
-        self.undo.write(&text);
+        self.undo.write(&was.text);
         let (from, caret) = was.selection;
         entry.select_region(from, caret);
     }
