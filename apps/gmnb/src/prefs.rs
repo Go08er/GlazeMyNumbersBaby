@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use gmnb_theme::OptionValue;
 use gmnb_theme::layer::PREVIEW_SIZE;
 use gmnb_theme::theme::{OptionDef, OptionKind};
+use gtk::glib;
 
 use crate::inert::{own_handler, tree, unheard};
 use crate::layers::tile::Tile;
@@ -159,7 +160,7 @@ pub fn show(win: &Rc<Window>) {
     // Themes dragged into the folder show up while Settings is open.
     themes.watch();
     // Sound, under the theme they belong to.
-    page.add(&sound_group(&ctx));
+    page.add(&sound_group(&ctx, &dialog));
 
     {
         // Window.
@@ -190,12 +191,13 @@ pub fn show(win: &Rc<Window>) {
             percent_field(&ctx, &scale, "Background opacity", &percent(saved));
         // (GMNB_STEPS' `focus:` finds each field by a class of its own.)
         entry.add_css_class("wc-opacity-field");
-        let opacity = adw::ActionRow::builder()
-            .title("Background opacity")
-            .subtitle("Lower lets your desktop show through, frosted if your compositor blurs translucent windows")
-            .build();
-        opacity.add_suffix(&scale);
-        opacity.add_suffix(&place);
+        let opacity = slider_row(
+            Some(&dialog),
+            "Background opacity",
+            "Lower lets your desktop show through, frosted if your compositor blurs translucent windows",
+            &scale,
+            &place,
+        );
         {
             // The window follows the slider once a frame, at the value it
             // has then: the toolkit sends a step for every move it is told
@@ -281,18 +283,7 @@ pub fn show(win: &Rc<Window>) {
     page.add(&group);
 
     dialog.add(&page);
-    {
-        // In the least window the sliders' rows (their slider asks for 160
-        // px) left their text some 40 px: "Vo-lu-me", a subtitle four letters
-        // wide (R5-C-3). The sliders ask for less there; the same
-        // breakpoint as the toggles' above.
-        for class in ["wc-sound-volume-slider", "wc-opacity-slider"] {
-            if let Some(scale) = tree(page.upcast_ref()).find(|w| w.has_css_class(class)) {
-                narrow.add_setter(&scale, "width-request", Some(&NARROW_SLIDER.to_value()));
-            }
-        }
-        dialog.add_breakpoint(narrow);
-    }
+    dialog.add_breakpoint(narrow);
     // The theme rows' handlers live as long as the dialog does; once it
     // has closed, nothing more is asked of the theme for it, the watch on
     // the themes folder ends, and the hub tells the window again.
@@ -319,38 +310,86 @@ pub fn show(win: &Rc<Window>) {
     fit_least_window(&dialog);
 }
 
-/// How wide the sliders of Settings' rows ask to be in the least window
-/// (160 px elsewhere).
-const NARROW_SLIDER: i32 = 80;
-
-/// A slider built after Settings' breakpoint was added (a theme's option
-/// rows are built again whenever the options change, so a setter of the
-/// breakpoint can't hold them): it asks for [`NARROW_SLIDER`] while the
-/// breakpoint holds, and for 160 px otherwise, as the sliders it has setters
-/// for do. In the least window a theme's slider row (Swirls' Flow) left its
-/// text some 40 px: "Flo-w", a subtitle a word to a line (R7-A-5).
-fn narrow_in_least_window(dialog: &adw::PreferencesDialog, scale: &gtk::Scale) {
-    fn width(dialog: &adw::PreferencesDialog) -> i32 {
-        if dialog.current_breakpoint().is_some() {
-            NARROW_SLIDER
-        } else {
-            160
-        }
+/// The row of a slider and its number. Wide, the slider stands between the
+/// words and the number; narrow, on a line of its own under both, as Number
+/// precision's: beside them it left the words some 60 px ("Backgro-und
+/// opacity", fourteen lines). One row either way, so that what hides it,
+/// turns it off or draws its edges has both lines.
+///
+/// Narrow is what libadwaita's preferences dialog takes for it, by the one
+/// breakpoint of its own: 400 px, in a window of 412. (At each breakpoint
+/// the dialog's content is off the screen for a frame, which takes the
+/// focus from a field: one more would do it at one more width.)
+fn slider_row(
+    dialog: Option<&adw::PreferencesDialog>,
+    title: &str,
+    subtitle: &str,
+    scale: &gtk::Scale,
+    number: &gtk::Widget,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .build();
+    let [beside, under] = [(); 2].map(|()| gtk::Box::new(gtk::Orientation::Horizontal, 0));
+    beside.append(scale);
+    row.add_suffix(&beside);
+    row.add_suffix(number);
+    under.set_visible(false);
+    under.set_margin_start(12);
+    under.set_margin_end(12);
+    under.set_margin_bottom(10);
+    // (libadwaita's styles find the words' line as the child of a `row`.)
+    let lines = gtk::Box::builder()
+        .css_name("row")
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    if let Some(words) = row.child() {
+        row.set_child(gtk::Widget::NONE);
+        lines.append(&words);
     }
-    scale.set_width_request(width(dialog));
-    let slider = scale.downgrade();
-    let handler = dialog.connect_current_breakpoint_notify(move |d| {
-        if let Some(scale) = slider.upgrade() {
-            scale.set_width_request(width(d));
+    lines.append(&under);
+    row.set_child(Some(&lines));
+    let bin = dialog.and_then(|d| tree(&d.child()?).find_map(|w| w.downcast().ok()));
+    let Some(bin): Option<adw::BreakpointBin> = bin else {
+        return row;
+    };
+    let scale = scale.clone();
+    let stand = move |bin: &adw::BreakpointBin| {
+        let narrow = bin.current_breakpoint().is_some();
+        // (Its own, not `is_visible`: the theme may hide the whole row.)
+        if under.get_visible() == narrow {
+            return;
         }
-    });
-    // The handler goes with the slider (the dialog outlives many).
-    let (dialog, handler) = (dialog.downgrade(), std::cell::RefCell::new(Some(handler)));
-    scale.connect_destroy(move |_| {
-        if let (Some(dialog), Some(handler)) = (dialog.upgrade(), handler.take()) {
-            dialog.disconnect(handler);
+        let (from, to) = if narrow {
+            (&beside, &under)
+        } else {
+            (&under, &beside)
+        };
+        let focus = scale.is_focus();
+        from.remove(&scale);
+        to.append(&scale);
+        beside.set_visible(!narrow);
+        under.set_visible(narrow);
+        if focus {
+            scale.grab_focus();
         }
-    });
+    };
+    stand(&bin);
+    // Let go with the row (a theme's are built again, the dialog stays).
+    bin.connect_closure(
+        "notify::current-breakpoint",
+        false,
+        glib::closure_local!(
+            #[watch]
+            lines,
+            move |bin: adw::BreakpointBin, _: glib::ParamSpec| {
+                let _ = lines;
+                stand(&bin);
+            }
+        ),
+    );
+    row
 }
 
 /// What libadwaita's bottom sheet, which Settings is shown in when the
@@ -1563,11 +1602,6 @@ impl ThemeSettings {
                 scale.set_hexpand(true);
                 scale.set_valign(gtk::Align::Center);
                 scale.set_width_request(160);
-                // Built after Settings' breakpoint was added: the least
-                // window's width it follows itself (R7-A-5).
-                if let Some(dialog) = self.dialog.upgrade() {
-                    narrow_in_least_window(&dialog, &scale);
-                }
                 scale.update_property(&[
                     gtk::accessible::Property::Label(&def.label),
                     gtk::accessible::Property::ValueText(&show(now)),
@@ -1664,13 +1698,8 @@ impl ThemeSettings {
                 entry.add_css_class("wc-option-field");
                 let _ = shows.set(Rc::downgrade(&field));
                 self.fields.borrow_mut().push((def.clone(), field));
-                let row = adw::ActionRow::builder()
-                    .title(title)
-                    .subtitle(subtitle)
-                    .build();
-                row.add_suffix(&scale);
-                row.add_suffix(&place);
-                row.upcast()
+                let dialog = self.dialog.upgrade();
+                slider_row(dialog.as_ref(), &title, &subtitle, &scale, &place).upcast()
             }
         };
         let row = self.with_actions(row, def, built);
@@ -1806,7 +1835,7 @@ fn row_subtitle(description: &str, error: Option<&str>) -> String {
 /// Sound: the theme's sounds on or off, and how loud (docs/theming-media.md,
 /// "When sounds play, and when they don't"). What the switch says under it follows the theme, the
 /// desktop's own setting and the sound system.
-fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
+fn sound_group(ctx: &Rc<Ctx>, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Sound").build();
     let on = ctx.store.data.borrow().sound;
     let switch = adw::SwitchRow::builder()
@@ -1842,12 +1871,13 @@ fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         let ctx = ctx.clone();
         field.connect_changed(move || ctx.hub.preview_sound());
     }
-    let volume = adw::ActionRow::builder()
-        .title("Volume")
-        .subtitle("Let go, it plays the theme's key sound")
-        .build();
-    volume.add_suffix(&scale);
-    volume.add_suffix(&place);
+    let volume = slider_row(
+        Some(dialog),
+        "Volume",
+        "Let go, it plays the theme's key sound",
+        &scale,
+        &place,
+    );
     volume.set_sensitive(on);
     // (GMNB_FOCUS=wc-sound-volume: Settings scrolled to these rows.)
     volume.add_css_class("wc-sound-volume");

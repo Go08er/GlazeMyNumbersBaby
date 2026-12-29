@@ -199,8 +199,8 @@ fn the_light_or_dark_row_says_only_its_title_in_the_least_window() {
 /// R5-C-3: a slider's row (Volume, Background opacity) in the least
 /// window left its text some 40 px beside a slider that asked for 160:
 /// "Vo-lu-me", a subtitle a few letters wide, the row 260 px high. The
-/// slider asks for less there; the row (Volume's: `GMNB_FOCUS` says where
-/// it is) is no more than 150 px high.
+/// slider is on a line of its own there; the row (Volume's: `GMNB_FOCUS`
+/// says where it is) is no more than 150 px high.
 #[test]
 fn a_sliders_row_leaves_its_text_room_in_the_least_window() {
     let Some(display) = display() else {
@@ -221,6 +221,55 @@ fn a_sliders_row_leaves_its_text_room_in_the_least_window() {
         Some(h) if h <= 150.0 => {}
         other => panic!("the Volume row is {other:?} px high"),
     }
+}
+
+/// The window made narrow and wide again, the slider goes under its row's
+/// words and back, and keeps the focus. Tab says where it is: narrow, it
+/// comes after the number.
+#[test]
+fn a_sliders_row_changes_its_layout_with_the_window() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let steps = "settings;wait:1500;focus:wc-sound-volume-slider;tab;focused;\
+         focus:wc-sound-volume-slider;size:360x700;wait:1000;focused;\
+         focus:wc-sound-volume-field;tab;focused;\
+         size:440x700;wait:1000;focused;tab;focused;quit";
+    let env = [("GMNB_SIZE", "440x700"), ("GMNB_STEPS", steps)];
+    let err = run(&display, &env, 60_000);
+    let focus = err
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: focus "));
+    let [scale, number] = ["GtkScale", "GtkText"];
+    assert_eq!(
+        focus.collect::<Vec<_>>(),
+        [number, scale, scale, scale, number],
+        "{err}"
+    );
+
+    // A row that its theme hides meanwhile: shown again, it is laid out for
+    // the window as it is, the slider after the number.
+    let theme = Profile::new("hides");
+    std::fs::write(
+        theme.path("theme.luau"),
+        r#"return { api = 1, name = "Hides", options = {
+	{ id = "on", type = "toggle", label = "On", default = true },
+	{ id = "shade", type = "slider", label = "Shade", min = 0, max = 1, default = 0.6,
+	  visible = function(options) return options.on end },
+} }"#,
+    )
+    .unwrap();
+    let steps = "settings;wait:1500;switch:wc-option-toggle:off;wait:500;size:360x700;wait:1000;\
+         switch:wc-option-toggle:on;wait:500;focus:wc-option-field;tab;focused;quit";
+    let env = [
+        ("GMNB_THEME", ""),
+        ("GMNB_THEME_DIR", theme.0.to_str().unwrap()),
+        ("GMNB_SIZE", "500x700"),
+        ("GMNB_STEPS", steps),
+    ];
+    let err = run(&display, &env, 60_000);
+    assert!(err.contains("GMNB_STEPS: focus GtkScale"), "{err}");
 }
 
 /// Settings opened at `size` in the base look, and nothing in it wider than
