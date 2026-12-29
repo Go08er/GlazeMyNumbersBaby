@@ -76,7 +76,7 @@
       <description>
         <p>Graph checking you can turn off, a number field beside every slider in Settings, and signs that grow with large keys.</p>
         <ul>
-          <li>Graphing: the shield between Trace and Copy turns graph checking off and on. With it off, slow graphs can move more smoothly, but the picture is only approximate: fine detail can be missing, and a note says "Approximate". Checking starts on and remembers your choice.</li>
+          <li>Graphing: the shield between Trace and Copy turns graph checking off and on. With it off, slow graphs can move more smoothly, but the picture is only approximate: fine detail can be missing, and a note says "Approximate". Checking starts on, and GMNB remembers your choice.</li>
           <li>Graphing remembers the angle unit across restarts. The plotter also draws or marks thin inequality strips, single points at the end of where a function is defined, and lines along a logarithm's edge, which 0.5.0 could leave out without a mark.</li>
           <li>Every slider in Settings, including a theme's, now has a number field beside it to type a value.</li>
           <li>In a large window, the signs on the keys grow with the keys.</li>
