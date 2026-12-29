@@ -66,7 +66,7 @@ impl DatePage {
             days: Calendar::new(today),
             offsets: std::array::from_fn(|_| {
                 let mut e = TextEdit::new("0", 3);
-                (e.digits_only, e.number) = (true, true);
+                (e.digits_only, e.mark_cut) = (true, true);
                 e
             }),
             told: None,
@@ -369,7 +369,7 @@ impl DatePage {
             );
             y += md::STEP_LABEL_RESULT;
             let res = Rect::new(col.x, y, col.w, md::RESULT_H);
-            f.label_fit(
+            f.value_fit(
                 res,
                 self.state.str_date_diff_result(),
                 style(txt::DATE_RESULT),
@@ -428,11 +428,12 @@ impl DatePage {
             );
             y += md::STEP_OP_OFFSETS;
             let row = Rect::new(col.x, y, col.w, md::OFFSETS_H);
+            let sizes = md::offsets(row.w);
             for (i, label) in [S::YEARS_LABEL, S::MONTHS_LABEL, S::DAYS_LABEL]
                 .into_iter()
                 .enumerate()
             {
-                let c = row.cell(1, 3, 0, i, md::OFFSETS_GAP);
+                let c = row.cell(1, 3, 0, i, sizes.gap);
                 f.label(
                     c.take_top(md::OFFSET_LABEL_H).0,
                     label,
@@ -441,22 +442,22 @@ impl DatePage {
                     Align::Start,
                 );
                 let line = Rect::new(c.x, c.y + md::OFFSET_LINE_TOP, c.w, md::OFFSET_LINE_H);
-                let (minus, rest) = line.take_left(md::OFFSET_STEP_W);
-                let (plus, field) = rest.take_right(md::OFFSET_STEP_W);
+                let (minus, rest) = line.take_left(sizes.step);
+                let (plus, field) = rest.take_right(sizes.step);
                 f.icon_button(
                     id(("date-minus", i)),
-                    minus.inset(md::OFFSET_STEP_INSET),
+                    minus.inset_xy(sizes.step_inset, md::OFFSET_STEP_INSET),
                     "M7 12h10",
                     &format!("Fewer {}", label.to_lowercase()),
                     msg(Msg::Step(i as u8, -1)),
                     self.offset(i) > 0,
                     None,
                 );
-                let field = field.inset_xy(md::OFFSET_FIELD_INSET, 0.0);
+                let field = field.inset_xy(sizes.field_inset, 0.0);
                 f.text_field(offset_id(i), field, &self.offsets[i], "0", false, label);
                 f.icon_button(
                     id(("date-plus", i)),
-                    plus.inset(md::OFFSET_STEP_INSET),
+                    plus.inset_xy(sizes.step_inset, md::OFFSET_STEP_INSET),
                     "M12 7v10M7 12h10",
                     &format!("More {}", label.to_lowercase()),
                     msg(Msg::Step(i as u8, 1)),
@@ -479,7 +480,7 @@ impl DatePage {
             } else {
                 t.fg
             };
-            f.label_fit(
+            f.value_fit(
                 res,
                 self.state.str_date_result(),
                 style(txt::DATE_RESULT),
@@ -672,18 +673,18 @@ mod tests {
         boxes.collect()
     }
 
-    /// From 360 wide, the least a new window has, three digits stand whole
-    /// in each box, with the focus and without; from 394 on beside the usual
-    /// padding.
+    /// Three digits stand whole in each box, with the focus and without.
+    /// From 394 on they have the usual padding.
     #[test]
     fn three_digits_stand_whole_in_the_offsets() {
         let mut text = crate::text::Text::new();
         let mut width = |n: u16| text.width(&n.to_string(), BODY);
         let widest = (100..1000).max_by(|&a, &b| width(a).total_cmp(&width(b)));
         let widest = widest.unwrap().to_string();
-        for window in (360..=400).chain([516, 900]) {
+        for window in (360..=400).chain([300, 324, 340, 341, 342, 350, 357, 358, 359, 516, 900]) {
             for focus in [None, Some(0), Some(1), Some(2)] {
                 for (r, ink) in offsets_drawn(window, &widest, focus) {
+                    assert_eq!(ink.text, widest, "{window}, {focus:?}");
                     let pad = crate::ui::field_pad_x(r.w);
                     if window >= 394 {
                         assert_eq!(pad, ctl::FIELD_PAD_X, "{window}");

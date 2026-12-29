@@ -255,6 +255,48 @@ impl TraceKeys {
     }
 }
 
+/// Lay out a traced point in the room beside or below the toolbar.
+/// `tools` gives its inner edge, bottom and side (left in a mirrored
+/// window), or is absent in a copy of the graph.
+pub fn trace_bubble<T>(
+    (x, y): (f32, f32),
+    (w, h): (f32, f32),
+    tools: Option<(f32, f32, bool)>,
+    layout: impl FnOnce(f32) -> (T, f32),
+) -> (T, [f32; 4]) {
+    let (edge, bottom, mirrored) = tools.unwrap_or((w, 0.0, false));
+    let beside = if mirrored { w - edge } else { edge };
+    let bh = mg::BUBBLE_H;
+    let last = (h - bh).max(0.0);
+    let room = if last < bottom { beside } else { w };
+    let (line, text) = layout(room - mg::BUBBLE_PAD);
+    let bw = (text + mg::BUBBLE_PAD).min(room);
+    let mut left = x + mg::BUBBLE_OFFSET;
+    let mut top = y - bh - mg::BUBBLE_OFFSET;
+    if left + bw > w - mg::BUBBLE_EDGE {
+        left = x - bw - mg::BUBBLE_OFFSET;
+    }
+    if top < mg::BUBBLE_EDGE {
+        top = y + mg::BUBBLE_OFFSET;
+    }
+    left = left.clamp(0.0, w - bw);
+    top = top.clamp(0.0, last);
+    if top < bottom {
+        if bw > beside {
+            top = bottom;
+            // Just below the tools may be on the point itself.
+            if y + mg::BUBBLE_OFFSET > top && y - mg::BUBBLE_OFFSET < top + bh {
+                top = (y + mg::BUBBLE_OFFSET).min(last);
+            }
+        } else if mirrored {
+            left = left.max(edge);
+        } else {
+            left = left.min(edge - bw);
+        }
+    }
+    (line, [left, top, bw, bh])
+}
+
 /// The trace cursor on a graph of `size`: `at` while that is inside it,
 /// else where upstream's starts, 40 pixels right of the middle and 40
 /// above it (RenderMain.cpp:129-134).
@@ -768,6 +810,50 @@ mod tests {
         assert_eq!(on("x+", true, true), (false, false, true));
         assert_eq!(on("", false, false), (false, true, true));
         assert_eq!(on(" ", false, true), (false, false, false));
+    }
+
+    #[test]
+    fn a_trace_label_stays_inside_the_graph() {
+        let bottom =
+            mg::TOOLBAR_TOP + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + 2.0 * mg::TOOLBAR_PAD_Y;
+        // "(1.234567, 2.345678)" and a point too long even for the graph.
+        for w in [284.0, 344.0] {
+            for h in [240.0, 346.0, 540.0] {
+                for left in [false, true] {
+                    let edge = if left {
+                        mg::TOOLBAR_RIGHT
+                    } else {
+                        w - mg::TOOLBAR_RIGHT
+                    };
+                    for width in [120.0_f32, 462.0] {
+                        for x in (0..w as i32).step_by(8) {
+                            for y in (0..h as i32).step_by(5) {
+                                let (x, y) = (x as f32, y as f32);
+                                let (_, [l, t, bw, bh]) = trace_bubble(
+                                    (x, y),
+                                    (w, h),
+                                    Some((edge, bottom, left)),
+                                    |room| ((), width.min(room)),
+                                );
+                                assert!(l >= 0.0 && l + bw <= w && t >= 0.0 && t + bh <= h);
+                                assert!(
+                                    t >= bottom || if left { l >= edge } else { l + bw <= edge }
+                                );
+                                let gap = mg::BUBBLE_OFFSET;
+                                if x > l && x < l + bw {
+                                    assert!(y < t || y > t + bh);
+                                    // Below the tools, leave the full gap or as
+                                    // much of it as the lower edge allows.
+                                    assert!((y + gap).min(h - bh) <= t || y - gap >= t + bh);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (_, copied) = trace_bubble((30.0, 150.0), (284.0, 240.0), None, |room| ((), room));
+        assert_eq!(copied, [0.0, 108.0, 284.0, 28.0]);
     }
 
     /// The held arrows move the trace cursor together, 5 pixels a tick, 1
