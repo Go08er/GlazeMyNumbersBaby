@@ -2424,6 +2424,38 @@ mod tests {
         assert_eq!(*changed.borrow(), [(0, false), (6, false)]);
     }
 
+    /// "Keep on top" goes on and off by its button and by its keys (which
+    /// call `set_compact`): the button shows it, and the window is told once.
+    #[test]
+    fn keep_on_top_is_told_once_by_its_button_and_its_keys() {
+        let name = "pages::calculator::tests::keep_on_top_is_told_once_by_its_button_and_its_keys";
+        testing::on_its_own(name, keep_on_top);
+    }
+
+    fn keep_on_top() {
+        adw::init().unwrap();
+        let window = adw::ApplicationWindow::builder().build();
+        let ctx = testing::ctx(&window);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let telling = told.clone();
+        ctx.compact
+            .replace(Some(Box::new(move |on| telling.borrow_mut().push(on))));
+        let page = CalculatorPage::new(ctx);
+        page.switch_mode(ViewMode::Standard);
+        for by_button in [true, false] {
+            for on in [true, false] {
+                if by_button {
+                    page.compact_btn.emit_clicked();
+                } else {
+                    page.set_compact(on);
+                }
+                let shown = page.compact_btn.is_active();
+                assert_eq!((page.compact.get(), shown), (on, on), "{by_button}");
+                assert_eq!(told.take(), [on], "{by_button}");
+            }
+        }
+    }
+
     /// Each button a key types is told as the cell it's on (gpt-6.3-astra's
     /// 0.4.1 review: Shift+S, Ctrl+S and Rotate's `>` told themes nothing).
     #[test]
