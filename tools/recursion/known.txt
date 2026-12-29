@@ -34,30 +34,6 @@ calls crates/graphing/src/old/parser.rs Parser::parse_product
 calls crates/graphing/src/old/parser.rs Parser::parse_sum
 calls crates/graphing/src/old/parser.rs Parser::parse_unary
 calls crates/graphing/src/old/parser.rs Parser::parse_unary_inner
-calls crates/graphing/src/plot/relation/rewrite.rs Rewriter::deeper
-calls crates/graphing/src/plot/relation/rewrite/cancel.rs is_divided
-calls crates/graphing/src/plot/relation/rewrite/domain.rs Rewriter::domain
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_by_rule
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_atom
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_exponential
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_max
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::ends_of_power
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::high
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::low
-calls crates/graphing/src/plot/relation/rewrite/ends.rs Rewriter::low_by_terms
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::factor
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::opaque
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::read
-calls crates/graphing/src/plot/relation/rewrite/read.rs Rewriter::without_squares
-calls crates/graphing/src/plot/relation/rewrite/settle.rs Rewriter::piece_may_fill
-calls crates/graphing/src/plot/relation/rewrite/settle.rs Rewriter::settle
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_by_rule
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_atom
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_choice
-calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_sum
 
 # Types that contain themselves.
 type graphing::ast::Expr
