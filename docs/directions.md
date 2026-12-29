@@ -162,7 +162,9 @@ owner's rulings after it, which are kept outside this repository.
   `MaxWidth`, which GTK measures and places one inside the other, two deep
   at most (`apps/gmnb/tests/nesting.rs` holds that). The rest of the file
   names the places where the check sees a way back through a closure (a
-  handler, a timer, a worker) whose calls don't nest, each with its reason.
+  handler, a timer, a worker) whose calls don't nest, each with its reason,
+  and the few functions a theme can make run again through Luau, which Luau
+  ends.
 - Never add a limit, a lock protocol or a defensive subsystem, or make an
   architectural ruling, without the owner's approval. Ask instead.
 - Run or measure every example and side effect before offering the owner a
