@@ -402,13 +402,16 @@ fn a_number_typed_beside_a_slider() {
             "3{enter}",
             "9,6{enter}",
         ],
-        "wait:1",
+        "tab;fieldtext:wc-precision-field",
     );
     assert_eq!(
         field_texts(&err),
-        ["20", "Off", "20", "Off", "5", "10"],
+        ["20", "Off", "20", "Off", "5", "10", "10"],
         "{err}"
     );
+    // Selected by Enter, and not marked any more once the focus is out.
+    let last = err.lines().rfind(|l| l.contains("STEPS: fieldtext"));
+    assert_eq!(last, Some("GMNB_STEPS: fieldtext 10 | "), "{err}");
     saves(&saved, "\"literal_digits\":10");
 }
 

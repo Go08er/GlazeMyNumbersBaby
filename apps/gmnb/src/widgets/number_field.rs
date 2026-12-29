@@ -211,6 +211,7 @@ impl NumberField {
                 f.leave_selection.set(true);
             } else {
                 f.take();
+                f.select_nothing();
             }
         });
         entry.add_controller(focus);
@@ -261,6 +262,13 @@ impl NumberField {
     fn select_all(&self) {
         if let Some(entry) = self.entry.upgrade() {
             entry.select_region(0, -1);
+        }
+    }
+
+    /// Left, it isn't marked any more: GTK goes on showing what was selected.
+    fn select_nothing(&self) {
+        if let Some(entry) = self.entry.upgrade() {
+            entry.select_region(0, 0);
         }
     }
 
