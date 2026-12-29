@@ -7,6 +7,7 @@ use appcore::cut;
 use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND, Key, KeyKind};
 use appcore::metrics::calc::Docked;
+use appcore::metrics::controls::KeyGrowth;
 use appcore::metrics::{
     calc as mc, controls as ctl, panel as mp, programmer as mpg, shape, text as txt,
 };
@@ -1219,6 +1220,11 @@ impl CalcPage {
         let kinds = layout.iter().map(|(k, row, col)| (k.kind, *row, *col));
         let plates = keys::plates(kinds);
         f.plates(r, (rows, cols), gap, &plates);
+        let growth = if layout.iter().any(|(k, ..)| k.kind == KeyKind::Number) {
+            ui::key_growth(r.cell(rows, cols, 0, 0, gap))
+        } else {
+            KeyGrowth::NONE
+        };
         for (k, row, col) in layout {
             let cell = r.cell(rows, cols, *row as usize, *col as usize, gap);
             let (label, name) = self.key_label(k);
@@ -1247,7 +1253,7 @@ impl CalcPage {
             }
             f.key(
                 kid,
-                ui::KeyCell::new(cell, &plates, *row, *col, gap),
+                ui::KeyCell::new(cell, &plates, *row, *col, gap).grown(growth),
                 &label,
                 k.icon,
                 look,
@@ -1982,6 +1988,48 @@ mod tests {
         assert_ne!(rail, between);
         assert_ne!(rail, above(3.0));
         assert_eq!(rail, above(6.0));
+    }
+
+    /// In a large window the labels are larger, as large as GMNB's
+    /// (base_states.rs has the same sizes), and none reaches its key's edge.
+    #[test]
+    fn labels_grow_with_their_keys_and_stay_inside() {
+        for (w, h, number) in [
+            (300.0, 400.0, 24.0),
+            (360.0, 600.0, 24.0),
+            (853.0, 1067.0, 36.0),
+            (1707.0, 1067.0, 38.0),
+        ] {
+            for (mode, layout) in [
+                (CalcMode::Standard, keys::standard()),
+                (CalcMode::Scientific, keys::scientific()),
+                (CalcMode::Programmer, keys::programmer()),
+            ] {
+                let mut p = CalcPage::new(None);
+                p.set_mode(mode);
+                let (hits, pm) = painted(&mut p, w, h, false, &ui::Input::default());
+                let key = |k: u32| {
+                    let which = id(("keypad", k));
+                    hits.iter().find(|h| h.id == which).unwrap().full
+                };
+                if mode == CalcMode::Standard {
+                    let growth = ui::key_growth(key(B::Seven.id()));
+                    assert_eq!(growth.label(24.0), number, "{w}x{h}");
+                }
+                for (k, ..) in &layout {
+                    let r = key(k.id).snapped().inset(1.0);
+                    let pixel = |x: f32, y: f32| pm.pixel(x as u32, y as u32).unwrap();
+                    // Clear of its round corners.
+                    let across = (r.x + shape::RADIUS) as u32..(r.right() - shape::RADIUS) as u32;
+                    let paper = pixel(r.cx(), r.y);
+                    let clear = across.into_iter().all(|x| {
+                        let (x, bottom) = (x as f32, r.bottom() - 1.0);
+                        pixel(x, r.y) == paper && pixel(x, bottom) == paper
+                    });
+                    assert!(clear, "{mode:?} {w}x{h}: {}", k.label);
+                }
+            }
+        }
     }
 
     /// What the hit `which` sends, clicked, in `hits`.

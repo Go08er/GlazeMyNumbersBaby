@@ -681,6 +681,8 @@ local function style(ctx: Ctx): Style
 			-- Keys shrink with the window, down to its least (300 by 400):
 			-- below SHORT_KEY high they are short keys.
 			icon = { size = 22, stroke = 2.8 },
+			-- Larger labels at the sizes the font is sharp at.
+			grow_step = JERSEY_PIXEL,
 			hover = hover,
 			disabled = { fade = 0.3 },
 			number = key(s.number, s.number_edge, ink, jersey(2)),

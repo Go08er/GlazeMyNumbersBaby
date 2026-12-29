@@ -96,12 +96,24 @@ pub enum Arrows {
 pub struct KeyCell {
     face: Rect,
     hit: Rect,
+    growth: ctl::KeyGrowth,
+}
+
+/// How the labels grow on a keypad with numbers, `one` of its keys being this
+/// large.
+pub fn key_growth(one: Rect) -> ctl::KeyGrowth {
+    let number = KEY.size + txt::NUMBER_KEY_SIZE_ADD;
+    ctl::KeyGrowth::new(one.w.min(one.h), number, ctl::KEY_GROW, ctl::KEY_GROW_STEP)
 }
 
 impl KeyCell {
     pub fn new(face: Rect, plates: &[Plate], row: i32, col: i32, gap: f32) -> Self {
         let Some(joins) = plates.iter().find_map(|p| p.joins(row, col)) else {
-            return Self { face, hit: face };
+            return Self {
+                face,
+                hit: face,
+                growth: ctl::KeyGrowth::NONE,
+            };
         };
         // Meet at the midpoint of the painted edges. Keep every
         // outside edge where it was, even on a fractional cell.
@@ -112,7 +124,16 @@ impl KeyCell {
         let w = edge(face.right(), right, gap / 2.0) - x;
         let h = edge(face.bottom(), bottom, gap / 2.0) - y;
         let hit = Rect::new(x, y, w, h);
-        Self { face, hit }
+        Self {
+            face,
+            hit,
+            growth: ctl::KeyGrowth::NONE,
+        }
+    }
+
+    /// Its label or icon grows with the keys of its keypad.
+    pub fn grown(self, growth: ctl::KeyGrowth) -> Self {
+        Self { growth, ..self }
     }
 }
 
@@ -975,7 +996,7 @@ impl<'a, 'p> Frame<'a, 'p> {
         match icon {
             Some(d) => {
                 // Centred on whole pixels, as GMNB's.
-                let size = ctl::KEY_ICON.min(most);
+                let size = cell.growth.icon(ctl::KEY_ICON).min(most);
                 let mid = |from: f32, long: f32| from + ((long - size) / 2.0).floor();
                 let at = Rect::new(mid(box_.x, box_.w), mid(box_.y, box_.h), size, size);
                 let line = shape::ICON_STROKE * size / ctl::KEY_ICON;
@@ -988,7 +1009,7 @@ impl<'a, 'p> Frame<'a, 'p> {
                 } else {
                     KEY
                 };
-                st.size = st.size.min(most);
+                st.size = cell.growth.label(st.size).min(most);
                 let line = self.text.layout_markup(label, st);
                 let line = if line.width > r.w - ctl::KEY_LABEL_MARGIN {
                     let st = Style {
