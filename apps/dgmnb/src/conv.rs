@@ -7,7 +7,7 @@ use appcore::keys::{self, conv};
 use appcore::metrics::{controls as ctl, converter as mc, shape, text as txt};
 use appcore::{Key, KeyPress, Named};
 use appcore::{converter, dbus};
-use unitconv::{ConverterMode, UnitConverterViewModel};
+use unitconv::{ConverterMode, UnitConverterViewModel, UnitInfo};
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::{Cx, DATA_DIR, Msg as AppMsg, UserEvent};
@@ -34,8 +34,7 @@ pub enum Msg {
 
 pub struct ConvPage {
     vm: UnitConverterViewModel,
-    /// Which field's unit list is open.
-    picker: Option<u8>,
+    picker: Option<Picker>,
     search: TextEdit,
     fetching: bool,
     /// What the second value said when the page was last drawn: it is told
@@ -49,6 +48,25 @@ pub struct ConvPage {
     /// The row of the open unit list to scroll to: the keys moved the
     /// focus there.
     to_show: Option<usize>,
+}
+
+/// New rates go straight to the converter. Like GMNB's drop-down, the
+/// open list keeps its rows and selection until it closes.
+struct Picker {
+    which: u8,
+    chosen: Option<i32>,
+    units: Vec<UnitInfo>,
+}
+
+impl Picker {
+    fn matches(&self, search: &str) -> impl Iterator<Item = &UnitInfo> {
+        let q = search.trim().to_lowercase();
+        self.units.iter().filter(move |u| {
+            q.is_empty()
+                || u.name.to_lowercase().contains(&q)
+                || u.abbreviation.to_lowercase().contains(&q)
+        })
+    }
 }
 
 fn msg(m: Msg) -> AppMsg {
@@ -222,7 +240,12 @@ impl ConvPage {
     /// told, as upstream's (UnitConverter.xaml.cs:166-170): Escape and
     /// Delete clear nothing while one is open.
     fn set_picker(&mut self, which: Option<u8>) {
-        self.picker = which;
+        self.picker = which.map(|which| Picker {
+            which,
+            chosen: self.unit_of(which),
+            units: self.vm.units().to_vec(),
+        });
+        self.to_show = None;
         self.vm.set_drop_down_open(which.is_some());
     }
 
@@ -246,7 +269,7 @@ impl ConvPage {
     /// Alt+Up and Alt+Down close it. True if `kp` is one of them.
     pub fn unit_key(&mut self, kp: &KeyPress, focus: Option<ui::Id>, cx: &mut Cx) -> bool {
         let closed = input::closed_list_key(kp);
-        let Some(which) = self.picker else {
+        let Some(picker) = &self.picker else {
             let of = [1, 2].into_iter().find(|&w| focus == Some(unit_button(w)));
             let (Some(which), Some(key)) = (of, closed) else {
                 return false;
@@ -272,16 +295,15 @@ impl ConvPage {
         if kp.ctrl || kp.alt {
             return false;
         }
-        let rows: Vec<i32> = self.matches().iter().map(|m| m.0).collect();
-        let row = |u: i32| id(("unit", which, u));
+        let rows: Vec<i32> = picker.matches(&self.search.text).map(|u| u.id).collect();
+        let row = |u: i32| id(("unit", picker.which, u));
         let at = rows.iter().position(|&u| focus == Some(row(u)));
         let searching = focus == Some(search_id());
         let to = match (key, at) {
             (Named::Down, Some(at)) => at + 1,
             // Into the list: at the chosen unit, or the first found.
             (Named::Down, None) if searching => {
-                let chosen = self.unit_of(which);
-                let chosen = rows.iter().position(|&u| Some(u) == chosen);
+                let chosen = rows.iter().position(|&u| Some(u) == picker.chosen);
                 chosen.unwrap_or(0)
             }
             (Named::Up, Some(0)) => {
@@ -386,30 +408,6 @@ impl ConvPage {
         let open = self.picker_open();
         self.set_picker(None);
         open
-    }
-
-    /// The units the search leaves: id, name shown, name spoken (as
-    /// upstream's Unit.AccessibleName: a currency without the dash),
-    /// abbreviation.
-    fn matches(&self) -> Vec<(i32, String, String, String)> {
-        let q = self.search.text.trim().to_lowercase();
-        self.vm
-            .units()
-            .iter()
-            .filter(|u| {
-                q.is_empty()
-                    || u.name.to_lowercase().contains(&q)
-                    || u.abbreviation.to_lowercase().contains(&q)
-            })
-            .map(|u| {
-                (
-                    u.id,
-                    u.name.clone(),
-                    u.accessible_name.clone(),
-                    u.abbreviation.clone(),
-                )
-            })
-            .collect()
     }
 
     // ------------------------------------------------------------ view
@@ -547,7 +545,7 @@ impl ConvPage {
                 BODY,
                 msg(Msg::Units(Some(which))),
                 self.vm.is_drop_down_enabled(),
-                Some(self.picker == Some(which)),
+                Some(self.picker.as_ref().is_some_and(|p| p.which == which)),
                 true,
             );
             // Named after the unit it shows, as GMNB's drop-down (and
@@ -739,7 +737,8 @@ impl ConvPage {
     }
 
     pub fn overlay(&mut self, f: &mut Frame, area: Rect) {
-        let Some(which) = self.picker else { return };
+        let Some(picker) = &self.picker else { return };
+        let which = picker.which;
         let t = f.t;
         f.scrim(msg(Msg::Units(None)), false);
         let anchor = f
@@ -768,12 +767,11 @@ impl ConvPage {
             "Search units",
         );
         let list = list.take_top(list.h).0.inset_xy(0.0, mc::LIST_INNER_PAD_Y);
-        let current = self.unit_of(which);
-        let items = self.matches();
+        let items: Vec<_> = picker.matches(&self.search.text).collect();
         let sid = id(("unit-scroll", which));
         let off = f.scroll_begin(sid, list, "Units");
         let row_h = mc::UNIT_ROW_STEP;
-        if let Some(pos) = items.iter().position(|i| Some(i.0) == current)
+        if let Some(pos) = items.iter().position(|u| Some(u.id) == picker.chosen)
             && self.search.text.is_empty()
             && f.scrolls.get(&sid).is_none_or(|s| s.content == 0.0)
         {
@@ -785,27 +783,27 @@ impl ConvPage {
         f.arrows(Some(Arrows::List(sid)));
         let first = (off / row_h).floor().max(0.0) as usize;
         let last = ((off + list.h) / row_h).ceil() as usize + 1;
-        for (i, (uid, name, spoken, abbr)) in items.iter().enumerate().take(last).skip(first) {
+        for (i, unit) in items.iter().enumerate().take(last).skip(first) {
             let row = Rect::new(
                 list.x,
                 list.y - off + i as f32 * row_h,
                 list.w,
                 row_h - mc::UNIT_ROW_GAP,
             );
-            let sel = Some(*uid) == current;
+            let sel = Some(unit.id) == picker.chosen;
             f.row(
-                id(("unit", which, *uid)),
+                id(("unit", which, unit.id)),
                 row,
-                msg(Msg::Pick(which, *uid)),
+                msg(Msg::Pick(which, unit.id)),
                 sel,
-                spoken,
+                &unit.accessible_name,
             );
             let (a, n) = row
                 .inset_xy(mc::UNIT_ROW_PAD_X, 0.0)
                 .take_right(mc::UNIT_ABBR_W);
             f.label_fit(
                 n,
-                name,
+                &unit.name,
                 BODY,
                 txt::UNIT_ROW_MIN_SIZE,
                 if sel { t.accent_text } else { t.fg },
@@ -813,7 +811,7 @@ impl ConvPage {
             );
             f.label_fit(
                 a,
-                abbr,
+                &unit.abbreviation,
                 SMALL,
                 txt::UNIT_ABBR_MIN_SIZE,
                 t.fg_dim,
@@ -835,8 +833,11 @@ impl ConvPage {
 
     /// Enter in the search field picks the first match.
     pub fn activate_search(&mut self) {
-        if let (Some(which), Some(first)) = (self.picker, self.matches().first().map(|m| m.0)) {
-            self.set_unit(which, first);
+        let Some(picker) = &self.picker else { return };
+        let first = picker.matches(&self.search.text).next();
+        if let Some(unit) = first {
+            // The view model ignores a currency missing from the new rates.
+            self.set_unit(picker.which, unit.id);
             self.set_picker(None);
         }
     }
@@ -846,7 +847,6 @@ impl ConvPage {
 mod tests {
     use super::*;
     use crate::ui::{Frame, Icons, Input};
-    use std::collections::HashMap;
     use unitconv::CurrencyStatus;
 
     /// The page on Weight, whose units come in no other order.
@@ -895,7 +895,7 @@ mod tests {
             for chord in ["f4", "alt+down", "alt+up"] {
                 let after = typed_at(&mut page, button, chord);
                 assert_eq!(after, (true, Some(search_id())), "{chord}");
-                assert_eq!(page.picker, Some(which));
+                assert_eq!(page.picker.as_ref().unwrap().which, which);
                 // And close it again.
                 assert!(typed_at(&mut page, search_id(), chord).0);
                 assert!(!page.picker_open(), "{chord}");
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn the_arrows_move_about_the_open_unit_list() {
         let mut page = weights();
-        let units: Vec<i32> = page.matches().iter().map(|m| m.0).collect();
+        let units: Vec<i32> = page.vm.units().iter().map(|u| u.id).collect();
         let row = |i: usize| id(("unit", 1u8, units[i]));
         let chosen = units
             .iter()
@@ -946,20 +946,54 @@ mod tests {
         page
     }
 
-    /// New rates while the list of currencies is open, one more above the row
-    /// with the focus: the row's currency is chosen all the same. One that has
-    /// no rate any more is not, nor another in its place.
+    fn first_row(page: &mut ConvPage) -> ui::Node {
+        drawn(page, 760, 700)
+            .1
+            .into_iter()
+            .find(|n| n.role == accesskit::Role::ListBoxOption)
+            .unwrap()
+    }
+
+    /// Rates arrive between drawing the search results and pressing Enter.
+    /// Australia goes away, then comes back above the Bahamas on reopening.
+    #[test]
+    fn enter_in_search_takes_the_first_match_shown() {
+        let mut page = currencies_open();
+        page.search.set_text("dollar");
+        assert_eq!(first_row(&mut page).label, "Australia Dollar");
+        assert!(page.vm.start_currency_refresh());
+        page.currency_fetched(Ok(rates_without("AUD")));
+        page.activate_search();
+        assert!(!page.picker_open());
+        assert_eq!(page.vm.unit1().unwrap().abbreviation, "USD");
+
+        typed_at(&mut page, unit_button(1), "f4");
+        page.search.set_text("dollar");
+        assert_eq!(first_row(&mut page).label, "Bahamas Dollar");
+        assert!(page.vm.start_currency_refresh());
+        page.currency_fetched(Ok(unitconv::CurrencySnapshot::bundled()));
+        page.activate_search();
+        assert!(!page.picker_open());
+        assert_eq!(page.vm.unit1().unwrap().abbreviation, "BSD");
+    }
+
+    /// The focused row stays visible and takes the arrow keys even if its
+    /// currency is gone. Only a currency with a rate can be chosen.
     #[test]
     fn new_rates_leave_the_open_list_its_currencies() {
         for (new, chosen) in [("XXX", "AUD"), ("AUD", "USD")] {
             let mut page = currencies_open();
             page.search.set_text("aud");
-            let australia = page.matches()[0].0;
-            page.search.set_text("");
+            let picker = page.picker.as_ref().unwrap();
+            let australia = picker.matches(&page.search.text).next().unwrap().id;
+            let row = id(("unit", 1u8, australia));
+            assert_eq!(typed_at(&mut page, search_id(), "down"), (true, Some(row)));
             assert!(page.vm.start_currency_refresh());
             page.currency_fetched(Ok(rates_without(new)));
+            assert_eq!(first_row(&mut page).id, row);
+            assert_eq!(typed_at(&mut page, row, "up"), (true, Some(search_id())));
 
-            let (mut toasts, mut focus) = (Vec::new(), Some(id(("unit", 1u8, australia))));
+            let (mut toasts, mut focus) = (Vec::new(), Some(row));
             let mut cx = Cx {
                 toasts: &mut toasts,
                 clipboard: None,
@@ -979,13 +1013,13 @@ mod tests {
     fn new_rates_leave_a_row_held_down_its_currency() {
         for new in ["XXX", "AUD"] {
             let mut page = currencies_open();
-            let before: HashMap<i32, String> =
-                page.matches().into_iter().map(|u| (u.0, u.1)).collect();
             assert!(page.vm.start_currency_refresh());
             page.currency_fetched(Ok(rates_without(new)));
-            for (unit, name, ..) in page.matches() {
-                let held = before.get(&unit).unwrap_or(&name);
-                assert_eq!(*held, name, "without {new}");
+            let held = &page.picker.as_ref().unwrap().units;
+            for unit in page.vm.units() {
+                if let Some(row) = held.iter().find(|row| row.id == unit.id) {
+                    assert_eq!(row.name, unit.name, "without {new}");
+                }
             }
         }
     }
@@ -1028,21 +1062,7 @@ mod tests {
             to_show: None,
         };
         page.vm.set_current_mode(ConverterMode::Currency);
-        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
-        let (mut text, mut icons, input) =
-            (crate::text::Text::new(), Icons::default(), Input::default());
-        let mut scrolls = std::collections::HashMap::new();
-        let mut f = Frame::new(
-            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
-            &mut text,
-            &mut icons,
-            crate::theme::Theme::new(false, None),
-            &input,
-            &mut scrolls,
-            true,
-        );
-        page.view(&mut f, Rect::new(0.0, 46.0, 760.0, 654.0));
-        let labels: Vec<String> = crate::a11y::exported(f.nodes.as_ref().unwrap())
+        let labels: Vec<String> = crate::a11y::exported(&drawn(&mut page, 760, 700).1)
             .into_iter()
             .filter(|(r, ..)| *r == accesskit::Role::Label)
             .map(|(_, n, _)| n)
@@ -1105,21 +1125,18 @@ mod tests {
         let key = |k: u32| vec![id(("conv-key", k))];
         assert_eq!(typed(&mut page, "7"), key(conv::DIGIT0 + 7));
         assert_eq!(typed(&mut page, "backspace"), key(conv::BACK));
-        page.picker = Some(0);
+        page.set_picker(Some(1));
         assert_eq!(typed(&mut page, "8"), key(conv::DIGIT0 + 8));
         assert!(typed(&mut page, "backspace").is_empty());
         assert!(typed(&mut page, "delete").is_empty());
-        page.picker = None;
+        page.set_picker(None);
         assert_eq!(typed(&mut page, "delete"), key(conv::CLEAR));
         let end = page.deadline().expect("lit");
         assert!(page.tick(end));
         assert_eq!(page.deadline(), None);
     }
 
-    /// The page in a window of `w` by `h`: how much of its values is
-    /// scrolled out of view, the keypad's top, and the places of the values
-    /// shown under "About equal to", those read to assistive technology.
-    fn seen(page: &mut ConvPage, w: u32, h: u32) -> (f32, f32, Vec<Rect>) {
+    fn drawn(page: &mut ConvPage, w: u32, h: u32) -> (f32, Vec<ui::Node>) {
         let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
         let (mut text, mut icons, input) =
             (crate::text::Text::new(), Icons::default(), Input::default());
@@ -1133,12 +1150,22 @@ mod tests {
             &mut scrolls,
             true,
         );
-        page.view(&mut f, Rect::new(0.0, 46.0, w as f32, h as f32 - 46.0));
-        let nodes = f.nodes.take().unwrap();
+        let body = Rect::new(0.0, 46.0, w as f32, h as f32 - 46.0);
+        page.view(&mut f, body);
+        page.overlay(&mut f, body);
+        let nodes = f.take_nodes().unwrap();
+        (scrolls[&id("conv-values")].max(), nodes)
+    }
+
+    /// The page in a window of `w` by `h`: how much of its values is
+    /// scrolled out of view, the keypad's top, and the places of the values
+    /// shown under "About equal to", those read to assistive technology.
+    fn seen(page: &mut ConvPage, w: u32, h: u32) -> (f32, f32, Vec<Rect>) {
+        let (hidden, nodes) = drawn(page, w, h);
         let of = |id| nodes.iter().find(|n| n.id == id).map(|n| n.rect);
         let values = (0..99usize).filter_map(|i| of(id(("supp", i)))).collect();
         let pad = of(id("conv-pad")).unwrap().y;
-        (scrolls[&id("conv-values")].max(), pad, values)
+        (hidden, pad, values)
     }
 
     /// Currency's values fit a new window, 360x600, and one of 380x640,
