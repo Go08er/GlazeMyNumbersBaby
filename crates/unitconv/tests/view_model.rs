@@ -12,6 +12,7 @@ use chrono::TimeDelta;
 use common::*;
 use unitconv::currency::{
     CurrencyDataSource, CurrencyError, CurrencyRate, CurrencySnapshot, NetworkAccessBehavior,
+    save_cache,
 };
 use unitconv::data_loader::unit_ids::*;
 use unitconv::view_model::PASTE_ERROR_STRING;
@@ -949,6 +950,35 @@ fn caches_fetched_rates_and_reloads_them() {
     );
     let mut second = second;
     assert!(!second.start_automatic_currency_fetch());
+}
+
+/// The cache is older than the rates built in and lacks a chosen currency they
+/// have: they are the ones used, and the pair is still chosen, also for the
+/// next start.
+#[test]
+fn an_older_cache_does_not_lose_the_chosen_pair() {
+    let mut old = snapshot_at(fixture_time() - TimeDelta::days(30));
+    old.currencies.retain(|c| c.code != "GBP");
+    let path = temp_cache_path("without-a-chosen-one");
+    save_cache(&path, &old).unwrap();
+
+    let mut vm = UnitConverterViewModel::new(ViewModelConfig {
+        currency_cache_path: Some(path),
+        fallback_snapshot: Some(fixture_snapshot()),
+        clock: Some(clock_after_fixture(TimeDelta::hours(1))),
+        preferences: ConverterPreferences {
+            currency_from: Some("GBP".into()),
+            currency_to: Some("CHF".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    vm.set_current_mode(ConverterMode::Currency);
+    assert_eq!(vm.currency_data_source(), Some(CurrencyDataSource::Bundled));
+    assert_eq!(pair(&vm), ["GBP", "CHF"]);
+    let saved = vm.preferences();
+    assert_eq!(saved.currency_from.as_deref(), Some("GBP"));
+    assert_eq!(saved.currency_to.as_deref(), Some("CHF"));
 }
 
 #[test]

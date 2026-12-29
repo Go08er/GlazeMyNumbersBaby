@@ -692,6 +692,7 @@ impl ConverterDataLoader for CurrencyDataLoader {
         // RegisterForNetworkBehaviorChanges: report the current behaviour.
         self.on_network_behavior_changed(self.network_access_behavior);
 
+        let chosen = self.last_used_currencies.clone();
         let mut did_load = self.try_load_data_from_cache();
 
         // A snapshot bundled with a newer build beats an older cache.
@@ -705,7 +706,9 @@ impl ConverterDataLoader for CurrencyDataLoader {
         };
         if !did_load || fallback_is_newer() {
             // The original tries the web here; that is the caller's job
-            // (needs_web_refresh), so use the offline snapshot meanwhile.
+            // (needs_web_refresh), so use the offline snapshot meanwhile. The
+            // cache may lack a chosen currency that this one has.
+            self.last_used_currencies = chosen;
             did_load = self.load_fallback_snapshot() || did_load;
         }
 
