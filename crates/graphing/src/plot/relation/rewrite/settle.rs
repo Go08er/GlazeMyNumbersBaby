@@ -7,11 +7,14 @@
 
 use std::collections::VecDeque;
 
+use super::cancel::with;
 use super::poly::{Mono, Poly};
 use super::{All, Any, Claim, Head, MOST_ALTERNATIVES, MOST_CHOICES, Rewriter, Sign};
-use crate::ast::{BinOp, Expr, Func};
+use crate::ast::{BinOp, Func};
 use crate::big::Rat;
-use crate::simplify::neg;
+use crate::equation::Axis;
+use crate::flat::{Down, Expr, Part, Put, View};
+use crate::simplify::build::neg;
 
 impl Rewriter<'_> {
     /// `all` and the domain of the relation as typed, without what follows
@@ -46,7 +49,7 @@ impl Rewriter<'_> {
             if let Some(n) = self.opposite(&c, &known, &kept) {
                 // Neither above 0 nor below it: 0, a line, where the search
                 // would see two areas that end at each other.
-                kept[n] = Claim::Zero(kept[n].expr().clone());
+                kept[n] = Claim::Zero(kept[n].expr().to_expr());
                 kept.extend(rest.cloned());
                 let all = self.expand(kept, 1)?.pop()?;
                 return self.settle(all, &All::new());
@@ -73,12 +76,13 @@ impl Rewriter<'_> {
 
     /// a^b where a is known to be 0 is defined just where b > 0.
     fn at_zero_base(&mut self, c: &Claim, known: &[Poly]) -> Claim {
-        if let Claim::Defined(Expr::Bin(BinOp::Pow, a, b)) = c
+        if let Claim::Defined(e) = c
+            && let View::Bin(BinOp::Pow, a, b) = e.part().view()
             && Self::varies(b)
             && let Some(a) = self.read(a, true)
             && self.value(&a, known).is_some_and(|v| v.is_zero())
         {
-            return Claim::bound(neg((**b).clone()), true);
+            return Claim::bound(neg(b.to_expr()), true);
         }
         c.clone()
     }
@@ -101,12 +105,12 @@ impl Rewriter<'_> {
             return follows;
         }
         // (By what it is there: y − |x + y| ≤ 0 holds where x is 0.)
-        let mut e = c.expr().clone();
+        let mut e = c.expr().to_expr();
         for q in known {
-            let ways = [Expr::X, Expr::Y].into_iter();
-            let mut told = ways.filter_map(|v| Some((self.told(q, &v)?, v)));
+            let ways = [Axis::X, Axis::Y].into_iter();
+            let mut told = ways.filter_map(|v| Some((self.told(q, v)?, v)));
             if let Some((there, v)) = told.next() {
-                e = e.map(&|n| (*n == v).then(|| there.clone()));
+                e = with(e.part(), v, &there);
             }
         }
         match self.step(&c.of_expr(e))?.as_slice() {
@@ -134,7 +138,7 @@ impl Rewriter<'_> {
         };
         // (Where the product is defined goes without saying; where one of
         // its factors is 0, no more.)
-        let Some(domain) = self.conditions(product) else {
+        let Some(domain) = self.conditions(product.part()) else {
             return vec![all];
         };
         let any = self.expand(all.clone(), MOST_ALTERNATIVES);
@@ -147,7 +151,7 @@ impl Rewriter<'_> {
         let lines = self.uncovered(settled);
         // (Areas could lie on each other.)
         let mut is_line = |all: &All| match all.first() {
-            Some(Claim::Zero(e)) => !self.may_fill(e),
+            Some(Claim::Zero(e)) => !self.may_fill(e.part()),
             _ => false,
         };
         if lines.iter().all(&mut is_line) {
@@ -194,7 +198,7 @@ impl Rewriter<'_> {
         let p = self.remainder(p, known);
         for k in kept {
             let Claim::Sign(q, t) = k else { continue };
-            let q = self.form(q)?;
+            let q = self.form(q.part())?;
             let q = self.remainder(&q, known);
             let Some(r) = p.multiple_of(&q, &self.work) else {
                 continue;
@@ -382,13 +386,13 @@ impl Rewriter<'_> {
     /// Whether all of `claims` seem to be ≤ 0 somewhere on p = 0, and one of
     /// them 0: max(x, y) ≤ y is where x = y, and two areas that meet there
     /// are both open. (Where no point of p = 0 is to be had, it may be.)
-    fn open_along(&self, claims: &[&Expr], p: &Poly) -> bool {
+    fn open_along(&self, claims: &[Part<'_>], p: &Poly) -> bool {
         let at = [0.375, 1.625, 4.25, -0.375, -1.625, -4.25];
-        let all = |v: &Expr| -> Option<Vec<_>> {
-            let values = claims.iter().map(|e| self.along(e, p, v, &at));
+        let all = |v: Axis| -> Option<Vec<_>> {
+            let values = claims.iter().map(|&e| self.along(e, p, v, &at));
             values.collect()
         };
-        let Some(values) = all(&Expr::X).or_else(|| all(&Expr::Y)) else {
+        let Some(values) = all(Axis::X).or_else(|| all(Axis::Y)) else {
             return true;
         };
         (0..at.len()).any(|n| {
@@ -399,14 +403,14 @@ impl Rewriter<'_> {
 
     /// Whether `e` may be 0 over an area, as |x| − x and ⌊x⌋ − ⌊y⌋ are:
     /// `false` is certain of any area intervals can prove.
-    pub(super) fn may_fill(&mut self, e: &Expr) -> bool {
+    pub(super) fn may_fill(&mut self, e: Part<'_>) -> bool {
         self.piece_may_fill(e, 1 << MOST_CHOICES)
     }
 
     /// Piece by piece: |u| is u or −u, a max or min one of its arguments. A
     /// piece without steps that is 0 over an area is 0 all over.
     /// (With more than `most` pieces it isn't looked into.)
-    fn piece_may_fill(&mut self, e: &Expr, most: usize) -> bool {
+    fn piece_may_fill(&mut self, e: Part<'_>, most: usize) -> bool {
         let Some((node, offers)) = choice_in(e) else {
             return self.varies_only_by_steps(e);
         };
@@ -415,47 +419,61 @@ impl Rewriter<'_> {
             return true;
         }
         offers.iter().any(|offer| {
-            let piece = e.map(&|n| (*n == node).then(|| offer.clone()));
-            self.piece_may_fill(&piece, each)
+            let piece = e.map(|n| match n == node {
+                true => Put::Other(offer.clone()),
+                false => Put::Node,
+            });
+            self.piece_may_fill(piece.part(), each)
         })
     }
 
     /// Whether nothing of `e` is sure to vary where its steps (⌊·⌋, mod …)
     /// don't. ⌊x⌋ − y does, by its −y. (⌊x⌋·y − y may not: it is 0 for
     /// 1 ≤ x < 2, so a term counts only if no step is beside it.)
-    fn varies_only_by_steps(&mut self, e: &Expr) -> bool {
+    fn varies_only_by_steps(&mut self, e: Part<'_>) -> bool {
         let Some(p) = self.read(e, true) else {
             return true;
         };
         let steady = |m: &Mono| -> Vec<(usize, i32)> {
-            let steady = |&(n, _): &(usize, i32)| !self.atoms[n].e.any(&is_step);
+            let steady = |&(n, _): &(usize, i32)| !self.atoms[n].e.part().any(is_step);
             m.factors().filter(steady).collect()
         };
         let all: Vec<_> = p.terms().map(|(m, _)| (m, steady(m))).collect();
         !all.iter().any(|(m, own)| {
-            let varies = own.iter().any(|(n, _)| Self::varies(&self.atoms[*n].e));
+            let varies = own
+                .iter()
+                .any(|(n, _)| Self::varies(self.atoms[*n].e.part()));
             let alone = all.iter().filter(|(_, other)| other == own).count() == 1;
             varies && alone && own.len() == m.factors().count()
         })
     }
 }
 
-pub(super) fn is_step(e: &Expr) -> bool {
+pub(super) fn is_step(e: Part<'_>) -> bool {
     use Func::{Ceil, Floor, Mod, Round};
-    matches!(e, Expr::Call(Floor | Ceil | Round | Func::Sign | Mod, _))
+    matches!(
+        e.view(),
+        View::Call(Floor | Ceil | Round | Func::Sign | Mod, _)
+    )
 }
 
 /// The first |·|, max or min in `e`, and what it can be.
-fn choice_in(e: &Expr) -> Option<(Expr, Vec<Expr>)> {
-    let mut found = None;
-    e.visit(&mut |n| {
-        let Expr::Call(f, args) = n else { return };
-        let offers = match f {
-            Func::Abs => vec![args[0].clone(), neg(args[0].clone())],
-            Func::Max | Func::Min => args.clone(),
-            _ => return,
-        };
-        found.get_or_insert_with(|| (n.clone(), offers));
-    });
-    found
+fn choice_in(e: Part<'_>) -> Option<(Part<'_>, Vec<Expr>)> {
+    e.down(|n| match offers(n) {
+        Some((_, offers)) => Down::Stop((n, offers)),
+        None => Down::Into,
+    })
+}
+
+/// If `e` is an |·|, a max or a min: which, and what it can be. (|u| is u or
+/// −u, the greater of the two.)
+pub(super) fn offers(e: Part<'_>) -> Option<(Func, Vec<Expr>)> {
+    let View::Call(f @ (Func::Abs | Func::Max | Func::Min), args) = e.view() else {
+        return None;
+    };
+    let mut all: Vec<Expr> = args.in_order().into_iter().map(Part::to_expr).collect();
+    if f == Func::Abs {
+        all.push(neg(all[0].clone()));
+    }
+    Some((f, all))
 }

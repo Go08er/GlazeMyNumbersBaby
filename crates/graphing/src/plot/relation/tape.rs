@@ -18,10 +18,10 @@
 mod price;
 
 use super::Rect;
-use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::ast::{BinOp, Constant, Func};
 use crate::compile::{CompileOptions, Ratio, Reading, Written, slider, written_as};
 use crate::equation::Axis;
-use crate::flat::{Asks, Below, FromLast, Part, View};
+use crate::flat::{self, Asks, Below, FromLast, Part, View};
 use crate::functions::{SMALL_COUNT, TrigUnit};
 use crate::interval::{Dec, DecInterval, Interval, elem, is_odd, unit_scale};
 use std::array::from_fn;
@@ -205,7 +205,7 @@ thread_local! {
 
 impl Tape {
     /// `e`, its literals folded (`compile::fold_literals`).
-    pub(super) fn new(e: &Expr, opts: &CompileOptions<'_>) -> Tape {
+    pub(super) fn new(e: &flat::Expr, opts: &CompileOptions<'_>) -> Tape {
         let mut b = Builder {
             opts,
             rules: Rules {
@@ -218,7 +218,7 @@ impl Tape {
             registers: 2,
             known: HashMap::new(),
         };
-        let out = b.expr(e.flat().part());
+        let out = b.expr(e.part());
         b.finish(out)
     }
 
@@ -1407,7 +1407,7 @@ mod tests {
     use super::*;
     use crate::ast::Lit;
     use crate::compile::fold_literals;
-    use crate::flat::{self, New, What};
+    use crate::flat::{Expr, New, What};
     use crate::interval::derivs_valid;
     use crate::plot::IntervalFn;
 
@@ -1440,15 +1440,15 @@ mod tests {
 
     fn typed(digits: &str) -> Expr {
         let v: f64 = digits.parse().unwrap();
-        Expr::Num(v, Lit::typed(v, digits))
+        Expr::leaf(What::Num(v, Lit::typed(v, digits)))
     }
 
     fn leaf(rng: &mut Rng) -> Expr {
         match rng.below(10) {
-            0..=3 => Expr::X,
-            4..=6 => Expr::Y,
-            7 => Expr::Var(rng.pick(&SLIDERS).0.into()),
-            8 => Expr::Const(rng.pick(&[Constant::Pi, Constant::E])),
+            0..=3 => Expr::leaf(What::X),
+            4..=6 => Expr::leaf(What::Y),
+            7 => Expr::leaf(What::Var(rng.pick(&SLIDERS).0.into())),
+            8 => Expr::leaf(What::Const(rng.pick(&[Constant::Pi, Constant::E]))),
             _ => typed(rng.pick(&[
                 "0",
                 "1",
@@ -1480,16 +1480,12 @@ mod tests {
                     ("1000001", "2"),
                     ("1000001", "1"),
                 ]);
-                Expr::bin(BinOp::Div, typed(p), typed(q))
+                Expr::bin(BinOp::Div, typed(p), typed(q).part())
             }
-            6 => Expr::bin(BinOp::Add, typed("0.1"), typed("0.9")),
+            6 => Expr::bin(BinOp::Add, typed("0.1"), typed("0.9").part()),
             _ => return None,
         };
-        Some(if rng.below(3) == 0 {
-            Expr::Neg(Box::new(e))
-        } else {
-            e
-        })
+        Some(if rng.below(3) == 0 { Expr::minus(e) } else { e })
     }
 
     const UNARY: [Func; 36] = [
@@ -1551,8 +1547,6 @@ mod tests {
 
     fn random(rng: &mut Rng, depth: u32) -> Expr {
         flat::write(Place::Any(depth), |place| random_node(rng, place))
-            .part()
-            .tree()
     }
 
     fn random_node(rng: &mut Rng, place: Place) -> New<Place> {
@@ -1564,11 +1558,11 @@ mod tests {
             _ => None,
         };
         if let Some(e) = known {
-            return New::Ready(e.flat());
+            return New::Ready(e);
         }
         let (Place::Any(depth) | Place::Exponent(depth) | Place::Count(depth)) = place;
         if depth == 0 || rng.below(6) == 0 {
-            return New::Ready(leaf(rng).flat());
+            return New::Ready(leaf(rng));
         }
         let any = || Place::Any(depth - 1);
         match rng.below(12) {
@@ -1634,9 +1628,10 @@ mod tests {
 
     impl Walk {
         fn new(e: &Expr, opts: &CompileOptions<'_>) -> Walk {
+            let in_x = IntervalFn::new(e.clone(), opts);
             Walk {
-                in_x: IntervalFn::new(e.clone(), opts),
-                in_y: IntervalFn::new(e.swap_xy(), opts),
+                in_y: in_x.swapped(),
+                in_x,
             }
         }
 
@@ -1786,7 +1781,7 @@ mod tests {
             let depth = 1 + rng.below(4) as u32;
             let mut e = random(&mut rng, depth);
             if n % 2 == 0 {
-                e = fold_literals(&e, &opts);
+                e = fold_literals(e.part(), &opts);
             }
             let (tape, walk) = (Tape::new(&e, &opts), Walk::new(&e, &opts));
             for _ in 0..24 {
@@ -1912,7 +1907,7 @@ mod tests {
     /// F of an equation `F = 0`, as a [`super::super::Field`] folds it.
     fn field(text: &str, opts: &CompileOptions<'_>) -> Expr {
         let eq = crate::Equation::parse(text).expect("it parses");
-        fold_literals(eq.implicit().expect("a relation"), opts)
+        fold_literals(eq.implicit().expect("a relation").part(), opts)
     }
 
     #[test]
@@ -1980,8 +1975,7 @@ mod tests {
     #[test]
     fn there_is_no_gradient_across_a_jump() {
         let opts = CompileOptions::default();
-        let steps = Expr::call1(Func::Floor, Expr::X);
-        let tape = Tape::new(&Expr::bin(BinOp::Add, steps, Expr::Y), &opts);
+        let tape = Tape::new(&field("floor(x) + y = 0", &opts), &opts);
         let i = Interval::new;
         let (across, beside) = (i(0.5, 1.5), i(0.5, 0.75));
         let gradient = |x| {

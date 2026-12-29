@@ -3,10 +3,12 @@
 //! its areas apart and its edge drawn only where F as typed is 0.
 
 use super::*;
+use crate::ast::BinOp;
 use crate::big::{LIMBS, MAX_BITS};
 use crate::functions::TrigUnit;
 use crate::parser::parse_expression;
 use crate::plot::{Cancel, PlotOptions, Point, Polyline, total_area, total_length};
+use crate::simplify::build::sub;
 use crate::viewport::Viewport;
 
 /// The sliders of every relation here.
@@ -34,8 +36,11 @@ const US_AT_ONCE: f64 = 500.0;
 
 /// `text` as the claims it makes: one `=`, or a chain of `<` and `<=`.
 fn typed(text: &str) -> All {
-    let side = |s: &str| parse_expression(s).unwrap_or_else(|e| panic!("{text}: {e}"));
-    let minus = |l: &str, r: &str| crate::simplify::sub(side(l), side(r));
+    let side = |s: &str| match parse_expression(s) {
+        Ok(e) => e.flat(),
+        Err(e) => panic!("{text}: {e}"),
+    };
+    let minus = |l: &str, r: &str| sub(side(l), side(r));
     if !text.contains('<') {
         let (l, r) = text.split_once('=').expect("a relation");
         return vec![Claim::Zero(minus(l, r))];
@@ -45,7 +50,7 @@ fn typed(text: &str) -> All {
     let claim = |w: &[&str]| {
         let (l, r) = (w[0].trim_start_matches('='), w[1].trim_start_matches('='));
         // Keep both sides, even zero, as equation::condition does.
-        let g = Expr::bin(crate::ast::BinOp::Sub, side(l), side(r));
+        let g = Expr::bin(BinOp::Sub, side(l), side(r).part());
         Claim::sign(g, !w[1].starts_with('='))
     };
     sides.windows(2).map(claim).collect()
@@ -721,8 +726,8 @@ mod oracle {
     //! docs/ti-conventions.md, and by none of the rewriter's code.
 
     use super::*;
-    use crate::ast::{BinOp, Constant};
-    use crate::compile::{Reading, Written, written};
+    use crate::ast::Constant;
+    use crate::compile::{Reading, Written, written_as};
     use rug::float::Constant as Mp;
     use rug::ops::Pow;
     use rug::{Float, Rational};
@@ -840,36 +845,32 @@ mod oracle {
 
     impl At {
         /// `e` here, or `None` where it is undefined.
-        fn value(&self, e: &Expr) -> Option<Val> {
-            let quotient =
-                |a: &Val, b: &Val| (!b.is_zero()).then(|| both(a, b, |a, b| a / b, |a, b| a / b));
-            match e {
-                Expr::Num(v, lit) => Some(exact(lit.rat(*v).expect("typed").to_gmp())),
-                Expr::Const(Constant::Pi) => near(pi()),
-                Expr::Const(Constant::E) => near(Float::with_val(BITS, 1).exp()),
-                Expr::X => Some(self.x.clone()),
-                Expr::Y => Some(self.y.clone()),
-                Expr::Var(n) => {
-                    let (_, v) = SLIDERS.iter().find(|(name, _)| name == n)?;
+        fn value(&self, e: Part<'_>) -> Option<Val> {
+            e.up_some(|e, below| match e.view() {
+                View::Num(v, lit) => Some(exact(lit.rat(v).expect("typed").to_gmp())),
+                View::Const(Constant::Pi) => near(pi()),
+                View::Const(Constant::E) => near(Float::with_val(BITS, 1).exp()),
+                View::X => Some(self.x.clone()),
+                View::Y => Some(self.y.clone()),
+                View::Var(n) => {
+                    let (_, v) = SLIDERS.iter().find(|(name, _)| *name == n)?;
                     Some(exact(Rational::from_f64(*v)?))
                 }
-                Expr::Neg(a) => Some(self.value(a)?.negated()),
-                Expr::Degrees(a) => self.value(a),
-                Expr::Bin(op, a, b) => {
-                    let (u, v) = (self.value(a)?, self.value(b)?);
+                View::Neg(_) => Some(below.one().negated()),
+                View::Degrees(_) => Some(below.one()),
+                View::Bin(op, _, b) => {
+                    let (u, v) = below.two();
                     match op {
                         BinOp::Add => Some(both(&u, &v, |a, b| a + b, |a, b| a + b)),
                         BinOp::Sub => Some(u.minus(&v)),
                         BinOp::Mul => Some(both(&u, &v, |a, b| a * b, |a, b| a * b)),
-                        BinOp::Div => quotient(&u, &v),
+                        BinOp::Div if v.is_zero() => None,
+                        BinOp::Div => Some(both(&u, &v, |a, b| a / b, |a, b| a / b)),
                         BinOp::Pow => power(&u, &v, b),
                     }
                 }
-                Expr::Call(f, args) => {
-                    let args = args.iter().map(|a| self.value(a));
-                    self.call(*f, &args.collect::<Option<Vec<_>>>()?)
-                }
-            }
+                View::Call(f, _) => self.call(f, &below.collect::<Vec<_>>()),
+            })
         }
 
         fn call(&self, f: Func, args: &[Val]) -> Option<Val> {
@@ -1001,7 +1002,7 @@ mod oracle {
 
         /// Whether the two are one curve, a number times each other: so they
         /// are at three points on none of the curves tried.
-        fn are_one(&self, a: &Expr, b: &Expr) -> bool {
+        fn are_one(&self, a: Part<'_>, b: Part<'_>) -> bool {
             let ratio = |(x, y): ((i32, i32), (i32, i32))| {
                 let (x, y) = (exact(Rational::from(x)), exact(Rational::from(y)));
                 let at = At {
@@ -1057,12 +1058,13 @@ mod oracle {
             if is_region && has_edge && any.iter().any(inside) {
                 return Some("a line inside an area");
             }
-            let line = |all: &All| {
+            let lines = edges.iter().filter_map(|all| {
                 let mut lines = all.iter().filter(|c| c.has_line() && self.is_zero(c));
-                lines.next().map(|c| c.expr().clone())
-            };
-            let lines: Vec<Expr> = edges.iter().filter_map(|all| line(all)).collect();
-            let is_twice = |(n, e): (usize, &Expr)| lines[..n].iter().any(|o| self.are_one(e, o));
+                lines.next().map(|c| c.expr())
+            });
+            let lines: Vec<Part<'_>> = lines.collect();
+            let is_twice =
+                |(n, e): (usize, &Part<'_>)| lines[..n].iter().any(|o| self.are_one(*e, *o));
             if is_region && lines.iter().enumerate().any(is_twice) {
                 return Some(TWICE);
             }
@@ -1081,7 +1083,7 @@ mod oracle {
 
     /// b^k, the exponent written `e`: an integer power, a real root for a
     /// ratio of integers written, else by a positive base.
-    fn power(b: &Val, k: &Val, e: &Expr) -> Option<Val> {
+    fn power(b: &Val, k: &Val, e: Part<'_>) -> Option<Val> {
         let varies = e.contains_x() || e.contains_y();
         let of_size = |odd: bool| {
             let v = of_positive_base(&b.abs(), k)?;
@@ -1096,7 +1098,7 @@ mod oracle {
                 _ => of_size(n % 2 != 0),
             };
         }
-        match written(e, Reading::Typed) {
+        match written_as(e, Reading::Typed) {
             Some(Written::Ratio(r)) if r.odd_q() => of_size(r.odd_p()),
             _ => of_positive_base(b, k),
         }
@@ -1142,8 +1144,8 @@ mod oracle {
     /// A point where `any` is no rewriting of `text`, and why.
     fn fault(text: &str, any: &Any, unit: TrigUnit) -> Option<String> {
         let typed = typed(text);
-        let is_angle = |e: &Expr| matches!(e, Expr::Call(f, _) if f.takes_angle());
-        let angles = typed.iter().any(|c| c.expr().any(&is_angle));
+        let is_angle = |e: Part<'_>| matches!(e.view(), View::Call(f, _) if f.takes_angle());
+        let angles = typed.iter().any(|c| c.expr().any(is_angle));
         fault_at(text, any, unit, &coordinates(unit, angles))
     }
 

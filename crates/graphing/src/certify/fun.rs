@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::ast::{self, BinOp, Func};
+use crate::ast::{BinOp, Func};
 use crate::compile::{CompileOptions, Reading, syntactic_rational, written_as};
 use crate::flat::{Asks, Below, Down, Expr, Part, Put, View, What};
 use crate::interval::{Ctx, DecInterval, Interval, Series, series};
@@ -318,12 +318,12 @@ pub struct Fun<'a> {
 
 impl<'a> Fun<'a> {
     pub fn new(
-        expr: &ast::Expr,
+        expr: &Expr,
         opts: CompileOptions<'a>,
         budget: u64,
         cancel: Option<&'a AtomicBool>,
     ) -> Fun<'a> {
-        let expr = canonical(expr.flat().part());
+        let expr = canonical(expr.part());
         Fun {
             eval: expr.clone(),
             expr,
@@ -1075,7 +1075,7 @@ impl<'a> Fun<'a> {
         if let Some((_, f)) = self.folds.borrow().iter().find(|(k, _)| k.part() == e) {
             return f.clone();
         }
-        let f = crate::compile::fold_literals(&e.tree(), &self.opts).flat();
+        let f = crate::compile::fold_literals(e, &self.opts);
         let f = (f.part() != e).then(|| std::sync::Arc::new(f));
         let mut folds = self.folds.borrow_mut();
         // (Bounded: past that, folded afresh each time.)
@@ -1809,7 +1809,7 @@ mod tests {
 
     fn read(text: &str) -> Expr {
         let eq = crate::Equation::parse(text).unwrap();
-        eq.explicit().unwrap().1.flat()
+        eq.explicit().unwrap().1.clone()
     }
 
     #[test]
@@ -1860,7 +1860,7 @@ mod tests {
     #[test]
     fn kinks_of_a_wide_min_in_their_order() {
         let e = read("min(1,x,2,-x)+max(3,4,5)");
-        let f = Fun::new(&e.part().tree(), CompileOptions::default(), 1000, None);
+        let f = Fun::new(&e, CompileOptions::default(), 1000, None);
         let pairs = ["1-x", "1-(-x)", "x-2", "x-(-x)", "2-(-x)"];
         assert_eq!(f.kink_args(), pairs.map(read));
     }

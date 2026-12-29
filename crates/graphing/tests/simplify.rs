@@ -20,7 +20,7 @@ fn case(s: &str) -> Case {
     let text = format!("y={s}");
     let eq = Equation::parse(&text).unwrap();
     Case {
-        f: eq.explicit().unwrap().1.flat(),
+        f: eq.explicit().unwrap().1.clone(),
     }
 }
 

@@ -25,7 +25,7 @@ use graphing::interval::{Ctx, Dec, DecInterval, Interval, derivs_valid, elem, ta
 /// f's Taylor coefficients through order 3 on the box [lo, hi].
 fn series(src: &str, lo: f64, hi: f64) -> graphing::interval::Series {
     let eq = Equation::parse(&format!("y={src}")).unwrap();
-    let (_, f) = eq.explicit().unwrap();
+    let f = &eq.explicit().unwrap().1.part().tree();
     taylor(
         f,
         Interval::new(lo, hi),

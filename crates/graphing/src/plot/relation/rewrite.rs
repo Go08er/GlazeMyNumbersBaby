@@ -45,10 +45,11 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 
 use super::{Condition, Field, Want};
-use crate::ast::{Expr, Func, Lit};
+use crate::ast::{Func, Lit};
 use crate::big::Rat;
 use crate::compile::{CompileOptions, fold_literals};
-use crate::simplify::div;
+use crate::flat::{Expr, Part, View};
+use crate::simplify::build::{div, neg, pow_rat};
 use poly::{Poly, Work};
 
 /// The largest relation that is rewritten (nodes): the work grows with the
@@ -96,14 +97,15 @@ pub(super) fn region(
 fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
     let f = readable(f, opts)?;
     let mut r = Rewriter::new(opts);
-    let domain = r.conditions(&f)?;
+    let domain = r.conditions(f.part())?;
     r.learn(&domain);
     // Only shorten the original relation. Multiplying out again after
     // clearing denominators loses the tight enclosure of their factors.
-    let f = if r.zero(&f).or_else(|| r.splits_alone(&f)).is_some() {
+    let is_short = r.zero(f.part()).or_else(|| r.splits_alone(f.part()));
+    let f = if is_short.is_some() {
         f
     } else {
-        r.shorter(&f)?
+        r.shorter(f.part())?
     };
     let any = r.expand(vec![Claim::Zero(f)], MOST_ALTERNATIVES)?;
     let mut settled = Any::new();
@@ -140,8 +142,9 @@ fn region_claims(
     // For two constant bounds on one fraction we can share the sign
     // of the denominator, even if neither bound alone becomes shorter.
     let between = |left: &Expr, right: &Expr| {
-        matches!((left, right), (Expr::Bin(_, a, f), Expr::Bin(_, g, b))
-            if !Rewriter::varies(a) && !Rewriter::varies(b) && f == g)
+        matches!((left.part().view(), right.part().view()),
+            (View::Bin(_, a, f), View::Bin(_, g, b))
+                if !Rewriter::varies(a) && !Rewriter::varies(b) && f == g)
     };
     let bounds = match conditions {
         [_] => Bounds::Single,
@@ -207,12 +210,13 @@ struct Rewritten {
 /// before a slider is read: `x^(a/3)` is no odd root when a is 1, as
 /// `x^(1/3)` is, and `a/3` folded is no ratio written any more.
 fn readable(e: &Expr, opts: &CompileOptions<'_>) -> Option<Expr> {
-    if e.depth_and_size().1 > MOST_NODES {
+    if e.part().size() > MOST_NODES {
         return None;
     }
-    let e = fold_literals(e, opts);
+    let e = fold_literals(e.part(), opts);
     // (Two numbers known only to round to one double may be two.)
-    let inexact = e.any(&|n| matches!(n, Expr::Num(_, Lit::Near)));
+    let is_near = |n: Part<'_>| matches!(n.view(), View::Num(_, Lit::Near));
+    let inexact = e.part().any(is_near);
     (!inexact).then_some(e)
 }
 
@@ -228,10 +232,11 @@ fn lower(
             Claim::Sign(e, _) => (e.clone(), Want::NotPositive),
             // Their many zeros would give the reciprocal a cut at each.
             // The negative square is continuous there and just as strict.
-            Claim::NonZero(e @ Expr::Call(Func::Sin | Func::Cos, _), false) => (
-                crate::simplify::neg(crate::simplify::pow_rat(e.clone(), 2, 1)),
-                Want::Negative,
-            ),
+            Claim::NonZero(e, false)
+                if matches!(e.part().view(), View::Call(Func::Sin | Func::Cos, _)) =>
+            {
+                (neg(pow_rat(e.clone(), 2, 1)), Want::Negative)
+            }
             Claim::NonZero(e, _) => (div(number(1), e.clone()), Want::Defined),
             Claim::Defined(e) => (e.clone(), Want::Defined),
         };
@@ -293,9 +298,11 @@ impl Claim {
         }
     }
 
-    fn expr(&self) -> &Expr {
+    fn expr(&self) -> Part<'_> {
         match self {
-            Claim::Zero(e) | Claim::Sign(e, _) | Claim::NonZero(e, _) | Claim::Defined(e) => e,
+            Claim::Zero(e) | Claim::Sign(e, _) | Claim::NonZero(e, _) | Claim::Defined(e) => {
+                e.part()
+            }
         }
     }
 
@@ -378,6 +385,16 @@ struct Atom {
     args: Vec<Poly>,
 }
 
+impl Atom {
+    /// The function it is a call of, and its first argument.
+    fn call(&self) -> Option<(Func, Part<'_>)> {
+        match self.e.part().view() {
+            View::Call(f, args) => Some((f, args.last()?)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Head {
     /// Only itself, as it is written.
@@ -436,8 +453,8 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Counts the work of copying `e` and of searching it for x and y.
-    fn spend_copy(&self, e: &Expr) {
-        self.spend(e.depth_and_size().1 / 2);
+    fn spend_copy(&self, e: Part<'_>) {
+        self.spend(e.size() / 2);
     }
 
     /// Counts work: about one for a node of an expression.
@@ -470,7 +487,7 @@ impl<'a> Rewriter<'a> {
             let others = open.len() + done.len();
             let step = (from..all.len()).find_map(|n| {
                 let any = self.step(&all[n]).or_else(|| match &all[..] {
-                    [Claim::Zero(e)] => self.splits_alone(e),
+                    [Claim::Zero(e)] => self.splits_alone(e.part()),
                     _ => None,
                 })?;
                 let few = any.len() <= 1 || others + any.len() <= most;
@@ -493,16 +510,16 @@ impl<'a> Rewriter<'a> {
     }
 
     /// The rules for an equation that stands alone.
-    fn splits_alone(&mut self, e: &Expr) -> Option<Any> {
+    fn splits_alone(&mut self, e: Part<'_>) -> Option<Any> {
         let p = self.read(e, false)?;
         self.equal_waves(&p).or_else(|| self.equal_squares(&p))
     }
 
     fn step(&mut self, c: &Claim) -> Option<Any> {
         match c {
-            Claim::Zero(e) => self.zero(e),
-            Claim::Sign(e, s) => self.sign(e, *s, Bounds::Other),
-            Claim::NonZero(e, line) => self.not_zero(e, *line),
+            Claim::Zero(e) => self.zero(e.part()),
+            Claim::Sign(e, s) => self.sign(e.part(), *s, Bounds::Other),
+            Claim::NonZero(e, line) => self.not_zero(e.part(), *line),
             Claim::Defined(_) => None,
         }
     }
@@ -510,7 +527,7 @@ impl<'a> Rewriter<'a> {
     /// One condition of a region; `None` to keep it apart, as typed.
     fn condition(&mut self, c: &crate::equation::Condition, bounds: Bounds) -> Option<Rewritten> {
         let g = readable(&c.g, self.opts)?;
-        let domain = self.conditions(&g)?;
+        let domain = self.conditions(g.part())?;
         self.learn(&domain);
         let sign = Sign {
             strict: c.strict,
@@ -518,8 +535,8 @@ impl<'a> Rewriter<'a> {
         };
         // A sign may have two disjoint cases. Leave any further splitting
         // of zeros to lines_of, which checks that no areas overlap.
-        let first = self.sign(&g, sign, bounds).or_else(|| {
-            let shorter = Claim::sign(self.shorter(&g)?, c.strict);
+        let first = self.sign(g.part(), sign, bounds).or_else(|| {
+            let shorter = Claim::sign(self.shorter(g.part())?, c.strict);
             // Factoring can expose the same two cases as a typed power.
             Some(self.step(&shorter).unwrap_or_else(|| vec![vec![shorter]]))
         });

@@ -33,18 +33,17 @@ impl Lit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::Expr;
+    use crate::flat::{Part, View};
 
     /// Each number of `s` (a `y=` equation), in the parser's tree order.
     fn nums(s: &str) -> Vec<(f64, Lit)> {
         let eq = crate::Equation::parse(s).unwrap();
-        let mut out = Vec::new();
-        eq.explicit().unwrap().1.visit(&mut |e| {
-            if let Expr::Num(v, lit) = e {
-                out.push((*v, lit.clone()));
-            }
-        });
-        out
+        let (_, f) = eq.explicit().unwrap();
+        let number = |e: Part<'_>| match e.view() {
+            View::Num(v, lit) => Some((v, lit.clone())),
+            _ => None,
+        };
+        f.part().top_down().filter_map(number).collect()
     }
 
     #[test]

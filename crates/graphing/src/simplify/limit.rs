@@ -1206,12 +1206,7 @@ mod tests {
     fn lim(s: &str, dir: Dir) -> Limit {
         let text = format!("y={s}");
         let eq = Equation::parse(&text).unwrap();
-        limit(
-            eq.explicit().unwrap().1.flat().part(),
-            dir,
-            TrigUnit::Radians,
-            &(),
-        )
+        limit(eq.explicit().unwrap().1.part(), dir, TrigUnit::Radians, &())
     }
 
     fn exact(n: i128, d: i128, k: i32) -> Limit {

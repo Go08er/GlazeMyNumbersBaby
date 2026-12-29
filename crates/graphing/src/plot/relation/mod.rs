@@ -42,14 +42,15 @@ mod shape;
 mod tape;
 
 use super::{Cancel, Plot, PlotOptions};
-use crate::ast::Expr;
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
 use crate::error::EquationError;
+use crate::flat::{Expr, What};
 use crate::interval::{Dec, DecInterval, Interval};
 use crate::viewport::Viewport;
 
 use cuts::{Cut, Holds};
+use field::Compiled;
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
 pub(crate) use field::{Costs, Field, Parts};
@@ -305,10 +306,10 @@ impl Condition {
     /// where a field is below 0 draws it, and this is only that one's own.
     pub(crate) fn is_on(across: Axis, at: f64) -> Option<Condition> {
         let variable = match across {
-            Axis::X => Expr::X,
-            Axis::Y => Expr::Y,
+            Axis::X => What::X,
+            Axis::Y => What::Y,
         };
-        let field = Field::continuous(&variable, &CompileOptions::default()).ok()?;
+        let field = Compiled::new(&Expr::leaf(variable), &CompileOptions::default()).ok()?;
         Some(Condition {
             field: field.less(Interval::point(at), true),
             want: Want::Zero,

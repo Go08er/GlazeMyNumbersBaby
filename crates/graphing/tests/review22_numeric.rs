@@ -17,7 +17,11 @@ fn program(src: &str, digits: Option<u8>) -> Program {
         },
     )
     .unwrap_or_else(|e| panic!("{src}: {e:?}"));
-    Program::compile_typed(eq.explicit().unwrap().1, &CompileOptions::default()).unwrap()
+    Program::compile_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
 }
 
 /// Decided, within `tol` of `want`, with literals off and at 14 digits.
@@ -59,7 +63,7 @@ fn a_far_power_just_below_one_keeps_its_logarithm() {
             )
             .unwrap();
             let opts = CompileOptions::default();
-            let p = Program::compile_typed(eq.explicit().unwrap().1, &opts).unwrap();
+            let p = Program::compile_typed(&eq.explicit().unwrap().1.part().tree(), &opts).unwrap();
             assert!(p.eval(0.0, 0.0).is_nan(), "{src}: {}", p.eval(0.0, 0.0));
             assert!(p.undecided(0.0, 0.0), "{src}");
             let mut batch = [0.0; 2];

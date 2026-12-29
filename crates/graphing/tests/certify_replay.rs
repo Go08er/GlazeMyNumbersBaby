@@ -1289,7 +1289,7 @@ fn a_tree_taking_a_decimal_for_its_double_is_refused() {
     let text = "y=1.0000000000000001*x-1*x";
     let lits = replay::eval::Lits::of(text);
     let eq = graphing::Equation::parse(text).unwrap();
-    let tree = eq.explicit().unwrap().1.clone();
+    let tree = eq.explicit().unwrap().1.part().tree();
     assert_eq!(lits.check(&tree), Ok(()));
     // Both 1s exactly 1.
     let mul = |c: Expr| Expr::bin(BinOp::Mul, c, Expr::X);
@@ -1578,7 +1578,7 @@ fn a_value_alone_has_no_derivatives_at_a_domain_end() {
     let series = |src: &str, x: f64| {
         let text = format!("y={src}");
         let eq = graphing::Equation::parse(&text).unwrap();
-        let (_, e) = eq.explicit().unwrap();
+        let e = &eq.explicit().unwrap().1.part().tree();
         let lits = replay::eval::Lits::of(&text);
         let ctx = replay::eval::Ctx {
             unit: replay::iv::Unit::Radians,
@@ -1642,7 +1642,7 @@ fn operands_set_aside_keep_their_definedness() {
     let series = |src: &str, unit: replay::iv::Unit, prec: u32| {
         let text = format!("y={src}");
         let eq = graphing::Equation::parse(&text).unwrap();
-        let (_, e) = eq.explicit().unwrap();
+        let e = &eq.explicit().unwrap().1.part().tree();
         let lits = replay::eval::Lits::of(&text);
         let ctx = replay::eval::Ctx {
             unit,
@@ -1705,7 +1705,7 @@ fn operands_set_aside_keep_their_definedness() {
 fn read(src: &str) -> (graphing::ast::Expr, replay::eval::Lits) {
     let text = format!("y={src}");
     let eq = graphing::Equation::parse(&text).unwrap();
-    let (_, e) = eq.explicit().unwrap();
+    let e = &eq.explicit().unwrap().1.part().tree();
     (replay::eval::canonical(e), replay::eval::Lits::of(&text))
 }
 

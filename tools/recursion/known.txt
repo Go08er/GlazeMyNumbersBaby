@@ -54,9 +54,6 @@ calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_sum
 
 # Types that contain themselves.
 type graphing::ast::Expr
-type graphing::plot::relation::cuts::Cuts
-type graphing::plot::relation::cuts::Site
-type graphing::plot::relation::field::Field
 
 # Functions that make a closure which leads back to them, and hold it or hand it to
 # a library. A handler or a timer isn't recursion when the call that set it up has
@@ -79,4 +76,3 @@ may apps/gmnb/src/watch.rs Watch::settle
 may apps/gmnb/src/watch.rs Watch::sync
 may apps/gmnb/src/widgets/graph_view.rs GraphView::replot_if_dirty
 may crates/gmnb-theme/src/module.rs Job::spawn
-may crates/graphing/src/plot/relation/field.rs once_each

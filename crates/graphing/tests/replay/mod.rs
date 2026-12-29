@@ -785,6 +785,7 @@ pub fn function(a: &Value) -> Result<Fx, String> {
     let Some((graphing::equation::Axis::X, expr)) = eq.explicit() else {
         return Err("the source is not y = f(x)".into());
     };
+    let expr = &expr.part().tree();
     let lits = Lits::of_with(&text, comma, digits);
     // Each number of the tree is the occurrence the parser read, with its
     // own value; checked against the replay's own reading of the text.

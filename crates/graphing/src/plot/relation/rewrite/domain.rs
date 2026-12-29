@@ -3,77 +3,79 @@
 use std::cmp::Ordering;
 
 use super::{All, Claim, Exponent, Parity, Rewriter, Sign, number};
-use crate::ast::{BinOp, Expr, Func};
+use crate::ast::{BinOp, Func};
+use crate::flat::{Part, View};
 use crate::functions::TrigUnit;
 use crate::interval::Dec;
-use crate::simplify::{neg, sub};
+use crate::simplify::build::{call, neg, sub};
 
 impl Rewriter<'_> {
     /// The conditions for `e` to be defined, one for each of its operations
     /// that isn't defined everywhere (`functions.rs`).
-    pub(super) fn domain(&mut self, e: &Expr, out: &mut All) {
+    pub(super) fn domain(&mut self, e: Part<'_>, out: &mut All) {
         self.spend_copy(e);
         if !Self::varies(e) {
             if self.rational(e).is_none() && self.enclosed(e).dec < Dec::Def {
-                out.push(Claim::Defined(e.clone()));
+                out.push(Claim::Defined(e.to_expr()));
             }
             return;
         }
-        match e {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => {}
-            Expr::Neg(a) => self.domain(a, out),
-            Expr::Degrees(a) => {
+        match e.view() {
+            View::Num(..) | View::Const(_) | View::X | View::Y | View::Var(_) => {}
+            View::Neg(a) => self.domain(a, out),
+            View::Degrees(a) => {
                 self.domain(a, out);
                 if self.opts.trig_unit != TrigUnit::Degrees {
-                    out.push(Claim::Defined(e.clone()));
+                    out.push(Claim::Defined(e.to_expr()));
                 }
             }
-            Expr::Bin(op, a, b) => {
+            View::Bin(op, a, b) => {
                 self.domain(a, out);
                 self.domain(b, out);
                 match op {
-                    BinOp::Div => out.push(Claim::NonZero((**b).clone(), false)),
+                    BinOp::Div => out.push(Claim::NonZero(b.to_expr(), false)),
                     BinOp::Pow => self.power_domain(e, a, b, out),
                     _ => {}
                 }
             }
-            Expr::Call(f, args) => {
-                for a in args {
+            View::Call(f, args) => {
+                let args = args.in_order();
+                for &a in &args {
                     self.domain(a, out);
                 }
-                self.call_domain(*f, args, e, out);
+                self.call_domain(f, &args, e, out);
             }
         }
     }
 
-    pub(super) fn power_domain(&mut self, e: &Expr, a: &Expr, k: &Expr, out: &mut All) {
+    pub(super) fn power_domain(&mut self, e: Part<'_>, a: Part<'_>, k: Part<'_>, out: &mut All) {
         // c^u for c > 0.
         if self.against(a, 0) == Some(Ordering::Greater) {
             return;
         }
         let claim = match self.exponent(k) {
             Some(x) => Self::constant_power_domain(e, a, &x),
-            None => Some(Claim::Defined(e.clone())),
+            None => Some(Claim::Defined(e.to_expr())),
         };
         out.extend(claim);
     }
 
     /// Where the power (or root) `e` of `a` to a constant exponent is
     /// defined.
-    pub(super) fn constant_power_domain(e: &Expr, a: &Expr, x: &Exponent) -> Option<Claim> {
+    pub(super) fn constant_power_domain(e: Part<'_>, a: Part<'_>, x: &Exponent) -> Option<Claim> {
         let above = x.sign == Ordering::Greater;
         match x.parity {
             Parity::Odd | Parity::Even if above => None,
-            Parity::Odd | Parity::Even => Some(Claim::NonZero(a.clone(), false)),
-            Parity::Base => Some(Claim::bound(neg(a.clone()), !above)),
-            Parity::Unknown => Some(Claim::Defined(e.clone())),
+            Parity::Odd | Parity::Even => Some(Claim::NonZero(a.to_expr(), false)),
+            Parity::Base => Some(Claim::bound(neg(a.to_expr()), !above)),
+            Parity::Unknown => Some(Claim::Defined(e.to_expr())),
         }
     }
 
-    pub(super) fn call_domain(&mut self, f: Func, args: &[Expr], e: &Expr, out: &mut All) {
+    pub(super) fn call_domain(&mut self, f: Func, args: &[Part<'_>], e: Part<'_>, out: &mut All) {
         use Claim::Defined;
         use Func::*;
-        let a = || args[0].clone();
+        let a = || args[0].to_expr();
         let one = || number(1);
         let not_zero = |e| Claim::NonZero(e, false);
         let negative = |e| Claim::bound(e, true);
@@ -84,14 +86,14 @@ impl Rewriter<'_> {
             LogBase => {
                 out.push(negative(neg(a())));
                 out.push(not_zero(sub(a(), one())));
-                out.push(negative(neg(args[1].clone())));
+                out.push(negative(neg(args[1].to_expr())));
             }
             Root => out.extend(match self.power(e) {
-                Some((base, _, x)) => Self::constant_power_domain(e, &base, &x),
-                None => Some(Defined(e.clone())),
+                Some((base, _, x)) => Self::constant_power_domain(e, base.part(), &x),
+                None => Some(Defined(e.to_expr())),
             }),
-            Tan | Sec => out.push(not_zero(Expr::call1(Cos, a()))),
-            Cot | Csc => out.push(not_zero(Expr::call1(Sin, a()))),
+            Tan | Sec => out.push(not_zero(call(Cos, a()))),
+            Cot | Csc => out.push(not_zero(call(Sin, a()))),
             Csch | Coth | Acsch => out.push(not_zero(a())),
             Asin | Acos | Atanh => {
                 let open = f == Atanh;
@@ -99,22 +101,22 @@ impl Rewriter<'_> {
                 out.push(Claim::bound(sub(neg(a()), one()), open));
             }
             Asec | Acsc | Acoth => {
-                out.push(Claim::bound(sub(one(), Expr::call1(Abs, a())), f == Acoth));
+                out.push(Claim::bound(sub(one(), call(Abs, a())), f == Acoth));
             }
             Acosh => out.push(not_positive(sub(one(), a()))),
             Asech => {
                 out.push(negative(neg(a())));
                 out.push(not_positive(sub(a(), one())));
             }
-            Mod => out.push(not_zero(args[1].clone())),
-            Factorial | DoubleFactorial | NCr | NPr => out.push(Defined(e.clone())),
+            Mod => out.push(not_zero(args[1].to_expr())),
+            Factorial | DoubleFactorial | NCr | NPr => out.push(Defined(e.to_expr())),
             Sin | Cos | Atan | Acot | Sinh | Cosh | Tanh | Sech | Asinh | Cbrt | Exp | Abs
             | Floor | Ceil | Round | Sign | Min | Max => {}
         }
     }
 
     /// The conditions for `e` to be defined, rewritten. `None`: nowhere.
-    pub(super) fn conditions(&mut self, e: &Expr) -> Option<All> {
+    pub(super) fn conditions(&mut self, e: Part<'_>) -> Option<All> {
         // (It must not prove itself.)
         self.nonzero.clear();
         let mut all = Vec::new();
@@ -129,7 +131,7 @@ impl Rewriter<'_> {
             return Some(());
         };
         if *line {
-            let p = self.form(e)?;
+            let p = self.form(e.part())?;
             for q in &self.nonzero {
                 if p.multiple_of(q, &self.work).is_some() {
                     *line = false;

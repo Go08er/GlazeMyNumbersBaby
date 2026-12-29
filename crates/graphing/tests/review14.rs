@@ -52,7 +52,11 @@ fn reference(src: &str, x: f64, digits: Option<u8>) -> R {
         ..Default::default()
     };
     let eq = Equation::parse_with(&format!("y={src}"), opts).unwrap();
-    reval_typed(eq.explicit().unwrap().1, x, TrigUnit::Radians)
+    reval_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        x,
+        TrigUnit::Radians,
+    )
 }
 
 /// Precisions at which a typed integer with more than 16 digits is as
@@ -223,7 +227,7 @@ fn an_exponent_too_long_to_fold_keeps_its_parity_or_abstains() {
 fn far_negative_root_degrees_hold_odd_integers() {
     let ctx = Ctx::new(CompileOptions::default());
     let eq = Equation::parse("y=root(-8,x)").unwrap();
-    let (_, f) = eq.explicit().unwrap();
+    let f = &eq.explicit().unwrap().1.part().tree();
     for (lo, hi) in [
         (-1e302, -1e301),
         (-1e308, -1e307),
@@ -323,11 +327,7 @@ fn a_limit_needs_a_tail_of_the_domain() {
     let lim = |src: &str, dir: Dir| {
         let eq = Equation::parse(&format!("y={src}")).unwrap();
         let opts = CompileOptions::default();
-        limit_at(
-            eq.explicit().unwrap().1.flat().part(),
-            dir,
-            &Settings::new(&opts),
-        )
+        limit_at(eq.explicit().unwrap().1.part(), dir, &Settings::new(&opts))
     };
     let one = Limit::Exact(PiQ { q: Q::ONE, k: 0 });
     // Undefined for every x > 0: no limit at +∞ (it was 1); at −∞, where

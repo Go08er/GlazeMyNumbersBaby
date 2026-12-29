@@ -11,7 +11,7 @@ use graphing::functions::TrigUnit;
 
 fn parse(src: &str) -> (graphing::ast::Expr, Program) {
     let eq = Equation::parse(&format!("y={src}")).unwrap();
-    let (_, ast) = eq.explicit().unwrap();
+    let ast = &eq.explicit().unwrap().1.part().tree();
     let p = Program::compile(ast, &CompileOptions::default()).unwrap();
     (ast.clone(), p)
 }

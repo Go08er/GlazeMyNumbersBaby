@@ -6,13 +6,16 @@
 //! x = 2, a line F doesn't have. So a factor both have goes first, by exact
 //! division: `x + 2 = y`.
 
+use super::super::other;
 use super::poly::{Mono, Poly};
 use super::{Head, Rewriter, number};
-use crate::ast::{BinOp, Expr};
+use crate::ast::BinOp;
 use crate::big::Rat;
 use crate::compile::fold_literals;
+use crate::equation::Axis;
+use crate::flat::{Expr, Part, Put, View};
 use crate::interval::DecInterval;
-use crate::simplify::{add, div, mul};
+use crate::simplify::build::{add, div, mul};
 
 /// over·m, the atoms below the line those with exponents below 0 in `m`.
 struct Fraction {
@@ -39,7 +42,7 @@ impl Rewriter<'_> {
     /// `p` with what the domain says isn't 0 divided out: the same value
     /// wherever F is defined, so its zeros are the same. `None` if nothing
     /// divides. `e` is `p` as it is written.
-    pub(super) fn cancelled(&mut self, e: &Expr, p: &Poly) -> Option<Expr> {
+    pub(super) fn cancelled(&mut self, e: Part<'_>, p: &Poly) -> Option<Expr> {
         if self.nonzero.is_empty() {
             return None;
         }
@@ -103,7 +106,7 @@ impl Rewriter<'_> {
     /// `q` as a factor, one term.
     pub(super) fn as_factor(&mut self, q: &Poly) -> Option<Poly> {
         let e = self.expr(q)?;
-        self.factor(&e, false)
+        self.factor(e.part(), false)
     }
 
     /// One `q` divided out above the line.
@@ -139,35 +142,33 @@ impl Rewriter<'_> {
     /// be worked out from that.
     pub(super) fn along(
         &self,
-        e: &Expr,
+        e: Part<'_>,
         q: &Poly,
-        v: &Expr,
+        v: Axis,
         at: &[f64],
     ) -> Option<Vec<DecInterval>> {
-        let other = if *v == Expr::X { Expr::Y } else { Expr::X };
-        let there = self.solved(q, v)?;
-        let e = e.map(&|n| (n == v).then(|| there.clone()));
+        let e = with(e, v, &self.solved(q, v)?);
         let value = |t: &f64| {
-            let e = e.map(&|n| (*n == other).then(|| Expr::exact(*t)));
-            self.enclosed(&fold_literals(&e, self.opts))
+            let e = with(e.part(), other(v), &Expr::exact(*t));
+            self.enclosed(fold_literals(e.part(), self.opts).part())
         };
         Some(at.iter().map(value).collect())
     }
 
     /// The `v` for which `d` is 0, where that is a·v + b.
-    fn solved(&self, d: &Poly, v: &Expr) -> Option<Expr> {
-        let n = self.atoms.iter().position(|a| a.e == *v)?;
+    fn solved(&self, d: &Poly, v: Axis) -> Option<Expr> {
+        let n = self.atoms.iter().position(|a| is(v, a.e.part()))?;
         let (with, without) = d.parted(|m| m.exponent(n) == 1);
         let a = self.expr(&with.over(&Mono::atom(n))?)?;
         let b = self.expr(&without.neg())?;
-        let once = !with.is_zero() && ![&a, &b].iter().any(|e| e.any(&|n| n == v));
+        let once = !with.is_zero() && ![&a, &b].iter().any(|e| e.part().any(|n| is(v, n)));
         once.then(|| div(b, a))
     }
 
     /// The same where that is all that d = 0 says: a is a number. (Where
     /// y is 0, x·y = 0 says nothing of x.)
-    pub(super) fn told(&self, d: &Poly, v: &Expr) -> Option<Expr> {
-        let n = self.atoms.iter().position(|a| a.e == *v)?;
+    pub(super) fn told(&self, d: &Poly, v: Axis) -> Option<Expr> {
+        let n = self.atoms.iter().position(|a| is(v, a.e.part()))?;
         let mut terms = d.terms();
         let alone = terms.all(|(m, _)| m.exponent(n) == 0 || m.single() == Some(n));
         self.solved(d, v).filter(|_| alone)
@@ -268,24 +269,43 @@ impl Rewriter<'_> {
             });
             let Some((n, c)) = sum else { return Some(p) };
             let e = self.atoms[n].e.clone();
-            let inside = self.read(&e, false)?.scale(&c, &self.work)?;
+            let inside = self.read(e.part(), false)?.scale(&c, &self.work)?;
             let (_, rest) = p.parted(|m| m.single() == Some(n));
             p = rest.add(&inside, &self.work)?;
         }
     }
 }
 
+/// Whether `e` is the variable `v`.
+fn is(v: Axis, e: Part<'_>) -> bool {
+    match v {
+        Axis::X => e.view() == View::X,
+        Axis::Y => e.view() == View::Y,
+    }
+}
+
+/// `e` with `there` for the variable `v`.
+pub(super) fn with(e: Part<'_>, v: Axis, there: &Expr) -> Expr {
+    e.map(|n| {
+        if is(v, n) {
+            Put::Other(there.clone())
+        } else {
+            Put::Node
+        }
+    })
+}
+
 /// Whether `e` as a polynomial has a denominator with x or y in it. (In a
 /// `factor` that is a sum it doesn't count: that is one atom.)
-fn is_divided(e: &Expr, factor: bool) -> bool {
-    match e {
-        Expr::Neg(a) => is_divided(a, factor),
-        Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => {
+fn is_divided(e: Part<'_>, factor: bool) -> bool {
+    match e.view() {
+        View::Neg(a) => is_divided(a, factor),
+        View::Bin(BinOp::Add | BinOp::Sub, a, b) => {
             !factor && (is_divided(a, false) || is_divided(b, false))
         }
-        Expr::Bin(BinOp::Div, _, b) if Rewriter::varies(b) => true,
-        Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => is_divided(a, true) || is_divided(b, true),
-        Expr::Bin(BinOp::Pow, a, _) => is_divided(a, true),
+        View::Bin(BinOp::Div, _, b) if Rewriter::varies(b) => true,
+        View::Bin(BinOp::Mul | BinOp::Div, a, b) => is_divided(a, true) || is_divided(b, true),
+        View::Bin(BinOp::Pow, a, _) => is_divided(a, true),
         _ => false,
     }
 }

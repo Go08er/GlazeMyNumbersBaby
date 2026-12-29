@@ -3,10 +3,11 @@
 use super::cuts::{Cut, Cuts};
 use super::tape::{FieldSlopes, Tape};
 use super::{Rect, Truth};
-use crate::ast::{BinOp, Expr, Func};
+use crate::ast::{BinOp, Func};
 use crate::compile::{CompileOptions, Program, fold_literals};
 use crate::equation::Axis;
 use crate::error::EquationError;
+use crate::flat::{self, Expr, New, Part, View, What};
 use crate::interval::{Dec, DecInterval, Interval, derivs_valid, elem};
 use crate::plot::IntervalFn;
 use crate::simplify::Q;
@@ -31,11 +32,20 @@ const ORDER: usize = 7;
 
 /// F, compiled: for points in floating point, for rectangles in intervals.
 #[derive(Clone, Debug)]
-pub(crate) struct Field {
+pub(super) struct Compiled {
     f: Program,
     tape: Tape,
     /// F's tree, its literals folded: for its exact values at a point.
     tree: IntervalFn,
+    /// The variable F is of, if it is of one alone.
+    alone: Option<Axis>,
+    costs: Costs,
+}
+
+/// A relation's F.
+#[derive(Clone, Debug)]
+pub(crate) struct Field {
+    all: Compiled,
     /// Its steps, poles and domain ends; `None` for a field without.
     cuts: Option<Cuts>,
     /// Its zero, for a field that is x or y with constants added,
@@ -43,9 +53,6 @@ pub(crate) struct Field {
     zero: Option<Cuts>,
     /// F is how far all of the above is from this.
     level: Option<Level>,
-    /// The variable F is of, if it is of one alone.
-    alone: Option<Axis>,
-    costs: Costs,
 }
 
 /// What is known of the parts of a cell ([`Field::parts`]) besides F's values.
@@ -94,49 +101,52 @@ impl Level {
 /// values and the same domain, and an enclosure that has only them. (Near
 /// u = 0 that of u/|u| is all of ℝ, and it is sign(u) + 0/u: 1 or −1.)
 pub(super) fn once_each(f: &Expr) -> Expr {
-    let of = |e: &Expr| match e {
-        Expr::Call(Func::Abs, u) => Some(u[0].clone()),
-        _ => None,
-    };
-    let zero = || Expr::exact(0.0);
-    f.map(&|e| {
-        let Expr::Bin(op, a, b) = e else {
-            return None;
-        };
-        let u = [(a, b), (b, a)]
-            .into_iter()
-            .find_map(|(u, abs)| of(abs).filter(|v| *v == **u))?;
-        let v = once_each(&u);
-        match op {
-            BinOp::Div => Some(Expr::bin(
-                BinOp::Add,
-                Expr::Call(Func::Sign, vec![v.clone()]),
-                Expr::bin(BinOp::Div, zero(), v),
-            )),
-            BinOp::Add => Some(Expr::bin(
-                BinOp::Mul,
-                Expr::exact(2.0),
-                Expr::Call(Func::Max, vec![v, zero()]),
-            )),
-            _ => None,
-        }
+    /// What stands in a place of the copy, u with its own such pairs changed.
+    enum Place<'a> {
+        Of(Part<'a>),
+        SignOf(Part<'a>),
+        ZeroOver(Part<'a>),
+        /// max(u, 0)
+        Above0(Part<'a>),
+        Number(f64),
+    }
+    use Place::{Above0, Number, Of, SignOf, ZeroOver};
+    let bin = |op, a, b| New::Node(What::Bin(op), vec![a, b]);
+    let call = |f, args| New::Node(What::Call(f), args);
+    flat::write(Of(f.part()), |place| match place {
+        Of(e) => match beside_its_size(e) {
+            Some((BinOp::Div, u)) => bin(BinOp::Add, SignOf(u), ZeroOver(u)),
+            Some((BinOp::Add, u)) => bin(BinOp::Mul, Number(2.0), Above0(u)),
+            _ => New::over_children(e, Of),
+        },
+        SignOf(u) => call(Func::Sign, vec![Of(u)]),
+        ZeroOver(u) => bin(BinOp::Div, Number(0.0), Of(u)),
+        Above0(u) => call(Func::Max, vec![Of(u), Number(0.0)]),
+        Number(v) => New::Ready(Expr::exact(v)),
     })
 }
 
-impl Field {
-    pub(crate) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Result<Field, EquationError> {
-        let mut field = Field::continuous(f, opts)?;
-        let folded = field.tree.expr();
-        field.zero = Cuts::at_zero(folded, opts);
-        field.cuts = Cuts::new(folded, opts).map(|c| c.with_arguments(opts));
-        Ok(field)
+/// The u of an operation on u and |u|, in either order, and which it is.
+fn beside_its_size(e: Part<'_>) -> Option<(BinOp, Part<'_>)> {
+    let View::Bin(op, a, b) = e.view() else {
+        return None;
+    };
+    let is_size_of = |abs: Part<'_>, u| match abs.view() {
+        View::Call(Func::Abs, mut args) => args.next() == Some(u),
+        _ => false,
+    };
+    if is_size_of(b, a) {
+        Some((op, a))
+    } else {
+        is_size_of(a, b).then_some((op, b))
     }
+}
 
-    /// A field whose jumps, poles and domain ends aren't told apart.
-    pub(super) fn continuous(f: &Expr, opts: &CompileOptions<'_>) -> Result<Field, EquationError> {
-        let folded = fold_literals(f, opts);
+impl Compiled {
+    pub(super) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Result<Compiled, EquationError> {
+        let folded = fold_literals(f.part(), opts);
         let tape = Tape::new(&folded, opts);
-        let f = Program::compile_typed(f, opts)?;
+        let f = Program::of_flat(f.clone(), opts)?;
         let [enclosure, gradient, slopes] = tape.price();
         let value = 20 + 8 * f.cost();
         let alone = match (f.uses_x(), f.uses_y()) {
@@ -144,7 +154,7 @@ impl Field {
             (false, true) => Some(Axis::Y),
             _ => None,
         };
-        Ok(Field {
+        Ok(Compiled {
             alone,
             costs: Costs {
                 value,
@@ -153,27 +163,53 @@ impl Field {
                 slopes,
                 series: ORDER * (ORDER + 1) * enclosure,
             },
-            cuts: None,
-            zero: None,
-            level: None,
             tree: IntervalFn::new(folded, opts),
             tape,
             f,
         })
     }
 
+    /// F at a point, in floating point: a guess, never a proof.
+    pub(super) fn value(&self, x: f64, y: f64) -> f64 {
+        self.f.eval(x, y)
+    }
+
+    /// The field that is `at` less than this, or, if `missing`, what this is
+    /// less than it. (Its jumps, poles and domain ends aren't told apart.)
+    pub(super) fn less(&self, at: Interval, missing: bool) -> Field {
+        Field {
+            all: self.clone(),
+            cuts: None,
+            zero: None,
+            level: Some(Level { at, missing }),
+        }
+    }
+}
+
+impl Field {
+    pub(crate) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Result<Field, EquationError> {
+        let all = Compiled::new(f, opts)?;
+        let folded = all.tree.whole();
+        Ok(Field {
+            zero: Cuts::at_zero(folded, opts),
+            cuts: Cuts::new(folded, opts).map(|c| c.with_arguments(opts)),
+            level: None,
+            all,
+        })
+    }
+
     /// F in floating point.
     pub(crate) fn program(&self) -> &Program {
-        &self.f
+        &self.all.f
     }
 
     pub(super) fn analytic(&self) -> bool {
-        self.tape.analytic()
+        self.all.tape.analytic()
     }
 
     /// F at a point, in floating point: a guess, never a proof.
     pub(crate) fn value(&self, x: f64, y: f64) -> f64 {
-        let v = self.f.eval(x, y);
+        let v = self.all.value(x, y);
         match self.level {
             Some(Level { at, missing: true }) => at.mid() - v,
             Some(Level { at, .. }) => v - at.mid(),
@@ -181,22 +217,11 @@ impl Field {
         }
     }
 
-    /// The field that is `at` less than this one, or, if `missing`, what this
-    /// one is less than it. (Nothing of it is told apart.)
-    pub(super) fn less(&self, at: Interval, missing: bool) -> Field {
-        Field {
-            level: Some(Level { at, missing }),
-            cuts: None,
-            zero: None,
-            ..self.clone()
-        }
-    }
-
     /// F's values where it is defined on `r`, and whether it is defined and
     /// continuous on it: at every point of any rectangle, its edges
     /// included.
     pub(crate) fn enclose(&self, r: &Rect) -> DecInterval {
-        let v = self.tape.enclose(r);
+        let v = self.all.tape.enclose(r);
         self.level.map_or(v, |l| l.less(&v))
     }
 
@@ -296,7 +321,7 @@ impl Field {
     /// the other part says: beside x = 0, near y = 1, `√x + √y = 1` and
     /// `|x| + |y| = 1` are one arc each, though F has no ∂F/∂x at x = 0.
     pub(crate) fn gradient(&self, r: &Rect) -> Option<[Interval; 2]> {
-        let gradient = self.tape.gradient(r)?;
+        let gradient = self.all.tape.gradient(r)?;
         Some(match self.level {
             Some(Level { missing: true, .. }) => gradient.map(|d| -d),
             _ => gradient,
@@ -319,16 +344,16 @@ impl Field {
         wanted: impl FnOnce(&DecInterval) -> bool,
     ) -> (DecInterval, Option<FieldSlopes>) {
         let Some(level) = self.level else {
-            return self.tape.with_slopes(r, wanted);
+            return self.all.tape.with_slopes(r, wanted);
         };
-        let (v, slopes) = self.tape.with_slopes(r, |v| wanted(&level.less(v)));
+        let (v, slopes) = self.all.tape.with_slopes(r, |v| wanted(&level.less(v)));
         let slopes = slopes.map(|s| if level.missing { s.turned() } else { s });
         (level.less(&v), slopes)
     }
 
     /// The variable F is of, if it is of one alone.
     pub(super) fn alone(&self) -> Option<Axis> {
-        self.alone
+        self.all.alone
     }
 
     /// Whether every zero of F, of one variable alone, from `lo` to `hi` is
@@ -341,12 +366,13 @@ impl Field {
     ///
     /// Costs [`Costs::series`].
     pub(super) fn vanishes_only_near(&self, [lo, hi]: [f64; 2], at: f64, reach: f64) -> bool {
-        let turned = match self.alone {
+        let tree = &self.all.tree;
+        let turned = match self.all.alone {
             Some(Axis::X) => None,
-            Some(Axis::Y) => Some(self.tree.swapped()),
+            Some(Axis::Y) => Some(tree.swapped()),
             None => return false,
         };
-        let f = turned.as_ref().unwrap_or(&self.tree);
+        let f = turned.as_ref().unwrap_or(tree);
         let whole = f.series(lo, hi, ORDER);
         if self.level.is_some() || !derivs_valid(&whole, ORDER) {
             return false;
@@ -405,11 +431,11 @@ impl Field {
 
     /// F at the rational point (x, y), as [`IntervalFn::exact_at_xy`].
     pub(crate) fn exact_at(&self, x: Q, y: Q) -> Option<Q> {
-        self.tree.exact_at_xy(x, y)
+        self.all.tree.exact_at_xy(x, y)
     }
 
     pub(crate) fn costs(&self) -> Costs {
-        self.costs
+        self.all.costs
     }
 }
 
@@ -464,9 +490,9 @@ pub struct Probed {
 }
 
 #[cfg(feature = "mpfr-oracle")]
-pub fn probe(f: &Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> Probed {
+pub fn probe(f: &crate::ast::Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> Probed {
     use crate::equation::Axis;
-    let field = Field::new(f, opts).expect("it compiles");
+    let field = Field::new(&f.flat(), opts).expect("it compiles");
     let r = Rect { x, y };
     let (enclosure, slopes) = field.enclose_with_slopes(&r, |_| true);
     let gradient = slopes.map(|s| s.gradient);
@@ -496,7 +522,7 @@ mod tests {
         ] {
             let read = |text: &str| crate::parser::parse_expression(text).unwrap();
             assert_eq!(
-                once_each(&read(typed)).formula(),
+                once_each(&read(typed).flat()).part().tree().formula(),
                 read(once).formula(),
                 "{typed}"
             );

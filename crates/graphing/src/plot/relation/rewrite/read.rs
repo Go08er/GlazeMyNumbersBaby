@@ -4,56 +4,58 @@ use std::cmp::Ordering;
 
 use super::poly::{Mono, Poly};
 use super::{Atom, Exponent, Head, MOST_POWER, Parity, Rewriter, number};
-use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::ast::{BinOp, Constant, Func};
 use crate::big::Rat;
-use crate::compile::{Reading, Written, exact_number, slider, written};
+use crate::compile::{Reading, Written, exact_number, slider, written_as};
+use crate::flat::{Expr, Part, View, What};
 use crate::functions::TrigUnit;
-use crate::interval::{Ctx, DecInterval, Interval, enclose};
-use crate::simplify::{add, div, mul, neg, pow_rat, sub};
+use crate::interval::{Ctx, DecInterval, Interval, series};
+use crate::simplify::build::{add, call, div, mul, neg, pow_rat, sub};
 
 impl Rewriter<'_> {
     /// The rational number `e` is, if it is one written.
-    pub(super) fn rational(&self, e: &Expr) -> Option<Rat> {
-        match e {
-            Expr::Num(v, lit) => lit.rat(*v),
-            Expr::Var(name) => {
+    pub(super) fn rational(&self, e: Part<'_>) -> Option<Rat> {
+        let (number, negative) = e.past_signs();
+        let r = match number.view() {
+            View::Num(v, lit) => lit.rat(v)?,
+            View::Var(name) => {
                 let (v, lit) = slider(self.opts.variables, name);
-                lit.rat(v)
+                lit.rat(v)?
             }
-            Expr::Neg(a) => Some(self.rational(a)?.neg()),
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(if negative { r.neg() } else { r })
     }
 
     /// `e` as a polynomial in atoms. `deep`: multiplied out. Otherwise a sum
     /// that is a factor, or is under a power, stays one atom, as typed: that
     /// keeps `(x + y)·(x − y)` a product, and enclosures as tight as typed.
-    pub(super) fn read(&mut self, e: &Expr, deep: bool) -> Option<Poly> {
+    pub(super) fn read(&mut self, e: Part<'_>, deep: bool) -> Option<Poly> {
         self.work.spend(1)?;
         if let Some(r) = self.rational(e) {
             return Some(Poly::constant(r));
         }
-        match e {
-            Expr::Neg(a) => Some(self.read(a, deep)?.neg()),
-            Expr::Degrees(a) if self.opts.trig_unit == TrigUnit::Degrees => self.read(a, deep),
-            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+        match e.view() {
+            View::Neg(a) => Some(self.read(a, deep)?.neg()),
+            View::Degrees(a) if self.opts.trig_unit == TrigUnit::Degrees => self.read(a, deep),
+            View::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
                 let (p, q) = (self.read(a, deep)?, self.read(b, deep)?);
-                if *op == BinOp::Add {
+                if op == BinOp::Add {
                     p.add(&q, &self.work)
                 } else {
                     p.sub(&q, &self.work)
                 }
             }
-            Expr::Bin(BinOp::Mul, a, b) => {
+            View::Bin(BinOp::Mul, a, b) => {
                 let (p, q) = (self.factor(a, deep)?, self.factor(b, deep)?);
                 let p = p.mul(&q, &self.work)?;
                 self.without_squares(p, deep)
             }
-            Expr::Bin(BinOp::Div, a, b) => {
+            View::Bin(BinOp::Div, a, b) => {
                 let under = self.deeper(|r| r.factor(b, false))?.powi(-1, &self.work)?;
                 self.factor(a, deep)?.mul(&under, &self.work)
             }
-            Expr::Bin(BinOp::Pow, a, k) => match self.whole_power(k) {
+            View::Bin(BinOp::Pow, a, k) => match self.whole_power(k) {
                 Some(k) => {
                     let p = self.factor(a, deep && k > 0)?.powi(k, &self.work)?;
                     self.without_squares(p, deep)
@@ -68,9 +70,9 @@ impl Rewriter<'_> {
 
     /// |u|² is u², and (√u)² is u where √u is defined.
     pub(super) fn without_squares(&mut self, p: Poly, deep: bool) -> Option<Poly> {
-        let within = |n: usize, k: i32| match &self.atoms[n].e {
-            Expr::Call(Func::Abs, u) if k > 1 => Some((u[0].clone(), k / 2 * 2)),
-            Expr::Call(Func::Sqrt, u) if k > 1 => Some((u[0].clone(), k / 2)),
+        let within = |n: usize, k: i32| match self.atoms[n].call()? {
+            (Func::Abs, u) if k > 1 => Some((u.to_expr(), k / 2 * 2)),
+            (Func::Sqrt, u) if k > 1 => Some((u.to_expr(), k / 2)),
             _ => None,
         };
         let squares = |(n, k): (usize, i32)| Some((n, k, within(n, k)?));
@@ -85,7 +87,7 @@ impl Rewriter<'_> {
         for ((m, c), found) in p.terms().zip(found) {
             let mut t = Poly::term(c.clone(), m.clone());
             for (n, k, (u, power)) in found {
-                let square = self.factor(&u, deep)?.powi(power, &self.work)?;
+                let square = self.factor(u.part(), deep)?.powi(power, &self.work)?;
                 let less = Poly::term(Rat::int(1), Mono::atom(n).pow(k % 2 - k)?);
                 t = t.mul(&less, &self.work)?.mul(&square, &self.work)?;
             }
@@ -96,13 +98,13 @@ impl Rewriter<'_> {
 
     /// A whole exponent small enough to take apart. (Any constant that is a
     /// whole number is an integer power, however it is written.)
-    pub(super) fn whole_power(&self, k: &Expr) -> Option<i32> {
+    pub(super) fn whole_power(&self, k: Part<'_>) -> Option<i32> {
         let k = self.rational(k)?.as_int()?;
         (k.abs() <= MOST_POWER).then_some(k as i32)
     }
 
     /// `e` as a factor: a sum is one atom, unless multiplied out.
-    pub(super) fn factor(&mut self, e: &Expr, deep: bool) -> Option<Poly> {
+    pub(super) fn factor(&mut self, e: Part<'_>, deep: bool) -> Option<Poly> {
         let p = self.read(e, deep)?;
         if deep || p.len() <= 1 {
             return Some(p);
@@ -117,7 +119,7 @@ impl Rewriter<'_> {
         if let Some(root) = d.square_root(&self.work) {
             let (_, c) = d.terms().next_back()?;
             let e = self.expr(&root)?;
-            let square = self.factor(&e, false)?.powi(2, &self.work)?;
+            let square = self.factor(e.part(), false)?.powi(2, &self.work)?;
             return square.scale(c, &self.work);
         }
         self.spend(d.len());
@@ -144,9 +146,10 @@ impl Rewriter<'_> {
         for (m, c) in p.terms() {
             let mut t = Poly::term(c.clone(), m.clone());
             for (n, k) in m.factors() {
-                let Expr::Call(f, u) = self.atoms[n].e.clone() else {
+                let Some((f, u)) = self.atoms[n].call() else {
                     continue;
                 };
+                let u = u.to_expr();
                 let (over, under) = match f {
                     Func::Tan => (Some(Func::Sin), Func::Cos),
                     Func::Cot => (Some(Func::Cos), Func::Sin),
@@ -156,7 +159,7 @@ impl Rewriter<'_> {
                 };
                 found = true;
                 let mut of = |f, k| {
-                    let atom = self.opaque(&Expr::Call(f, u.clone()));
+                    let atom = self.opaque(call(f, u.clone()).part());
                     atom.powi(k, &self.work)
                 };
                 let under = of(under, -k)?;
@@ -174,7 +177,7 @@ impl Rewriter<'_> {
     /// whether two expressions are one, or a number times each other. None
     /// of them may be missed: the relation is given up if there is no such
     /// form.
-    pub(super) fn form(&mut self, e: &Expr) -> Option<Poly> {
+    pub(super) fn form(&mut self, e: Part<'_>) -> Option<Poly> {
         let p = self.read(e, true).or_else(|| self.read(e, false));
         if p.is_none() {
             self.work.give_up();
@@ -182,20 +185,23 @@ impl Rewriter<'_> {
         p
     }
 
-    pub(super) fn opaque(&mut self, e: &Expr) -> Poly {
-        let read = match e {
+    pub(super) fn opaque(&mut self, e: Part<'_>) -> Poly {
+        let read = match e.view() {
             // (exp(u) and e^u are one atom.)
-            Expr::Call(Func::Exp, u) => {
-                let base = self.opaque(&Expr::Const(Constant::E));
-                self.read(&u[0], true).map(|u| (Head::Pow, vec![base, u]))
+            View::Call(Func::Exp, args) => {
+                let base = Expr::leaf(What::Const(Constant::E));
+                let base = self.atom(base.part(), Head::Leaf, Vec::new());
+                let u = args.in_order()[0];
+                self.read(u, true).map(|u| (Head::Pow, vec![base, u]))
             }
-            Expr::Bin(BinOp::Pow, a, b) => {
+            View::Bin(BinOp::Pow, a, b) => {
                 let args = self.read(a, true).zip(self.read(b, true));
                 args.map(|(a, b)| (Head::Pow, vec![a, b]))
             }
-            Expr::Call(f, args) => {
-                let args: Option<Vec<Poly>> = args.iter().map(|a| self.read(a, true)).collect();
-                args.map(|args| (Head::Call(*f), args))
+            View::Call(f, args) => {
+                let args = args.in_order().into_iter();
+                let args: Option<Vec<Poly>> = args.map(|a| self.read(a, true)).collect();
+                args.map(|args| (Head::Call(f), args))
             }
             _ => None,
         };
@@ -210,17 +216,17 @@ impl Rewriter<'_> {
         self.atom(e, head, args)
     }
 
-    pub(super) fn atom(&mut self, e: &Expr, head: Head, args: Vec<Poly>) -> Poly {
+    pub(super) fn atom(&mut self, e: Part<'_>, head: Head, args: Vec<Poly>) -> Poly {
         self.spend(self.atoms.len() / 4);
         let same = |a: &Atom| {
             a.head == head
                 && match head {
-                    Head::Leaf => a.e == *e,
+                    Head::Leaf => a.e.part() == e,
                     _ => a.args == args,
                 }
         };
         let n = self.atoms.iter().position(same).unwrap_or_else(|| {
-            let e = e.clone();
+            let e = e.to_expr();
             self.atoms.push(Atom { e, head, args });
             self.atoms.len() - 1
         });
@@ -253,7 +259,7 @@ impl Rewriter<'_> {
         self.spend(6 + c.bits() as usize / 16);
         let (mut over, mut under) = (exact_number(c)?, number(1));
         for (n, k) in m.factors() {
-            self.spend_copy(&self.atoms[n].e);
+            self.spend_copy(self.atoms[n].e.part());
             let power = pow_rat(self.atoms[n].e.clone(), k.unsigned_abs().into(), 1);
             if k > 0 {
                 over = mul(over, power);
@@ -266,7 +272,7 @@ impl Rewriter<'_> {
 
     /// `e` with its like terms taken together.
     pub(super) fn tidy(&mut self, e: Expr) -> Expr {
-        let p = self.read(&e, false);
+        let p = self.read(e.part(), false);
         p.and_then(|p| self.expr(&p)).unwrap_or(e)
     }
 
@@ -274,25 +280,25 @@ impl Rewriter<'_> {
     /// on a whole edge needlessly leaves the sign open all along it.
     /// Keep a common factor, including a sum already written as one,
     /// as in y(x² + 1) − 2x² − 2.
-    pub(super) fn shorter(&mut self, e: &Expr) -> Option<Expr> {
+    pub(super) fn shorter(&mut self, e: Part<'_>) -> Option<Expr> {
         // Do not count a trailing − 0 as progress.
-        let Expr::Bin(BinOp::Sub, a, b) = e else {
+        let View::Bin(BinOp::Sub, a, b) = e.view() else {
             return None;
         };
-        let size = sub(*a.clone(), *b.clone()).depth_and_size().1;
-        let shorter = |a: Expr| (a.depth_and_size().1 < size).then_some(a);
+        let size = sub(a.to_expr(), b.to_expr()).part().size();
+        let shorter = |a: Expr| (a.part().size() < size).then_some(a);
         // Two nonnegative sides have the same order as their squares:
         // √(x²y²) = |x| becomes x²(y² − 1) = 0.
-        let root = |x: &Expr| matches!(x, Expr::Call(Func::Sqrt | Func::Abs, _));
+        let root = |x: Part<'_>| matches!(x.view(), View::Call(Func::Sqrt | Func::Abs, _));
         let p = if root(a) && root(b) {
-            let square = |x: &Expr| pow_rat(x.clone(), 2, 1);
-            self.read(&sub(square(a), square(b)), false)?
+            let square = |x: Part<'_>| pow_rat(x.to_expr(), 2, 1);
+            self.read(sub(square(a), square(b)).part(), false)?
         } else {
             self.read(e, false)?
         };
         // Divide out a hole before multiplying out the numerator.
         if let Some(less) = self.cancelled(e, &p).and_then(shorter)
-            && self.read(&less, false)?.common().negative().is_one()
+            && self.read(less.part(), false)?.common().negative().is_one()
         {
             return Some(less);
         }
@@ -329,28 +335,28 @@ impl Rewriter<'_> {
         let expanded = self.expr(&d)?;
         if p.len() < d.len()
             && let Some(factored) = shorter(self.expr(&p)?)
-            && factored.depth_and_size().1 <= expanded.depth_and_size().1
+            && factored.part().size() <= expanded.part().size()
         {
             return Some(factored);
         }
         shorter(expanded)
     }
 
-    pub(super) fn difference(&mut self, a: &Expr, b: &Expr) -> Expr {
-        self.tidy(sub(a.clone(), b.clone()))
+    pub(super) fn difference(&mut self, a: Part<'_>, b: Expr) -> Expr {
+        self.tidy(sub(a.to_expr(), b))
     }
 
-    pub(super) fn varies(e: &Expr) -> bool {
+    pub(super) fn varies(e: Part<'_>) -> bool {
         e.contains_x() || e.contains_y()
     }
 
     /// The enclosure of a constant.
-    pub(super) fn enclosed(&self, e: &Expr) -> DecInterval {
-        enclose(e, Interval::point(0.0), &Ctx::new(*self.opts))
+    pub(super) fn enclosed(&self, e: Part<'_>) -> DecInterval {
+        series(e, Interval::point(0.0), 0, &Ctx::new(*self.opts))[0]
     }
 
     /// The constant `e` against the whole number `n`, where that is proven.
-    pub(super) fn against(&self, e: &Expr, n: u64) -> Option<Ordering> {
+    pub(super) fn against(&self, e: Part<'_>, n: u64) -> Option<Ordering> {
         if Self::varies(e) {
             return None;
         }
@@ -369,9 +375,9 @@ impl Rewriter<'_> {
         }
     }
 
-    pub(super) fn exponent(&self, k: &Expr) -> Option<Exponent> {
+    pub(super) fn exponent(&self, k: Part<'_>) -> Option<Exponent> {
         let sign = self.against(k, 0)?;
-        let parity = match written(k, Reading::Typed) {
+        let parity = match written_as(k, Reading::Typed) {
             Some(Written::Ratio(r)) => match (r.odd_q(), r.odd_p()) {
                 (true, true) => Parity::Odd,
                 (true, false) => Parity::Even,
@@ -399,34 +405,38 @@ impl Rewriter<'_> {
     /// `e` as a power to a constant exponent: the base, the exponent, what
     /// it does. A root of degree n is the power 1/n, odd for an odd n and
     /// else of a base ≥ 0.
-    pub(super) fn power(&self, e: &Expr) -> Option<(Expr, Expr, Exponent)> {
-        match e {
-            Expr::Bin(BinOp::Pow, a, k) => {
+    pub(super) fn power(&self, e: Part<'_>) -> Option<(Expr, Expr, Exponent)> {
+        match e.view() {
+            View::Bin(BinOp::Pow, a, k) => {
                 let exponent = self.exponent(k)?;
-                Some(((**a).clone(), (**k).clone(), exponent))
+                Some((a.to_expr(), k.to_expr(), exponent))
             }
-            Expr::Call(Func::Root, args) => {
-                let n = self.rational(&args[1]).filter(|n| !n.is_zero())?;
+            View::Call(Func::Root, args) => {
+                let args = args.in_order();
+                let n = self.rational(args[1]).filter(|n| !n.is_zero())?;
                 let odd = n.is_integer() && !n.is_even();
                 let exponent = Exponent {
                     sign: n.cmp(&Rat::int(0)),
                     parity: if odd { Parity::Odd } else { Parity::Base },
                 };
-                let k = Expr::bin(BinOp::Div, number(1), args[1].clone());
-                Some((args[0].clone(), k, exponent))
+                let k = Expr::bin(BinOp::Div, number(1), args[1]);
+                Some((args[0].to_expr(), k, exponent))
             }
             _ => None,
         }
     }
 
     /// `e` as c^u for a constant c > 0 but 1: c, u, and whether c > 1.
-    pub(super) fn exponential(&self, e: &Expr) -> Option<(Expr, Expr, bool)> {
-        let (c, u) = match e {
-            Expr::Call(Func::Exp, u) => (Expr::Const(Constant::E), u[0].clone()),
-            Expr::Bin(BinOp::Pow, c, u) if Self::varies(u) => ((**c).clone(), (**u).clone()),
+    pub(super) fn exponential(&self, e: Part<'_>) -> Option<(Expr, Expr, bool)> {
+        let (c, u) = match e.view() {
+            View::Call(Func::Exp, args) => {
+                let e = Expr::leaf(What::Const(Constant::E));
+                (e, args.in_order()[0].to_expr())
+            }
+            View::Bin(BinOp::Pow, c, u) if Self::varies(u) => (c.to_expr(), u.to_expr()),
             _ => return None,
         };
-        match (self.against(&c, 0)?, self.against(&c, 1)?) {
+        match (self.against(c.part(), 0)?, self.against(c.part(), 1)?) {
             (_, Ordering::Greater) => Some((c, u, true)),
             (Ordering::Greater, Ordering::Less) => Some((c, u, false)),
             _ => None,

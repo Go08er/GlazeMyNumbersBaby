@@ -8,7 +8,7 @@ mod price;
 
 use std::collections::BTreeMap;
 
-use crate::ast::{BinOp, Expr, Func, Lit};
+use crate::ast::{BinOp, Func, Lit};
 use crate::compile::{CompileOptions, VariableValues};
 use crate::flat::{self, Part, View};
 use crate::functions::TrigUnit;
@@ -39,8 +39,6 @@ fn list(s: &Series) -> Vec<DecInterval> {
 /// `f` of an explicit curve, for interval evaluation.
 #[derive(Clone, Debug)]
 pub struct IntervalFn {
-    /// Until everything reads the flat form: the same in the old one.
-    expr: Expr,
     f: flat::Expr,
     unit: TrigUnit,
     vars: Vars,
@@ -49,8 +47,9 @@ pub struct IntervalFn {
 impl IntervalFn {
     /// `expr` in x (an `x = g(y)` curve already swapped; each number its
     /// own exact value) and the options it was compiled with.
-    pub(crate) fn new(expr: Expr, opts: &CompileOptions<'_>) -> IntervalFn {
-        let vars = expr
+    pub(crate) fn new(f: flat::Expr, opts: &CompileOptions<'_>) -> IntervalFn {
+        let vars = f
+            .part()
             .variables()
             .into_iter()
             .map(|n| {
@@ -59,8 +58,7 @@ impl IntervalFn {
             })
             .collect();
         IntervalFn {
-            f: expr.flat(),
-            expr,
+            f,
             unit: opts.trig_unit,
             vars: Vars(vars),
         }
@@ -98,15 +96,10 @@ impl IntervalFn {
 
     /// Whether a sum in f holds x more than once.
     pub(crate) fn has_loose_sum(&self) -> bool {
-        let mut any = false;
-        self.expr.visit(&mut |e| {
-            if let Expr::Bin(BinOp::Add | BinOp::Sub, ..) = e {
-                let mut n = 0;
-                e.visit(&mut |x| n += usize::from(matches!(x, Expr::X)));
-                any |= n > 1;
-            }
-        });
-        any
+        self.f.part().any(|e| {
+            let is_sum = matches!(e.view(), View::Bin(BinOp::Add | BinOp::Sub, ..));
+            is_sum && e.all().filter(|x| x.view() == View::X).count() > 1
+        })
     }
 
     /// f as one operation on operands already enclosed, x and y standing
@@ -121,23 +114,21 @@ impl IntervalFn {
 
     /// The same with x and y exchanged.
     pub(crate) fn swapped(&self) -> IntervalFn {
-        let expr = self.expr.swap_xy();
         IntervalFn {
-            f: expr.flat(),
-            expr,
+            f: self.f.part().swap_xy(),
             unit: self.unit,
             vars: self.vars.clone(),
         }
     }
 
+    /// The same in one piece.
+    pub(crate) fn whole(&self) -> &flat::Expr {
+        &self.f
+    }
+
     /// What f is enclosed from.
     pub(crate) fn part(&self) -> Part<'_> {
         self.f.part()
-    }
-
-    /// Until everything reads the flat form: the same in the old one.
-    pub(crate) fn expr(&self) -> &Expr {
-        &self.expr
     }
 
     /// Taylor coefficients in x of a relation's field, over the rectangle
@@ -177,21 +168,18 @@ impl IntervalFn {
     /// the same weights, but Γ and nCr/nPr no dearer than a sine, as
     /// their interval forms are (their point forms are not).
     pub(crate) fn cost(&self) -> usize {
-        let mut all = 0;
-        self.expr.visit(&mut |e| {
-            all += match e {
-                Expr::Bin(BinOp::Div, ..) => 2,
-                Expr::Bin(BinOp::Pow, ..) => 8,
-                Expr::Call(f, _) => match f {
-                    Func::Abs | Func::Floor | Func::Ceil | Func::Round | Func::Sign => 1,
-                    Func::Min | Func::Max | Func::Mod => 2,
-                    Func::NCr | Func::NPr => 16,
-                    _ => 8,
-                },
-                _ => 1,
-            }
-        });
-        all
+        let of = |e: Part<'_>| match e.view() {
+            View::Bin(BinOp::Div, ..) => 2,
+            View::Bin(BinOp::Pow, ..) => 8,
+            View::Call(f, _) => match f {
+                Func::Abs | Func::Floor | Func::Ceil | Func::Round | Func::Sign => 1,
+                Func::Min | Func::Max | Func::Mod => 2,
+                Func::NCr | Func::NPr => 16,
+                _ => 8,
+            },
+            _ => 1,
+        };
+        self.f.part().all().map(of).sum()
     }
 
     /// f at the rational `x` exactly where f is a rational function: +,
@@ -262,7 +250,7 @@ mod tests {
         };
         let cube = of("(x - 1)^3 + 2");
         let turned = cube.swapped();
-        assert_eq!(turned.expr(), &cube.expr().swap_xy());
+        assert_eq!(turned.part().tree(), cube.part().tree().swap_xy());
         // (x is in it no more: a constant's slope is 0.)
         assert_eq!(turned.series(2.0, 2.0, 1)[1].iv, Interval::point(0.0));
         assert_eq!(

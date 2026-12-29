@@ -114,7 +114,7 @@ impl Spot {
 
 /// Where `e` is 0 along a line, x or y (`is_x`) being the other coordinate,
 /// if it is of the first or second degree in it there.
-fn zeros(e: &Expr, along: &Val, is_x: bool, unit: TrigUnit) -> Vec<Val> {
+fn zeros(e: Part<'_>, along: &Val, is_x: bool, unit: TrigUnit) -> Vec<Val> {
     let value = |v: (i32, i32)| {
         let spot = Spot::new(exact(Rational::from(v)), along.clone(), is_x, unit);
         spot.on.value(e)?.q
@@ -162,21 +162,22 @@ fn zeros(e: &Expr, along: &Val, is_x: bool, unit: TrigUnit) -> Vec<Val> {
 fn turns(typed: &All) -> Vec<Expr> {
     let mut found = Vec::new();
     for c in typed {
-        c.expr().visit(&mut |n| {
-            let Expr::Call(f, args) = n else { return };
+        for n in c.expr().all() {
+            let View::Call(f, args) = n.view() else {
+                continue;
+            };
+            let args = args.in_order();
             match f {
-                Func::Abs | Func::Sign | Func::Sqrt => found.push(args[0].clone()),
+                Func::Abs | Func::Sign | Func::Sqrt => found.push(args[0].to_expr()),
                 Func::Max | Func::Min => {
                     for (n, a) in args.iter().enumerate() {
                         let differences = args[..n].iter();
-                        let differences =
-                            differences.map(|b| crate::simplify::sub(a.clone(), b.clone()));
-                        found.extend(differences);
+                        found.extend(differences.map(|b| sub(a.to_expr(), b.to_expr())));
                     }
                 }
                 _ => {}
             }
-        });
+        }
     }
     found
 }
@@ -185,7 +186,7 @@ fn turns(typed: &All) -> Vec<Expr> {
 pub(super) fn line_faults(text: &str, any: &Any, unit: TrigUnit) -> Vec<(Fault, String)> {
     let typed = typed(text);
     let drawn = any.iter().flatten().filter(|c| c.has_line());
-    let mut curves: Vec<Expr> = drawn.map(|c| c.expr().clone()).collect();
+    let mut curves: Vec<Expr> = drawn.map(|c| c.expr().to_expr()).collect();
     curves.extend(turns(&typed));
     let mut faults = Vec::new();
     for (n, e) in curves.iter().enumerate() {
@@ -194,7 +195,7 @@ pub(super) fn line_faults(text: &str, any: &Any, unit: TrigUnit) -> Vec<(Fault, 
         }
         for along in ALONG.map(|q| exact(Rational::from(q))) {
             for is_x in [true, false] {
-                for v in zeros(e, &along, is_x, unit) {
+                for v in zeros(e.part(), &along, is_x, unit) {
                     let spot = Spot::new(v, along.clone(), is_x, unit);
                     if let Some(fault) = spot.fault(&typed, any) {
                         let (x, y) = (spot.on.x.f.to_f64(), spot.on.y.f.to_f64());

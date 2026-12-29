@@ -102,7 +102,7 @@ mod tests {
         let opts = CompileOptions::default();
         let eq = Equation::parse(text).expect("it parses");
         let f = eq.implicit().expect("a relation");
-        Tape::new(&fold_literals(f, &opts), &opts)
+        Tape::new(&fold_literals(f.part(), &opts), &opts)
     }
 
     #[test]

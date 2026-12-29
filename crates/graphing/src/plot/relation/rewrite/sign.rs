@@ -2,13 +2,13 @@
 
 use super::poly::Poly;
 use super::{Any, Bounds, Claim, Rewriter, Sign, none_of, number, truth, zero_at};
-use crate::ast::Expr;
 use crate::big::Rat;
-use crate::simplify::{mul, neg};
+use crate::flat::Part;
+use crate::simplify::build::{mul, neg};
 
 impl Rewriter<'_> {
     /// e < 0 or e ≤ 0 by one rule, or `None` where none applies.
-    pub(super) fn sign(&mut self, e: &Expr, s: Sign, bounds: Bounds) -> Option<Any> {
+    pub(super) fn sign(&mut self, e: Part<'_>, s: Sign, bounds: Bounds) -> Option<Any> {
         let p = self.read(e, false)?;
         if let Some(any) = self.sign_by_range(&p, s) {
             return Some(any);
@@ -36,7 +36,7 @@ impl Rewriter<'_> {
     /// Put a sum over one denominator when that shortens it. The two
     /// signs of the denominator are disjoint, neither draws a line, and
     /// the domain as typed still rules out holes in either case.
-    fn sign_of_quotient(&mut self, e: &Expr, p: &Poly, s: Sign, bounds: Bounds) -> Option<Any> {
+    fn sign_of_quotient(&mut self, e: Part<'_>, p: &Poly, s: Sign, bounds: Bounds) -> Option<Any> {
         // A single fraction also benefits if a power in the numerator
         // needs its own sign test on each side of the pole.
         let m = p.common();
@@ -55,8 +55,8 @@ impl Rewriter<'_> {
         let b = self.term(Rat::int(1), &under)?;
         // Count the division too: just moving it isn't a simplification.
         if bounds != Bounds::Between
-            && a.depth_and_size().1 + b.depth_and_size().1 + 1 >= e.depth_and_size().1
-            && self.read(&a, false)?.only_term().is_none()
+            && a.part().size() + b.part().size() + 1 >= e.size()
+            && self.read(a.part(), false)?.only_term().is_none()
         {
             return None;
         }
@@ -110,7 +110,7 @@ impl Rewriter<'_> {
         let even = self.term(Rat::int(1), &even)?;
         if s.strict {
             Some(vec![vec![area, Claim::NonZero(even, true)]])
-        } else if self.may_fill(&even) {
+        } else if self.may_fill(even.part()) {
             // The odd part's edge could then run through the fill.
             None
         } else {

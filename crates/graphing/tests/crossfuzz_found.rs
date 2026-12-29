@@ -9,7 +9,7 @@ use graphing::interval::{Ctx, Dec, DecInterval, Interval, enclose};
 
 fn ast(src: &str) -> graphing::ast::Expr {
     let eq = Equation::parse(&format!("y={src}")).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-    eq.explicit().expect("a function of x").1.clone()
+    eq.explicit().expect("a function of x").1.part().tree()
 }
 
 fn scalar(src: &str, x: f64) -> f64 {

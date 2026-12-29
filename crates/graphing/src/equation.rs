@@ -8,14 +8,14 @@
 //! refused, and any other bare expression is plotted as `y = expression`
 //! (`plot2d`).
 
-use crate::ast::{Expr, Func};
+use crate::ast::{BinOp, Func};
 use crate::compile::{CompileOptions, Program};
 use crate::error::{EquationError, ErrorCode, SyntaxErrorCode};
-use crate::flat::{self, Asks, View};
+use crate::flat::{self, Asks, Expr, View, What};
 use crate::lexer::{ParseOptions, RelOp};
-use crate::parser::{ParsedInput, parse_input};
+use crate::parser::{ParsedInput, parse_flat};
 use crate::plot::{IntervalFn, RelationFn};
-use crate::simplify;
+use crate::simplify::build::sub;
 use std::sync::Arc;
 
 /// Line style of a curve (`GraphControl::EquationLineStyle`).
@@ -112,12 +112,12 @@ impl Equation {
 
     /// Parses and classifies equation text.
     pub fn parse_with(text: &str, opts: ParseOptions) -> Result<Equation, EquationError> {
-        let parsed = parse_input(text, opts)?;
+        let parsed = parse_flat(text, opts)?;
         let whole = 0..text.chars().count();
         let form = classify(&parsed, whole)?;
         let mut variables: Vec<String> = Vec::new();
         for side in &parsed.sides {
-            for v in side.variables() {
+            for v in side.part().variables() {
                 if !variables.contains(&v) {
                     variables.push(v);
                 }
@@ -248,25 +248,25 @@ impl Equation {
         // The interval form folds arithmetic on literals alone exactly, as
         // the program does, into one tight enclosure.
         let interval = |e: Expr| {
-            let e = crate::compile::fold_literals(&e, opts);
+            let e = crate::compile::fold_literals(e.part(), opts);
             Some(Arc::new(IntervalFn::new(e, opts)))
         };
         let form = match &self.form {
             Form::Explicit { axis, f } => {
                 // For x = g(y) the program takes y through its "x" input.
                 let expr = if *axis == Axis::Y {
-                    f.swap_xy()
+                    f.part().swap_xy()
                 } else {
                     f.clone()
                 };
                 CompiledForm::Explicit {
                     axis: *axis,
-                    f: Program::compile_typed(&expr, opts).map_err(fix)?,
+                    f: Program::of_flat(expr.clone(), opts).map_err(fix)?,
                     iv: interval(expr),
                 }
             }
             Form::Implicit { f } => CompiledForm::Implicit {
-                f: Program::compile_typed(f, opts).map_err(fix)?,
+                f: Program::of_flat(f.clone(), opts).map_err(fix)?,
                 rel: Arc::new(RelationFn::curve(f, opts).map_err(fix)?),
             },
             Form::Inequality {
@@ -276,19 +276,22 @@ impl Equation {
                 let field_expr = if conditions.len() == 1 {
                     conditions[0].g.clone()
                 } else {
-                    Expr::Call(Func::Max, conditions.iter().map(|c| c.g.clone()).collect())
+                    Expr::over(
+                        What::Call(Func::Max),
+                        conditions.iter().map(|c| c.g.clone()),
+                    )
                 };
-                let field = Program::compile_typed(&field_expr, opts).map_err(fix)?;
+                let field = Program::of_flat(field_expr, opts).map_err(fix)?;
                 let bound = match explicit {
                     Some(b) => {
                         let expr = if b.axis == Axis::Y {
-                            b.f.swap_xy()
+                            b.f.part().swap_xy()
                         } else {
                             b.f.clone()
                         };
                         Some(CompiledBound {
                             axis: b.axis,
-                            f: Program::compile_typed(&expr, opts).map_err(fix)?,
+                            f: Program::of_flat(expr.clone(), opts).map_err(fix)?,
                             iv: interval(expr),
                             greater: b.greater,
                         })
@@ -300,7 +303,7 @@ impl Equation {
                 } else {
                     conditions
                         .iter()
-                        .map(|c| Ok((Program::compile_typed(&c.g, opts).map_err(fix)?, c.strict)))
+                        .map(|c| Ok((Program::of_flat(c.g.clone(), opts).map_err(fix)?, c.strict)))
                         .collect::<Result<Vec<_>, EquationError>>()?
                 };
                 let rel = match bound {
@@ -423,26 +426,26 @@ impl CompiledEquation {
 }
 
 fn is_y(e: &Expr) -> bool {
-    matches!(e, Expr::Y)
+    e.part().view() == View::Y
 }
 
 fn is_x(e: &Expr) -> bool {
-    matches!(e, Expr::X)
+    e.part().view() == View::X
 }
 
 fn has_xy(e: &Expr) -> bool {
-    e.contains_x() || e.contains_y()
+    e.part().contains_x() || e.part().contains_y()
 }
 
-/// A part of `c·v + r` (see [`linear`]): 0, 1, or a tree of the equation's
-/// own subtrees. No number is computed on the way: every literal in it is
-/// still the decimal typed, so that `0.1·y + 0.2·y − 0.3·y` has the
+/// A part of `c·v + r` (see [`linear`]): 0, 1, or an expression of the
+/// equation's own parts. No number is computed on the way: every literal in
+/// it is still the decimal typed, so that `0.1·y + 0.2·y − 0.3·y` has the
 /// coefficient 0.1 + 0.2 − 0.3, exactly 0, not the doubles' 5.55·10⁻¹⁷.
 #[derive(Clone, Debug)]
 enum Part {
     Zero,
     One,
-    Tree(Expr),
+    Of(Expr),
 }
 
 impl Part {
@@ -450,64 +453,68 @@ impl Part {
         match self {
             Part::Zero => Expr::exact(0.0),
             Part::One => Expr::exact(1.0),
-            Part::Tree(e) => e,
+            Part::Of(e) => e,
         }
     }
 
     fn neg(self) -> Part {
-        match self {
-            Part::Zero => Part::Zero,
-            Part::Tree(Expr::Neg(a)) => Part::Tree(*a),
-            p => Part::Tree(Expr::Neg(Box::new(p.expr()))),
+        if let Part::Zero = self {
+            return Part::Zero;
         }
+        let e = self.expr();
+        Part::Of(match e.part().view() {
+            View::Neg(a) => a.to_expr(),
+            _ => Expr::minus(e),
+        })
     }
 
     fn add(self, o: Part) -> Part {
-        use crate::ast::BinOp::{Add, Sub};
-        match (self, o) {
-            (Part::Zero, q) => q,
-            (p, Part::Zero) => p,
-            (p, Part::Tree(Expr::Neg(b))) => Part::Tree(Expr::bin(Sub, p.expr(), *b)),
-            (p, q) => Part::Tree(Expr::bin(Add, p.expr(), q.expr())),
-        }
+        let (a, b) = match (self, o) {
+            (Part::Zero, q) => return q,
+            (p, Part::Zero) => return p,
+            (p, q) => (p.expr(), q.expr()),
+        };
+        Part::Of(match b.part().view() {
+            View::Neg(b) => Expr::bin(BinOp::Sub, a, b),
+            _ => Expr::join(BinOp::Add, a, b),
+        })
     }
 
     fn sub(self, o: Part) -> Part {
         match (self, o) {
             (p, Part::Zero) => p,
             (Part::Zero, q) => q.neg(),
-            (p, q) => Part::Tree(Expr::bin(crate::ast::BinOp::Sub, p.expr(), q.expr())),
+            (p, q) => Part::Of(Expr::join(BinOp::Sub, p.expr(), q.expr())),
         }
     }
 
     /// The part times `k`, a factor free of the variable.
-    fn times(self, k: &Expr, k_first: bool) -> Part {
-        use crate::ast::BinOp::Mul;
+    fn times(self, k: flat::Part<'_>, k_first: bool) -> Part {
         match self {
             Part::Zero => Part::Zero,
-            Part::One => Part::Tree(k.clone()),
-            Part::Tree(t) if k_first => Part::Tree(Expr::bin(Mul, k.clone(), t)),
-            Part::Tree(t) => Part::Tree(Expr::bin(Mul, t, k.clone())),
+            Part::One => Part::Of(k.to_expr()),
+            Part::Of(e) if k_first => Part::Of(Expr::join(BinOp::Mul, k.to_expr(), e)),
+            Part::Of(e) => Part::Of(Expr::bin(BinOp::Mul, e, k)),
         }
     }
 
-    fn over(self, k: &Expr) -> Part {
+    fn over(self, k: flat::Part<'_>) -> Part {
         match self {
             Part::Zero => Part::Zero,
-            p => Part::Tree(Expr::bin(crate::ast::BinOp::Div, p.expr(), k.clone())),
+            p => Part::Of(Expr::bin(BinOp::Div, p.expr(), k)),
         }
     }
 }
 
 /// `e` as `c·v + r` with c and r free of the variable `v` (`var`), if it is
 /// linear in it.
-fn linear(e: &Expr, var: View<'static>) -> Option<(Part, Part)> {
-    use crate::ast::BinOp::{Add, Div, Mul, Sub};
+fn linear(e: flat::Part<'_>, var: View<'static>) -> Option<(Part, Part)> {
+    use BinOp::{Add, Div, Mul, Sub};
     let free = |e: flat::Part<'_>| !e.any(|p| p.view() == var);
-    e.flat().part().up_some_by(
+    e.up_some_by(
         |e| {
             Some(match e.view() {
-                _ if free(e) => Asks::Nothing((Part::Zero, Part::Tree(e.tree()))),
+                _ if free(e) => Asks::Nothing((Part::Zero, Part::Of(e.to_expr()))),
                 v if v == var => Asks::Nothing((Part::One, Part::Zero)),
                 View::Neg(_) | View::Bin(Add | Sub, ..) => Asks::Children,
                 View::Bin(Mul, a, b) if free(a) => Asks::Only(b),
@@ -528,11 +535,10 @@ fn linear(e: &Expr, var: View<'static>) -> Option<(Part, Part)> {
                 View::Bin(op, a, b) => {
                     let (c, r) = below.one();
                     let (first, k) = if free(a) { (true, a) } else { (false, b) };
-                    let k = k.tree();
                     if op == Div {
-                        (c.over(&k), r.over(&k))
+                        (c.over(k), r.over(k))
                     } else {
-                        (c.times(&k, first), r.times(&k, first))
+                        (c.times(k, first), r.times(k, first))
                     }
                 }
                 _ => {
@@ -548,16 +554,16 @@ fn linear(e: &Expr, var: View<'static>) -> Option<(Part, Part)> {
 /// nonzero, in every angle unit alike: exactly, from the literals as typed
 /// (`0.1 + 0.2 − 0.3` is 0), else by an enclosure that excludes 0
 /// (`sin(π)`, ±10⁻¹⁶ in doubles, is no proven nonzero).
-fn coefficient_sign(c: &Expr) -> Option<f64> {
+fn coefficient_sign(c: flat::Part<'_>) -> Option<f64> {
     use crate::functions::TrigUnit;
-    use crate::interval::{Ctx, Dec, Interval, enclose};
+    use crate::interval::{Ctx, Dec, Interval, series};
     let mut sign = None;
     for unit in [TrigUnit::Radians, TrigUnit::Degrees, TrigUnit::Grads] {
         let opts = CompileOptions {
             trig_unit: unit,
             variables: &(),
         };
-        let s = match crate::compile::typed_value(c.flat().part(), &opts) {
+        let s = match crate::compile::typed_value(c, &opts) {
             Some(crate::compile::TypedValue::Value(v)) if v != 0.0 => v.signum(),
             Some(crate::compile::TypedValue::Far(crate::wide::Wide::Val(m, _))) if m != 0.0 => {
                 m.signum()
@@ -565,7 +571,7 @@ fn coefficient_sign(c: &Expr) -> Option<f64> {
             // Exactly 0, a division by 0, or too long to tell.
             Some(_) => return None,
             None => {
-                let e = enclose(c, Interval::point(0.0), &Ctx::new(opts));
+                let e = series(c, Interval::point(0.0), 0, &Ctx::new(opts))[0];
                 match (e.dec >= Dec::Def, e.gt0(), e.lt0()) {
                     (true, true, _) => 1.0,
                     (true, _, true) => -1.0,
@@ -587,41 +593,38 @@ fn coefficient_sign(c: &Expr) -> Option<f64> {
 /// variable: there is nothing to solve for, and the relation stays
 /// implicit (here x = 0).
 fn solve_linear(lhs: &Expr, rhs: &Expr, var: View<'static>) -> Option<(Expr, f64)> {
-    let diff = Expr::bin(crate::ast::BinOp::Sub, lhs.clone(), rhs.clone());
-    let (c, r) = linear(&diff, var)?;
+    let diff = Expr::bin(BinOp::Sub, lhs.clone(), rhs.part());
+    let (c, r) = linear(diff.part(), var)?;
     let c = c.expr();
-    if c.contains_x() || c.contains_y() || !c.variables().is_empty() {
+    if has_xy(&c) || !c.part().variables().is_empty() {
         return None;
     }
-    let sign = coefficient_sign(&c)?;
+    let sign = coefficient_sign(c.part())?;
     // c·v + r = 0  →  v = −r / c (a written ±1, exact here, not divided by).
-    let one = |e: &Expr| e.exact_value() == Some(1.0);
-    let sol = match &c {
-        e if one(e) => r.neg().expr(),
-        Expr::Neg(a) if one(a) => r.expr(),
-        _ => Expr::bin(crate::ast::BinOp::Div, r.neg().expr(), c.clone()),
+    let one = |e: flat::Part<'_>| e.exact_value() == Some(1.0);
+    let sol = match c.part().view() {
+        _ if one(c.part()) => r.neg().expr(),
+        View::Neg(a) if one(a) => r.expr(),
+        _ => Expr::join(BinOp::Div, r.neg().expr(), c),
     };
     Some((sol, sign))
 }
 
 fn condition(a: &Expr, op: RelOp, b: &Expr) -> Condition {
-    use crate::ast::BinOp::Sub;
-    match op {
-        RelOp::Lt | RelOp::Le => Condition {
-            g: Expr::bin(Sub, a.clone(), b.clone()),
-            strict: op.is_strict(),
-        },
-        _ => Condition {
-            g: Expr::bin(Sub, b.clone(), a.clone()),
-            strict: op.is_strict(),
-        },
+    let (low, high) = match op {
+        RelOp::Lt | RelOp::Le => (a, b),
+        _ => (b, a),
+    };
+    Condition {
+        g: Expr::bin(BinOp::Sub, low.clone(), high.part()),
+        strict: op.is_strict(),
     }
 }
 
-fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, EquationError> {
+fn classify(p: &ParsedInput<Expr>, whole: std::ops::Range<usize>) -> Result<Form, EquationError> {
     if p.rels.is_empty() {
         let e = &p.sides[0];
-        if e.contains_y() {
+        if e.part().contains_y() {
             // `Equation::GetRequest` refuses a bare expression with both x
             // and y; one with only y cannot be y = f(x) either.
             return Err(EquationError {
@@ -657,13 +660,13 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
     let (op, _) = p.rels[0];
     let (lhs, rhs) = (&p.sides[0], &p.sides[1]);
     if op == RelOp::Eq {
-        if is_y(lhs) && !rhs.contains_y() {
+        if is_y(lhs) && !rhs.part().contains_y() {
             return Ok(Form::Explicit {
                 axis: Axis::X,
                 f: rhs.clone(),
             });
         }
-        if is_y(rhs) && !lhs.contains_y() {
+        if is_y(rhs) && !lhs.part().contains_y() {
             return Ok(Form::Explicit {
                 axis: Axis::X,
                 f: lhs.clone(),
@@ -672,27 +675,27 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
         // Prefer a function of x (analysis works on those): solve for y when
         // the equation is linear in y, e.g. `x = 2y` or `x + y = 1`.
         if let Some((sol, _)) = solve_linear(lhs, rhs, View::Y)
-            && !sol.contains_y()
+            && !sol.part().contains_y()
         {
             return Ok(Form::Explicit {
                 axis: Axis::X,
                 f: sol,
             });
         }
-        if is_x(lhs) && !rhs.contains_x() {
+        if is_x(lhs) && !rhs.part().contains_x() {
             return Ok(Form::Explicit {
                 axis: Axis::Y,
                 f: rhs.clone(),
             });
         }
-        if is_x(rhs) && !lhs.contains_x() {
+        if is_x(rhs) && !lhs.part().contains_x() {
             return Ok(Form::Explicit {
                 axis: Axis::Y,
                 f: lhs.clone(),
             });
         }
         if let Some((sol, _)) = solve_linear(lhs, rhs, View::X)
-            && !sol.contains_x()
+            && !sol.part().contains_x()
         {
             return Ok(Form::Explicit {
                 axis: Axis::Y,
@@ -700,28 +703,29 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
             });
         }
         return Ok(Form::Implicit {
-            f: simplify::sub(lhs.clone(), rhs.clone()),
+            f: sub(lhs.clone(), rhs.clone()),
         });
     }
     // A single inequality.
     let cond = condition(lhs, op, rhs);
     let strict = op.is_strict();
     let greater_than = matches!(op, RelOp::Gt | RelOp::Ge);
-    let explicit = if is_y(lhs) && !rhs.contains_y() {
+    let explicit = if is_y(lhs) && !rhs.part().contains_y() {
         Some(ExplicitBound {
             axis: Axis::X,
             f: rhs.clone(),
             greater: greater_than,
             strict,
         })
-    } else if is_y(rhs) && !lhs.contains_y() {
+    } else if is_y(rhs) && !lhs.part().contains_y() {
         Some(ExplicitBound {
             axis: Axis::X,
             f: lhs.clone(),
             greater: !greater_than,
             strict,
         })
-    } else if let Some((sol, c)) = solve_linear(lhs, rhs, View::Y).filter(|(s, _)| !s.contains_y())
+    } else if let Some((sol, c)) =
+        solve_linear(lhs, rhs, View::Y).filter(|(s, _)| !s.part().contains_y())
     {
         // c·y + r ⋚ 0: dividing by a negative c flips the direction.
         Some(ExplicitBound {
@@ -730,21 +734,22 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
             greater: greater_than == (c > 0.0),
             strict,
         })
-    } else if is_x(lhs) && !rhs.contains_x() {
+    } else if is_x(lhs) && !rhs.part().contains_x() {
         Some(ExplicitBound {
             axis: Axis::Y,
             f: rhs.clone(),
             greater: greater_than,
             strict,
         })
-    } else if is_x(rhs) && !lhs.contains_x() {
+    } else if is_x(rhs) && !lhs.part().contains_x() {
         Some(ExplicitBound {
             axis: Axis::Y,
             f: lhs.clone(),
             greater: !greater_than,
             strict,
         })
-    } else if let Some((sol, c)) = solve_linear(lhs, rhs, View::X).filter(|(s, _)| !s.contains_x())
+    } else if let Some((sol, c)) =
+        solve_linear(lhs, rhs, View::X).filter(|(s, _)| !s.part().contains_x())
     {
         Some(ExplicitBound {
             axis: Axis::Y,
@@ -845,9 +850,9 @@ mod tests {
         assert_eq!(e.kind(), EquationKind::Function);
         let (_, f) = e.explicit().unwrap();
         assert!(
-            f.formula().contains("1.0000000000000001"),
+            f.part().formula().contains("1.0000000000000001"),
             "{}",
-            f.formula()
+            f.part().formula()
         );
         // Proven nonzero, exactly or by an enclosure: solved as before.
         for (src, x, y) in [

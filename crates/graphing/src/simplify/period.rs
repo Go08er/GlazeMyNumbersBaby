@@ -253,7 +253,7 @@ mod tests {
     fn period(s: &str, unit: TrigUnit) -> Option<PiQ> {
         let text = format!("y={s}");
         let eq = Equation::parse(&text).unwrap();
-        prove_period(eq.explicit().unwrap().1.flat().part(), unit).map(|p| p.value)
+        prove_period(eq.explicit().unwrap().1.part(), unit).map(|p| p.value)
     }
 
     fn pi(n: i128, d: i128) -> Option<PiQ> {
