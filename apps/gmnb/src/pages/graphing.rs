@@ -1618,6 +1618,10 @@ impl GraphingPage {
             let (n, v2) = (name.clone(), value.downgrade());
             scale.connect_value_changed(move |s| {
                 if let (Some(p), Some(v2)) = (weak.upgrade(), v2.upgrade()) {
+                    let old = p.graph.borrow().variable(&n).map(|v| v.value());
+                    if old == Some(s.value()) {
+                        return;
+                    }
                     p.graph.borrow_mut().set_variable(&n, s.value());
                     if (v2.value() - s.value()).abs() > 1e-12 {
                         v2.set_value(s.value());
