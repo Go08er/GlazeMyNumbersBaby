@@ -197,6 +197,12 @@ impl Rewriter<'_> {
 
     /// |u|² is u², and (√u)² is u where √u is defined.
     fn without_squares(&mut self, p: Poly, deep: bool) -> Option<Next<Read>> {
+        let is_square = |(atom, k): (usize, i32)| {
+            k > 1 && matches!(self.atoms[atom].call(), Some((Func::Abs | Func::Sqrt, _)))
+        };
+        if !p.terms().any(|(m, _)| m.factors().any(is_square)) {
+            return found(Some(p));
+        }
         let within = |(atom, k): (usize, i32)| {
             let (of, power) = match self.atoms[atom].call()? {
                 (Func::Abs, u) if k > 1 => (u, k / 2 * 2),
@@ -215,10 +221,7 @@ impl Rewriter<'_> {
             squares.reverse();
             (Poly::term(c.clone(), m.clone()), squares)
         };
-        let left: Vec<(Poly, Vec<Square>)> = p.terms().rev().map(term).collect();
-        if left.iter().all(|(_, squares)| squares.is_empty()) {
-            return found(Some(p));
-        }
+        let left = p.terms().rev().map(term).collect();
         Some(As(Read::Squares(Squares {
             deep,
             left,
