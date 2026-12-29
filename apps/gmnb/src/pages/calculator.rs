@@ -325,7 +325,9 @@ impl CalculatorPage {
         {
             let weak = Rc::downgrade(&page);
             page.compact_btn.connect_toggled(move |b| {
-                if let Some(p) = weak.upgrade() {
+                let Some(p) = weak.upgrade() else { return };
+                // Not as `set_compact` itself moves the button.
+                if p.compact.get() != b.is_active() {
                     p.set_compact(b.is_active());
                 }
             });
