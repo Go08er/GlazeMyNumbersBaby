@@ -2,15 +2,68 @@
 
 use std::cmp::Ordering;
 
+use super::ask::Next::{As, Ask, Is};
+use super::ask::{Next, Question};
 use super::poly::{Mono, Poly};
 use super::{Atom, Exponent, Head, MOST_POWER, Parity, Rewriter, number};
 use crate::ast::{BinOp, Constant, Func};
 use crate::big::Rat;
 use crate::compile::{Reading, Written, exact_number, slider, written_as};
-use crate::flat::{Expr, Part, View, What};
+use crate::flat::{Expr, Part, Shared, View, What};
 use crate::functions::TrigUnit;
 use crate::interval::{Ctx, DecInterval, Interval, series};
 use crate::simplify::build::{add, call, div, mul, neg, pow_rat, sub};
+
+/// What is to be read.
+pub(super) enum Read {
+    /// An expression, multiplied out or not.
+    Sum(Shared, bool),
+    /// One that is a factor, not multiplied out.
+    Factor(Shared),
+    /// 1 over one, a level further down.
+    Under(Shared),
+    /// A sum in which squares of |·| and √ are to be replaced.
+    Squares(Squares),
+    /// One that is no polynomial of its operands.
+    Atom(Shared),
+}
+
+/// A sum, term by term, with what is in place of the squares in it.
+pub(super) struct Squares {
+    deep: bool,
+    /// The terms still to do and the squares left in each, both from the last.
+    left: Vec<(Poly, Vec<Square>)>,
+    sum: Poly,
+}
+
+/// The even power `less` of the atom |u| or √u: u to this power.
+struct Square {
+    atom: usize,
+    less: i32,
+    of: Shared,
+    power: i32,
+}
+
+impl Question for Read {
+    type Answer = Option<Poly>;
+
+    fn is_deeper(&self) -> bool {
+        matches!(self, Read::Under(_))
+    }
+}
+
+/// `e` as a factor; multiplied out it is what it is anywhere.
+fn as_factor(e: Shared, deep: bool) -> Read {
+    if deep {
+        Read::Sum(e, true)
+    } else {
+        Read::Factor(e)
+    }
+}
+
+fn found(p: Option<Poly>) -> Option<Next<Read>> {
+    p.map(|p| Is(Some(p)))
+}
 
 impl Rewriter<'_> {
     /// The rational number `e` is, if it is one written.
@@ -31,69 +84,163 @@ impl Rewriter<'_> {
     /// that is a factor, or is under a power, stays one atom, as typed: that
     /// keeps `(x + y)·(x − y)` a product, and enclosures as tight as typed.
     pub(super) fn read(&mut self, e: Part<'_>, deep: bool) -> Option<Poly> {
-        self.work.spend(1)?;
-        if let Some(r) = self.rational(e) {
-            return Some(Poly::constant(r));
-        }
-        match e.view() {
-            View::Neg(a) => Some(self.read(a, deep)?.neg()),
-            View::Degrees(a) if self.opts.trig_unit == TrigUnit::Degrees => self.read(a, deep),
-            View::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-                let (p, q) = (self.read(a, deep)?, self.read(b, deep)?);
-                if op == BinOp::Add {
-                    p.add(&q, &self.work)
-                } else {
-                    p.sub(&q, &self.work)
-                }
-            }
-            View::Bin(BinOp::Mul, a, b) => {
-                let (p, q) = (self.factor(a, deep)?, self.factor(b, deep)?);
-                let p = p.mul(&q, &self.work)?;
-                self.without_squares(p, deep)
-            }
-            View::Bin(BinOp::Div, a, b) => {
-                let under = self.deeper(|r| r.factor(b, false))?.powi(-1, &self.work)?;
-                self.factor(a, deep)?.mul(&under, &self.work)
-            }
-            View::Bin(BinOp::Pow, a, k) => match self.whole_power(k) {
-                Some(k) => {
-                    let p = self.factor(a, deep && k > 0)?.powi(k, &self.work)?;
-                    self.without_squares(p, deep)
-                }
-                // The exponent's domain stays with the original relation.
-                None if self.rational(a) == Some(Rat::int(1)) => Some(Poly::constant(Rat::int(1))),
-                None => Some(self.opaque(e)),
+        self.answer(Read::Sum(e.to_expr().into(), deep), Self::reading)
+    }
+
+    /// `e` as a factor: a sum is one atom, unless multiplied out.
+    pub(super) fn factor(&mut self, e: Part<'_>, deep: bool) -> Option<Poly> {
+        self.answer(as_factor(e.to_expr().into(), deep), Self::reading)
+    }
+
+    /// `e` as one atom.
+    pub(super) fn opaque(&mut self, e: Part<'_>) -> Option<Poly> {
+        self.answer(Read::Atom(e.to_expr().into()), Self::reading)
+    }
+
+    /// One step of reading: the rules of this layer.
+    fn reading(&mut self, what: &mut Read, read: &mut Vec<Option<Poly>>) -> Next<Read> {
+        let next = match what {
+            Read::Sum(e, deep) => self.read_sum(e, *deep, read),
+            Read::Factor(e) => self.read_factor(e, read),
+            Read::Under(e) => match read.pop() {
+                None => Some(Ask(Read::Factor(e.clone()))),
+                Some(p) => p.and_then(|p| found(p.powi(-1, &self.work))),
             },
-            _ => Some(self.opaque(e)),
+            Read::Squares(squares) => self.read_squares(squares, read),
+            Read::Atom(e) => Some(self.read_atom(e, read)),
+        };
+        next.unwrap_or(Is(None))
+    }
+
+    /// `e` by its operation, given what its operands are.
+    fn read_sum(&mut self, e: &Shared, deep: bool, read: &[Option<Poly>]) -> Option<Next<Read>> {
+        if read.is_empty() {
+            self.work.spend(1)?;
+            if let Some(r) = self.rational(e.part()) {
+                return found(Some(Poly::constant(r)));
+            }
+        }
+        let read: Option<Vec<&Poly>> = read.iter().map(Option::as_ref).collect();
+        let read = read?;
+        let sum = |n| Some(Ask(Read::Sum(e.operand(n), deep)));
+        let factor = |n, deep| Some(Ask(as_factor(e.operand(n), deep)));
+        match (e.part().view(), &read[..]) {
+            (View::Neg(_), []) => sum(0),
+            (View::Neg(_), [p, ..]) => found(Some(p.neg())),
+            (View::Degrees(_), _) if self.opts.trig_unit == TrigUnit::Degrees => {
+                Some(As(Read::Sum(e.operand(0), deep)))
+            }
+            (View::Bin(BinOp::Add | BinOp::Sub, ..), [] | [_]) => sum(read.len()),
+            (View::Bin(BinOp::Add, ..), [p, q, ..]) => found(p.add(q, &self.work)),
+            (View::Bin(BinOp::Sub, ..), [p, q, ..]) => found(p.sub(q, &self.work)),
+            (View::Bin(BinOp::Mul, ..), [] | [_]) => factor(read.len(), deep),
+            (View::Bin(BinOp::Mul, ..), [p, q, ..]) => {
+                self.without_squares(p.mul(q, &self.work)?, deep)
+            }
+            (View::Bin(BinOp::Div, ..), []) => Some(Ask(Read::Under(e.operand(1)))),
+            (View::Bin(BinOp::Div, ..), [_]) => factor(0, deep),
+            (View::Bin(BinOp::Div, ..), [under, p, ..]) => found(p.mul(under, &self.work)),
+            (View::Bin(BinOp::Pow, a, k), _) => match (self.whole_power(k), &read[..]) {
+                (Some(k), []) => factor(0, deep && k > 0),
+                (Some(k), [p, ..]) => self.without_squares(p.powi(k, &self.work)?, deep),
+                // The exponent's domain stays with the original relation.
+                (None, _) if self.rational(a) == Some(Rat::int(1)) => {
+                    found(Some(Poly::constant(Rat::int(1))))
+                }
+                (None, _) => Some(As(Read::Atom(e.clone()))),
+            },
+            _ => Some(As(Read::Atom(e.clone()))),
         }
     }
 
-    /// |u|² is u², and (√u)² is u where √u is defined.
-    pub(super) fn without_squares(&mut self, p: Poly, deep: bool) -> Option<Poly> {
-        let within = |n: usize, k: i32| match self.atoms[n].call()? {
-            (Func::Abs, u) if k > 1 => Some((u.to_expr(), k / 2 * 2)),
-            (Func::Sqrt, u) if k > 1 => Some((u.to_expr(), k / 2)),
-            _ => None,
-        };
-        let squares = |(n, k): (usize, i32)| Some((n, k, within(n, k)?));
-        let found: Vec<_> = p
-            .terms()
-            .map(|(m, _)| m.factors().filter_map(squares).collect::<Vec<_>>())
-            .collect();
-        if found.iter().all(Vec::is_empty) {
-            return Some(p);
-        }
-        let mut sum = Poly::zero();
-        for ((m, c), found) in p.terms().zip(found) {
-            let mut t = Poly::term(c.clone(), m.clone());
-            for (n, k, (u, power)) in found {
-                let square = self.factor(u.part(), deep)?.powi(power, &self.work)?;
-                let less = Poly::term(Rat::int(1), Mono::atom(n).pow(k % 2 - k)?);
-                t = t.mul(&less, &self.work)?.mul(&square, &self.work)?;
+    /// `e` as a factor, given what it is as typed, and if that is a sum what
+    /// it is multiplied out, and if that is a square what its root is.
+    fn read_factor(&mut self, e: &Shared, read: &mut [Option<Poly>]) -> Option<Next<Read>> {
+        match read {
+            [] => Some(Ask(Read::Sum(e.clone(), false))),
+            [p] if p.as_ref()?.len() <= 1 => found(p.take()),
+            [_] => Some(Ask(Read::Sum(e.clone(), true))),
+            [_, None, ..] => found(Some(self.atom(e.part(), Head::Leaf, Vec::new()))),
+            [_, Some(d)] if d.len() <= 1 => found(Some(std::mem::take(d))),
+            // (x² − 2xy + y² is a square, and never below 0.)
+            [_, Some(d)] => match d.square_root(&self.work) {
+                Some(root) => Some(Ask(Read::Factor(self.expr(&root)?.into()))),
+                None => found(Some(self.sum_as_atom(e.part(), std::mem::take(d)))),
+            },
+            [_, Some(d), root, ..] => {
+                let (_, c) = d.terms().next_back()?;
+                let square = root.as_ref()?.powi(2, &self.work)?;
+                found(square.scale(c, &self.work))
             }
-            sum = sum.add(&t, &self.work)?;
         }
-        Some(sum)
+    }
+
+    /// The sum `e`, multiplied out `d`, as one atom.
+    fn sum_as_atom(&mut self, e: Part<'_>, d: Poly) -> Poly {
+        self.spend(d.len());
+        // (y − x is −1 times the atom x − y.)
+        for (n, a) in self.atoms.iter().enumerate() {
+            if a.head == Head::Sum
+                && let Some(k) = d.multiple_of(&a.args[0], &self.work)
+            {
+                return Poly::term(k, Mono::atom(n));
+            }
+        }
+        self.atom(e, Head::Sum, vec![d])
+    }
+
+    /// |u|² is u², and (√u)² is u where √u is defined.
+    fn without_squares(&mut self, p: Poly, deep: bool) -> Option<Next<Read>> {
+        let within = |(atom, k): (usize, i32)| {
+            let (of, power) = match self.atoms[atom].call()? {
+                (Func::Abs, u) if k > 1 => (u, k / 2 * 2),
+                (Func::Sqrt, u) if k > 1 => (u, k / 2),
+                _ => return None,
+            };
+            Some(Square {
+                atom,
+                less: k - k % 2,
+                of: of.to_expr().into(),
+                power,
+            })
+        };
+        let term = |(m, c): (&Mono, &Rat)| {
+            let mut squares: Vec<Square> = m.factors().filter_map(within).collect();
+            squares.reverse();
+            (Poly::term(c.clone(), m.clone()), squares)
+        };
+        let left: Vec<(Poly, Vec<Square>)> = p.terms().rev().map(term).collect();
+        if left.iter().all(|(_, squares)| squares.is_empty()) {
+            return found(Some(p));
+        }
+        Some(As(Read::Squares(Squares {
+            deep,
+            left,
+            sum: Poly::zero(),
+        })))
+    }
+
+    /// The sum without its squares, given what the last one asked for is of.
+    fn read_squares(
+        &mut self,
+        s: &mut Squares,
+        read: &mut Vec<Option<Poly>>,
+    ) -> Option<Next<Read>> {
+        if let Some(u) = read.pop() {
+            let (term, squares) = s.left.last_mut()?;
+            let q = squares.pop()?;
+            let square = u?.powi(q.power, &self.work)?;
+            let less = Poly::term(Rat::int(1), Mono::atom(q.atom).pow(-q.less)?);
+            *term = term.mul(&less, &self.work)?.mul(&square, &self.work)?;
+        }
+        while let Some((term, squares)) = s.left.last() {
+            if let Some(q) = squares.last() {
+                return Some(Ask(as_factor(q.of.clone(), s.deep)));
+            }
+            s.sum = s.sum.add(term, &self.work)?;
+            s.left.pop();
+        }
+        found(Some(std::mem::take(&mut s.sum)))
     }
 
     /// A whole exponent small enough to take apart. (Any constant that is a
@@ -101,37 +248,6 @@ impl Rewriter<'_> {
     pub(super) fn whole_power(&self, k: Part<'_>) -> Option<i32> {
         let k = self.rational(k)?.as_int()?;
         (k.abs() <= MOST_POWER).then_some(k as i32)
-    }
-
-    /// `e` as a factor: a sum is one atom, unless multiplied out.
-    pub(super) fn factor(&mut self, e: Part<'_>, deep: bool) -> Option<Poly> {
-        let p = self.read(e, deep)?;
-        if deep || p.len() <= 1 {
-            return Some(p);
-        }
-        let Some(d) = self.read(e, true) else {
-            return Some(self.atom(e, Head::Leaf, Vec::new()));
-        };
-        if d.len() <= 1 {
-            return Some(d);
-        }
-        // (x² − 2xy + y² is a square, and never below 0.)
-        if let Some(root) = d.square_root(&self.work) {
-            let (_, c) = d.terms().next_back()?;
-            let e = self.expr(&root)?;
-            let square = self.factor(e.part(), false)?.powi(2, &self.work)?;
-            return square.scale(c, &self.work);
-        }
-        self.spend(d.len());
-        // (y − x is −1 times the atom x − y.)
-        for (n, a) in self.atoms.iter().enumerate() {
-            if a.head == Head::Sum
-                && let Some(k) = d.multiple_of(&a.args[0], &self.work)
-            {
-                return Some(Poly::term(k, Mono::atom(n)));
-            }
-        }
-        Some(self.atom(e, Head::Sum, vec![d]))
     }
 
     /// `p` with each tan, cot, sec and csc in it as a quotient of sine and
@@ -159,7 +275,7 @@ impl Rewriter<'_> {
                 };
                 found = true;
                 let mut of = |f, k| {
-                    let atom = self.opaque(call(f, u.clone()).part());
+                    let atom = self.opaque(call(f, u.clone()).part())?;
                     atom.powi(k, &self.work)
                 };
                 let under = of(under, -k)?;
@@ -185,27 +301,39 @@ impl Rewriter<'_> {
         p
     }
 
-    pub(super) fn opaque(&mut self, e: Part<'_>) -> Poly {
-        let read = match e.view() {
+    /// `e` as one atom, given its arguments multiplied out. One that can't be
+    /// makes it an atom that is only itself, as written.
+    fn read_atom(&mut self, e: &Shared, read: &mut Vec<Option<Poly>>) -> Next<Read> {
+        let (head, arguments) = match e.part().view() {
             // (exp(u) and e^u are one atom.)
-            View::Call(Func::Exp, args) => {
-                let base = Expr::leaf(What::Const(Constant::E));
-                let base = self.atom(base.part(), Head::Leaf, Vec::new());
-                let u = args.in_order()[0];
-                self.read(u, true).map(|u| (Head::Pow, vec![base, u]))
+            View::Call(Func::Exp, _) => {
+                if read.is_empty() {
+                    let base = Expr::leaf(What::Const(Constant::E));
+                    read.push(Some(self.atom(base.part(), Head::Leaf, Vec::new())));
+                }
+                return match read.len() {
+                    1 => Ask(Read::Sum(e.operand(0), true)),
+                    _ => self.made_atom(e.part(), Head::Pow, read),
+                };
             }
-            View::Bin(BinOp::Pow, a, b) => {
-                let args = self.read(a, true).zip(self.read(b, true));
-                args.map(|(a, b)| (Head::Pow, vec![a, b]))
-            }
-            View::Call(f, args) => {
-                let args = args.in_order().into_iter();
-                let args: Option<Vec<Poly>> = args.map(|a| self.read(a, true)).collect();
-                args.map(|args| (Head::Call(f), args))
-            }
-            _ => None,
+            // (Both are read, whatever the first comes to.)
+            View::Bin(BinOp::Pow, ..) => (Head::Pow, 2),
+            View::Call(..) if matches!(read.last(), Some(None)) => (Head::Leaf, 0),
+            View::Call(f, args) => (Head::Call(f), args.count()),
+            _ => (Head::Leaf, 0),
         };
-        let (head, mut args) = read.unwrap_or((Head::Leaf, Vec::new()));
+        if read.len() < arguments {
+            return Ask(Read::Sum(e.operand(read.len()), true));
+        }
+        self.made_atom(e.part(), head, read)
+    }
+
+    fn made_atom(&mut self, e: Part<'_>, head: Head, args: &mut Vec<Option<Poly>>) -> Next<Read> {
+        let args: Option<Vec<Poly>> = args.drain(..).collect();
+        let (head, mut args) = match args {
+            Some(args) => (head, args),
+            None => (Head::Leaf, Vec::new()),
+        };
         // Even functions: |y − x| is |x − y|.
         if matches!(head, Head::Call(Func::Abs | Func::Cos | Func::Cosh)) {
             let first = args[0].terms().next_back();
@@ -213,7 +341,7 @@ impl Rewriter<'_> {
                 args[0] = args[0].neg();
             }
         }
-        self.atom(e, head, args)
+        Is(Some(self.atom(e, head, args)))
     }
 
     pub(super) fn atom(&mut self, e: Part<'_>, head: Head, args: Vec<Poly>) -> Poly {

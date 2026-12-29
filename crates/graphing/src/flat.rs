@@ -24,6 +24,7 @@
 use crate::ast::{self, BinOp, Constant, Func, Lit, fmt_lit};
 use std::convert::Infallible;
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// An expression.
@@ -180,6 +181,41 @@ pub enum Asks<'a, T> {
     Nothing(T),
     /// No other either: its value is told from itself, in its turn.
     Itself,
+}
+
+/// A part of an expression with a share in the whole of it: for what can't
+/// borrow it.
+#[derive(Clone, Debug)]
+pub(crate) struct Shared {
+    whole: Rc<Expr>,
+    /// The number of its outermost node.
+    root: usize,
+}
+
+impl From<Expr> for Shared {
+    fn from(e: Expr) -> Shared {
+        Shared {
+            root: e.nodes.len() - 1,
+            whole: Rc::new(e),
+        }
+    }
+}
+
+impl Shared {
+    pub(crate) fn part(&self) -> Part<'_> {
+        let size = self.whole.nodes[self.root].size as usize;
+        Part(&self.whole.nodes[self.root + 1 - size..=self.root])
+    }
+
+    /// Its operand number `n`, the first one 0.
+    pub(crate) fn operand(&self, n: usize) -> Shared {
+        let operands = self.part().children().in_order();
+        let after: usize = operands[n + 1..].iter().map(|a| a.size()).sum();
+        Shared {
+            whole: self.whole.clone(),
+            root: self.root - 1 - after,
+        }
+    }
 }
 
 /// What a copy has for a part, see [`Part::map`].
@@ -750,6 +786,16 @@ mod tests {
         let max = read("max(x,2,y)");
         let args: Vec<String> = max.part().children().map(text).collect();
         assert_eq!(args, ["y", "2", "x"]);
+    }
+
+    #[test]
+    fn a_shared_part_has_its_operands_by_number() {
+        let e = Shared::from(read("max(x*2,sin(y),3)-1"));
+        let max = e.operand(0);
+        let args = [0, 1, 2].map(|n| text(max.operand(n).part()));
+        assert_eq!(args, ["x*2", "sin(y)", "3"]);
+        assert_eq!(text(max.operand(1).operand(0).part()), "y");
+        assert_eq!(text(e.operand(1).part()), "1");
     }
 
     #[test]
