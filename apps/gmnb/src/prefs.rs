@@ -22,9 +22,9 @@ use crate::widgets::number_field::{Beside, NumberField};
 use crate::window::{Window, apply_backdrop, apply_theme_setting};
 
 /// Shown beside *Open themes folder*: installing a theme is running
-/// someone's script.
-const THEMES_ARE_CODE: &str = "Themes are code: each is a script that runs inside GMNB. It is \
-     sandboxed, and can only change how GMNB looks and sounds, but no protection is \
+/// someone's code.
+const THEMES_ARE_CODE: &str = "Themes are code. Each runs inside GMNB in a sandbox, \
+     and can only change how GMNB looks and sounds, but no protection is \
      complete: GMNB is not responsible for the actions of third-party themes. Make sure you trust \
      the theme author before you use it.";
 
