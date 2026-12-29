@@ -8,7 +8,7 @@
 use crate::ast::{BinOp, Constant, Func, Lit};
 use crate::big::{Nat, Rat};
 use crate::error::{EquationError, EvaluationErrorCode};
-use crate::flat::{Asks, Below, Expr, FromLast, Part, Put, View, What};
+use crate::flat::{self, Asks, Below, Expr, FromLast, Part, Put, View, What};
 use crate::functions::{self as fns, TrigUnit};
 use crate::wide::{self, Wide};
 
@@ -437,9 +437,7 @@ impl Program {
     /// (each `Num(v)` exactly v). For an expression typed by a user,
     /// [`Program::compile_typed`] reads its literals as the decimals typed.
     pub fn compile(expr: &Expr, opts: &CompileOptions<'_>) -> Result<Program, EquationError> {
-        let piece = lower(expr.clone(), opts, Reading::FaceValue)?;
-        let ops = piece.into_code();
-        Ok(Program::from_ops(ops))
+        lower(expr.part(), opts, None)
     }
 
     /// Compiles an expression typed by a user, each number read as its own
@@ -451,9 +449,18 @@ impl Program {
     /// is a non-integer power, defined for x ≥ 0 only; `x^(0.1 + 0.9)` is
     /// x¹).
     pub fn compile_typed(expr: &Expr, opts: &CompileOptions<'_>) -> Result<Program, EquationError> {
-        let piece = lower(expr.clone(), opts, Reading::Typed)?;
-        let ops = piece.into_code();
-        Ok(Program::from_ops(ops))
+        let prepared = Prepared::new(expr.part(), opts);
+        lower(prepared.expr.part(), opts, Some(&prepared))
+    }
+
+    /// The point and interval forms read the very same exact values.
+    pub(crate) fn with_literals(
+        expr: &Expr,
+        opts: &CompileOptions<'_>,
+    ) -> Result<(Program, Expr), EquationError> {
+        let prepared = Prepared::new(expr.part(), opts);
+        let program = lower(prepared.expr.part(), opts, Some(&prepared))?;
+        Ok((program, prepared.literals()))
     }
 
     /// A program returning a constant.
@@ -1426,6 +1433,7 @@ fn constant(e: Part<'_>) -> bool {
 }
 
 /// An x- and y-free subtree's exact value ([`fold`]).
+#[derive(Clone)]
 enum Fold {
     /// The value, and whether a slider is in it.
     Value(Rat, bool),
@@ -1461,6 +1469,24 @@ impl Fold {
         match self {
             Fold::Value(_, v) | Fold::DivZero(v) | Fold::Lone(v, ..) | Fold::Big(v) => *v,
             Fold::Long | Fold::No => false,
+        }
+    }
+
+    fn neg(self) -> Fold {
+        match self {
+            Fold::Value(r, v) => Fold::Value(r.neg(), v),
+            Fold::Lone(v, parity, far) => {
+                let neg = !far.neg;
+                Fold::Lone(v, parity, Far { neg, ..far })
+            }
+            other => other,
+        }
+    }
+
+    fn number(&self) -> Option<&Rat> {
+        match self {
+            Fold::Value(r, _) => Some(r),
+            _ => None,
         }
     }
 }
@@ -1610,14 +1636,7 @@ fn fold_operation(e: Part<'_>, below: Below<'_, Fold>, opts: &CompileOptions<'_>
         }
         View::Degrees(_) => below.one(),
         // (Exact on a value too long to carry too.)
-        View::Neg(_) => match below.one() {
-            Value(r, v) => Value(r.neg(), v),
-            Lone(v, parity, far) => {
-                let neg = !far.neg;
-                Lone(v, parity, Far { neg, ..far })
-            }
-            other => other,
-        },
+        View::Neg(_) => below.one().neg(),
         View::Bin(op, ..) => fold_arithmetic(op, below.two()),
         View::Call(Func::Abs, _) => match below.one() {
             Value(r, v) => Value(r.abs(), v),
@@ -1640,6 +1659,7 @@ fn fold_operation(e: Part<'_>, below: Below<'_, Fold>, opts: &CompileOptions<'_>
 fn fold_arithmetic(op: BinOp, operands: (Fold, Fold)) -> Fold {
     use Fold::*;
     let (ra, va, rb, vb) = match operands {
+        (No, _) | (_, No) => return No,
         (Value(ra, va), Value(rb, vb)) => (ra, va, rb, vb),
         (DivZero(v), _) | (_, DivZero(v)) => return DivZero(v),
         // Arithmetic on a value too long to carry: not done.
@@ -1958,24 +1978,7 @@ pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
 /// kept as written, and so is a value beyond the doubles, and a subtree
 /// too long to fold.
 pub(crate) fn fold_literals(e: Part<'_>, opts: &CompileOptions<'_>) -> Expr {
-    let as_number = |e: Part<'_>| match fold(e, opts) {
-        Fold::Value(r, _) => exact_number(r),
-        _ => None,
-    };
-    // (Written as a ratio, any size: its parities, not its value.)
-    let is_written = |exponent: Part<'_>| written_as(exponent, Reading::Typed).is_some();
-    exact_calls(e.to_expr(), opts).part().map(|e| {
-        if !is_leaf(e)
-            && constant(e)
-            && let Some(n) = as_number(e)
-        {
-            return Put::Other(n);
-        }
-        match e.view() {
-            View::Bin(BinOp::Pow, a, b) if is_written(b) => Put::Power(a, b.to_expr()),
-            _ => Put::Node,
-        }
-    })
+    Prepared::new(e, opts).literals()
 }
 
 /// What [`typed_value`] makes of a subtree.
@@ -2001,7 +2004,11 @@ pub(crate) fn typed_value(e: Part<'_>, opts: &CompileOptions<'_>) -> Option<Type
     if is_leaf(e) || !constant(e) {
         return None;
     }
-    match fold(e, opts) {
+    as_typed(&fold(e, opts))
+}
+
+fn as_typed(value: &Fold) -> Option<TypedValue> {
+    match value {
         Fold::Value(r, _) => {
             let v = r.to_f64(crate::big::Round::Nearest);
             Some(if v.is_finite() && (v != 0.0 || r.is_zero()) {
@@ -2049,7 +2056,7 @@ pub(crate) fn typed_enclosure(
 /// The most factors [`exact_call`] writes out beside a pole of Γ. Each
 /// factor is of a number no double holds, of more than forty bits, so a
 /// product of more than these is past the bound every exact value keeps
-/// (`big::MAX_BITS`): not known, written out or not ([`past_pole_factors`]).
+/// (`big::MAX_BITS`): not known, written out or not ([`Prepared::past_pole_factors`]).
 const POLE_FACTORS: f64 = 400.0;
 
 /// An x- and y-free argument's exact value ([`fold`]) and the double it
@@ -2057,28 +2064,20 @@ const POLE_FACTORS: f64 = 400.0;
 /// value rounds onto it. (Never onto 0: a value nearer 0 than every double
 /// stays itself in extended range, its sign and that it isn't 0 kept:
 /// [`Wide`].)
-fn rounds_onto(a: Part<'_>, opts: &CompileOptions<'_>) -> Option<(Rat, f64)> {
-    if !constant(a) {
-        return None;
-    }
-    let Fold::Value(r, _) = fold(a, opts) else {
-        return None;
-    };
+fn rounds_onto(value: &Fold) -> Option<(&Rat, f64)> {
+    let r = value.number()?;
     let d = r.to_f64(crate::big::Round::Nearest);
-    (d != 0.0 && !Rat::from_f64(d).is_some_and(|x| x == r)).then_some((r, d))
+    (d != 0.0 && !Rat::from_f64(d).is_some_and(|x| x == *r)).then_some((r, d))
 }
 
-/// An x- and y-free argument proven beyond the doubles and too long to
-/// carry ([`Fold::Lone`]): what is known exactly of it, its parity and
-/// where it lies.
-fn lone(a: Part<'_>, opts: &CompileOptions<'_>) -> Option<(Parity, Far)> {
-    if !constant(a) {
-        return None;
-    }
-    match fold(a, opts) {
-        Fold::Lone(_, parity, far) => Some((parity, far)),
-        _ => None,
-    }
+enum Rewrite {
+    Replace(Expr),
+    /// Keep the original argument for the numerator, including its
+    /// slider flag. Every denominator factor can use its value alone.
+    Pole {
+        n: u32,
+        value: Expr,
+    },
 }
 
 /// A function of an argument known exactly ([`fold`]: a typed decimal,
@@ -2104,12 +2103,10 @@ fn lone(a: Part<'_>, opts: &CompileOptions<'_>) -> Option<(Parity, Far)> {
 /// its double, or a double the function doesn't turn on. There the
 /// function of the double is the function of the value to rounding, as it
 /// always was, and nothing moves.
-fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<Expr> {
+fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> Option<Rewrite> {
     use Func::*;
-    let mut args: Vec<Part<'_>> = args.collect();
-    args.reverse();
-    let args = &args[..];
-    let unit = opts.trig_unit;
+    let replace = |e| Some(Rewrite::Replace(e));
+    let args = args.in_order();
     let signed = |s: f64, e: Expr| if s < 0.0 { Expr::minus(e) } else { e };
     let num = |v: f64| {
         if v < 0.0 {
@@ -2128,7 +2125,7 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
         // sin(d + δ) = s·cos δ + c·sin δ and cos(d + δ) = c·cos δ − s·sin δ.
         // (In radians no rational but 0 is a quarter turn.)
         Sin | Cos | Tan | Sec | Csc | Cot if unit != TrigUnit::Radians => {
-            let (_, d) = rounds_onto(args[0], opts)?;
+            let (_, d) = rounds_onto(&values[0])?;
             if d % (unit.full_turn() / 4.0) != 0.0 {
                 return None;
             }
@@ -2149,14 +2146,14 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
                 _ => unreachable!("a trigonometric function"),
             };
             let delta = bin(BinOp::Sub, args[0].to_expr(), num(d));
-            Some(signed(sign, call(g, delta)))
+            replace(signed(sign, call(g, delta)))
         }
         // A logarithm turns at 1, its zero: off, ln(1.00000000000000000001)
         // is 10⁻²⁰, not the 0 of its double, and 1 over it is 10²⁰, not a
         // division by zero. ln a = 2·artanh((a − 1)/(a + 1)), whose
         // argument is folded exactly.
         Ln | Log => {
-            let (_, d) = rounds_onto(args[0], opts)?;
+            let (_, d) = rounds_onto(&values[0])?;
             if d != 1.0 {
                 return None;
             }
@@ -2167,7 +2164,7 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
                 bin(BinOp::Add, a.clone(), num(1.0)),
             );
             let ln = bin(BinOp::Mul, num(2.0), call(Atanh, z));
-            Some(if f == Ln {
+            replace(if f == Ln {
                 ln
             } else {
                 bin(BinOp::Div, ln, call(Ln, num(10.0)))
@@ -2175,20 +2172,20 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
         }
         // log(b, t) = ln t/ln b: undefined at a base of 1, 0 at a t of 1.
         LogBase if args.len() == 2 => {
-            let turns = |a| rounds_onto(a, opts).is_some_and(|(_, d)| d == 1.0);
+            let turns = |a| rounds_onto(a).is_some_and(|(_, d)| d == 1.0);
             let (b, t) = (args[0], args[1]);
             let ln = |a: Part<'_>| call(Ln, a.to_expr());
-            if turns(b) {
+            if turns(&values[0]) {
                 // (The base's logarithm, written as above, is not 0.)
-                Some(bin(BinOp::Div, ln(t), ln(b)))
-            } else if turns(t) {
+                replace(bin(BinOp::Div, ln(t), ln(b)))
+            } else if turns(&values[1]) {
                 // ln t times 1/ln b, which is log(b, e): the logarithm
                 // itself keeps the base's rules (b > 0 and not 1).
                 let per = Expr::over(
                     What::Call(LogBase),
                     [b.to_expr(), Expr::leaf(What::Const(Constant::E))],
                 );
-                Some(bin(BinOp::Mul, ln(t), per))
+                replace(bin(BinOp::Mul, ln(t), per))
             } else {
                 None
             }
@@ -2204,7 +2201,7 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
         // (arcsin u = arcsin 1 − arccos u; arcsec, arccsc, arsech and
         // arcoth are those of 1/u).
         Asin | Acos | Acosh | Atanh | Acoth | Asec | Acsc | Asech => {
-            let (r, d) = rounds_onto(args[0], opts)?;
+            let (r, d) = rounds_onto(&values[0])?;
             if d.abs() != 1.0 {
                 return None;
             }
@@ -2213,7 +2210,7 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
                 // Undefined either side of −1, as at −1.
                 return None;
             }
-            let inside = r.abs().cmp(&Rat::int(1)) == std::cmp::Ordering::Less;
+            let inside = r.clone().abs().cmp(&Rat::int(1)) == std::cmp::Ordering::Less;
             let u = signed(if neg { -1.0 } else { 1.0 }, args[0].to_expr());
             let (one, two) = (|| num(1.0), || num(2.0));
             // 1 − u inside the ends, u − 1 outside: above 0.
@@ -2252,7 +2249,7 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
                 // The other side of the end.
                 _ => undefined(),
             };
-            Some(rewritten)
+            replace(rewritten)
         }
         // n! is Γ(n + 1), with a pole at each whole n below 0: off,
         // (−1.00000000000000000001)! is Γ(−10⁻²⁰), near −10²⁰, not the
@@ -2263,31 +2260,33 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
         Factorial => {
             // Past the doubles and too long to carry ([`Fold::Lone`]): a
             // whole number below 0 is a pole, by its parity.
-            if let Some((parity, far)) = lone(args[0], opts) {
+            if let Fold::Lone(_, parity, far) = values[0] {
                 let whole = matches!(parity, Parity::Even | Parity::Odd);
-                return (far.huge && far.neg && whole).then(undefined);
+                return (far.huge && far.neg && whole).then(|| Rewrite::Replace(undefined()));
             }
-            let (r, d) = rounds_onto(args[0], opts)?;
+            let (r, d) = rounds_onto(&values[0])?;
             // An exact whole number below 0 is itself a pole, even when
             // no double holds it. Only a noninteger needs the shifted
             // formula (or an honest unknown beyond its factor bound:
             // `past_pole_factors`).
             if r.is_integer() {
-                return r.is_negative().then(undefined);
+                return r.is_negative().then(|| Rewrite::Replace(undefined()));
             }
             if !(d <= -1.0 && d == d.trunc()) || -d > POLE_FACTORS {
                 return None;
             }
-            let n = -d;
-            let plus = |j: f64| bin(BinOp::Add, args[0].to_expr(), num(j));
-            let mut product = plus(1.0);
-            let mut j = 2.0;
-            while j <= n {
-                product = bin(BinOp::Mul, product, plus(j));
-                j += 1.0;
-            }
-            let top = call(Factorial, plus(n));
-            Some(bin(BinOp::Div, top, product))
+            // Keep the unreduced fraction, even if the product
+            // eventually runs out of bits. A leaf stays as written
+            // where the last distance is too small for a double.
+            let value = if is_leaf(args[0]) {
+                args[0].to_expr()
+            } else {
+                exact_number(r.clone()).expect("beside a finite negative integer")
+            };
+            Some(Rewrite::Pole {
+                n: -d as u32,
+                value,
+            })
         }
         // n!! is of whole numbers alone: a noninteger has none, even
         // when its double has overflowed and lost that distinction.
@@ -2295,12 +2294,12 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
             // Past the doubles and too long to carry ([`Fold::Lone`]): none
             // of one no whole number, nearer 0 than every double, or below
             // 0 (a pole if whole), by its parity and side.
-            if let Some((parity, far)) = lone(args[0], opts) {
+            if let Fold::Lone(_, parity, far) = values[0] {
                 let none = !far.huge || far.neg || parity == Parity::Fraction;
-                return none.then(undefined);
+                return none.then(|| Rewrite::Replace(undefined()));
             }
-            let (r, _) = rounds_onto(args[0], opts)?;
-            (!r.is_integer()).then(undefined)
+            let (r, _) = rounds_onto(&values[0])?;
+            (!r.is_integer()).then(|| Rewrite::Replace(undefined()))
         }
         // nCr(n, k) is n!/(k!·(n − k)!) and nPr(n, k) is n!/(n − k)! where
         // the numbers are no whole ones: beside a pole of one of those
@@ -2310,19 +2309,13 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
         // exact 0 for a value that isn't; and nCr(−1.00000000000000000001,
         // 2), which is 1, was undefined as nCr(−1, 2) is.)
         NCr | NPr if args.len() == 2 => {
-            // (An argument with x in it is not folded at all: the
-            // reference asks this at every point.)
-            let exact = |a| match constant(a).then(|| fold(a, opts)) {
-                Some(Fold::Value(r, _)) => Some(r),
-                _ => None,
-            };
-            let (n, k) = (exact(args[0])?, exact(args[1])?);
-            let rest = n.sub(&k)?;
+            let (n, k) = (values[0].number()?, values[1].number()?);
+            let rest = n.sub(k)?;
             let beside_pole = |r: &Rat| {
                 let d = r.to_f64(crate::big::Round::Nearest);
                 d <= -1.0 && d == d.trunc() && !r.is_integer()
             };
-            if !(beside_pole(&n) || beside_pole(&k) || beside_pole(&rest)) {
+            if !(beside_pole(n) || beside_pole(k) || beside_pole(&rest)) {
                 return None;
             }
             let fact = |e: Expr| call(Factorial, e);
@@ -2333,90 +2326,145 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
             } else {
                 rest
             };
-            Some(bin(BinOp::Div, fact(a), below))
+            replace(bin(BinOp::Div, fact(a), below))
         }
         _ => None,
     }
 }
 
-/// `e` with every call in it that [`exact_call`] rewrites rewritten, those
-/// in what it writes too (nCr's factorials). What is so rewritten is never
-/// folded, nor is anything it is in: so it makes no difference to [`fold`]
-/// that it was done before. (A slider in the call is still in what is
-/// written, unless that is undefined, which no operation makes a 0 of: so a
-/// 0 that a slider makes is not taken for a typed one.)
-///
-/// It ends: a count becomes factorials and a logarithm to a base natural
-/// ones; a factorial, a logarithm and an inverse function become calls away
-/// from what they turn on; and an angle becomes what it rounds off by, at
-/// most 2⁻⁵³ of it.
-pub(crate) fn exact_calls(mut e: Expr, opts: &CompileOptions<'_>) -> Expr {
-    let rewritten = |e: Part<'_>| match e.view() {
-        View::Call(f, args) => exact_call(f, args, opts),
-        _ => None,
-    };
-    while e.part().any(|e| rewritten(e).is_some()) {
-        e = e.part().map(|e| rewritten(e).map_or(Put::Node, Put::Other));
-    }
-    e
-}
-
-/// Whether `e` is the factorial of a value beside a pole of Γ, too far out
-/// for [`exact_call`] to write out: not known.
-pub(crate) fn past_pole_factors(e: Part<'_>, opts: &CompileOptions<'_>) -> bool {
-    let View::Call(Func::Factorial, mut args) = e.view() else {
-        return false;
-    };
-    let near = args.next().and_then(|a| rounds_onto(a, opts));
-    near.is_some_and(|(r, d)| !r.is_integer() && -d > POLE_FACTORS && d == d.trunc())
-}
-
-/// How [`Program::compile_typed`] reads the constant exponent `b` of a
-/// typed expression ([`PowKind`]).
-pub(crate) fn typed_pow_kind(b: Part<'_>, opts: &CompileOptions<'_>) -> PowKind {
-    pow_kind(b, opts, Reading::Typed)
-}
-
-/// How [`Program::compile`] reads the exponent `b`, each number at face
-/// value (written as a ratio of integers, else its double decides).
-pub(crate) fn face_pow_kind(b: Part<'_>) -> PowKind {
-    pow_kind(b, &CompileOptions::default(), Reading::FaceValue)
-}
-
-/// For `root(a, n)` in a typed expression whose degree n is exactly known
-/// not to be an integer: 1/n rounded once (the root is then the power
-/// 1/n of a base ≥ 0, as [`Program::compile_typed`] computes it).
-pub(crate) fn typed_root_power(n: Part<'_>, opts: &CompileOptions<'_>) -> Option<f64> {
-    if !constant(n) {
-        return None;
-    }
-    match fold(n, opts) {
-        Fold::Value(r, _) if !r.is_integer() => {
-            Some(Rat::int(1).div(&r)?.to_f64(crate::big::Round::Nearest))
+/// Push the operations in reverse so (a+n)! is first and the product
+/// ((a+1)(a+2))…(a+n) is still associated to the left. The argument a
+/// is already on the stack.
+fn shift_factorial(todo: &mut Vec<(What, usize)>, n: u32, value: &Expr) {
+    let number = |j: u32| (What::Num(f64::from(j), Lit::Exact), 0);
+    let add = || (What::Bin(BinOp::Add), 2);
+    todo.push((What::Bin(BinOp::Div), 2));
+    for j in (1..=n).rev() {
+        if j > 1 {
+            todo.push((What::Bin(BinOp::Mul), 2));
         }
-        _ => None,
+        todo.extend([add(), number(j)]);
+        todo.extend(value.part().all().rev().map(operation));
+    }
+    todo.extend([(What::Call(Func::Factorial), 1), add(), number(n)]);
+}
+
+fn operation(e: Part<'_>) -> (What, usize) {
+    (e.what().clone(), e.children().count())
+}
+
+/// The typed expression after call rewrites, with each node's exact
+/// value beside it. A parent that doesn't fold (or whose value lies
+/// beyond the doubles) leaves all its children's results available.
+pub(crate) struct Prepared {
+    pub(crate) expr: Expr,
+    values: Vec<Fold>,
+}
+
+impl Prepared {
+    /// Visit children first. Replacements go back on the list so nCr's
+    /// factorials and a base logarithm's natural logarithms get their own
+    /// turn. A rewritten call cannot be part of an exact rational value.
+    pub(crate) fn new(input: Part<'_>, opts: &CompileOptions<'_>) -> Prepared {
+        let mut todo: Vec<_> = input.all().rev().map(operation).collect();
+        let mut nodes = Vec::with_capacity(input.size());
+        let mut values = Vec::with_capacity(input.size());
+        // The start and value of each operand still waiting for its parent.
+        let mut starts = Vec::new();
+        let mut stack = Vec::new();
+        while let Some((what, count)) = todo.pop() {
+            let from = stack.len() - count;
+            let start = starts.get(from).copied().unwrap_or(nodes.len());
+            flat::cover(&mut nodes, what, start);
+            let e = Part(&nodes[start..]);
+            let operands = &stack[from..];
+            if let View::Call(f, args) = e.view()
+                && let Some(other) = exact_call(f, args, operands, opts.trig_unit)
+            {
+                match other {
+                    Rewrite::Replace(expr) => {
+                        nodes.truncate(start);
+                        values.truncate(start);
+                        stack.truncate(from);
+                        starts.truncate(from);
+                        todo.extend(expr.part().all().rev().map(operation));
+                    }
+                    Rewrite::Pole { n, value } => {
+                        nodes.pop();
+                        shift_factorial(&mut todo, n, &value);
+                    }
+                }
+                continue;
+            }
+            let value = if folds(e, opts) && !operands.iter().any(|v| matches!(v, Fold::No)) {
+                fold_operation(e, Below::new(&mut stack, from), opts)
+            } else {
+                stack.truncate(from);
+                Fold::No
+            };
+            starts.truncate(from);
+            values.push(value.clone());
+            starts.push(start);
+            stack.push(value);
+        }
+        Prepared {
+            expr: Expr { nodes },
+            values,
+        }
+    }
+
+    fn at(&self, e: Part<'_>) -> &Fold {
+        &self.values[e.root_in(self.expr.part())]
+    }
+
+    fn literals(&self) -> Expr {
+        self.expr.part().map(|e| {
+            if !is_leaf(e)
+                && let Fold::Value(r, _) = self.at(e)
+                && let Some(n) = exact_number(r.clone())
+            {
+                return Put::Other(n);
+            }
+            // A written ratio's parities decide which roots are real.
+            match e.view() {
+                View::Bin(BinOp::Pow, a, b) if written_as(b, Reading::Typed).is_some() => {
+                    Put::Power(a, b.to_expr())
+                }
+                _ => Put::Node,
+            }
+        })
+    }
+
+    /// A factorial beside a pole too far out to write the product.
+    pub(crate) fn past_pole_factors(&self, e: Part<'_>) -> bool {
+        let View::Call(Func::Factorial, mut args) = e.view() else {
+            return false;
+        };
+        let near = args.next().and_then(|a| rounds_onto(self.at(a)));
+        near.is_some_and(|(r, d)| !r.is_integer() && -d > POLE_FACTORS && d == d.trunc())
+    }
+
+    pub(crate) fn value(&self, e: Part<'_>) -> Option<TypedValue> {
+        if is_leaf(e) {
+            return None;
+        }
+        as_typed(self.at(e))
+    }
+
+    /// A degree whose double would give the wrong rule for negative bases.
+    pub(crate) fn root_power(&self, n: Part<'_>) -> Option<(bool, f64)> {
+        let r = self.at(n).number()?;
+        let odd = r.is_integer();
+        if odd && !odd_beyond_double(r) {
+            return None;
+        }
+        Some((odd, Rat::int(1).div(r)?.to_f64(crate::big::Round::Nearest)))
     }
 }
 
-/// For `root(a, n)` in a typed expression whose degree n is exactly an odd
-/// integer that its double isn't (past 2⁵³, where every double is even):
-/// 1/n rounded once (the root is then sign(a)·|a|^(1/n), as
-/// [`Program::compile_typed`] computes it). `None` for any other degree,
-/// which the degree's double decides as before.
-pub(crate) fn typed_odd_root_power(n: Part<'_>, opts: &CompileOptions<'_>) -> Option<f64> {
-    if !constant(n) {
-        return None;
-    }
-    match fold(n, opts) {
-        Fold::Value(r, _)
-            if r.is_integer()
-                && !r.is_even()
-                && Rat::from_f64(r.to_f64(crate::big::Round::Nearest)).is_none_or(|d| d != r) =>
-        {
-            Some(Rat::int(1).div(&r)?.to_f64(crate::big::Round::Nearest))
-        }
-        _ => None,
-    }
+/// An integer that is odd although the double holding it isn't.
+fn odd_beyond_double(r: &Rat) -> bool {
+    !r.is_even() && Rat::from_f64(r.to_f64(crate::big::Round::Nearest)).is_none_or(|d| d != *r)
 }
 
 /// What a constant exponent makes of a power: written as an integer or a
@@ -2439,7 +2487,12 @@ pub(crate) enum PowKind {
     Plain,
 }
 
-fn pow_kind(b: Part<'_>, opts: &CompileOptions<'_>, lx: Reading) -> PowKind {
+pub(crate) fn pow_kind(b: Part<'_>, prepared: Option<&Prepared>) -> PowKind {
+    let lx = if prepared.is_some() {
+        Reading::Typed
+    } else {
+        Reading::FaceValue
+    };
     match written_as(b, lx) {
         Some(Written::Ratio(r)) => {
             if let Some((p, q)) = r.small() {
@@ -2455,8 +2508,8 @@ fn pow_kind(b: Part<'_>, opts: &CompileOptions<'_>, lx: Reading) -> PowKind {
         Some(Written::Long) => return PowKind::Beyond,
         None => {}
     }
-    if lx == Reading::Typed && constant(b) {
-        match fold(b, opts) {
+    if let Some(prepared) = prepared {
+        match prepared.at(b) {
             Fold::Value(r, _) => {
                 if let Some(n) = r.as_int().filter(|n| n.unsigned_abs() < 1_000_000) {
                     return PowKind::Rational(n as i32, 1);
@@ -2467,9 +2520,7 @@ fn pow_kind(b: Part<'_>, opts: &CompileOptions<'_>, lx: Reading) -> PowKind {
                 // An odd integer at any size, though every double past 2⁵³
                 // is even (review 14, R14-M-02: x^9007199254740993 was +1
                 // at −1, its exponent the even 2⁵³).
-                if !r.is_even()
-                    && Rat::from_f64(r.to_f64(crate::big::Round::Nearest)).is_none_or(|d| d != r)
-                {
+                if odd_beyond_double(r) {
                     return PowKind::Odd;
                 }
             }
@@ -2493,43 +2544,41 @@ fn pow_kind(b: Part<'_>, opts: &CompileOptions<'_>, lx: Reading) -> PowKind {
     PowKind::Plain
 }
 
-fn lower(e: Expr, opts: &CompileOptions<'_>, lx: Reading) -> Result<Piece, EquationError> {
-    let e = match lx {
-        // A function of an exact value that rounds onto a number the
-        // function turns on: from the value's exact distance to that number.
-        Reading::Typed => exact_calls(e, opts),
-        Reading::FaceValue => e,
-    };
-    let lowering = Lowering { opts, lx };
+fn lower(
+    e: Part<'_>,
+    opts: &CompileOptions<'_>,
+    prepared: Option<&Prepared>,
+) -> Result<Program, EquationError> {
+    let lowering = Lowering { opts, prepared };
     let combine = |e, below: Below<'_, Piece>| lowering.combine(e, below);
-    e.part().up_by(|e| lowering.asks(e), combine)
+    let piece = e.up_by(|e| lowering.asks(e), combine)?;
+    Ok(Program::from_ops(piece.into_code()))
 }
 
 struct Lowering<'o> {
     opts: &'o CompileOptions<'o>,
-    lx: Reading,
+    prepared: Option<&'o Prepared>,
 }
 
 impl Lowering<'_> {
     /// Typed literals: arithmetic on them alone is exact, rounded once. Too
     /// long to do exactly, it isn't done: the value is unknown (NaN, and
     /// `Redo::Unknown`), not what rounding each step would make of it.
-    fn folded(&self, e: Part<'_>) -> Result<Option<Piece>, EquationError> {
-        let literal = matches!(e.view(), View::Num(..));
-        if self.lx != Reading::Typed || (is_leaf(e) && !literal) || !constant(e) {
-            return Ok(None);
-        }
-        Ok(match fold(e, self.opts) {
-            Fold::Value(r, var) => Some(Piece::Const(r.to_wide(), var)),
+    fn folded(value: &Fold) -> Result<Option<Piece>, EquationError> {
+        Ok(match value {
+            Fold::Value(r, var) => Some(Piece::Const(r.to_wide(), *var)),
             Fold::DivZero(false) => return Err(divide_by_zero()),
             Fold::DivZero(true) => Some(Piece::Const(Wide::Undef, true)),
-            Fold::Big(var) => Some(Piece::Const(Wide::Unknown, var)),
+            Fold::Big(var) => Some(Piece::Const(Wide::Unknown, *var)),
             Fold::Lone(..) | Fold::Long | Fold::No => None,
         })
     }
 
     fn asks<'a>(&self, e: Part<'a>) -> Result<Asks<'a, Piece>, EquationError> {
-        if let Some(known) = self.folded(e)? {
+        if let Some(p) = self.prepared
+            && (!is_leaf(e) || matches!(e.view(), View::Num(..)))
+            && let Some(known) = Self::folded(p.at(e))?
+        {
             return Ok(Asks::Nothing(known));
         }
         Ok(match e.view() {
@@ -2537,17 +2586,20 @@ impl Lowering<'_> {
                 let code = EvaluationErrorCode::RequireDegreesMode;
                 return Err(EquationError::eval(code, 0..0));
             }
-            View::Bin(BinOp::Pow, a, b) => match pow_kind(b, self.opts, self.lx) {
+            View::Bin(BinOp::Pow, a, b) => match pow_kind(b, self.prepared) {
                 PowKind::Rational(..) | PowKind::Ratio(_) => Asks::Only(a),
                 _ => Asks::Children,
             },
             View::Bin(BinOp::Div, a, b) => match self.over_power(b) {
                 Some(over) => {
-                    let product = Expr::bin(BinOp::Mul, a.to_expr(), over.inverse().part());
-                    match self.folded(product.part())? {
-                        Some(known) => Asks::Nothing(known),
-                        None => Asks::Both(a, over.base),
+                    if let Some(p) = self.prepared {
+                        let factors = (p.at(a).clone(), over.inverse(p));
+                        let product = fold_arithmetic(BinOp::Mul, factors);
+                        if let Some(known) = Self::folded(&product)? {
+                            return Ok(Asks::Nothing(known));
+                        }
                     }
+                    Asks::Both(a, over.base)
                 }
                 None => Asks::Children,
             },
@@ -2555,7 +2607,7 @@ impl Lowering<'_> {
                 Some(_) => Asks::Only(args.next().expect("what the root is of")),
                 None => Asks::Children,
             },
-            _ if self.lx == Reading::Typed && past_pole_factors(e, self.opts) => {
+            _ if self.prepared.is_some_and(|p| p.past_pole_factors(e)) => {
                 let var = e.any(|n| matches!(n.view(), View::Var(_)));
                 Asks::Nothing(Piece::Const(Wide::Unknown, var))
             }
@@ -2575,7 +2627,7 @@ impl Lowering<'_> {
             }
             View::Degrees(_) => below.one(),
             View::Neg(_) => below.one().then(Op::Neg, Wide::neg),
-            View::Bin(BinOp::Pow, _, b) => match pow_kind(b, self.opts, self.lx) {
+            View::Bin(BinOp::Pow, _, b) => match pow_kind(b, self.prepared) {
                 PowKind::Rational(p, q) => rational_power(below.one(), p, q)?,
                 PowKind::Ratio(r) => {
                     let base = below.one();
@@ -2589,7 +2641,11 @@ impl Lowering<'_> {
             View::Bin(BinOp::Div, _, b) => match self.over_power(b) {
                 Some(over) => {
                     let (a, base) = below.two();
-                    let inverse = match self.folded(over.inverse().part())? {
+                    let inverse = match self.prepared {
+                        Some(p) => Self::folded(&over.inverse(p))?,
+                        None => None,
+                    };
+                    let inverse = match inverse {
                         Some(known) => known,
                         None => rational_power(base, -over.p, over.q)?,
                     };
@@ -2631,23 +2687,30 @@ impl Lowering<'_> {
         let View::Bin(BinOp::Pow, base, k) = b.view() else {
             return None;
         };
-        let (p, q) = syntactic_rational(k, self.lx)?;
+        let lx = if self.prepared.is_some() {
+            Reading::Typed
+        } else {
+            Reading::FaceValue
+        };
+        let (p, q) = syntactic_rational(k, lx)?;
         (p > 0 && !never_zero(base)).then_some(OverPower { base, k, p, q })
     }
 
     /// The power that a root of degree `n` is, where the degree's double
     /// would decide wrongly.
     fn root_power(&self, n: Option<Part<'_>>) -> Option<RootPower> {
-        let n = n.filter(|n| self.lx == Reading::Typed && constant(*n))?;
-        let Fold::Value(r, var) = fold(n, self.opts) else {
+        let Fold::Value(r, var) = self.prepared?.at(n?) else {
             return None;
         };
         if r.is_integer() {
-            let inverse = Wide::new(typed_odd_root_power(n, self.opts)?);
-            return Some(RootPower::Odd(inverse, var));
+            if !odd_beyond_double(r) {
+                return None;
+            }
+            let inverse = Rat::int(1).div(r)?.to_f64(crate::big::Round::Nearest);
+            return Some(RootPower::Odd(Wide::new(inverse), *var));
         }
-        let inverse = Rat::int(1).div(&r).expect("a non-integer is not 0");
-        Some(RootPower::Positive(inverse.to_wide(), var))
+        let inverse = Rat::int(1).div(r).expect("a non-integer is not 0");
+        Some(RootPower::Positive(inverse.to_wide(), *var))
     }
 }
 
@@ -2661,9 +2724,10 @@ struct OverPower<'a> {
 
 impl OverPower<'_> {
     /// b^(−k).
-    fn inverse(&self) -> Expr {
-        let exponent = Expr::minus(self.k.to_expr());
-        Expr::bin(BinOp::Pow, self.base.to_expr(), exponent.part())
+    fn inverse(&self, p: &Prepared) -> Fold {
+        let base = p.at(self.base).clone();
+        let exponent = p.at(self.k).clone().neg();
+        fold_arithmetic(BinOp::Pow, (base, exponent))
     }
 }
 
@@ -2997,6 +3061,40 @@ mod tests {
             )
         };
         assert_eq!((at(1.0), at(-1.0), at(2.5)), (num(2.0), num(0.0), num(3.0)));
+    }
+
+    /// Count evaluations without a clock. Both a product that runs out of
+    /// bits and a sum beyond the doubles need their shorter parts too.
+    #[test]
+    fn a_pole_product_and_its_prefixes_read_the_argument_once() {
+        struct Reads(std::cell::Cell<usize>);
+        impl VariableValues for Reads {
+            fn value(&self, _: &str) -> Option<f64> {
+                self.0.set(self.0.get() + 1);
+                Some(1.0)
+            }
+        }
+        let reads = Reads(std::cell::Cell::new(0));
+        let opts = CompileOptions {
+            variables: &reads,
+            ..CompileOptions::default()
+        };
+        let fold = |text| {
+            let input = crate::parser::parse_expression(text).unwrap();
+            let result = fold_literals(input.part(), &opts);
+            assert_eq!(reads.0.replace(0), 1, "{text}");
+            result
+        };
+        let e = fold("(-40-a*15^-400)!");
+        let View::Bin(BinOp::Div, top, product) = e.part().view() else {
+            panic!("the shifted factorial over its product")
+        };
+        // The distance is smaller than every positive double. It must
+        // still be the very same sum above and below the line.
+        let distance = top.children().next().unwrap();
+        assert!(matches!(distance.view(), View::Bin(BinOp::Add, ..)));
+        assert_eq!(product.children().next(), Some(distance));
+        fold("a*15^400+1+2+3+4");
     }
 
     #[test]

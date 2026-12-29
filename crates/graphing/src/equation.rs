@@ -247,9 +247,9 @@ impl Equation {
         };
         // The interval form folds arithmetic on literals alone exactly, as
         // the program does, into one tight enclosure.
-        let interval = |e: Expr| {
-            let e = crate::compile::fold_literals(e.part(), opts);
-            Some(Arc::new(IntervalFn::new(e, opts)))
+        let with_interval = |e: &Expr| {
+            let (program, folded) = Program::with_literals(e, opts).map_err(fix)?;
+            Ok::<_, EquationError>((program, Some(Arc::new(IntervalFn::new(folded, opts)))))
         };
         let form = match &self.form {
             Form::Explicit { axis, f } => {
@@ -259,11 +259,8 @@ impl Equation {
                 } else {
                     f.clone()
                 };
-                CompiledForm::Explicit {
-                    axis: *axis,
-                    f: Program::compile_typed(&expr, opts).map_err(fix)?,
-                    iv: interval(expr),
-                }
+                let (f, iv) = with_interval(&expr)?;
+                CompiledForm::Explicit { axis: *axis, f, iv }
             }
             Form::Implicit { f } => CompiledForm::Implicit {
                 f: Program::compile_typed(f, opts).map_err(fix)?,
@@ -289,10 +286,11 @@ impl Equation {
                         } else {
                             b.f.clone()
                         };
+                        let (f, iv) = with_interval(&expr)?;
                         Some(CompiledBound {
                             axis: b.axis,
-                            f: Program::compile_typed(&expr, opts).map_err(fix)?,
-                            iv: interval(expr),
+                            f,
+                            iv,
                             greater: b.greater,
                         })
                     }

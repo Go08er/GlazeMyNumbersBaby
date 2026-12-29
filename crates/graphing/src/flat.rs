@@ -118,7 +118,7 @@ pub struct Below<'v, T> {
 }
 
 impl<'v, T> Below<'v, T> {
-    fn new(values: &'v mut Vec<T>, from: usize) -> Below<'v, T> {
+    pub(crate) fn new(values: &'v mut Vec<T>, from: usize) -> Below<'v, T> {
         Below {
             values,
             from,
@@ -550,6 +550,14 @@ impl<'a> Part<'a> {
     /// The number of nodes.
     pub fn size(self) -> usize {
         self.0.len()
+    }
+
+    /// Index of this part's root in the list it was taken from.
+    pub(crate) fn root_in(self, whole: Part<'_>) -> usize {
+        let end = self.0.as_ptr_range().end.addr();
+        let i = (end - whole.0.as_ptr().addr()) / size_of::<Node>() - 1;
+        debug_assert!(std::ptr::eq(&whole.0[i], &self.0[self.size() - 1]));
+        i
     }
 
     /// What is under the minus signs in front, and whether they make it

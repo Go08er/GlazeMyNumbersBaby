@@ -4,7 +4,7 @@ use super::cuts::{Cut, Cuts};
 use super::tape::{FieldSlopes, Tape};
 use super::{Rect, Truth};
 use crate::ast::{BinOp, Func};
-use crate::compile::{CompileOptions, Program, fold_literals};
+use crate::compile::{CompileOptions, Program};
 use crate::equation::Axis;
 use crate::error::EquationError;
 use crate::flat::{self, Expr, New, Part, View, What};
@@ -144,9 +144,8 @@ fn beside_its_size(e: Part<'_>) -> Option<(BinOp, Part<'_>)> {
 
 impl Compiled {
     pub(super) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Result<Compiled, EquationError> {
-        let folded = fold_literals(f.part(), opts);
+        let (f, folded) = Program::with_literals(f, opts)?;
         let tape = Tape::new(&folded, opts);
-        let f = Program::compile_typed(f, opts)?;
         let [enclosure, gradient, slopes] = tape.price();
         let value = 20 + 8 * f.cost();
         let alone = match (f.uses_x(), f.uses_y()) {

@@ -16,8 +16,7 @@ use std::f64::consts::LN_2;
 
 use crate::ast::{BinOp, Func};
 use crate::compile::{
-    CompileOptions, DEFAULT_VARIABLE_VALUE, PowKind, TypedValue, exact_calls, face_pow_kind,
-    past_pole_factors, typed_odd_root_power, typed_pow_kind, typed_root_power, typed_value,
+    CompileOptions, DEFAULT_VARIABLE_VALUE, PowKind, Prepared, TypedValue, pow_kind,
 };
 use crate::dd::{self, Dd};
 use crate::flat::{Asks, Below, Expr, Part, Put, View, What};
@@ -375,29 +374,28 @@ fn reval_in(e: &Expr, x: f64, u: TrigUnit, typed: bool) -> R {
     // A function of an exact value that rounds onto a number the function
     // turns on (off, tan(90.00000000000000000001) in degrees): from the
     // value's exact distance to that number, as the program computes it.
-    let e = if typed {
-        exact_calls(e.clone(), &opts)
-    } else {
-        e.clone()
+    let prepared = typed.then(|| Prepared::new(e.part(), &opts));
+    let e = prepared.as_ref().map_or(e, |p| &p.expr);
+    let at = At {
+        x,
+        unit: u,
+        prepared: prepared.as_ref(),
     };
-    let at = At { x, opts, typed };
     let value = |e, below: Below<'_, R>| Ok(at.combine(e, below));
     let Ok::<_, Infallible>(value) = e.part().up_by(|e| Ok(at.asks(e)), value);
     value
 }
 
 /// Where an expression's value is asked for, and how it is read.
-struct At {
+struct At<'a> {
     x: f64,
-    opts: CompileOptions<'static>,
-    typed: bool,
+    unit: TrigUnit,
+    prepared: Option<&'a Prepared>,
 }
 
-impl At {
+impl At<'_> {
     fn asks<'a>(&self, e: Part<'a>) -> Asks<'a, R> {
-        if self.typed
-            && let Some(v) = typed_value(e, &self.opts)
-        {
+        if let Some(v) = self.prepared.and_then(|p| p.value(e)) {
             return Asks::Nothing(match v {
                 TypedValue::Value(v) => R::V(Xf::of(v)),
                 // m·2^e, 1 ≤ |m| < 2.
@@ -415,7 +413,7 @@ impl At {
                 Some(_) => Asks::Only(args.next().expect("what the root is of")),
                 None => Asks::Children,
             },
-            _ if self.typed && past_pole_factors(e, &self.opts) => Asks::Nothing(R::Unknown),
+            _ if self.prepared.is_some_and(|p| p.past_pole_factors(e)) => Asks::Nothing(R::Unknown),
             _ => Asks::Children,
         }
     }
@@ -456,18 +454,14 @@ impl At {
                     _ => None,
                 };
                 let values: Option<Vec<Xf>> = values.iter().map(known).collect();
-                values.map_or(R::Unknown, |v| call(f, &v, self.opts.trig_unit))
+                values.map_or(R::Unknown, |v| call(f, &v, self.unit))
             }
         }
     }
 
     /// How an exponent is read.
     fn kind(&self, b: Part<'_>) -> PowKind {
-        if self.typed {
-            typed_pow_kind(b, &self.opts)
-        } else {
-            face_pow_kind(b)
-        }
+        pow_kind(b, self.prepared)
     }
 
     /// a to the exponent `e` of the value b, not written as a ratio.
@@ -482,7 +476,7 @@ impl At {
             // isn't (past 2⁵³ every double is even): the power of |a|,
             // negative for a negative a (review 14, R14-M-02:
             // x^9007199254740993 was +1 at −1, its exponent read as 2⁵³).
-            PowKind::Odd if self.typed && below_0 => {
+            PowKind::Odd if self.prepared.is_some() && below_0 => {
                 both((a, b), |a, b| match pow_real(a.neg(), b) {
                     R::V(m) => R::V(m.neg()),
                     r => r,
@@ -491,7 +485,9 @@ impl At {
             // One beyond the doubles and not carried exactly (3^20000): odd,
             // even or no integer isn't known, so a negative a's power is
             // unknown.
-            PowKind::Beyond if self.typed && below_0 => both((a, b), |_, _| R::Unknown),
+            PowKind::Beyond if self.prepared.is_some() && below_0 => {
+                both((a, b), |_, _| R::Unknown)
+            }
             _ => both((a, b), pow_real),
         }
     }
@@ -499,9 +495,12 @@ impl At {
     /// The power that a root of degree `n` is, where the degree's double
     /// would decide wrongly.
     fn root_power(&self, n: Option<Part<'_>>) -> Option<RootPower> {
-        let n = n.filter(|_| self.typed)?;
-        let positive = typed_root_power(n, &self.opts).map(RootPower::Positive);
-        positive.or_else(|| typed_odd_root_power(n, &self.opts).map(RootPower::Odd))
+        let (odd, inverse) = self.prepared?.root_power(n?)?;
+        Some(if odd {
+            RootPower::Odd(inverse)
+        } else {
+            RootPower::Positive(inverse)
+        })
     }
 }
 
