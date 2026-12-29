@@ -5,10 +5,10 @@
 //! time (recompiling is a few microseconds, so moving a slider simply
 //! recompiles). The trig unit is baked in as well.
 
-use crate::ast::{BinOp, Constant, Expr, Func, Lit};
+use crate::ast::{BinOp, Constant, Func, Lit};
 use crate::big::{Nat, Rat};
 use crate::error::{EquationError, EvaluationErrorCode};
-use crate::flat::{self, Asks, Below, FromLast, Part, Put, View, What};
+use crate::flat::{Asks, Below, Expr, FromLast, Part, Put, View, What};
 use crate::functions::{self as fns, TrigUnit};
 use crate::wide::{self, Wide};
 
@@ -437,7 +437,7 @@ impl Program {
     /// (each `Num(v)` exactly v). For an expression typed by a user,
     /// [`Program::compile_typed`] reads its literals as the decimals typed.
     pub fn compile(expr: &Expr, opts: &CompileOptions<'_>) -> Result<Program, EquationError> {
-        let piece = lower(expr.flat(), opts, Reading::FaceValue)?;
+        let piece = lower(expr.clone(), opts, Reading::FaceValue)?;
         let ops = piece.into_code();
         Ok(Program::from_ops(ops))
     }
@@ -451,15 +451,7 @@ impl Program {
     /// is a non-integer power, defined for x ≥ 0 only; `x^(0.1 + 0.9)` is
     /// x¹).
     pub fn compile_typed(expr: &Expr, opts: &CompileOptions<'_>) -> Result<Program, EquationError> {
-        Program::of_flat(expr.flat(), opts)
-    }
-
-    /// The same of the flat form.
-    pub(crate) fn of_flat(
-        expr: flat::Expr,
-        opts: &CompileOptions<'_>,
-    ) -> Result<Program, EquationError> {
-        let piece = lower(expr, opts, Reading::Typed)?;
+        let piece = lower(expr.clone(), opts, Reading::Typed)?;
         let ops = piece.into_code();
         Ok(Program::from_ops(ops))
     }
@@ -1941,7 +1933,7 @@ fn fold_extreme(f: Func, arguments: Below<'_, Fold>) -> Fold {
 
 /// The number that stands for `r` exactly ([`Lit::Folded`] where no double
 /// is it), under a sign if it is below 0; `None` beyond the doubles.
-pub(crate) fn exact_number(r: Rat) -> Option<flat::Expr> {
+pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
     let v = r.to_f64(crate::big::Round::Nearest);
     if !v.is_finite() || (v == 0.0 && !r.is_zero()) {
         return None;
@@ -1952,8 +1944,8 @@ pub(crate) fn exact_number(r: Rat) -> Option<flat::Expr> {
     } else {
         Lit::Folded(crate::ast::Folded::new(r))
     };
-    let n = flat::Expr::leaf(What::Num(v.abs(), lit));
-    Some(if v < 0.0 { flat::Expr::minus(n) } else { n })
+    let n = Expr::leaf(What::Num(v.abs(), lit));
+    Some(if v < 0.0 { Expr::minus(n) } else { n })
 }
 
 /// For interval evaluation of a typed expression: `e` with each largest
@@ -1965,7 +1957,7 @@ pub(crate) fn exact_number(r: Rat) -> Option<flat::Expr> {
 /// exponent written as a ratio of integers (`x^(1/3)`, a real root) is
 /// kept as written, and so is a value beyond the doubles, and a subtree
 /// too long to fold.
-pub(crate) fn fold_literals(e: Part<'_>, opts: &CompileOptions<'_>) -> flat::Expr {
+pub(crate) fn fold_literals(e: Part<'_>, opts: &CompileOptions<'_>) -> Expr {
     let as_number = |e: Part<'_>| match fold(e, opts) {
         Fold::Value(r, _) => exact_number(r),
         _ => None,
@@ -2118,18 +2110,17 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
     args.reverse();
     let args = &args[..];
     let unit = opts.trig_unit;
+    let signed = |s: f64, e: Expr| if s < 0.0 { Expr::minus(e) } else { e };
     let num = |v: f64| {
         if v < 0.0 {
-            Expr::Neg(Box::new(Expr::exact(-v)))
+            Expr::minus(Expr::exact(-v))
         } else {
             Expr::exact(v)
         }
     };
-    let signed = |s: f64, e: Expr| {
-        if s < 0.0 { Expr::Neg(Box::new(e)) } else { e }
-    };
+    let (bin, call) = (Expr::join, |f, a: Expr| Expr::over(What::Call(f), [a]));
     // Undefined, as √−1 is in every view.
-    let undefined = || Expr::call1(Sqrt, num(-1.0));
+    let undefined = || call(Sqrt, num(-1.0));
     match f {
         // Degrees and grads: sin and cos turn (a zero, or their
         // reciprocal's pole) at whole quarter turns, which are doubles.
@@ -2157,8 +2148,8 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
                 (Csc, false) => (Csc, c),
                 _ => unreachable!("a trigonometric function"),
             };
-            let delta = Expr::bin(BinOp::Sub, args[0].tree(), num(d));
-            Some(signed(sign, Expr::call1(g, delta)))
+            let delta = bin(BinOp::Sub, args[0].to_expr(), num(d));
+            Some(signed(sign, call(g, delta)))
         }
         // A logarithm turns at 1, its zero: off, ln(1.00000000000000000001)
         // is 10⁻²⁰, not the 0 of its double, and 1 over it is 10²⁰, not a
@@ -2169,32 +2160,35 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
             if d != 1.0 {
                 return None;
             }
-            let a = args[0].tree();
-            let z = Expr::bin(
+            let a = args[0].to_expr();
+            let z = bin(
                 BinOp::Div,
-                Expr::bin(BinOp::Sub, a.clone(), num(1.0)),
-                Expr::bin(BinOp::Add, a.clone(), num(1.0)),
+                bin(BinOp::Sub, a.clone(), num(1.0)),
+                bin(BinOp::Add, a.clone(), num(1.0)),
             );
-            let ln = Expr::bin(BinOp::Mul, num(2.0), Expr::call1(Atanh, z));
+            let ln = bin(BinOp::Mul, num(2.0), call(Atanh, z));
             Some(if f == Ln {
                 ln
             } else {
-                Expr::bin(BinOp::Div, ln, Expr::call1(Ln, num(10.0)))
+                bin(BinOp::Div, ln, call(Ln, num(10.0)))
             })
         }
         // log(b, t) = ln t/ln b: undefined at a base of 1, 0 at a t of 1.
         LogBase if args.len() == 2 => {
             let turns = |a| rounds_onto(a, opts).is_some_and(|(_, d)| d == 1.0);
             let (b, t) = (args[0], args[1]);
-            let ln = |a: Part<'_>| Expr::call1(Ln, a.tree());
+            let ln = |a: Part<'_>| call(Ln, a.to_expr());
             if turns(b) {
                 // (The base's logarithm, written as above, is not 0.)
-                Some(Expr::bin(BinOp::Div, ln(t), ln(b)))
+                Some(bin(BinOp::Div, ln(t), ln(b)))
             } else if turns(t) {
                 // ln t times 1/ln b, which is log(b, e): the logarithm
                 // itself keeps the base's rules (b > 0 and not 1).
-                let per = Expr::Call(LogBase, vec![b.tree(), Expr::Const(Constant::E)]);
-                Some(Expr::bin(BinOp::Mul, ln(t), per))
+                let per = Expr::over(
+                    What::Call(LogBase),
+                    [b.to_expr(), Expr::leaf(What::Const(Constant::E))],
+                );
+                Some(bin(BinOp::Mul, ln(t), per))
             } else {
                 None
             }
@@ -2220,8 +2214,7 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
                 return None;
             }
             let inside = r.abs().cmp(&Rat::int(1)) == std::cmp::Ordering::Less;
-            let u = signed(if neg { -1.0 } else { 1.0 }, args[0].tree());
-            let bin = Expr::bin;
+            let u = signed(if neg { -1.0 } else { 1.0 }, args[0].to_expr());
             let (one, two) = (|| num(1.0), || num(2.0));
             // 1 − u inside the ends, u − 1 outside: above 0.
             let off = if inside {
@@ -2231,17 +2224,17 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
             };
             // 2·g(√(v/2)), for arccos (g = arcsin) and arcosh (g = arsinh).
             let twice = |g: Func, v: Expr| {
-                let root = Expr::call1(Sqrt, bin(BinOp::Div, v, two()));
-                bin(BinOp::Mul, two(), Expr::call1(g, root))
+                let root = call(Sqrt, bin(BinOp::Div, v, two()));
+                bin(BinOp::Mul, two(), call(g, root))
             };
             // ½·ln((1 + u)/v), v = |1 − u|.
             let half_ln = |v: Expr| {
                 let q = bin(BinOp::Div, bin(BinOp::Add, one(), u.clone()), v);
-                bin(BinOp::Div, Expr::call1(Ln, q), two())
+                bin(BinOp::Div, call(Ln, q), two())
             };
             let sign = if neg { -1.0 } else { 1.0 };
-            let quarter = || Expr::call1(Asin, one());
-            let half = || Expr::call1(Acos, num(-1.0));
+            let quarter = || call(Asin, one());
+            let half = || call(Acos, num(-1.0));
             // arccos of u, or of −u (half a turn less it).
             let acos = |t: Expr| {
                 if neg { bin(BinOp::Sub, half(), t) } else { t }
@@ -2286,15 +2279,15 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
                 return None;
             }
             let n = -d;
-            let plus = |j: f64| Expr::bin(BinOp::Add, args[0].tree(), num(j));
+            let plus = |j: f64| bin(BinOp::Add, args[0].to_expr(), num(j));
             let mut product = plus(1.0);
             let mut j = 2.0;
             while j <= n {
-                product = Expr::bin(BinOp::Mul, product, plus(j));
+                product = bin(BinOp::Mul, product, plus(j));
                 j += 1.0;
             }
-            let top = Expr::call1(Factorial, plus(n));
-            Some(Expr::bin(BinOp::Div, top, product))
+            let top = call(Factorial, plus(n));
+            Some(bin(BinOp::Div, top, product))
         }
         // n!! is of whole numbers alone: a noninteger has none, even
         // when its double has overflowed and lost that distinction.
@@ -2332,15 +2325,15 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
             if !(beside_pole(&n) || beside_pole(&k) || beside_pole(&rest)) {
                 return None;
             }
-            let fact = |e: Expr| Expr::call1(Factorial, e);
-            let (a, b) = (args[0].tree(), args[1].tree());
-            let rest = fact(Expr::bin(BinOp::Sub, a.clone(), b.clone()));
+            let fact = |e: Expr| call(Factorial, e);
+            let (a, b) = (args[0].to_expr(), args[1].to_expr());
+            let rest = fact(bin(BinOp::Sub, a.clone(), b.clone()));
             let below = if f == NCr {
-                Expr::bin(BinOp::Mul, fact(b), rest)
+                bin(BinOp::Mul, fact(b), rest)
             } else {
                 rest
             };
-            Some(Expr::bin(BinOp::Div, fact(a), below))
+            Some(bin(BinOp::Div, fact(a), below))
         }
         _ => None,
     }
@@ -2357,9 +2350,9 @@ fn exact_call(f: Func, args: FromLast<'_>, opts: &CompileOptions<'_>) -> Option<
 /// ones; a factorial, a logarithm and an inverse function become calls away
 /// from what they turn on; and an angle becomes what it rounds off by, at
 /// most 2⁻⁵³ of it.
-pub(crate) fn exact_calls(mut e: flat::Expr, opts: &CompileOptions<'_>) -> flat::Expr {
+pub(crate) fn exact_calls(mut e: Expr, opts: &CompileOptions<'_>) -> Expr {
     let rewritten = |e: Part<'_>| match e.view() {
-        View::Call(f, args) => Some(exact_call(f, args, opts)?.flat()),
+        View::Call(f, args) => exact_call(f, args, opts),
         _ => None,
     };
     while e.part().any(|e| rewritten(e).is_some()) {
@@ -2500,7 +2493,7 @@ fn pow_kind(b: Part<'_>, opts: &CompileOptions<'_>, lx: Reading) -> PowKind {
     PowKind::Plain
 }
 
-fn lower(e: flat::Expr, opts: &CompileOptions<'_>, lx: Reading) -> Result<Piece, EquationError> {
+fn lower(e: Expr, opts: &CompileOptions<'_>, lx: Reading) -> Result<Piece, EquationError> {
     let e = match lx {
         // A function of an exact value that rounds onto a number the
         // function turns on: from the value's exact distance to that number.
@@ -2550,7 +2543,7 @@ impl Lowering<'_> {
             },
             View::Bin(BinOp::Div, a, b) => match self.over_power(b) {
                 Some(over) => {
-                    let product = flat::Expr::bin(BinOp::Mul, a.to_expr(), over.inverse().part());
+                    let product = Expr::bin(BinOp::Mul, a.to_expr(), over.inverse().part());
                     match self.folded(product.part())? {
                         Some(known) => Asks::Nothing(known),
                         None => Asks::Both(a, over.base),
@@ -2668,9 +2661,9 @@ struct OverPower<'a> {
 
 impl OverPower<'_> {
     /// b^(−k).
-    fn inverse(&self) -> flat::Expr {
-        let exponent = flat::Expr::minus(self.k.to_expr());
-        flat::Expr::bin(BinOp::Pow, self.base.to_expr(), exponent.part())
+    fn inverse(&self) -> Expr {
+        let exponent = Expr::minus(self.k.to_expr());
+        Expr::bin(BinOp::Pow, self.base.to_expr(), exponent.part())
     }
 }
 
@@ -2784,7 +2777,7 @@ mod tests {
     /// Written ratios of any size, reduced first (review 15, R15-M-01).
     #[test]
     fn written_ratios_of_any_size() {
-        let exponent = |src: &str| -> flat::Expr {
+        let exponent = |src: &str| -> Expr {
             let eq = crate::equation::Equation::parse(&format!("y=x^({src})")).unwrap();
             match eq.explicit().unwrap().1.part().view() {
                 View::Bin(BinOp::Pow, _, b) => b.to_expr(),
@@ -2963,9 +2956,9 @@ mod tests {
     /// its sign; and only what is free of x is folded.
     #[test]
     fn folded_steps_are_written_as_their_exact_value() {
-        let parse = |src: &str| crate::parser::parse_expression(src).unwrap().flat();
+        let parse = |src: &str| crate::parser::parse_expression(src).unwrap();
         let folded = |src: &str| fold_literals(parse(src).part(), &CompileOptions::default());
-        let (num, neg) = (flat::Expr::exact, flat::Expr::minus);
+        let (num, neg) = (Expr::exact, Expr::minus);
         assert_eq!(folded("ceil(1.00000000000000000001)"), num(2.0));
         assert_eq!(folded("floor(-1.00000000000000000001)"), neg(num(2.0)));
         assert_eq!(folded("round(-0.5)"), neg(num(1.0)));

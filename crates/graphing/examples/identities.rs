@@ -23,9 +23,9 @@
 
 use graphing::analysis::format::format_nonzero;
 use graphing::analysis::truth::{R, reval};
-use graphing::ast::Expr;
 use graphing::compile::{CompileOptions, Input, Program};
 use graphing::equation::Equation;
+use graphing::flat::Expr;
 use graphing::functions::TrigUnit;
 
 /// Where a pair is checked: both sides defined in the reals, and the
@@ -148,7 +148,7 @@ fn args() -> Vec<f64> {
 fn compile(src: &str, unit: TrigUnit) -> Option<(Expr, Program)> {
     let text = format!("y={src}");
     let eq = Equation::parse(&text).ok()?;
-    let ast = eq.explicit()?.1.part().tree();
+    let ast = eq.explicit()?.1.clone();
     let opts = CompileOptions {
         trig_unit: unit,
         ..CompileOptions::default()

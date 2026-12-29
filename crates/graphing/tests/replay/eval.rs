@@ -24,8 +24,9 @@
 
 use super::iv::{self, Iv, Unit};
 use super::series::{self as se, S};
+use super::tree::{Expr, Part, View};
 use super::walk::{Read, any, down, operands, up};
-use graphing::ast::{BinOp, Constant, Expr, Func, Lit};
+use graphing::ast::{BinOp, Constant, Func, Lit};
 
 /// What the numbers of a tree stand for: each occurrence its own value,
 /// as the parser's tree records it (`graphing::ast::Lit`), never looked up
@@ -244,20 +245,20 @@ impl Lits {
     /// each decimal typed that its double doesn't hold is in the tree as
     /// typed (not taken for its double). Only whole numbers the parser
     /// writes itself (∜'s 4) are in it untyped.
-    pub fn check(&self, e: &Expr) -> Result<(), String> {
+    pub fn check(&self, e: Part<'_>) -> Result<(), String> {
         let same = |a: &str, b: &str| {
             let (a, b) = (literal_value(a), literal_value(b));
             a.is_some() && a == b
         };
         let mut bad: Option<String> = None;
         let mut seen: Vec<String> = Vec::new();
-        e.visit(&mut |n| {
-            if let Expr::Num(v, lit) = n {
+        down(e, |n| {
+            if let View::Num(v, lit) = n.view() {
                 match lit {
                     Lit::Exact => {}
                     Lit::Decimal(d) => {
                         if !self.typed.iter().any(|t| same(t, d))
-                            || d.parse::<f64>().ok() != Some(*v)
+                            || d.parse::<f64>().ok() != Some(v)
                         {
                             bad = Some(format!("the tree's {d} (held as {v:e}) isn't typed in it"));
                         }
@@ -270,6 +271,7 @@ impl Lits {
                     }
                 }
             }
+            true
         });
         if let Some(b) = bad {
             return Err(format!("binding: {b}"));
@@ -365,34 +367,30 @@ pub struct Ctx<'a> {
 /// Reparameterize x=t+origin. Cancel an affine difference only when its
 /// x-free operand equals origin exactly; this keeps strict t>0 beside an
 /// open end such as x=1000, without omitting any between-double interval.
-pub fn recentered(e: &Expr, origin: f64, ctx: &Ctx<'_>) -> Expr {
+pub fn recentered(e: Part<'_>, origin: f64, ctx: &Ctx<'_>) -> Expr {
     let Some(q) = rug::Rational::from_f64(origin) else {
-        return e.clone();
+        return e.to_expr();
     };
-    let equals = |a: &Expr, negative: bool| {
+    let equals = |a: Part<'_>, negative: bool| {
         let Some(v) = super::exact::eval(a, None, ctx.lits, ctx.vars, ctx.unit) else {
             return false;
         };
         v == if negative { -q.clone() } else { q.clone() }
     };
-    e.map(&|n| match n {
-        Expr::Bin(BinOp::Sub, a, b) if **a == Expr::X && equals(b, false) => Some(Expr::X),
-        Expr::Bin(BinOp::Sub, a, b) if **b == Expr::X && equals(a, false) => {
-            Some(Expr::Neg(Box::new(Expr::X)))
+    e.map(|n| match n.view() {
+        View::Bin(BinOp::Sub, a, b) if a.view() == View::X && equals(b, false) => Some(Expr::x()),
+        View::Bin(BinOp::Sub, a, b) if b.view() == View::X && equals(a, false) => {
+            Some(Expr::neg(Expr::x()))
         }
-        Expr::Bin(BinOp::Add, a, b) if **a == Expr::X && equals(b, true) => Some(Expr::X),
-        Expr::Bin(BinOp::Add, a, b) if **b == Expr::X && equals(a, true) => Some(Expr::X),
-        Expr::X => Some(Expr::Bin(
-            BinOp::Add,
-            Box::new(Expr::X),
-            Box::new(Expr::exact(origin)),
-        )),
+        View::Bin(BinOp::Add, a, b) if a.view() == View::X && equals(b, true) => Some(Expr::x()),
+        View::Bin(BinOp::Add, a, b) if b.view() == View::X && equals(a, true) => Some(Expr::x()),
+        View::X => Some(Expr::bin(BinOp::Add, Expr::x(), Expr::exact(origin))),
         _ => None,
     })
 }
 
-pub fn contains_x(e: &Expr) -> bool {
-    any(e, |e| matches!(e, Expr::X | Expr::Y))
+pub fn contains_x(e: Part<'_>) -> bool {
+    any(e, |e| matches!(e.view(), View::X | View::Y))
 }
 
 /// An exponent written as an integer or a ratio of integers, in lowest
@@ -402,19 +400,19 @@ pub fn contains_x(e: &Expr) -> bool {
 /// that integer. Reduced first: 1000001/3000003 is 1/3 (review 15,
 /// R15-M-01: a part of 10⁶ or more wasn't read as written, and
 /// x^(1000001/3) took the positive-base rule here too).
-pub fn written_rational(e: &Expr, lits: &Lits) -> Option<(rug::Integer, rug::Integer)> {
-    let int = |e: &Expr| -> Option<rug::Integer> {
+pub fn written_rational(e: Part<'_>, lits: &Lits) -> Option<(rug::Integer, rug::Integer)> {
+    let int = |e: Part<'_>| -> Option<rug::Integer> {
         let (e, negative) = past_signs(e);
-        let Expr::Num(v, lit) = e else {
+        let View::Num(v, lit) = e.view() else {
             return None;
         };
-        let r = lits.exact(*v, lit)?;
+        let r = lits.exact(v, lit)?;
         let n = (*r.denom() == 1).then(|| r.numer().clone())?;
         Some(if negative { -n } else { n })
     };
     let (e, negative) = past_signs(e);
-    let (p, q) = match e {
-        Expr::Bin(BinOp::Div, a, b) => (int(a)?, int(b)?),
+    let (p, q) = match e.view() {
+        View::Bin(BinOp::Div, a, b) => (int(a)?, int(b)?),
         _ => (int(e)?, rug::Integer::from(1)),
     };
     if q == 0 {
@@ -427,9 +425,9 @@ pub fn written_rational(e: &Expr, lits: &Lits) -> Option<(rug::Integer, rug::Int
 
 /// `e` without the minus signs in front of it, and whether they are odd in
 /// number.
-fn past_signs(e: &Expr) -> (&Expr, bool) {
+fn past_signs(e: Part<'_>) -> (Part<'_>, bool) {
     let (mut e, mut negative) = (e, false);
-    while let Expr::Neg(a) = e {
+    while let View::Neg(a) = e.view() {
         (e, negative) = (a, !negative);
     }
     (e, negative)
@@ -438,13 +436,18 @@ fn past_signs(e: &Expr) -> (&Expr, bool) {
 /// The tree claims refer to: the parser's, with `a·a` written `a²` (each
 /// number with its own value: two factors are the same only when their
 /// numbers are, and the written 2 is exactly 2).
-pub fn canonical(e: &Expr) -> Expr {
+pub fn canonical(e: Part<'_>) -> Expr {
     rebuilt(
         e,
         |_| None,
-        |e| match e {
-            Expr::Bin(BinOp::Mul, a, b) if a == b => Expr::bin(BinOp::Pow, *a, Expr::exact(2.0)),
-            e => e,
+        |e| {
+            let square = match e.part().view() {
+                View::Bin(BinOp::Mul, a, b) if a == b => {
+                    Some(Expr::bin(BinOp::Pow, a.to_expr(), Expr::exact(2.0)))
+                }
+                _ => None,
+            };
+            square.unwrap_or(e)
         },
     )
 }
@@ -452,33 +455,20 @@ pub fn canonical(e: &Expr) -> Expr {
 /// `e` with its parts replaced: a part is what `whole` makes of it, else
 /// `over` of its node over what its operands became.
 pub fn rebuilt(
-    e: &Expr,
-    whole: impl Fn(&Expr) -> Option<Expr>,
+    e: Part<'_>,
+    whole: impl Fn(Part<'_>) -> Option<Expr>,
     over: impl Fn(Expr) -> Expr,
 ) -> Expr {
     let reads = |e| match whole(e) {
         Some(new) => Read::Is(new),
         None => Read::Of(operands(e)),
     };
-    let node = |e: &Expr, of| Some(over(with_operands(e, of)));
+    let node = |e: Part<'_>, of| Some(over(e.with_operands(of)));
     up(e, |e, _| reads(e), node).expect("a tree of every tree")
 }
 
-/// The node of `e` over other operands.
-pub fn with_operands(e: &Expr, operands: Vec<Expr>) -> Expr {
-    let mut of = operands.into_iter();
-    let mut next = || Box::new(of.next().expect("an operand for each of the node's"));
-    match e {
-        Expr::Neg(_) => Expr::Neg(next()),
-        Expr::Degrees(_) => Expr::Degrees(next()),
-        Expr::Bin(op, ..) => Expr::Bin(*op, next(), next()),
-        Expr::Call(f, _) => Expr::Call(*f, of.collect()),
-        leaf => leaf.clone(),
-    }
-}
-
 /// The sub-tree at `path` (child indices from the root).
-pub fn at_path<'e>(e: &'e Expr, path: &[u8]) -> Option<&'e Expr> {
+pub fn at_path<'e>(e: Part<'e>, path: &[u8]) -> Option<Part<'e>> {
     path.iter()
         .try_fold(e, |e, &i| operands(e).get(usize::from(i)).copied())
 }
@@ -596,7 +586,7 @@ fn term(cs: &[char], i: &mut usize) -> Option<Term> {
         }
         let t: String = cs[start..*i].iter().collect();
         let v = t.parse::<f64>().ok()?;
-        return Some(Term::Whole(Expr::Num(v, written(&t, v))));
+        return Some(Term::Whole(Expr::num(v, written(&t, v))));
     }
     while *i < cs.len() && (cs[*i].is_alphanumeric() || cs[*i] == '_') {
         *i += 1;
@@ -610,12 +600,12 @@ fn term(cs: &[char], i: &mut usize) -> Option<Term> {
         return Some(Term::Opens(name));
     }
     Some(Term::Whole(match name.as_str() {
-        "pi" => Expr::Const(Constant::Pi),
-        "e" => Expr::Const(Constant::E),
-        "x" => Expr::X,
-        "y" => Expr::Y,
-        "inf" => Expr::Num(f64::INFINITY, Lit::Near),
-        _ => Expr::Var(name),
+        "pi" => Expr::constant(Constant::Pi),
+        "e" => Expr::constant(Constant::E),
+        "x" => Expr::x(),
+        "y" => Expr::y(),
+        "inf" => Expr::num(f64::INFINITY, Lit::Near),
+        name => Expr::var(name),
     }))
 }
 
@@ -627,9 +617,9 @@ fn named(name: &str, args: Vec<Expr>) -> Option<Expr> {
         "Mul" => BinOp::Mul,
         "Div" => BinOp::Div,
         "Pow" => BinOp::Pow,
-        "Neg" if args.len() == 1 => return Some(Expr::Neg(Box::new(args.into_iter().next()?))),
-        "Deg" if args.len() == 1 => return Some(Expr::Degrees(Box::new(args.into_iter().next()?))),
-        _ => return Some(Expr::Call(func_named(name, args.len())?, args)),
+        "Neg" if args.len() == 1 => return Some(Expr::neg(args.into_iter().next()?)),
+        "Deg" if args.len() == 1 => return Some(Expr::degrees(args.into_iter().next()?)),
+        _ => return Some(Expr::call(func_named(name, args.len())?, args)),
     };
     let [a, b] = <[Expr; 2]>::try_from(args).ok()?;
     Some(Expr::bin(op, a, b))
@@ -637,31 +627,31 @@ fn named(name: &str, args: Vec<Expr>) -> Option<Expr> {
 
 /// A term of a sum as a monomial: its constant factor (an expression, its
 /// numbers kept as typed) and the power of x.
-fn monomial<'e>(e: &'e Expr, base: &Expr, lits: &Lits) -> Option<(Expr, u32)> {
+fn monomial<'e>(e: Part<'e>, base: Part<'_>, lits: &Lits) -> Option<(Expr, u32)> {
     let one = || Expr::exact(1.0);
-    let reads = |e: &'e Expr, _: usize| match e {
+    let reads = |e: Part<'e>, _: usize| match e.view() {
         _ if e == base => Read::Is((one(), 1)),
-        _ if !contains_x(e) => Read::Is((e.clone(), 0)),
-        Expr::Neg(a) => Read::Of(vec![&**a]),
-        Expr::Bin(BinOp::Mul, a, b) => Read::Of(vec![&**a, &**b]),
-        Expr::Bin(BinOp::Div, a, b) if !contains_x(b) => Read::Of(vec![&**a]),
+        _ if !contains_x(e) => Read::Is((e.to_expr(), 0)),
+        View::Neg(a) => Read::Of(vec![a]),
+        View::Bin(BinOp::Mul, a, b) => Read::Of(vec![a, b]),
+        View::Bin(BinOp::Div, a, b) if !contains_x(b) => Read::Of(vec![a]),
         _ => Read::Of(vec![]),
     };
-    let node = |e: &'e Expr, mut of: Vec<(Expr, u32)>| {
+    let node = |e: Part<'e>, mut of: Vec<(Expr, u32)>| {
         let last = of.pop();
-        Some(match (e, of.pop(), last) {
-            (Expr::Neg(_), None, Some((c, k))) => (Expr::Neg(Box::new(c)), k),
-            (Expr::Bin(BinOp::Mul, ..), Some((c, k)), Some((d, j))) => {
+        Some(match (e.view(), of.pop(), last) {
+            (View::Neg(_), None, Some((c, k))) => (Expr::neg(c), k),
+            (View::Bin(BinOp::Mul, ..), Some((c, k)), Some((d, j))) => {
                 (Expr::bin(BinOp::Mul, c, d), k + j)
             }
-            (Expr::Bin(BinOp::Div, _, b), None, Some((c, k))) => {
-                (Expr::Bin(BinOp::Div, Box::new(c), b.clone()), k)
+            (View::Bin(BinOp::Div, _, b), None, Some((c, k))) => {
+                (Expr::bin(BinOp::Div, c, b.to_expr()), k)
             }
             // (Not a written 0th power: u⁰ is 1 only where u ≠ 0, 0⁰ being
             // undefined. Read as the constant 1, Horner's form of (x − c)² +
             // (x − c)⁰ was defined at c, and a domain of all ℝ passed for it
             // on that form: round 20's checker audit.)
-            (Expr::Bin(BinOp::Pow, a, b), None, None) if **a == *base => {
+            (View::Bin(BinOp::Pow, a, b), None, None) if a == base => {
                 let (n, q) = written_rational(b, lits)?;
                 if q != 1 {
                     return None;
@@ -676,15 +666,15 @@ fn monomial<'e>(e: &'e Expr, base: &Expr, lits: &Lits) -> Option<(Expr, u32)> {
 
 /// The bases a sum's terms may be monomials in: x, and each base of a
 /// whole power among them ((x − 1000)² + (x − 1000) + 1).
-fn bases(e: &Expr, lits: &Lits) -> Vec<Expr> {
-    let mut out = vec![Expr::X];
+fn bases(e: Part<'_>, lits: &Lits) -> Vec<Expr> {
+    let mut out = vec![Expr::x()];
     down(e, |n| {
-        if let Expr::Bin(BinOp::Pow, a, b) = n
+        if let View::Bin(BinOp::Pow, a, b) = n.view()
             && contains_x(a)
             && written_rational(b, lits).is_some_and(|(_, q)| q == 1)
-            && !out.contains(a)
+            && !out.iter().any(|b| b.part() == a)
         {
-            out.push((**a).clone());
+            out.push(a.to_expr());
         }
         true
     });
@@ -692,15 +682,15 @@ fn bases(e: &Expr, lits: &Lits) -> Vec<Expr> {
 }
 
 /// The signed terms of a sum, a node equal to `base` kept whole.
-fn terms(e: &Expr, base: &Expr) -> Vec<(bool, Expr)> {
+fn terms(e: Part<'_>, base: Part<'_>) -> Vec<(bool, Expr)> {
     let mut out = Vec::new();
     let mut ahead = vec![(true, e)];
     while let Some((sign, e)) = ahead.pop() {
-        match e {
-            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) if e != base => {
-                ahead.extend([(sign == (*op == BinOp::Add), &**b), (sign, &**a)]);
+        match e.view() {
+            View::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) if e != base => {
+                ahead.extend([(sign == (op == BinOp::Add), b), (sign, a)]);
             }
-            _ => out.push((sign, e.clone())),
+            _ => out.push((sign, e.to_expr())),
         }
     }
     out
@@ -710,19 +700,20 @@ fn terms(e: &Expr, base: &Expr) -> Vec<(bool, Expr)> {
 /// ((cₙ·x + cₙ₋₁)·x + …)·x + c₀, each cₖ the (signed) sum of the constant
 /// factors of the terms in xᵏ. Only + and · rearranged: the same function
 /// on the same domain. `None` if nothing changes.
-pub fn horner(e: &Expr, lits: &Lits) -> Option<Expr> {
+pub fn horner(e: Part<'_>, lits: &Lits) -> Option<Expr> {
     let h = rebuilt(e, |e| horner_sum(e, lits), |e| e);
-    (h != *e).then_some(h)
+    (h.part() != e).then_some(h)
 }
 
 /// [`horner`] of a sum that is one of monomials itself.
-fn horner_sum(e: &Expr, lits: &Lits) -> Option<Expr> {
-    if !matches!(e, Expr::Bin(BinOp::Add | BinOp::Sub, ..)) {
+fn horner_sum(e: Part<'_>, lits: &Lits) -> Option<Expr> {
+    if !matches!(e.view(), View::Bin(BinOp::Add | BinOp::Sub, ..)) {
         return None;
     }
     let (ms, base) = bases(e, lits).into_iter().find_map(|b| {
-        let read = |(s, t): &(bool, Expr)| monomial(t, &b, lits).map(|(c, k)| (*s, c, k));
-        let ms: Option<Vec<(bool, Expr, u32)>> = terms(e, &b).iter().map(read).collect();
+        let read =
+            |(s, t): &(bool, Expr)| monomial(t.part(), b.part(), lits).map(|(c, k)| (*s, c, k));
+        let ms: Option<Vec<(bool, Expr, u32)>> = terms(e, b.part()).iter().map(read).collect();
         ms.filter(|m| m.iter().any(|t| t.2 >= 2)).map(|m| (m, b))
     })?;
     let n = ms.iter().map(|m| m.2).max()?;
@@ -734,7 +725,7 @@ fn horner_sum(e: &Expr, lits: &Lits) -> Option<Expr> {
             let c = c.clone();
             Some(match acc {
                 None if *s => c,
-                None => Expr::Neg(Box::new(c)),
+                None => Expr::neg(c),
                 Some(a) => Expr::bin(if *s { BinOp::Add } else { BinOp::Sub }, a, c),
             })
         })
@@ -759,20 +750,22 @@ fn horner_sum(e: &Expr, lits: &Lits) -> Option<Expr> {
 /// of 1 it keeps its sign (sin²x/(1 − cos x) in degrees at 10⁻¹⁵³: 1 −
 /// cos x is 10⁻³¹⁰, past 640 bits; (eˣ − 1)/(eˣ − 1) at 5·10⁻³²⁴). `None`
 /// if nothing changes.
-pub fn small_differences<'e>(e: &'e Expr, lits: &Lits) -> Option<Expr> {
-    fn is_one(e: &Expr, lits: &Lits) -> bool {
-        matches!(e, Expr::Num(v, lit) if lits.exact(*v, lit).is_some_and(|q| q == 1))
+pub fn small_differences<'e>(e: Part<'e>, lits: &Lits) -> Option<Expr> {
+    fn is_one(e: Part<'_>, lits: &Lits) -> bool {
+        matches!(e.view(), View::Num(v, lit) if lits.exact(v, lit).is_some_and(|q| q == 1))
     }
     /// cos u (`true`) or eᵘ (`false`), u varying with x: (u, which).
-    fn near_one(e: &Expr) -> Option<(&Expr, bool)> {
-        match e {
-            Expr::Call(Func::Cos, args) if args.len() == 1 && contains_x(&args[0]) => {
-                Some((&args[0], true))
+    fn near_one(e: Part<'_>) -> Option<(Part<'_>, bool)> {
+        match e.view() {
+            View::Call(Func::Cos, args) if args.len() == 1 && contains_x(args[0]) => {
+                Some((args[0], true))
             }
-            Expr::Call(Func::Exp, args) if args.len() == 1 && contains_x(&args[0]) => {
-                Some((&args[0], false))
+            View::Call(Func::Exp, args) if args.len() == 1 && contains_x(args[0]) => {
+                Some((args[0], false))
             }
-            Expr::Bin(BinOp::Pow, b, u) if **b == Expr::Const(Constant::E) && contains_x(u) => {
+            View::Bin(BinOp::Pow, b, u)
+                if b.view() == View::Const(Constant::E) && contains_x(u) =>
+            {
                 Some((u, false))
             }
             _ => None,
@@ -780,30 +773,34 @@ pub fn small_differences<'e>(e: &'e Expr, lits: &Lits) -> Option<Expr> {
     }
     // The u of a difference c(u) − 1, whether c is the cosine, and whether
     // it is 1 − c(u).
-    let difference = |e: &'e Expr| match e {
-        Expr::Bin(BinOp::Sub, a, b) => match (near_one(a), near_one(b)) {
+    let difference = |e: Part<'e>| match e.view() {
+        View::Bin(BinOp::Sub, a, b) => match (near_one(a), near_one(b)) {
             (Some((u, cos)), _) if is_one(b, lits) => Some((u, cos, false)),
             (_, Some((u, cos))) if is_one(a, lits) => Some((u, cos, true)),
             _ => None,
         },
         _ => None,
     };
-    let reads = |e: &'e Expr, _: usize| match difference(e) {
+    let reads = |e: Part<'e>, _: usize| match difference(e) {
         Some((u, ..)) => Read::Of(vec![u]),
         None => Read::Of(operands(e)),
     };
-    let node = |e: &'e Expr, mut of: Vec<Expr>| {
-        Some(match difference(e) {
-            Some((_, cos, negated)) => match (less_one(of.pop()?, cos), negated) {
-                (e, false) => e,
-                (Expr::Neg(a), true) => *a,
-                (e, true) => Expr::Neg(Box::new(e)),
-            },
-            None => with_operands(e, of),
-        })
+    let node = |e: Part<'e>, mut of: Vec<Expr>| {
+        let Some((_, cos, negated)) = difference(e) else {
+            return Some(e.with_operands(of));
+        };
+        let less = less_one(of.pop()?, cos);
+        if !negated {
+            return Some(less);
+        }
+        let without_sign = match less.part().view() {
+            View::Neg(a) => Some(a.to_expr()),
+            _ => None,
+        };
+        Some(without_sign.unwrap_or_else(|| Expr::neg(less)))
     };
     let h = up(e, reads, node)?;
-    (h != *e).then_some(h)
+    (h.part() != e).then_some(h)
 }
 
 /// c(u) − 1 for c(u) = cos u or eᵘ: −2·sin²(u/2), 2·e^(u/2)·sinh(u/2).
@@ -812,15 +809,15 @@ fn less_one(u: Expr, cos: bool) -> Expr {
     let half = Expr::bin(BinOp::Div, u, two());
     if cos {
         let sq = Expr::bin(BinOp::Pow, Expr::call1(Func::Sin, half), two());
-        return Expr::Neg(Box::new(Expr::bin(BinOp::Mul, two(), sq)));
+        return Expr::neg(Expr::bin(BinOp::Mul, two(), sq));
     }
-    let grow = Expr::bin(BinOp::Pow, Expr::Const(Constant::E), half.clone());
+    let grow = Expr::bin(BinOp::Pow, Expr::constant(Constant::E), half.clone());
     let twice = Expr::bin(BinOp::Mul, two(), grow);
     Expr::bin(BinOp::Mul, twice, Expr::call1(Func::Sinh, half))
 }
 
 /// f's series over `[lo, hi]` (endpoints doubles, ±∞ allowed) to order n.
-pub fn series(e: &Expr, lo: f64, hi: f64, n: usize, ctx: &Ctx<'_>) -> S {
+pub fn series(e: Part<'_>, lo: f64, hi: f64, n: usize, ctx: &Ctx<'_>) -> S {
     let x = se::var(Iv::of2(lo, hi), n);
     eval(e, &x, n, ctx)
 }
@@ -905,12 +902,12 @@ fn pow_ratio(a: &S, p: &rug::Integer, q: &rug::Integer) -> S {
     }
 }
 
-pub fn eval(e: &Expr, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
+pub fn eval(e: Part<'_>, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
     over_tree(e, x, n, ctx, |e, x| Some(value(e, x, ctx)))
 }
 
 /// e's value alone over a box of x.
-fn value(e: &Expr, x: Iv, ctx: &Ctx<'_>) -> Iv {
+fn value(e: Part<'_>, x: Iv, ctx: &Ctx<'_>) -> Iv {
     // (Without derivatives nothing asks what is beside the box.)
     over_tree(e, &se::var(x, 0), 0, ctx, |_, _| None)[0].clone()
 }
@@ -918,49 +915,49 @@ fn value(e: &Expr, x: Iv, ctx: &Ctx<'_>) -> Iv {
 /// [`eval`], each node from its operands' series. `beside` gives a part's
 /// value over another box, which only derivatives ask for.
 fn over_tree(
-    e: &Expr,
+    e: Part<'_>,
     x: &S,
     n: usize,
     ctx: &Ctx<'_>,
-    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
+    beside: impl Fn(Part<'_>, Iv) -> Option<Iv>,
 ) -> S {
-    let node = |e: &Expr, of: Vec<S>| {
-        Some(match e {
-            Expr::Neg(_) => se::neg(&of[0]),
-            Expr::Degrees(_) => of.into_iter().next()?,
-            Expr::Bin(BinOp::Add, ..) => se::add(&of[0], &of[1]),
-            Expr::Bin(BinOp::Sub, ..) => se::sub(&of[0], &of[1]),
-            Expr::Bin(BinOp::Mul, ..) => se::mul(&of[0], &of[1]),
-            Expr::Bin(BinOp::Div, ..) => se::div(&of[0], &of[1]),
-            Expr::Bin(BinOp::Pow, _, b) => pow(b, &of, n, ctx),
-            Expr::Call(f, args) => call(*f, args, &of, x, n, ctx, &beside),
-            leaf => self::leaf(leaf, x, n, ctx),
+    let node = |e: Part<'_>, of: Vec<S>| {
+        Some(match e.view() {
+            View::Neg(_) => se::neg(&of[0]),
+            View::Degrees(_) => of.into_iter().next()?,
+            View::Bin(BinOp::Add, ..) => se::add(&of[0], &of[1]),
+            View::Bin(BinOp::Sub, ..) => se::sub(&of[0], &of[1]),
+            View::Bin(BinOp::Mul, ..) => se::mul(&of[0], &of[1]),
+            View::Bin(BinOp::Div, ..) => se::div(&of[0], &of[1]),
+            View::Bin(BinOp::Pow, _, b) => pow(b, &of, n, ctx),
+            View::Call(f, args) => call(f, &args, &of, x, n, ctx, &beside),
+            _ => leaf(e, x, n, ctx),
         })
     };
     up(e, |e, _| reads(e, n, ctx), node).expect("a series of every tree")
 }
 
 /// What a node's series is worked out from.
-fn reads<'e>(e: &'e Expr, n: usize, ctx: &Ctx<'_>) -> Read<'e, S> {
-    match e {
+fn reads<'e>(e: Part<'e>, n: usize, ctx: &Ctx<'_>) -> Read<'e, S> {
+    match e.view() {
         // A degree mark: the angle as typed in degrees mode; the language
         // refuses it in any other unit (RequireDegreesMode), so f has no
         // value anywhere (review 17, R17-M-02: it was dropped, and
         // (x + 1)^(1°) in radians was (x + 1)¹).
-        Expr::Degrees(_) if ctx.unit != Unit::Degrees => Read::Is(vec![Iv::empty(); n + 1]),
-        Expr::Bin(BinOp::Pow, a, b) if exponent(b, ctx).is_some() => Read::Of(vec![a]),
-        Expr::Bin(BinOp::Pow, ..) => Read::Of(operands(e)),
+        View::Degrees(_) if ctx.unit != Unit::Degrees => Read::Is(vec![Iv::empty(); n + 1]),
+        View::Bin(BinOp::Pow, a, b) if exponent(b, ctx).is_some() => Read::Of(vec![a]),
+        View::Bin(BinOp::Pow, ..) => Read::Of(operands(e)),
         // A constant the exact reader works out is that rational,
         // enclosed: typed decimals as typed. (Intervals of each term
         // of 0.1 + 0.2 − 0.3 + 10^(−400) straddle 0 about 10^(−400);
         // x to 1 over it, 10^400 exactly, was refuted at 0. FUZZ's seed
         // 1409.)
-        Expr::Bin(..) => match exact_constant(e, ctx) {
+        View::Bin(..) => match exact_constant(e, ctx) {
             Some(q) => Read::Is(se::constant(iv::ratio(q.numer(), q.denom()), n)),
             None => Read::Of(operands(e)),
         },
         // (Not modelled.)
-        Expr::Call(Func::Factorial | Func::DoubleFactorial | Func::NCr | Func::NPr, _) => {
+        View::Call(Func::Factorial | Func::DoubleFactorial | Func::NCr | Func::NPr, _) => {
             Read::Is(se::only_value_unless(se::constant(Iv::unknown(), n), false))
         }
         _ => Read::Of(operands(e)),
@@ -968,7 +965,7 @@ fn reads<'e>(e: &'e Expr, n: usize, ctx: &Ctx<'_>) -> Read<'e, S> {
 }
 
 /// The value of an x-free tree where the exact reader has one.
-fn exact_constant(e: &Expr, ctx: &Ctx<'_>) -> Option<rug::Rational> {
+fn exact_constant(e: Part<'_>, ctx: &Ctx<'_>) -> Option<rug::Rational> {
     if contains_x(e) {
         return None;
     }
@@ -976,13 +973,13 @@ fn exact_constant(e: &Expr, ctx: &Ctx<'_>) -> Option<rug::Rational> {
 }
 
 /// The series of a number or a name.
-fn leaf(e: &Expr, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
-    let value = match e {
-        Expr::X => return x.clone(),
-        Expr::Num(v, lit) => ctx.lits.num(*v, lit),
-        Expr::Const(Constant::Pi) => iv::pi(),
-        Expr::Const(Constant::E) => iv::e(),
-        Expr::Var(name) => match name.as_str() {
+fn leaf(e: Part<'_>, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
+    let value = match e.view() {
+        View::X => return x.clone(),
+        View::Num(v, lit) => ctx.lits.num(v, lit),
+        View::Const(Constant::Pi) => iv::pi(),
+        View::Const(Constant::E) => iv::e(),
+        View::Var(name) => match name {
             // Stand-ins for a node whose own condition is set aside (the
             // domain check): any real, any positive, any negative value.
             "__any" => Iv::entire(),
@@ -1011,7 +1008,7 @@ fn leaf(e: &Expr, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
 }
 
 /// An exponent p/q that is read as written or exactly, not by its value.
-fn exponent(b: &Expr, ctx: &Ctx<'_>) -> Option<(rug::Integer, rug::Integer)> {
+fn exponent(b: Part<'_>, ctx: &Ctx<'_>) -> Option<(rug::Integer, rug::Integer)> {
     // Written as a ratio of integers, any size: the integer power or real
     // root by the parities of p and q.
     written_rational(b, ctx.lits).or_else(|| {
@@ -1028,7 +1025,7 @@ fn exponent(b: &Expr, ctx: &Ctx<'_>) -> Option<(rug::Integer, rug::Integer)> {
 }
 
 /// a^b from the series of a, and of b where that is asked for ([`reads`]).
-fn pow(b: &Expr, of: &[S], n: usize, ctx: &Ctx<'_>) -> S {
+fn pow(b: Part<'_>, of: &[S], n: usize, ctx: &Ctx<'_>) -> S {
     let ea = &of[0];
     if let Some((p, q)) = exponent(b, ctx) {
         return match p.to_i64() {
@@ -1065,20 +1062,20 @@ fn pow(b: &Expr, of: &[S], n: usize, ctx: &Ctx<'_>) -> S {
 /// The series of f over its arguments', `of`.
 fn call(
     f: Func,
-    args: &[Expr],
+    args: &[Part<'_>],
     of: &[S],
     x: &S,
     n: usize,
     ctx: &Ctx<'_>,
-    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
+    beside: impl Fn(Part<'_>, Iv) -> Option<Iv>,
 ) -> S {
     use Func::*;
     let unit = ctx.unit;
     let ea = &of[0];
     // 1/a, for the inverses of the reciprocal functions.
     let recip = || {
-        let e = Expr::bin(BinOp::Div, Expr::exact(1.0), args[0].clone());
-        match exact_constant(&e, ctx) {
+        let e = Expr::bin(BinOp::Div, Expr::exact(1.0), args[0].to_expr());
+        match exact_constant(e.part(), ctx) {
             Some(q) => se::constant(iv::ratio(q.numer(), q.denom()), n),
             None => se::div(&one(n), ea),
         }
@@ -1164,7 +1161,7 @@ fn call(
                 return vec![Iv::empty(); n + 1];
             }
             let open = || se::only_value_unless(se::constant(Iv::unknown(), n), false);
-            let varies = contains_x(&args[1]);
+            let varies = contains_x(args[1]);
             // The degree exactly, where it is one number with an exact
             // value (a typed 9007199254740993 is odd, though its double is
             // even; a typed 3.0000000000000001 is no integer, though no
@@ -1172,7 +1169,7 @@ fn call(
             // −(10³⁰¹ + 1) is odd: review 14, R14-M-04); else by its
             // enclosure over the box: a point is that number, a box
             // holding no integer is nowhere whole.
-            let exact = exact_constant(&args[1], ctx);
+            let exact = exact_constant(args[1], ctx);
             let whole: Option<rug::Integer> = match &exact {
                 Some(q) => q.is_integer().then(|| q.numer().clone()),
                 None if k.is_point() && k.lo.is_infinite() => {
@@ -1269,16 +1266,16 @@ fn call(
                 iv::ceil(a0)
             };
             se::step(ea, v, iv::no_jump(a0, 0.0), || {
-                steady(&args[0], x, &beside, |w| iv::no_jump(w, 0.0))
+                steady(args[0], x, &beside, |w| iv::no_jump(w, 0.0))
             })
         }
         Round => se::step(ea, iv::round(&ea[0]), iv::no_jump(&ea[0], 0.5), || {
-            steady(&args[0], x, &beside, |w| iv::no_jump(w, 0.5))
+            steady(args[0], x, &beside, |w| iv::no_jump(w, 0.5))
         }),
         Sign => {
             let smooth = ea[0].ne0();
             se::step(ea, iv::sign(&ea[0]), smooth, || {
-                steady(&args[0], x, &beside, Iv::ne0)
+                steady(args[0], x, &beside, Iv::ne0)
             })
         }
         Mod => {
@@ -1399,9 +1396,9 @@ fn area(f: Func, ea: &S) -> S {
 /// 0.5⌋ at 0: |x| has no derivative there, but stays within [0, 0.5)
 /// beside it). (x is the variable's series: its value is the box.)
 fn steady(
-    a: &Expr,
+    a: Part<'_>,
     x: &S,
-    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
+    beside: impl Fn(Part<'_>, Iv) -> Option<Iv>,
     clear: impl Fn(&Iv) -> bool,
 ) -> bool {
     let b = &x[0];
@@ -1427,11 +1424,11 @@ fn steady(
 /// the box's right end.)
 fn monotone_sign(
     f: Func,
-    args: &[Expr],
+    args: &[Part<'_>],
     ea: &S,
     eb: &S,
     x: &S,
-    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
+    beside: impl Fn(Part<'_>, Iv) -> Option<Iv>,
 ) -> Option<bool> {
     let bx = &x[0];
     if se::order(ea) == 0 || bx.empty || bx.is_point() {
@@ -1446,12 +1443,12 @@ fn monotone_sign(
     let hi_in = bx.hi.is_finite() && !(bx.neg && bx.hi >= 0);
     let (b, before) = args.split_last()?;
     let a = match before {
-        [one] => one.clone(),
-        _ => Expr::Call(f, before.to_vec()),
+        [one] => one.to_expr(),
+        _ => Expr::call(f, before.iter().map(|a| a.to_expr()).collect()),
     };
     let at = |p: &rug::Float| -> Option<Iv> {
         let at_p = |e| beside(e, Iv::point(p.clone()));
-        let v = iv::sub(&at_p(&a)?, &at_p(b)?);
+        let v = iv::sub(&at_p(a.part())?, &at_p(*b)?);
         (!v.empty && v.def).then_some(v)
     };
     // Negative throughout: at the end where d is largest.

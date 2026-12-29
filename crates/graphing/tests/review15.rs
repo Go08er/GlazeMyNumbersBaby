@@ -59,17 +59,13 @@ fn reference(src: &str, x: f64, digits: Option<u8>) -> R {
         ..Default::default()
     };
     let eq = Equation::parse_with(&format!("y={src}"), opts).unwrap();
-    reval_typed(
-        &eq.explicit().unwrap().1.part().tree(),
-        x,
-        TrigUnit::Radians,
-    )
+    reval_typed(eq.explicit().unwrap().1, x, TrigUnit::Radians)
 }
 
 /// f's Taylor coefficients through order 3 on the box [lo, hi].
 fn series(src: &str, lo: f64, hi: f64) -> graphing::interval::Series {
     let eq = Equation::parse(&format!("y={src}")).unwrap();
-    let f = &eq.explicit().unwrap().1.part().tree();
+    let f = eq.explicit().unwrap().1;
     taylor(
         f,
         Interval::new(lo, hi),

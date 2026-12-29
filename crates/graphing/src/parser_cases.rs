@@ -88,7 +88,7 @@ fn expression(out: &mut String, expr: &Expr) {
     assert_eq!((size, depth), (part.size(), part.depth()));
 }
 
-fn answer(read: Result<ParsedInput<Expr>, EquationError>) -> String {
+fn answer(read: Result<ParsedInput, EquationError>) -> String {
     let parsed = match read {
         Ok(p) => p,
         Err(e) => {
@@ -147,7 +147,7 @@ fn compact(answer: &str) -> String {
 
 /// One column if all agree, two if only the separator matters, otherwise
 /// all four in WAYS order. Errors give the category, raw code and char span.
-fn answers(read: [Result<ParsedInput<Expr>, EquationError>; 4]) -> String {
+fn answers(read: [Result<ParsedInput, EquationError>; 4]) -> String {
     let [a, b, c, d] = read.map(answer);
     if a != b || c != d {
         format!("{a}\t{b}\t{c}\t{d}")
@@ -173,7 +173,7 @@ fn recorded() {
         let (source, expected) = line.split_once('\t').unwrap();
         let text = expand(source);
         assert!(previous.as_ref().is_none_or(|p| p < &text), "{source}");
-        let actual = answers(WAYS.map(|w| crate::parser::parse_flat(&text, w)));
+        let actual = answers(WAYS.map(|w| crate::parser::parse_input(&text, w)));
         if update {
             writeln!(out, "{source}\t{actual}").unwrap();
         } else {

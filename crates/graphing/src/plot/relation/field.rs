@@ -146,7 +146,7 @@ impl Compiled {
     pub(super) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Result<Compiled, EquationError> {
         let folded = fold_literals(f.part(), opts);
         let tape = Tape::new(&folded, opts);
-        let f = Program::of_flat(f.clone(), opts)?;
+        let f = Program::compile_typed(f, opts)?;
         let [enclosure, gradient, slopes] = tape.price();
         let value = 20 + 8 * f.cost();
         let alone = match (f.uses_x(), f.uses_y()) {
@@ -497,9 +497,9 @@ pub struct Probed {
 }
 
 #[cfg(feature = "mpfr-oracle")]
-pub fn probe(f: &crate::ast::Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> Probed {
+pub fn probe(f: &Expr, opts: &CompileOptions<'_>, x: Interval, y: Interval) -> Probed {
     use crate::equation::Axis;
-    let field = Field::new(&f.flat(), opts).expect("it compiles");
+    let field = Field::new(f, opts).expect("it compiles");
     let r = Rect { x, y };
     let (enclosure, slopes) = field.enclose_with_slopes(&r, |_| true);
     let gradient = slopes.map(|s| s.gradient);
@@ -529,8 +529,8 @@ mod tests {
         ] {
             let read = |text: &str| crate::parser::parse_expression(text).unwrap();
             assert_eq!(
-                once_each(&read(typed).flat()).part().tree().formula(),
-                read(once).formula(),
+                once_each(&read(typed)).part().formula(),
+                read(once).part().formula(),
                 "{typed}"
             );
             let opts = CompileOptions::default();

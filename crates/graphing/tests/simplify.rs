@@ -99,9 +99,7 @@ fn extreme_constants_are_exact() {
             .part()
             .any(|n| matches!(n.view(), View::Call(graphing::ast::Func::Acot, _)))
     );
-    let v = Program::compile(&r.expr.part().tree(), &o)
-        .unwrap()
-        .eval(0.0, 0.0);
+    let v = Program::compile(&r.expr, &o).unwrap().eval(0.0, 0.0);
     assert!((v - 1.0).abs() < 4e-16, "{} = {v}", r.expr);
 }
 
@@ -227,8 +225,8 @@ fn the_forty_simplify_soundly() {
         // (Without its limits a run goes on for many seconds.)
         let (r, took) = cpu::timed(|| simplify(c.f.part(), &Settings::new(&o)).unwrap());
         assert!(took.as_millis() < 2000, "{s}: {took:?}");
-        let a = Program::compile(&c.f.part().tree(), &o).unwrap();
-        let b = Program::compile(&r.expr.part().tree(), &o).unwrap();
+        let a = Program::compile(&c.f, &o).unwrap();
+        let b = Program::compile(&r.expr, &o).unwrap();
         for &x in &xs {
             let (va, vb) = (a.eval(x, 0.0), b.eval(x, 0.0));
             if va.is_nan() {

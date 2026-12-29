@@ -37,7 +37,7 @@ const US_AT_ONCE: f64 = 500.0;
 /// `text` as the claims it makes: one `=`, or a chain of `<` and `<=`.
 fn typed(text: &str) -> All {
     let side = |s: &str| match parse_expression(s) {
-        Ok(e) => e.flat(),
+        Ok(e) => e,
         Err(e) => panic!("{text}: {e}"),
     };
     let minus = |l: &str, r: &str| sub(side(l), side(r));

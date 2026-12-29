@@ -1360,7 +1360,7 @@ mod tests {
     fn a_zero_beside_the_edge_of_a_domain_is_told_from_the_edge_alone() {
         let at = |text: &str| {
             let f = crate::parser::parse_expression(text).unwrap();
-            let field = Field::new(&f.flat(), &CompileOptions::default()).unwrap();
+            let field = Field::new(&f, &CompileOptions::default()).unwrap();
             let sampled = Sampled {
                 flat: Some(&field),
                 ..Sampled::typed(field.program())
@@ -1431,7 +1431,7 @@ mod tests {
     #[test]
     fn asking_for_an_area_is_work() {
         let f = crate::parser::parse_expression("sin(2x*y)-2sin(x*y)*cos(x*y)").unwrap();
-        let field = Field::new(&f.flat(), &CompileOptions::default()).unwrap();
+        let field = Field::new(&f, &CompileOptions::default()).unwrap();
         let f = Sampled {
             flat: Some(&field),
             ..Sampled::typed(field.program())

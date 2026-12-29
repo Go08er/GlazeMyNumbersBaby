@@ -6235,7 +6235,7 @@ impl Ctx {
             return self.truth.val_enc(0, a);
         }
         replay::iv::set_prec(160);
-        let s = self.fx.series(&self.fx.f, a, b, 0);
+        let s = self.fx.series(self.fx.f.part(), a, b, 0);
         let v = &s[0];
         (!v.empty && v.def && v.bounded()).then(|| replay::claims::outward(v))
     }
@@ -7446,7 +7446,7 @@ impl Ctx {
         }
         let keep = replay::iv::prec();
         replay::iv::set_prec(REFUTE_PREC);
-        let s = self.fx.series(&self.fx.f, x, x, 3);
+        let s = self.fx.series(self.fx.f.part(), x, x, 3);
         replay::iv::set_prec(keep);
         let def = match s.first() {
             Some(c) if c.empty => Some(false),
@@ -7474,7 +7474,7 @@ impl Ctx {
     fn over(&self, a: f64, b: f64, n: usize) -> replay::series::S {
         let keep = replay::iv::prec();
         replay::iv::set_prec(REFUTE_PREC);
-        let s = self.fx.series(&self.fx.f, a, b, n);
+        let s = self.fx.series(self.fx.f.part(), a, b, n);
         replay::iv::set_prec(keep);
         s
     }

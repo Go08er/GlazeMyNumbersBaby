@@ -113,7 +113,7 @@ fn deepest_accepted_inputs_survive_downstream_on_a_small_stack() {
             );
             let expr = parse_expression(text.split_once('=').map_or(text.as_str(), |s| s.1))
                 .unwrap_or_else(|_| parse_expression("x").unwrap());
-            if let Some(d) = derivative(expr.flat().part(), TrigUnit::Radians) {
+            if let Some(d) = derivative(expr.part(), TrigUnit::Radians) {
                 let _ = d.to_string();
             }
             let _ = expr.to_string();
@@ -138,12 +138,12 @@ fn analysis_of_nested_radicals_is_bounded() {
 fn derivatives_are_bounded() {
     // Each argument of max doubles the naive derivative.
     let e = parse_expression(&format!("max({}x)", "x^2,".repeat(80))).unwrap();
-    let (d, took) = cpu::timed(|| derivative(e.flat().part(), TrigUnit::Radians));
+    let (d, took) = cpu::timed(|| derivative(e.part(), TrigUnit::Radians));
     assert!(d.is_none());
     assert!(took < Duration::from_secs(1), "took {took:?}");
     // Ordinary derivatives are unaffected.
     let e = parse_expression("max(x, x^2, sin(x))").unwrap();
-    assert!(derivative(e.flat().part(), TrigUnit::Radians).is_some());
+    assert!(derivative(e.part(), TrigUnit::Radians).is_some());
 }
 
 #[test]

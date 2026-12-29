@@ -52,11 +52,7 @@ fn reference(src: &str, x: f64, digits: Option<u8>) -> R {
         ..Default::default()
     };
     let eq = Equation::parse_with(&format!("y={src}"), opts).unwrap();
-    reval_typed(
-        &eq.explicit().unwrap().1.part().tree(),
-        x,
-        TrigUnit::Radians,
-    )
+    reval_typed(eq.explicit().unwrap().1, x, TrigUnit::Radians)
 }
 
 /// Precisions at which a typed integer with more than 16 digits is as
@@ -227,7 +223,7 @@ fn an_exponent_too_long_to_fold_keeps_its_parity_or_abstains() {
 fn far_negative_root_degrees_hold_odd_integers() {
     let ctx = Ctx::new(CompileOptions::default());
     let eq = Equation::parse("y=root(-8,x)").unwrap();
-    let f = &eq.explicit().unwrap().1.part().tree();
+    let f = eq.explicit().unwrap().1;
     for (lo, hi) in [
         (-1e302, -1e301),
         (-1e308, -1e307),

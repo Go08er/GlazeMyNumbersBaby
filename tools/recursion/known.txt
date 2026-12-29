@@ -15,9 +15,6 @@ calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
 # MaxWidth (apps/gmnb/src/widgets/fit.rs): Date's column holds a second
 # one around each date button and the Add or Subtract switch.
 
-# Types that contain themselves.
-type graphing::ast::Expr
-
 # The check sees a way back through a closure. These calls don't nest.
 # After the paint, a timer starts the next step.
 may apps/gmnb/src/bench.rs Bench::next

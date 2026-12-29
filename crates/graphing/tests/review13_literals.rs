@@ -26,11 +26,7 @@ fn at(src: &str, x: f64) -> f64 {
 fn reference(src: &str, x: f64) -> R {
     let text = format!("y={src}");
     let eq = Equation::parse(&text).unwrap();
-    reval_typed(
-        &eq.explicit().unwrap().1.part().tree(),
-        x,
-        TrigUnit::Radians,
-    )
+    reval_typed(eq.explicit().unwrap().1, x, TrigUnit::Radians)
 }
 
 /// The heights of the curve's vertices in [−10, 10]².

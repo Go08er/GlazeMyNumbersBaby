@@ -34,10 +34,10 @@ use std::collections::BTreeMap;
 
 use graphing::analysis::truth::{R, reval_typed};
 use graphing::analysis::{AnalysisError, KeyGraphFeatures, analyze, analyze_certified};
-use graphing::ast::{BinOp, Expr};
+use graphing::ast::BinOp;
 use graphing::certify::{Analysis, Enc, Row};
 use graphing::compile::{CompileOptions, Input, Sliders};
-use graphing::flat::{self, Part, Put, View};
+use graphing::flat::{Expr, Part, Put, View};
 use graphing::interval::{Ctx, Dec, DecInterval, Interval, derivs_valid, enclose, taylor};
 use graphing::lexer::ParseOptions;
 use graphing::plot::{PlotOptions, plot};
@@ -179,9 +179,8 @@ impl Loaded {
     }
 
     /// f's tree as typed (its sliders by name).
-    fn ast(&self) -> Expr {
-        let (_, f) = self.eq.explicit().expect("an explicit function");
-        f.part().tree()
+    fn ast(&self) -> &Expr {
+        self.eq.explicit().expect("an explicit function").1
     }
 }
 
@@ -306,15 +305,13 @@ fn literal_arithmetic(e: Part<'_>) -> bool {
 /// 1 it is, 0.25/(that − tanh x) was −0.25 for 3·10⁹ at 12, and the
 /// bound, 6.8, a thousandth of what 1 − tanh 12 costs in doubles.
 fn noisy(e: &Expr) -> Expr {
-    let one = Expr::exact(1.0).flat();
+    let one = Expr::exact(1.0);
     let rounded_once = |e: Part<'_>| match e.view() {
         View::Num(_, lit) if lit.is_exact() => Put::Node,
-        _ if literal_arithmetic(e) => {
-            Put::Other(flat::Expr::bin(BinOp::Mul, e.to_expr(), one.part()))
-        }
+        _ if literal_arithmetic(e) => Put::Other(Expr::bin(BinOp::Mul, e.to_expr(), one.part())),
         _ => Put::Node,
     };
-    e.flat().part().map(rounded_once).part().tree()
+    e.part().map(rounded_once)
 }
 
 /// How far the compiled value may sit from f's true value at x by its own
@@ -381,7 +378,7 @@ struct Sampled {
 fn points(l: &Loaded, out: &mut Outcome) -> Sampled {
     let opts = l.opts();
     let ctx = Ctx::new(opts);
-    let ast = &l.ast();
+    let ast = l.ast();
     let f = &l.f;
     let xs = sample_xs(f);
     let noisy_ast = noisy(&f.ast);
@@ -658,7 +655,7 @@ mod mp {
             let m = at_prec_of(prec, || {
                 let r = radius(bits);
                 let around = iv::Iv::new(beyond(&r, true), beyond(&r, false));
-                fx.series_iv(&fx.f, around, 0).swap_remove(0)
+                fx.series_iv(fx.f.part(), around, 0).swap_remove(0)
             });
             if !m.empty && m.def {
                 return Beside::Defined { bits };
@@ -675,7 +672,7 @@ mod mp {
                     } else {
                         iv::Iv::new(zero, r).strict(true, false)
                     };
-                    fx.series_iv(&fx.f, side, 0).swap_remove(0)
+                    fx.series_iv(fx.f.part(), side, 0).swap_remove(0)
                 });
                 if m.empty {
                     return Beside::Undefined { below };
@@ -686,7 +683,8 @@ mod mp {
         let probe = [true, false].into_iter().find(|&below| {
             at_prec(|| {
                 let p = beyond(&radius(BESIDE[0].0), below);
-                fx.series_iv(&fx.f, iv::Iv::point(p), 0).swap_remove(0)
+                fx.series_iv(fx.f.part(), iv::Iv::point(p), 0)
+                    .swap_remove(0)
             })
             .empty
         });
@@ -756,7 +754,7 @@ mod mp {
         let want_positive = if a.is_some() { !up } else { up };
         let mut g = Vec::new();
         for &x in &xs {
-            let d = at_prec(|| fx.series(&fx.f, x, x, 1)).swap_remove(1);
+            let d = at_prec(|| fx.series(fx.f.part(), x, x, 1)).swap_remove(1);
             if d.empty || !d.def {
                 return None;
             }
@@ -816,7 +814,7 @@ mod mp {
                 _ => return false,
             },
         };
-        let m = at_prec(|| fx.series(&fx.f, lo, hi, 0)).swap_remove(0);
+        let m = at_prec(|| fx.series(fx.f.part(), lo, hi, 0)).swap_remove(0);
         if m.empty {
             return false;
         }
@@ -899,7 +897,7 @@ mod mp {
     /// Whether the replay's evaluator models f (not the counting
     /// functions, nor a degree mark outside degrees mode).
     pub fn models(fx: &Fx) -> bool {
-        !replay::claims::unmodelled(&fx.f) && fx.refused.is_none()
+        !replay::claims::unmodelled(fx.f.part()) && fx.refused.is_none()
     }
 
     /// Whether a value `c` computed at the double x says anything of
@@ -910,7 +908,7 @@ mod mp {
     /// resolve f there (cos(x²) far out, mod(x, 1/x)).
     fn resolved(fx: &Fx, x: f64, c: f64) -> bool {
         let u = checks::ulp(x);
-        let m = at_prec(|| fx.series(&fx.f, x - u, x + u, 0)).swap_remove(0);
+        let m = at_prec(|| fx.series(fx.f.part(), x - u, x + u, 0)).swap_remove(0);
         if m.empty || !m.def {
             return false;
         }
@@ -923,9 +921,9 @@ mod mp {
     /// decide whether f is defined (10⁻⁴⁰⁰ + sin²4 + cos²4 − 1 under a
     /// root: 1280 bits don't place it against 0), at four times it.
     pub fn over(fx: &Fx, lo: f64, hi: f64) -> MpAt {
-        let mut m = at_prec(|| fx.series(&fx.f, lo, hi, 0)).swap_remove(0);
+        let mut m = at_prec(|| fx.series(fx.f.part(), lo, hi, 0)).swap_remove(0);
         if lo == hi && !m.empty && !m.def {
-            m = at_prec_of(4 * PREC + 64, || fx.series(&fx.f, lo, hi, 0)).swap_remove(0);
+            m = at_prec_of(4 * PREC + 64, || fx.series(fx.f.part(), lo, hi, 0)).swap_remove(0);
         }
         MpAt {
             undefined: if m.empty {
@@ -950,7 +948,7 @@ mod mp {
         }
         let opts = l.opts();
         let ctx = Ctx::new(opts);
-        let ast = &l.ast();
+        let ast = l.ast();
         let noisy_ast = noisy(&l.f.ast);
         let mut checked = 0usize;
         let mut derivs = 0;
@@ -972,7 +970,7 @@ mod mp {
             checked += 1;
             let (v, e) = (&s.vals[i], &s.encs[i]);
             let c = v.c;
-            let m = at_prec(|| fx.series(&fx.f, x, x, 0)).swap_remove(0);
+            let m = at_prec(|| fx.series(fx.f.part(), x, x, 0)).swap_remove(0);
             if m.empty {
                 if !e.is_empty() && e.dec >= Dec::Def {
                     out.fail(
@@ -1095,7 +1093,7 @@ mod mp {
                 continue;
             }
             derivs += 1;
-            let ms = at_prec(|| fx.series(&fx.f, x, x, 2));
+            let ms = at_prec(|| fx.series(fx.f.part(), x, x, 2));
             for k in 1..=2 {
                 if !derivs_valid(&t, k) || ms[k].empty || !ms[k].def {
                     continue;
@@ -1439,7 +1437,7 @@ mod mp {
     /// The certificate through the replay, and what it says onto `out`.
     fn judge(json: &serde_json::Value, fx: &Fx, out: &mut Outcome) {
         use replay::Class;
-        let counting = replay::claims::unmodelled(&fx.f);
+        let counting = replay::claims::unmodelled(fx.f.part());
         let run = |json: &serde_json::Value| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay::replay(json)))
         };
@@ -1567,7 +1565,7 @@ type Mp<'a> = Option<&'a dyn Mpfr>;
 /// an operand can round onto a pole (ln(1 − x²)/ln(1 − x²) at 10⁻¹², where
 /// 1 − x² is 1 in doubles).
 fn proven_undefined(l: &Loaded, mp: Mp<'_>, x: f64) -> Option<bool> {
-    let e = enclose(&l.ast(), Interval::point(x), &Ctx::new(l.opts()));
+    let e = enclose(l.ast(), Interval::point(x), &Ctx::new(l.opts()));
     if e.is_empty() {
         return Some(true);
     }
@@ -1749,7 +1747,7 @@ impl<'a> Proofs<'a> {
 
     /// f's enclosure (c) over `[lo, hi]`.
     fn over(&self, lo: f64, hi: f64) -> DecInterval {
-        enclose(&self.l.ast(), Interval::new(lo, hi), &self.ctx)
+        enclose(self.l.ast(), Interval::new(lo, hi), &self.ctx)
     }
 
     /// MPFR's word on f over `[lo, hi]`, where there is one.
@@ -1846,7 +1844,7 @@ impl<'a> Proofs<'a> {
     /// f′ (`order` 1) or f″ (2) exists and keeps one strict sign over
     /// `[lo, hi]`: f has no turn (no inflection) on it.
     fn signed(&self, order: usize, lo: f64, hi: f64) -> bool {
-        let t = taylor(&self.l.ast(), Interval::new(lo, hi), order, &self.ctx);
+        let t = taylor(self.l.ast(), Interval::new(lo, hi), order, &self.ctx);
         derivs_valid(&t, order) && (t[order].lo() > 0.0 || t[order].hi() < 0.0)
     }
 
@@ -1982,7 +1980,7 @@ impl<'a> Proofs<'a> {
                 // (Bent one way throughout: the turn is one point, a
                 // strict one, which is what the panel lists. A plateau's
                 // top is none.)
-                let t = taylor(&self.l.ast(), Interval::new(xl, xr), 2, &self.ctx);
+                let t = taylor(self.l.ast(), Interval::new(xl, xr), 2, &self.ctx);
                 let bent = derivs_valid(&t, 2)
                     && if max {
                         t[2].hi() < 0.0
@@ -2745,7 +2743,7 @@ fn plotted(l: &Loaded, mp: Mp<'_>, out: &mut Outcome) {
         return;
     };
     let ctx = Ctx::new(opts);
-    let ast = &l.ast();
+    let ast = l.ast();
     let views = [
         Viewport::new(-10.0, 10.0, -10.0, 10.0, 800.0, 800.0),
         Viewport::new(-3.0, 5.0, -2.5, 2.5, 640.0, 400.0),
@@ -2830,7 +2828,7 @@ fn plotted(l: &Loaded, mp: Mp<'_>, out: &mut Outcome) {
 fn somewhere_not_zero(l: &Loaded) -> bool {
     let ctx = Ctx::new(l.opts());
     sample_xs(&l.f).into_iter().any(|x| {
-        let e = enclose(&l.ast(), Interval::point(x), &ctx);
+        let e = enclose(l.ast(), Interval::point(x), &ctx);
         !e.is_empty() && e.dec >= Dec::Def && (e.gt0() || e.lt0())
     })
 }
