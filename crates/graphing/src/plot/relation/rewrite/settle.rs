@@ -6,6 +6,7 @@
 //! so one that says nothing new is not just waste.
 
 use std::collections::VecDeque;
+use std::ops::ControlFlow;
 
 use super::cancel::with;
 use super::poly::{Mono, Poly};
@@ -21,6 +22,18 @@ impl Rewriter<'_> {
     /// from the rest; what is 0 comes first. `None` if they contradict each
     /// other.
     pub(super) fn settle(&mut self, all: All, domain: &All) -> Option<All> {
+        let mut settled = self.settle_once(all, domain)?;
+        loop {
+            match settled {
+                ControlFlow::Break(kept) => return Some(kept),
+                ControlFlow::Continue(all) => settled = self.settle_once(all, &All::new())?,
+            }
+        }
+    }
+
+    /// The same, up to two claims that make a line together: goes on then
+    /// with what is to be settled instead.
+    fn settle_once(&mut self, all: All, domain: &All) -> Option<ControlFlow<All, All>> {
         // The domain must not prove itself.
         self.nonzero.clear();
         let (zeros, others): (All, All) =
@@ -51,8 +64,7 @@ impl Rewriter<'_> {
                 // would see two areas that end at each other.
                 kept[n] = Claim::Zero(kept[n].expr().to_expr());
                 kept.extend(rest.cloned());
-                let all = self.expand(kept, 1)?.pop()?;
-                return self.settle(all, &All::new());
+                return self.expand(kept, 1)?.pop().map(ControlFlow::Continue);
             }
             if self.join(&mut kept, &c) {
                 continue;
@@ -71,7 +83,7 @@ impl Rewriter<'_> {
                 }
             }
         }
-        Some(kept)
+        Some(ControlFlow::Break(kept))
     }
 
     /// a^b where a is known to be 0 is defined just where b > 0.
@@ -403,28 +415,32 @@ impl Rewriter<'_> {
 
     /// Whether `e` may be 0 over an area, as |x| − x and ⌊x⌋ − ⌊y⌋ are:
     /// `false` is certain of any area intervals can prove.
-    pub(super) fn may_fill(&mut self, e: Part<'_>) -> bool {
-        self.piece_may_fill(e, 1 << MOST_CHOICES)
-    }
-
+    ///
     /// Piece by piece: |u| is u or −u, a max or min one of its arguments. A
     /// piece without steps that is 0 over an area is 0 all over.
-    /// (With more than `most` pieces it isn't looked into.)
-    fn piece_may_fill(&mut self, e: Part<'_>, most: usize) -> bool {
-        let Some((node, offers)) = choice_in(e) else {
-            return self.varies_only_by_steps(e);
-        };
-        let each = most / offers.len();
-        if each == 0 {
-            return true;
+    pub(super) fn may_fill(&mut self, e: Part<'_>) -> bool {
+        // Each with how many pieces it may have to be looked into.
+        let mut pieces = vec![(e.to_expr(), 1 << MOST_CHOICES)];
+        while let Some((e, most)) = pieces.pop() {
+            let Some((node, offers)) = choice_in(e.part()) else {
+                if self.varies_only_by_steps(e.part()) {
+                    return true;
+                }
+                continue;
+            };
+            let each = most / offers.len();
+            if each == 0 {
+                return true;
+            }
+            let piece = |offer: &Expr| {
+                e.part().map(|n| match n == node {
+                    true => Put::Other(offer.clone()),
+                    false => Put::Node,
+                })
+            };
+            pieces.extend(offers.iter().rev().map(|offer| (piece(offer), each)));
         }
-        offers.iter().any(|offer| {
-            let piece = e.map(|n| match n == node {
-                true => Put::Other(offer.clone()),
-                false => Put::Node,
-            });
-            self.piece_may_fill(piece.part(), each)
-        })
+        false
     }
 
     /// Whether nothing of `e` is sure to vary where its steps (⌊·⌋, mod …)
