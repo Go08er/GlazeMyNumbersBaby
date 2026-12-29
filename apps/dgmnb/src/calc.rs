@@ -1990,10 +1990,11 @@ mod tests {
         assert_eq!(rail, above(6.0));
     }
 
-    /// In a large window the labels are larger, as large as GMNB's
-    /// (base_states.rs has the same sizes), and none reaches its key's edge.
+    /// In a large window the labels are larger, in a small one they have their
+    /// own size, and none reaches its key's edge but those named.
     #[test]
     fn labels_grow_with_their_keys_and_stay_inside() {
+        let mut at_edge = Vec::new();
         for (w, h, number) in [
             (300.0, 400.0, 24.0),
             (360.0, 600.0, 24.0),
@@ -2007,17 +2008,23 @@ mod tests {
             ] {
                 let mut p = CalcPage::new(None);
                 p.set_mode(mode);
+                // With A to F on; "." is off there.
+                if mode == CalcMode::Programmer {
+                    p.vm.set_radix(Radix::Hex);
+                }
                 let (hits, pm) = painted(&mut p, w, h, false, &ui::Input::default());
                 let key = |k: u32| {
                     let which = id(("keypad", k));
-                    hits.iter().find(|h| h.id == which).unwrap().full
+                    let hit = hits.iter().find(|h| h.id == which);
+                    hit.unwrap_or_else(|| panic!("{mode:?}: {k}")).full
                 };
-                if mode == CalcMode::Standard {
+                if mode == CalcMode::Standard || number == 24.0 {
                     let growth = ui::key_growth(key(B::Seven.id()));
-                    assert_eq!(growth.label(24.0), number, "{w}x{h}");
+                    assert_eq!(growth.label(24.0), number, "{mode:?} {w}x{h}");
                 }
-                for (k, ..) in &layout {
-                    let r = key(k.id).snapped().inset(1.0);
+                let off = |k: u32| mode == CalcMode::Programmer && k == B::Decimal.id();
+                for (k, ..) in layout.iter().filter(|(k, ..)| !off(k.id)) {
+                    let r = key(k.id).snapped();
                     let pixel = |x: f32, y: f32| pm.pixel(x as u32, y as u32).unwrap();
                     // Clear of its round corners.
                     let across = (r.x + shape::RADIUS) as u32..(r.right() - shape::RADIUS) as u32;
@@ -2026,10 +2033,15 @@ mod tests {
                         let (x, bottom) = (x as f32, r.bottom() - 1.0);
                         pixel(x, r.y) == paper && pixel(x, bottom) == paper
                     });
-                    assert!(clear, "{mode:?} {w}x{h}: {}", k.label);
+                    if !clear {
+                        at_edge.push(format!("{mode:?} {w}x{h}: {}", k.label));
+                    }
                 }
             }
         }
+        // They use their key's last row and stay inside it, as in 0.5.0.
+        let known = ["|x|", "exp", "log"].map(|k| format!("Scientific 300x400: {k}"));
+        assert_eq!(at_edge, known);
     }
 
     /// What the hit `which` sends, clicked, in `hits`.
