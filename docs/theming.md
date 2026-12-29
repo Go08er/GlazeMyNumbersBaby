@@ -442,8 +442,11 @@ of them, and GMNB with it.) `{}`, no paint at all, shows nothing, as
 { inset = true, y = 1, color = gmnb.alpha("#ffffff", 0.1) }      -- a highlight along the top edge
 ```
 
-- **Shadow**: `color` is required, the rest default to 0 / `false`. A
-  shadow list is topmost first.
+- **Shadow**: `color` is required, the rest default to 0 / `false`. In
+  an element's shadow list a later shadow lies over the earlier ones of
+  its kind: the last outer shadow is on top of the other outer ones, the
+  last inset one on top of the other inset ones, and a border lies under
+  every inset shadow.
 - **Border** `{ width, color }` is drawn inside the element's edge and
   never changes its size. `border = false` removes a base border.
 - **Radius**: a number, or four (`{ top_left, top_right, bottom_right,
@@ -855,6 +858,8 @@ falls back to.
 | `keys.padding` | Spacing | 0 | |
 | `keys.transition` | Transition | none | |
 | `keys.icon` | Icon | `{ size 24 }` | Keys that carry an icon (backspace, …) |
+| `keys.grow` | number, 1 or more | 1.6 | On large keys the numbers grow up to this many times their own size, and the other labels and the icons by the same factor (below). 1: never |
+| `keys.grow_step` | number (px), 0 or more | 1 | A grown label's size is a multiple of this; 0: any size. For a pixel font that is sharp only at some sizes. Icons always grow in whole pixels |
 | `keys.hover`, `keys.active`, `keys.disabled` | State | `{ overlay hover }`, `{ overlay press }`, `{ fade 0.35 }` | For every key class that doesn't give its own |
 | `keys.number` | Control | no background; `fg`; `text.key` at size + 7, weight 400, `{ "ss01" }` | On a plate, below |
 | `keys.func` | Control | no background; `fg`; `text.key` | |
@@ -874,15 +879,31 @@ falls back to.
 The key classes are Controls without `checked`; a toggle that is on uses
 `keys.on`. A class takes `keys`' shared values (`radius`, `padding`,
 `min_width`, `min_height`, `transition`, `icon`, and the three states)
-unless it gives its own. A key's label is drawn in its class's `font`,
-shrunk to the key's width less 8, and to 0.8 of its height; superscripts
-and subscripts are 62% of the label's size, raised 0.36 of it or lowered
+unless it gives its own. Of a class's `icon` only the colour counts: the
+keypad's icons take their size and stroke from `keys.icon` and
+`keys.short.icon`. A key's label is drawn in its class's `font`, shrunk
+to the key's width less 8, and to 0.8 of its height; superscripts and
+subscripts are 62% of the label's size, raised 0.36 of it or lowered
 0.16. Its height shrinks a label no further than 10 pixels, however low
 the key; its width can still shrink it below that. A key's icon shrinks
 to 0.8 of the key's height in the same way, and its strokes thin with it,
 down to 1.2 pixels. On a short keypad (below), labels and icons keep the
 sizes `keys.short` gives them, however low the keys; a label still
 shrinks to the key's width.
+
+On large keys the labels and icons grow, all by one factor for the
+keypad: 0.28 times a key's shorter side over the number keys' own font
+size, never below 1 and at most `keys.grow`. With the base look's 24 px
+numbers, growth starts at keys about 90 px on their shorter side and ends
+at about 136 px, with 38 px numbers. A grown number is rounded down to a
+multiple of `keys.grow_step`, so the numbers are held to `keys.grow`
+exactly; the other labels are rounded to the nearest step afterwards,
+and with a large step one of them can come out larger (32 px numbers,
+16 px functions, a step of 16: a C goes from 16 to 32). Icons grow by the
+same factor in whole pixels, their lines in proportion. A keypad without
+number keys never grows, and a short keypad keeps its sizes. The 0.8 of
+the key's height still holds. The built-in themes use the defaults;
+Sprinkles sets `grow_step` to one pixel of its pixel font.
 
 In the base look, keys have no tiles of their own: the digits share one
 plate, the operators another, and the function keys lie on the window.
@@ -1347,8 +1368,8 @@ paint.
 
 | Field | Meaning |
 |---|---|
-| `text` | The value as shown. |
-| `glyphs` | One per character: `{ index, x, y, w, h }`, `index` from 1. Pass them to `draw:glyph`. |
+| `text` | The value as shown, whole also where it is cut (below). |
+| `glyphs` | One per character of `text`: `{ index, x, y, w, h }`, `index` from 1. Pass them to `draw:glyph`. Where a value too long for its place is cut, a character left out has a box 0 wide, and the last one left out at each cut has the box of the ellipsis, which `draw:glyph` draws as "…". |
 | `size` | The fitted font size. |
 | `rect` | The box round the whole value. |
 | `band` | The strip the value sits in, as wide as the readout: `rect` grown by 4 px above and below. Spread vertical gradients over this, so digits don't change colour as the number grows. |
@@ -1416,7 +1437,9 @@ Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
   a typed number is brought onto the nearest `step`. It is above 0 and at
   most `step`; anything else is noted, and `step` counts. (GMNB 0.5.0 and
   older don't know it: they note that, and bring a saved 0.43 onto the
-  step.)
+  step.) In the field beside the slider the point and the comma are both
+  the decimal sign, in every language, and nothing groups digits; in a
+  percentage, `40` and `40%` both mean 40 %.
 - **`actions`** are small buttons at the end of an option's row. A
   `choice` with a `preview` and a `note` aren't rows: theirs are a line
   of buttons under the grid of tiles or the note, at its end. Any type
