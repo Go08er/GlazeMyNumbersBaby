@@ -1,7 +1,10 @@
 //! Number boundaries in the original text. Only an implicit product can
 //! be a thousands gap: the space in log_2 000 starts the argument instead.
 
-use super::{Call, EquationError, Func, Open, PResult, ParseOptions, Parser, Range, SyntaxErrorCode, Tok, Token, err};
+use super::{
+    Call, EquationError, Func, Open, PResult, ParseOptions, Parser, Range, SyntaxErrorCode, Tok,
+    Token, err,
+};
 use crate::lexer::literal;
 
 /// How the numbers on a line were read, in character offsets.
@@ -104,7 +107,9 @@ impl Parser<'_> {
         // An existing list always wins. Even in a point language a
         // grouped number can warrant showing the split (max(1 000,5)).
         if (min..=max).contains(&(marks.len() + 1)) {
-            if min < max && let Some(i) = marks.iter().copied().find(|&i| can(i)) {
+            if min < max
+                && let Some(i) = marks.iter().copied().find(|&i| can(i))
+            {
                 scan.calls.push(CallReading {
                     span,
                     separator: at(i),
@@ -125,11 +130,16 @@ impl Parser<'_> {
             match splits(marks, can).as_slice() {
                 [] => return Ok(()),
                 &[i] => {
-                    scan.calls.push(CallReading { span, separator: at(i), alternative: None });
+                    scan.calls.push(CallReading {
+                        span,
+                        separator: at(i),
+                        alternative: None,
+                    });
                     Some(i)
                 }
                 &[i, j, ..] => {
-                    let mut error = EquationError::syntax(SyntaxErrorCode::IncorrectNumParameter, span);
+                    let mut error =
+                        EquationError::syntax(SyntaxErrorCode::IncorrectNumParameter, span);
                     error.splits = Some([at(j), at(i)]);
                     return Err(error);
                 }
@@ -148,13 +158,18 @@ impl Parser<'_> {
 /// A decimal joins two touching ASCII integers, never a point number,
 /// subscript, superscript or the digits across a space.
 fn can_join(text: &[char], toks: &[Token], i: usize) -> bool {
-    let Some([a, mark, b]) = toks.get(i - 1..=i + 1) else { return false };
+    let Some([a, mark, b]) = toks.get(i - 1..=i + 1) else {
+        return false;
+    };
     let integer = |t: &Token| {
         matches!(t.tok, Tok::Num(..)) && text[t.span.clone()].iter().all(char::is_ascii_digit)
     };
-    mark.tok == Tok::Comma && text[mark.span.start] == ','
-        && a.span.end == mark.span.start && mark.span.end == b.span.start
-        && integer(a) && integer(b)
+    mark.tok == Tok::Comma
+        && text[mark.span.start] == ','
+        && a.span.end == mark.span.start
+        && mark.span.end == b.span.start
+        && integer(a)
+        && integer(b)
 }
 
 /// Which single separator can remain? An unjoinable comma has to stay.
@@ -185,7 +200,8 @@ pub(crate) fn resolve(
     opts: ParseOptions,
 ) -> PResult<Reading> {
     let numbers = |ts: &[Token]| ts.iter().all(|t| matches!(t.tok, Tok::Num(..)));
-    if !(text.contains(&';') || opts.decimal_comma && text.contains(&',')
+    if !(text.contains(&';')
+        || opts.decimal_comma && text.contains(&',')
         || toks.windows(2).any(numbers))
     {
         return Ok(Reading::default());
@@ -206,7 +222,9 @@ pub(crate) fn resolve(
     for mut call in scan.calls {
         if let Some(other) = &mut call.alternative {
             let mut grouped = false;
-            let first = reading.spaces.partition_point(|r| r.span.end <= other.start);
+            let first = reading
+                .spaces
+                .partition_point(|r| r.span.end <= other.start);
             for run in &reading.spaces[first..] {
                 if run.span.start >= other.end {
                     break;
@@ -310,7 +328,8 @@ fn thousands(source: &[char]) -> bool {
             return false;
         }
         if !tail.is_empty()
-            && (groups.peek().is_some() || !matches!(tail, ['.' | ',', ..])
+            && (groups.peek().is_some()
+                || !matches!(tail, ['.' | ',', ..])
                 || !tail[1..].iter().all(char::is_ascii_digit))
         {
             return false;

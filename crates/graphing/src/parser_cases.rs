@@ -163,7 +163,10 @@ fn answers(read: [Result<ParsedInput, EquationError>; 4]) -> String {
 /// every successful point-mode parse must keep its meaning in both modes.
 /// None of the valid inputs in this corpus has a real thousands gap.
 fn current(text: &str, opts: ParseOptions) {
-    let point = ParseOptions { decimal_comma: false, ..opts };
+    let point = ParseOptions {
+        decimal_comma: false,
+        ..opts
+    };
     let old = crate::parser::read(text, point, true);
     let new = crate::parser::parse_input(text, opts);
     if old.is_ok() || !(text.contains(';') || opts.decimal_comma && text.contains(',')) {

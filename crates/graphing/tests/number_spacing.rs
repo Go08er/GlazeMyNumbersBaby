@@ -76,7 +76,10 @@ fn mixed_gaps_and_rounding() {
         };
         for (text, expected) in [
             ("1\t000", "1*0"),
-            ("1\u{a0}234\u{202f}567 890\u{2009}123.456789", "1234567890123.456789"),
+            (
+                "1\u{a0}234\u{202f}567 890\u{2009}123.456789",
+                "1234567890123.456789",
+            ),
             ("1 234\u{2009} 567", "1*234*567"),
             ("π+1 234+2 500", "π+1234+2500"),
         ] {
@@ -91,7 +94,10 @@ fn mixed_gaps_and_rounding() {
 
 #[test]
 fn decide_commas_before_groups() {
-    let comma = ParseOptions { decimal_comma: true, literal_digits: None };
+    let comma = ParseOptions {
+        decimal_comma: true,
+        literal_digits: None,
+    };
     for gap in [" ", "\u{a0}", "\u{202f}", "\u{2009}"] {
         for (source, expected, grouped) in [
             ("1 234,5", "1234.5", true),
@@ -107,7 +113,10 @@ fn decide_commas_before_groups() {
             assert!(Equation::parse(&text).is_err(), "{text}");
             let eq = Equation::parse_with(&text, comma).unwrap();
             assert_eq!(eq.reading().spaces[0].grouped, grouped, "{text}");
-            assert_eq!(eq.explicit().unwrap().1, Equation::parse(expected).unwrap().explicit().unwrap().1);
+            assert_eq!(
+                eq.explicit().unwrap().1,
+                Equation::parse(expected).unwrap().explicit().unwrap().1
+            );
         }
         for text in ["1 ,5", "1, 5", "1 , 5", "sin(1, 5)"] {
             assert!(Equation::parse_with(&text.replace(' ', gap), comma).is_err());
@@ -118,18 +127,28 @@ fn decide_commas_before_groups() {
 #[test]
 fn the_whole_number_is_rounded_once() {
     for literal_digits in [None, Some(5), Some(14), Some(20)] {
-        let opts = ParseOptions { decimal_comma: true, literal_digits };
+        let opts = ParseOptions {
+            decimal_comma: true,
+            literal_digits,
+        };
         for (source, expected) in [
             ("12 345,67", "12345.67"),
             ("1,0000000000000001-1", "1.0000000000000001-1"),
             ("1 234,0000000000000001", "1234.0000000000000001"),
         ] {
-            assert_eq!(parse_input(source, opts).unwrap().sides, parse_input(expected, opts).unwrap().sides);
+            assert_eq!(
+                parse_input(source, opts).unwrap().sides,
+                parse_input(expected, opts).unwrap().sides
+            );
         }
         let mut g = graphing::Graph::new();
         g.set_parse_options(opts);
         let id = g.add_equation("1,0000000000000001-1");
-        let want = if matches!(literal_digits, Some(5 | 14)) { 0.0 } else { 1e-16 };
+        let want = if matches!(literal_digits, Some(5 | 14)) {
+            0.0
+        } else {
+            1e-16
+        };
         assert_eq!(g.evaluate(id, 0.0), Some(want));
     }
 }

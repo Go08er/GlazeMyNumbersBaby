@@ -123,7 +123,11 @@ impl Equation {
         Self::from_input(text, opts, crate::parser::read(text, opts, true)?)
     }
 
-    fn from_input(text: &str, opts: ParseOptions, parsed: ParsedInput) -> Result<Equation, EquationError> {
+    fn from_input(
+        text: &str,
+        opts: ParseOptions,
+        parsed: ParsedInput,
+    ) -> Result<Equation, EquationError> {
         let whole = 0..text.chars().count();
         let form = classify(&parsed, whole)?;
         let mut variables: Vec<String> = Vec::new();

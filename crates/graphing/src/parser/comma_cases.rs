@@ -5,15 +5,24 @@ use crate::ast::FUNCTION_NAMES;
 use crate::error::ErrorCode;
 
 fn read_as(text: &str, comma: bool) -> PResult<ParsedInput> {
-    parse_input(text, ParseOptions { decimal_comma: comma, literal_digits: None })
+    parse_input(
+        text,
+        ParseOptions {
+            decimal_comma: comma,
+            literal_digits: None,
+        },
+    )
 }
 
 fn same(text: &str, comma: bool, point: &str) -> Reading {
     let got = read_as(text, comma).unwrap_or_else(|e| panic!("{text}: {e}"));
     let want = read_as(point, false).unwrap_or_else(|e| panic!("{point}: {e}"));
     assert_eq!(got.sides, want.sides, "{text}");
-    assert_eq!(got.rels.iter().map(|r| r.0).collect::<Vec<_>>(),
-        want.rels.iter().map(|r| r.0).collect::<Vec<_>>(), "{text}");
+    assert_eq!(
+        got.rels.iter().map(|r| r.0).collect::<Vec<_>>(),
+        want.rels.iter().map(|r| r.0).collect::<Vec<_>>(),
+        "{text}"
+    );
     assert_eq!(got.function_name, want.function_name, "{text}");
     got.reading
 }
@@ -44,7 +53,11 @@ fn every_callable_spelling() {
         } else {
             for comma in [false, true] {
                 let r = same(&text, comma, &call("1;5"));
-                assert_eq!(r.calls, (comma && variable).then_some(note.clone()).as_slice(), "{name}");
+                assert_eq!(
+                    r.calls,
+                    (comma && variable).then_some(note.clone()).as_slice(),
+                    "{name}"
+                );
             }
         }
         for args in ["1, 5", "1 ,5", "1 , 5", "1.234,5", "1,234.5"] {
@@ -52,7 +65,11 @@ fn every_callable_spelling() {
                 if unary {
                     assert!(read_as(&call(args), comma).is_err(), "{name} {args}");
                 } else {
-                    assert!(same(&call(args), comma, &call(&args.replace(',', ";"))).calls.is_empty());
+                    assert!(
+                        same(&call(args), comma, &call(&args.replace(',', ";")))
+                            .calls
+                            .is_empty()
+                    );
                 }
             }
         }
@@ -67,13 +84,22 @@ fn every_callable_spelling() {
                 decimal_only(&s, &call(&args.replace(',', ".")));
             } else if !unary && args == "1,2,3,4" {
                 let r = decimal_only(&s, &call("1.2;3.4"));
-                assert_eq!(r.calls, [CallReading {
-                    span: 0..s.len(), separator: name.len() + 4, alternative: None,
-                }]);
+                assert_eq!(
+                    r.calls,
+                    [CallReading {
+                        span: 0..s.len(),
+                        separator: name.len() + 4,
+                        alternative: None,
+                    }]
+                );
             } else {
                 for comma in [false, true] {
                     let e = read_as(&s, comma).unwrap_err();
-                    assert_eq!(e.code, ErrorCode::Syntax(SyntaxErrorCode::IncorrectNumParameter), "{s}");
+                    assert_eq!(
+                        e.code,
+                        ErrorCode::Syntax(SyntaxErrorCode::IncorrectNumParameter),
+                        "{s}"
+                    );
                     assert_eq!(e.span, 0..s.len());
                     assert_eq!(e.splits.is_some(), comma && !unary, "{s}");
                 }
@@ -84,11 +110,23 @@ fn every_callable_spelling() {
                 decimal_only(&call(args), &call(&args.replace(',', ".")));
             }
         }
-        for args in ["2;8", "2; 8", "1.5;2", "1,5;2", "1;2,5", "1,5;2,5",
-            "8;3,5+4,2+1,5", "1;2;3", "1,5;2,5;3,5"] {
+        for args in [
+            "2;8",
+            "2; 8",
+            "1.5;2",
+            "1,5;2",
+            "1;2,5",
+            "1,5;2,5",
+            "8;3,5+4,2+1,5",
+            "1;2;3",
+            "1,5;2,5;3,5",
+        ] {
             for comma in [false, true] {
                 let s = call(args);
-                if unary || (!many && args.matches(';').count() > 1) || (!comma && args.contains(',')) {
+                if unary
+                    || (!many && args.matches(';').count() > 1)
+                    || (!comma && args.contains(','))
+                {
                     assert!(read_as(&s, comma).is_err(), "{s}");
                 } else {
                     let expected = args.replace(',', ".").replace(';', ",");
@@ -96,8 +134,22 @@ fn every_callable_spelling() {
                 }
             }
         }
-        for args in [",5", "5,", "1,,5", "1, 5;2", "x,1;2", "1.5,2;3", "1,2,3;4",
-            "1,2,3;4,5", "1,2,3,4;5", ",5;2", "5,;2", ";2", "2;", "2;;3"] {
+        for args in [
+            ",5",
+            "5,",
+            "1,,5",
+            "1, 5;2",
+            "x,1;2",
+            "1.5,2;3",
+            "1,2,3;4",
+            "1,2,3;4,5",
+            "1,2,3,4;5",
+            ",5;2",
+            "5,;2",
+            ";2",
+            "2;",
+            "2;;3",
+        ] {
             for comma in [false, true] {
                 assert!(read_as(&call(args), comma).is_err(), "{name} {args}");
             }
@@ -109,9 +161,14 @@ fn every_callable_spelling() {
 fn one_possible_split_or_several() {
     for name in ["log", "root", "mod", "nCr", "nPr"] {
         for (args, point) in [
-            ("8,5, 3", "8.5;3"), ("8, 5,3", "8;5.3"), ("8,5,x", "8.5;x"),
-            ("x,2,5", "x;2.5"), ("8,5x,3", "8.5x;3"), ("8,5,3.2", "8.5;3.2"),
-            ("8,5,3,2", "8.5;3.2"), ("1,2+3,4,x", "1.2+3.4;x"),
+            ("8,5, 3", "8.5;3"),
+            ("8, 5,3", "8;5.3"),
+            ("8,5,x", "8.5;x"),
+            ("x,2,5", "x;2.5"),
+            ("8,5x,3", "8.5x;3"),
+            ("8,5,3.2", "8.5;3.2"),
+            ("8,5,3,2", "8.5;3.2"),
+            ("1,2+3,4,x", "1.2+3.4;x"),
         ] {
             let text = format!("{name}({args})");
             let r = decimal_only(&text, &format!("{name}({point})"));
@@ -135,31 +192,87 @@ fn one_possible_split_or_several() {
 #[test]
 fn the_nearest_unfinished_operand_owns_the_comma() {
     for (text, point) in [
-        ("1,5x", "1.5x"), ("1,500x", "1.5x"), ("-1,5", "-1.5"),
-        ("1,5+2,5", "1.5+2.5"), ("1,5x+2,5x+3,5", "1.5x+2.5x+3.5"),
-        ("1,5!", "1.5!"), ("1,5!!", "1.5!!"), ("(1,5)", "1.5"), ("{1,5}", "1.5"),
-        ("|1,5|", "abs(1.5)"), ("1,5<y≤2,5", "1.5<y≤2.5"), ("x²+y²=1,5", "x²+y²=1.5"),
-        ("f(x)=1,5x", "f(x)=1.5x"), ("f(1,5)", "f*1.5"), ("x(1,5)", "x*1.5"),
-        ("x2,5", "x*2.5"), ("π1,5", "π*1.5"), ("x^1,5", "x^1.5"),
-        ("1,5^2", "1.5^2"), ("1,5°", "1.5°"), ("1,5e-2", "1.5e-2"), ("1e2,3", "1e2.3"),
-        ("√1,5", "sqrt(1.5)"), ("∛1,5", "cbrt(1.5)"), ("∜1,5", "root(1.5;4)"),
-        ("√(1,5)", "sqrt(1.5)"), ("1,5 mod 2", "1.5 mod 2"),
-        ("7 mod 2,5", "7 mod 2.5"), ("8 mod(3,5)", "8 mod 3.5"),
-        ("sin 1,5x", "sin(1.5x)"), ("sin{1,5}", "sin(1.5)"), ("log 2,8", "log(2.8)"),
-        ("log((2,8))", "log(2.8)"), ("min((1,5))", "min(1.5)"),
-        ("log_2(1,5)", "log(2;1.5)"), ("log_2,5(8)", "log(2.5;8)"),
-        ("log_{2,5}(8)", "log(2.5;8)"), ("log_(2,5)(8,5)", "log(2.5;8.5)"),
-        ("sin^1,5(x)", "sin(x)^1.5"), ("sin^-1,0(x)", "arcsin(x)"), ("sin⁻¹(0,5)", "arcsin(0.5)"),
-        ("min(sin^1,5(x),3)", "min(sin(x)^1.5;3)"), ("min(log_2,8(x),4)", "min(log(2.8;x);4)"),
-        ("min(|1,5|,2)", "min(abs(1.5);2)"), ("min((1,5),2)", "min(1.5;2)"),
-        ("min(sin(1,5),2)", "min(sin(1.5);2)"), ("max(1,5;log(2;8))", "max(1.5;log(2;8))"),
+        ("1,5x", "1.5x"),
+        ("1,500x", "1.5x"),
+        ("-1,5", "-1.5"),
+        ("1,5+2,5", "1.5+2.5"),
+        ("1,5x+2,5x+3,5", "1.5x+2.5x+3.5"),
+        ("1,5!", "1.5!"),
+        ("1,5!!", "1.5!!"),
+        ("(1,5)", "1.5"),
+        ("{1,5}", "1.5"),
+        ("|1,5|", "abs(1.5)"),
+        ("1,5<y≤2,5", "1.5<y≤2.5"),
+        ("x²+y²=1,5", "x²+y²=1.5"),
+        ("f(x)=1,5x", "f(x)=1.5x"),
+        ("f(1,5)", "f*1.5"),
+        ("x(1,5)", "x*1.5"),
+        ("x2,5", "x*2.5"),
+        ("π1,5", "π*1.5"),
+        ("x^1,5", "x^1.5"),
+        ("1,5^2", "1.5^2"),
+        ("1,5°", "1.5°"),
+        ("1,5e-2", "1.5e-2"),
+        ("1e2,3", "1e2.3"),
+        ("√1,5", "sqrt(1.5)"),
+        ("∛1,5", "cbrt(1.5)"),
+        ("∜1,5", "root(1.5;4)"),
+        ("√(1,5)", "sqrt(1.5)"),
+        ("1,5 mod 2", "1.5 mod 2"),
+        ("7 mod 2,5", "7 mod 2.5"),
+        ("8 mod(3,5)", "8 mod 3.5"),
+        ("sin 1,5x", "sin(1.5x)"),
+        ("sin{1,5}", "sin(1.5)"),
+        ("log 2,8", "log(2.8)"),
+        ("log((2,8))", "log(2.8)"),
+        ("min((1,5))", "min(1.5)"),
+        ("log_2(1,5)", "log(2;1.5)"),
+        ("log_2,5(8)", "log(2.5;8)"),
+        ("log_{2,5}(8)", "log(2.5;8)"),
+        ("log_(2,5)(8,5)", "log(2.5;8.5)"),
+        ("sin^1,5(x)", "sin(x)^1.5"),
+        ("sin^-1,0(x)", "arcsin(x)"),
+        ("sin⁻¹(0,5)", "arcsin(0.5)"),
+        ("min(sin^1,5(x),3)", "min(sin(x)^1.5;3)"),
+        ("min(log_2,8(x),4)", "min(log(2.8;x);4)"),
+        ("min(|1,5|,2)", "min(abs(1.5);2)"),
+        ("min((1,5),2)", "min(1.5;2)"),
+        ("min(sin(1,5),2)", "min(sin(1.5);2)"),
+        ("max(1,5;log(2;8))", "max(1.5;log(2;8))"),
     ] {
         assert!(decimal_only(text, point).calls.is_empty(), "{text}");
     }
-    for text in ["1,2,3", "1,2,3,4", "1,,5", ",5", "5,", "1,-5", "1, 5", "1 ,5", "1 , 5",
-        "1.234,5", "1,234.5", "1.5,2.5", "a_1,2", "a_{1,2}", "x²,5", "１,５", "١,٥",
-        "x,y", "(x,y)", "{x,y}", "[1,5]", "(1, 5)", "x<1,y>2", "if(x,1,2)", "f(x,y)=x+y",
-        "mod{8,3}", "root 8,3", "factorial(1,5)", "factorial2(1,5)"] {
+    for text in [
+        "1,2,3",
+        "1,2,3,4",
+        "1,,5",
+        ",5",
+        "5,",
+        "1,-5",
+        "1, 5",
+        "1 ,5",
+        "1 , 5",
+        "1.234,5",
+        "1,234.5",
+        "1.5,2.5",
+        "a_1,2",
+        "a_{1,2}",
+        "x²,5",
+        "１,５",
+        "١,٥",
+        "x,y",
+        "(x,y)",
+        "{x,y}",
+        "[1,5]",
+        "(1, 5)",
+        "x<1,y>2",
+        "if(x,1,2)",
+        "f(x,y)=x+y",
+        "mod{8,3}",
+        "root 8,3",
+        "factorial(1,5)",
+        "factorial2(1,5)",
+    ] {
         for comma in [false, true] {
             assert!(read_as(text, comma).is_err(), "{text}");
         }
@@ -168,14 +281,47 @@ fn the_nearest_unfinished_operand_owns_the_comma() {
 
 #[test]
 fn old_lists_win_even_if_the_value_is_undefined() {
-    for text in [".5", "5.", "1.5x", "sin(1.5x)", "log(2.8)", "min(1.5,2)", "root(8.5,3)",
-        "log(.2,8)", "log(2,8.)", "log(2,.8)", "log(2.,8)", "log(x,2)", "log(2,x)", "log(2,-8)",
-        "log(a_1,2)", "log(x²,5)", "mod(8,3)", "min(1, 2, 3)"] {
+    for text in [
+        ".5",
+        "5.",
+        "1.5x",
+        "sin(1.5x)",
+        "log(2.8)",
+        "min(1.5,2)",
+        "root(8.5,3)",
+        "log(.2,8)",
+        "log(2,8.)",
+        "log(2,.8)",
+        "log(2.,8)",
+        "log(x,2)",
+        "log(2,x)",
+        "log(2,-8)",
+        "log(a_1,2)",
+        "log(x²,5)",
+        "mod(8,3)",
+        "min(1, 2, 3)",
+    ] {
         assert!(same(text, true, text).calls.is_empty(), "{text}");
     }
-    for text in ["log(1,5)", "log(-2,8)", "log(0,5)", "log(2,0)", "log(2,8x)", "log(1+2,8x)",
-        "log(x^2,8)", "log(1/2,8x)", "log(2,8!)", "log{2,8}", "log^2(2,8)", "log²(2,8)",
-        "min(sin 1,5)", "min(log 2,8)", "max(1,5,x)", "min(1,5, 2)", "max(1,5,log(2;8))"] {
+    for text in [
+        "log(1,5)",
+        "log(-2,8)",
+        "log(0,5)",
+        "log(2,0)",
+        "log(2,8x)",
+        "log(1+2,8x)",
+        "log(x^2,8)",
+        "log(1/2,8x)",
+        "log(2,8!)",
+        "log{2,8}",
+        "log^2(2,8)",
+        "log²(2,8)",
+        "min(sin 1,5)",
+        "min(log 2,8)",
+        "max(1,5,x)",
+        "min(1,5, 2)",
+        "max(1,5,log(2;8))",
+    ] {
         let r = same(text, true, text);
         assert_eq!(r.calls.len(), 1, "{text}");
         assert_eq!(r.calls[0].span, 0..text.chars().count(), "{text}");
@@ -183,12 +329,27 @@ fn old_lists_win_even_if_the_value_is_undefined() {
     for (text, point, spans) in [
         ("max(1,5;log(2,8))", "max(1.5;log(2;8))", vec![(8, 16)]),
         ("max(1.5;log(2,8))", "max(1.5;log(2;8))", vec![(8, 16)]),
-        ("max(1,5,log(2,8))", "max(1;5;log(2;8))", vec![(0, 17), (8, 16)]),
+        (
+            "max(1,5,log(2,8))",
+            "max(1;5;log(2;8))",
+            vec![(0, 17), (8, 16)],
+        ),
         ("1,5x+log(2,8)", "1.5x+log(2;8)", vec![(5, 13)]),
-        ("log(2,8)+min(1,5)", "log(2;8)+min(1;5)", vec![(0, 8), (9, 17)]),
+        (
+            "log(2,8)+min(1,5)",
+            "log(2;8)+min(1;5)",
+            vec![(0, 8), (9, 17)],
+        ),
     ] {
         let r = same(text, true, point);
-        assert_eq!(r.calls.into_iter().map(|c| (c.span.start, c.span.end)).collect::<Vec<_>>(), spans, "{text}");
+        assert_eq!(
+            r.calls
+                .into_iter()
+                .map(|c| (c.span.start, c.span.end))
+                .collect::<Vec<_>>(),
+            spans,
+            "{text}"
+        );
     }
 }
 

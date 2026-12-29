@@ -106,7 +106,11 @@ pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, Equat
 
 /// Only the certificate checker and its original parser corpus need the
 /// older number conventions. Both use the same expression grammar.
-pub(crate) fn read(input: &str, opts: ParseOptions, legacy: bool) -> Result<ParsedInput, EquationError> {
+pub(crate) fn read(
+    input: &str,
+    opts: ParseOptions,
+    legacy: bool,
+) -> Result<ParsedInput, EquationError> {
     let length = input.chars().count();
     if length > MAX_EXPRESSION_LEN {
         return Err(too_complex(0..length));

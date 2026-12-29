@@ -6151,8 +6151,18 @@ fn number_boundaries_come_from_the_certified_source() {
         ("x+1,5+log(2,8)", "x+1,5+log((2,8))"),
         ("x+log(10;2,8)", "x+log(2,8)"),
     ] {
-        let opts = ParseOptions { decimal_comma: true, literal_digits: Some(5) };
-        let a = certify_text_with(source, opts, CompileOptions::default(), DEFAULT_BUDGET, None).unwrap();
+        let opts = ParseOptions {
+            decimal_comma: true,
+            literal_digits: Some(5),
+        };
+        let a = certify_text_with(
+            source,
+            opts,
+            CompileOptions::default(),
+            DEFAULT_BUDGET,
+            None,
+        )
+        .unwrap();
         let mut v = serde_json::to_value(&a).unwrap();
         assert_eq!(rejected(&v), None, "{source}");
         v["source"] = serde_json::json!(format!("y={other}"));

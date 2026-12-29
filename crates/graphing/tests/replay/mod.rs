@@ -751,9 +751,18 @@ impl Fx {
 /// Number conventions in the earlier certifiers. Before bindings there
 /// was no way to ask for a decimal comma on replay.
 fn legacy(a: &Value) -> bool {
-    matches!(a["binding"]["certifier"].as_str(),
-        None | Some("graphing 0.2.0" | "graphing 0.3.0" | "graphing 0.4.0"
-            | "graphing 0.4.1" | "graphing 0.4.2" | "graphing 0.5.0" | "graphing 0.5.1"))
+    matches!(
+        a["binding"]["certifier"].as_str(),
+        None | Some(
+            "graphing 0.2.0"
+                | "graphing 0.3.0"
+                | "graphing 0.4.0"
+                | "graphing 0.4.1"
+                | "graphing 0.4.2"
+                | "graphing 0.5.0"
+                | "graphing 0.5.1"
+        )
+    )
 }
 
 /// Reads the source and the trees the analysis names; checks that the
@@ -795,7 +804,8 @@ pub fn function(a: &Value) -> Result<Fx, String> {
         graphing::Equation::parse_legacy(&text, po)
     } else {
         graphing::Equation::parse_with(&text, po)
-    }.map_err(|e| format!("parse: {e:?}"))?;
+    }
+    .map_err(|e| format!("parse: {e:?}"))?;
     let Some((graphing::equation::Axis::X, expr)) = eq.explicit() else {
         return Err("the source is not y = f(x)".into());
     };

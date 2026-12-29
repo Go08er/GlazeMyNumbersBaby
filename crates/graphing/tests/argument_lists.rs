@@ -27,11 +27,28 @@ fn explicit_lists() {
 #[test]
 fn a_semicolon_needs_a_real_list() {
     for text in [
-        "x;y", "1,5x;2", "log 2;8", "log_2(1;5)", "sin(1;2)", "min(1,5;2)",
-        "max(1;2,5)", "min(1, 5;2)", "min(x,1;2)", "log(1;2;3)", "root(1;2;3)",
-        "min(;2)", "min(2;)", "min(2;;3)", "(2;8)", "min(2;(3;4))", "|2;8|",
+        "x;y",
+        "1,5x;2",
+        "log 2;8",
+        "log_2(1;5)",
+        "sin(1;2)",
+        "min(1,5;2)",
+        "max(1;2,5)",
+        "min(1, 5;2)",
+        "min(x,1;2)",
+        "log(1;2;3)",
+        "root(1;2;3)",
+        "min(;2)",
+        "min(2;)",
+        "min(2;;3)",
+        "(2;8)",
+        "min(2;(3;4))",
+        "|2;8|",
     ] {
-        assert!(parse_input(text, ParseOptions::default()).is_err(), "{text}");
+        assert!(
+            parse_input(text, ParseOptions::default()).is_err(),
+            "{text}"
+        );
     }
     let e = parse_input("π+min(1,5;2)", ParseOptions::default()).unwrap_err();
     assert_eq!(e.code, ErrorCode::Syntax(SyntaxErrorCode::InvalidToken));
@@ -42,7 +59,10 @@ fn a_semicolon_needs_a_real_list() {
 fn reading_is_independent_of_evaluation_and_visibility() {
     use graphing::{Graph, TrigUnit};
     let mut g = Graph::new();
-    g.set_parse_options(ParseOptions { decimal_comma: true, literal_digits: None });
+    g.set_parse_options(ParseOptions {
+        decimal_comma: true,
+        literal_digits: None,
+    });
     let id = g.add_equation("log(2,8)");
     for (text, note) in [("log(2,8)", true), ("log(2;8)", false)] {
         g.set_equation_text(id, text);
@@ -75,7 +95,10 @@ fn plot_trace_and_analysis_use_the_same_number() {
     use graphing::{Graph, Viewport};
     let vp = Viewport::default_for_size(320.0, 320.0);
     let mut graph = Graph::new();
-    graph.set_parse_options(ParseOptions { decimal_comma: true, literal_digits: Some(14) });
+    graph.set_parse_options(ParseOptions {
+        decimal_comma: true,
+        literal_digits: Some(14),
+    });
     let id = graph.add_equation("x+1 002,5-1 000");
     let (x, y) = vp.to_screen(0.0, 2.5);
     let plots = graph.plot(&vp);
