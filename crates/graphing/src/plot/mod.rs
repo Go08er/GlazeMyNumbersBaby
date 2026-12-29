@@ -212,12 +212,19 @@ pub fn plot_cancellable(
     (!c.is_set()).then_some(p)
 }
 
-/// What can stop a plot before it is finished.
+/// What can stop a plot before it is finished. Asked and told through a
+/// [`Cancel`], which goes on to those outside it.
 pub(crate) trait Stop: Sync {
+    /// Whether this one stops the plot, whatever those outside it say.
     fn is_set(&self) -> bool;
 
     /// Told of work done, in the units of [`PlotOptions::max_work`].
     fn spend(&self, _work: usize) {}
+
+    /// The next one that may stop the plot, and is told of the work too.
+    fn outer(&self) -> Option<&dyn Stop> {
+        None
+    }
 }
 
 impl Stop for AtomicBool {
@@ -234,13 +241,22 @@ pub(crate) struct Cancel<'a>(pub(crate) Option<&'a dyn Stop>);
 impl Cancel<'_> {
     #[inline]
     pub(crate) fn is_set(&self) -> bool {
-        self.0.is_some_and(|s| s.is_set())
+        let mut next = self.0;
+        while let Some(stop) = next {
+            if stop.is_set() {
+                return true;
+            }
+            next = stop.outer();
+        }
+        false
     }
 
     #[inline]
     pub(crate) fn spend(&self, work: usize) {
-        if let Some(s) = self.0 {
-            s.spend(work);
+        let mut next = self.0;
+        while let Some(stop) = next {
+            stop.spend(work);
+            next = stop.outer();
         }
     }
 }
@@ -331,12 +347,15 @@ impl<'a> Meter<'a> {
 
 impl Stop for Meter<'_> {
     fn is_set(&self) -> bool {
-        self.spent() > self.most || self.outer.is_set()
+        self.spent() > self.most
     }
 
     fn spend(&self, work: usize) {
         self.spent.fetch_add(work, Ordering::Relaxed);
-        self.outer.spend(work);
+    }
+
+    fn outer(&self) -> Option<&dyn Stop> {
+        self.outer.0
     }
 }
 
@@ -544,6 +563,27 @@ mod tests {
         fn is_set(&self) -> bool {
             self.since.store(0, Ordering::Relaxed);
             false
+        }
+    }
+
+    #[test]
+    fn a_meter_within_another_leaves_none_out() {
+        // The most each meter allows, whether the flag is set, and whether
+        // 5 units of work are stopped.
+        for (inner_most, outer_most, flag, is_stopped) in [
+            (5, 5, false, false),
+            (4, 5, false, true),
+            (5, 4, false, true),
+            (5, 5, true, true),
+        ] {
+            let flag = AtomicBool::new(flag);
+            let outer = Meter::new(Cancel(Some(&flag)), outer_most);
+            let inner = Meter::new(Cancel(Some(&outer)), inner_most);
+            let cancel = Cancel(Some(&inner));
+            cancel.spend(2);
+            cancel.spend(3);
+            assert_eq!((inner.spent(), outer.spent()), (5, 5));
+            assert_eq!(cancel.is_set(), is_stopped, "{inner_most} {outer_most}");
         }
     }
 
