@@ -220,6 +220,37 @@ fn a_click_on_the_sliders_own_notch_drops_what_is_typed() {
     );
 }
 
+/// The keys of the number precision's field: what is typed counts on Enter,
+/// Up and Down go on from it by a step at once, and Escape puts the old
+/// value back, selected, the focus still there; a second one takes the focus
+/// out, and Settings stays open.
+#[test]
+fn the_keys_of_the_number_precisions_field() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let settings = [("DGMNB_PREFS", "1"), ("DGMNB_CARET", "0")];
+    for (name, keys, field, value) in [
+        ("typed", "{ctrl+a}9", "9", "14 digits"),
+        ("entered", "{ctrl+a}9{enter}", "9", "9 digits"),
+        ("up", "{ctrl+a}16{up}", "17", "17 digits"),
+        ("down", "{ctrl+a}off{down}", "20", "20 digits"),
+        ("put back", "{ctrl+a}9{escape}", "14", "14 digits"),
+        ("typed again", "{ctrl+a}9{escape}8", "8", "14 digits"),
+        ("left", "{ctrl+a}9{escape}{escape}8", "14", "14 digits"),
+    ] {
+        let boxes = texts(&display, "810x720", "x", keys, name, &settings);
+        let shown: Vec<&str> = boxes.iter().filter_map(|b| b["text"].as_str()).collect();
+        assert!(
+            shown.contains(&"Number precision")
+                && shown.contains(&field)
+                && shown.iter().any(|t| t.starts_with(value)),
+            "{name}: {shown:?}"
+        );
+    }
+}
+
 /// A window made smaller keeps the row in use above the keypad: the last
 /// equation, in view before.
 #[test]
