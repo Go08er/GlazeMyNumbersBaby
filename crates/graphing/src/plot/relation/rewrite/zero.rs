@@ -1,5 +1,7 @@
 //! The rules for e = 0.
 
+use super::ask::Next::{As, Ask, Is};
+use super::ask::{Next, Question};
 use super::poly::{Mono, Poly};
 use super::settle::{is_step, offers};
 use super::{Any, Choice, Claim, End, Head, MOST_CHOICES, Parity, Rewriter};
@@ -10,6 +12,23 @@ use crate::compile::exact_number;
 use crate::flat::{Expr, Part, View, What};
 use crate::functions::TrigUnit;
 use crate::simplify::build::{add, call, div, mul, pow_rat, sub};
+
+/// What can be asked to be 0.
+pub(super) enum Zero {
+    /// This, a level further down.
+    Expr(Expr),
+    /// A sum, by the first max, min or |·| among its terms.
+    Choice(Poly, Choice),
+}
+
+impl Question for Zero {
+    /// `None` where no rule applies.
+    type Answer = Option<Any>;
+
+    fn is_deeper(&self) -> bool {
+        matches!(self, Zero::Expr(_))
+    }
+}
 
 impl Rewriter<'_> {
     /// e ≠ 0, from the rules for e = 0: none of its alternatives holds.
@@ -22,33 +41,52 @@ impl Rewriter<'_> {
 
     /// e = 0 by one rule, or `None` where none applies.
     pub(super) fn zero(&mut self, e: Part<'_>) -> Option<Any> {
-        self.deeper(|r| r.zero_by_rule(e))
+        self.answer(Zero::Expr(e.to_expr()), |r, e, found| r.zeroing(e, found))
     }
 
-    pub(super) fn zero_by_rule(&mut self, e: Part<'_>) -> Option<Any> {
+    /// One step of finding a rule, given what was found for the parts asked
+    /// for.
+    fn zeroing(&mut self, what: &mut Zero, found: &[Option<Any>]) -> Next<Zero> {
+        match what {
+            Zero::Expr(e) => self.zero_by_rule(e.part()).unwrap_or(Is(None)),
+            Zero::Choice(p, choice) => match choice.offers.get(found.len()) {
+                Some(w) => match self.expr(w) {
+                    Some(e) => Ask(Zero::Expr(e)),
+                    None => Is(self.zero_by_opening(p)),
+                },
+                None => {
+                    let any = self.zero_of_choice(choice, found);
+                    Is(any.or_else(|| self.zero_by_opening(p)))
+                }
+            },
+        }
+    }
+
+    /// `None` as well where the work for it isn't allowed.
+    fn zero_by_rule(&mut self, e: Part<'_>) -> Option<Next<Zero>> {
         let p = self.read(e, false)?;
         if let Some(c) = p.as_constant() {
             // An identity. (0 itself is as simple as it gets.)
             let done = e == number(0).part();
-            return match c.is_zero() {
+            return Some(Is(match c.is_zero() {
                 true if done => None,
                 true => Some(zero_at(number(0))),
                 false => Some(truth(false)),
-            };
+            }));
         }
         if let Some(e) = self.cancelled(e, &p) {
-            return Some(zero_at(e));
+            return Some(Is(Some(zero_at(e))));
         }
         let m = p.common();
         if m.is_one() {
-            return self.zero_of_sum(&p);
+            return Some(self.zero_of_sum(p));
         }
         let rest = p.over(&m)?;
         let constant = rest.as_constant();
         if let Some(n) = m.single()
             && constant.as_ref().is_some_and(|c| *c == Rat::int(1))
         {
-            return self.zero_of_atom(n);
+            return Some(self.zero_of_atom(n));
         }
         // A product is 0 where a factor is, the others being defined as F
         // is; a factor below the line is none (F's domain has it ≠ 0). So
@@ -60,15 +98,15 @@ impl Rewriter<'_> {
         if constant.is_none() {
             any.push(vec![Claim::Zero(self.written(&rest, &m.negative())?)]);
         }
-        Some(any)
+        Some(Is(Some(any)))
     }
 
     /// An atom = 0.
-    pub(super) fn zero_of_atom(&mut self, n: usize) -> Option<Any> {
+    fn zero_of_atom(&mut self, n: usize) -> Next<Zero> {
         use Func::*;
         let e = self.atoms[n].e.clone();
         if self.atoms[n].head == Head::Sum {
-            return Some(zero_at(e));
+            return Is(Some(zero_at(e)));
         }
         if let View::Call(f, args) = e.part().view() {
             let args = args.in_order();
@@ -76,20 +114,20 @@ impl Rewriter<'_> {
             match f {
                 // 1/sin and the like; Γ has no zero, nor has n!!.
                 Sec | Csc | Csch | Coth | Acsch | Acoth | Acsc | Factorial | DoubleFactorial => {
-                    return Some(truth(false));
+                    return Is(Some(truth(false)));
                 }
                 // sin/cos and cos/sin: no pole left to look into.
-                Tan => return Some(zero_at(call(Sin, u()))),
-                Cot => return Some(zero_at(call(Cos, u()))),
+                Tan => return Is(Some(zero_at(call(Sin, u())))),
+                Cot => return Is(Some(zero_at(call(Cos, u())))),
                 // a − b·⌊a/b⌋ is 0 just where a/b is a whole number.
-                Mod => return Some(self.whole(div(u(), args[1].to_expr()))),
+                Mod => return Is(Some(self.whole(div(u(), args[1].to_expr())))),
                 // 0 just where u is, or where u is 1.
                 Cbrt | Sinh | Tanh | Asinh | Atanh | Asin | Atan | Sign => {
-                    return Some(zero_at(u()));
+                    return Is(Some(zero_at(u())));
                 }
-                Ln | Log => return Some(zero_at(self.difference(args[0], number(1)))),
+                Ln | Log => return Is(Some(zero_at(self.difference(args[0], number(1))))),
                 LogBase if !Self::varies(args[0]) => {
-                    return Some(zero_at(self.difference(args[1], number(1))));
+                    return Is(Some(zero_at(self.difference(args[1], number(1)))));
                 }
                 _ => {}
             }
@@ -98,10 +136,13 @@ impl Rewriter<'_> {
             && x.parity == Parity::Odd
         {
             // (Where it is 1 over a power, F's domain has a ≠ 0.)
-            return Some(zero_at(a));
+            return Is(Some(zero_at(a)));
         }
         let (lo, hi) = self.ends_of_atom(n);
-        zero_at_end(lo, hi).or_else(|| self.zero_of_choice(&Poly::atom(n)))
+        match zero_at_end(lo, hi) {
+            Some(any) => Is(Some(any)),
+            None => self.zero_by_choice(Poly::atom(n)),
+        }
     }
 
     /// `u` is a whole number: just where half a turn times u has the sine 0,
@@ -112,29 +153,48 @@ impl Rewriter<'_> {
     }
 
     /// A sum = 0, no atom in all its terms.
-    pub(super) fn zero_of_sum(&mut self, p: &Poly) -> Option<Any> {
+    fn zero_of_sum(&mut self, p: Poly) -> Next<Zero> {
         self.spend(p.len());
         // One that is never below 0 is 0 only at its least value:
         // (x − y)², |x| + √y, sin(xy) − 1 the other way up.
-        let (lo, hi) = (self.low(p), self.high(p));
-        zero_at_end(lo, hi)
-            .or_else(|| self.pythagoras(p))
-            .or_else(|| self.zero_of_step(p))
-            .or_else(|| self.zero_of_choice(p))
-            .or_else(|| {
-                let p = self.without_poles(p)?;
-                Some(zero_at(self.expr(&p)?))
-            })
-            .or_else(|| {
-                // Both sides the same, or a number apart, once multiplied
-                // out: (x + y)² = x² + 2xy + y².
-                let c = self.multiplied_out(p)?.as_constant()?;
-                Some(if c.is_zero() {
-                    zero_at(number(0))
-                } else {
-                    truth(false)
-                })
-            })
+        let (lo, hi) = (self.low(&p), self.high(&p));
+        let any = zero_at_end(lo, hi)
+            .or_else(|| self.pythagoras(&p))
+            .or_else(|| self.zero_of_step(&p));
+        match any {
+            Some(any) => Is(Some(any)),
+            None => self.zero_by_choice(p),
+        }
+    }
+
+    /// By a max, min or |·| in `p`, else opened.
+    fn zero_by_choice(&mut self, p: Poly) -> Next<Zero> {
+        let first = self.choices(&p).and_then(|all| all.into_iter().next());
+        match first {
+            Some((_, choice)) => As(Zero::Choice(p, choice)),
+            None => Is(self.zero_by_opening(&p)),
+        }
+    }
+
+    /// A sum = 0 once no other rule applies: without its poles, or where
+    /// both sides are the same, or a number apart, once multiplied out:
+    /// (x + y)² = x² + 2xy + y².
+    fn zero_by_opening(&mut self, p: &Poly) -> Option<Any> {
+        // (An atom alone has no other side. Multiplied out it would cost work,
+        // and number atoms that nothing asks for.)
+        if p.len() < 2 {
+            return None;
+        }
+        let closed = self.without_poles(p).and_then(|p| self.expr(&p));
+        if let Some(e) = closed {
+            return Some(zero_at(e));
+        }
+        let c = self.multiplied_out(p)?.as_constant()?;
+        Some(if c.is_zero() {
+            zero_at(number(0))
+        } else {
+            truth(false)
+        })
     }
 
     /// c·f(a) ± c·g(b) = 0, f and g each a sine or a cosine. cos A = cos B
@@ -257,7 +317,7 @@ impl Rewriter<'_> {
             let other = call(other, u.to_expr());
             let k = if sign < 0 { k.clone().neg() } else { k.clone() };
             let (_, rest) = p.parted(|n| n == m || n.is_one());
-            let square = self.opaque(other.part()).powi(2, &self.work)?;
+            let square = self.opaque(other.part())?.powi(2, &self.work)?;
             let new = rest.add(&square.scale(&k, &self.work)?, &self.work)?;
             if new.len() <= 1 {
                 return Some(zero_at(self.expr(&new)?));
@@ -287,16 +347,10 @@ impl Rewriter<'_> {
 
     /// c·max(a, b, …) + r = 0: one of them is −r/c, the others no more
     /// (min: no less). |u| is max(u, −u). Taken where that helps one of
-    /// them: `|x| = x`, `min(x², y) = 0`.
-    pub(super) fn zero_of_choice(&mut self, p: &Poly) -> Option<Any> {
-        let (_, choice) = self.choices(p)?.into_iter().next()?;
-        let mut helps = false;
-        for w in &choice.offers {
-            helps |= w.as_constant().is_some();
-            let e = self.expr(w)?;
-            helps |= self.zero(e.part()).is_some();
-        }
-        if !helps {
+    /// them, by what was `found` for each: `|x| = x`, `min(x², y) = 0`.
+    fn zero_of_choice(&mut self, choice: &Choice, found: &[Option<Any>]) -> Option<Any> {
+        let is_constant = choice.offers.iter().any(|w| w.as_constant().is_some());
+        if !is_constant && found.iter().all(Option::is_none) {
             return None;
         }
         let one = |n: usize| {

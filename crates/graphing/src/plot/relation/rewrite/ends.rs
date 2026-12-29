@@ -2,8 +2,10 @@
 
 use std::cmp::Ordering;
 
+use super::ask::Next::{As, Ask, Is};
+use super::ask::{Next, Question};
 use super::poly::{Mono, Poly};
-use super::{All, Any, Claim, End, Ends, Exponent, Head, Parity, Rewriter};
+use super::{All, Any, Claim, End, Ends, Head, Parity, Rewriter};
 use super::{both, number, truth, zero_at};
 use crate::ast::{BinOp, Func};
 use crate::big::Rat;
@@ -11,26 +13,163 @@ use crate::compile::exact_number;
 use crate::flat::{Expr, Part, View};
 use crate::simplify::build::{call, div, neg, sub};
 
+/// What the ends are asked of.
+pub(super) enum Bound {
+    /// An atom, by its number: a level further down.
+    Atom(usize),
+    Expr(Expr),
+    /// A sum, whose greatest value is minus the least of its opposite.
+    Sum(Poly),
+    /// The least alone of a sum.
+    Least(Least),
+    /// A product, and the atoms in it.
+    Product(Mono, Vec<usize>),
+    /// c^u for a c > 1, by its u.
+    Exponential(Expr),
+    /// This to a constant power with odd numerator and denominator, above
+    /// or below 0.
+    OddPower(Expr, Ordering),
+    /// |u|, by its u.
+    Size(Expr),
+    /// The max of these, or minus that.
+    Greatest(Vec<Expr>),
+    MinusGreatest(Vec<Expr>),
+}
+
+/// A sum whose least value is looked for.
+pub(super) struct Least {
+    p: Poly,
+    /// The terms still to do, from the last.
+    left: Vec<(Mono, Rat)>,
+    /// The least values of the others, added.
+    sum: End,
+}
+
+impl Question for Bound {
+    type Answer = Ends;
+
+    fn is_deeper(&self) -> bool {
+        matches!(self, Bound::Atom(_))
+    }
+}
+
 impl Rewriter<'_> {
     /// The least value of `p`: each term's, added. Taken where each term
     /// takes its own. Or that of a sum of squares and a number.
     pub(super) fn low(&mut self, p: &Poly) -> Option<End> {
+        let least = self.least(p);
+        self.answer(least, Self::bounding).0
+    }
+
+    pub(super) fn high(&mut self, p: &Poly) -> Option<End> {
+        negated((self.low(&p.neg()), None)).1
+    }
+
+    pub(super) fn ends_of_atom(&mut self, n: usize) -> Ends {
+        self.answer(Bound::Atom(n), Self::bounding)
+    }
+
+    /// One step of finding ends: the rules of this layer, given the ends of
+    /// what was asked for.
+    fn bounding(&mut self, what: &mut Bound, ends: &mut Vec<Ends>) -> Next<Bound> {
+        match what {
+            Bound::Atom(n) => self.ends_by_rule(*n),
+            Bound::Expr(e) => match self.read(e.part(), false) {
+                Some(p) => As(Bound::Sum(p)),
+                None => Is((None, None)),
+            },
+            Bound::Sum(p) => match &mut ends[..] {
+                [] => Ask(self.least(p)),
+                [_] => Ask(self.least(&p.neg())),
+                [low, minus_high, ..] => Is((low.0.take(), negated(std::mem::take(minus_high)).1)),
+            },
+            Bound::Least(least) => self.least_by_terms(least, ends.pop()),
+            Bound::Product(m, atoms) => match atoms.get(ends.len()) {
+                Some(n) => Ask(Bound::Atom(*n)),
+                None => Is(self.ends_of_product(m, std::mem::take(ends))),
+            },
+            Bound::Exponential(u) => match ends.pop() {
+                None => Ask(Bound::Expr(u.clone())),
+                Some(ends) => Is(ends_of_exponential(ends)),
+            },
+            Bound::OddPower(base, sign) => match ends.pop() {
+                None => Ask(Bound::Expr(base.clone())),
+                Some((low, _)) => {
+                    let is_low = low.is_some_and(|low| low.not_negative());
+                    Is(ends_of_power(is_low, base, *sign))
+                }
+            },
+            Bound::Size(u) => match ends.pop() {
+                None => Ask(Bound::Expr(u.clone())),
+                Some(ends) => {
+                    let least = End::new(Rat::int(0), zero_at(u.clone()));
+                    Is((least, magnitude(&ends)))
+                }
+            },
+            Bound::Greatest(args) => match args.get(ends.len()) {
+                Some(a) => Ask(Bound::Expr(a.clone())),
+                None => Is(ends_of_max(args, ends)),
+            },
+            Bound::MinusGreatest(args) => match ends.pop() {
+                None => Ask(Bound::Greatest(std::mem::take(args))),
+                Some(ends) => Is(negated(ends)),
+            },
+        }
+    }
+
+    /// The question for the least value of `p`.
+    fn least(&mut self, p: &Poly) -> Bound {
         self.spend(p.len());
-        let by_arccosines = self.by_arccosines(p);
-        let p = by_arccosines.as_ref().unwrap_or(p);
-        self.low_by_terms(p).or_else(|| {
-            if !p.may_have_least() {
-                return None;
-            }
-            let (squares, rest) = p.squares(p.len(), &self.work)?;
-            let value = rest.as_constant()?;
-            let zero = |(c, l): &(Rat, Poly)| {
-                let above = !c.is_negative();
-                above.then(|| Some(Claim::Zero(self.expr(l)?)))?
-            };
-            let all = squares.iter().map(zero).collect::<Option<All>>()?;
-            End::new(value, vec![all])
+        let p = self.by_arccosines(p).unwrap_or_else(|| p.clone());
+        let left = p.terms().rev().map(|(m, c)| (m.clone(), c.clone()));
+        Bound::Least(Least {
+            left: left.collect(),
+            sum: End {
+                value: Rat::int(0),
+                at: truth(true),
+            },
+            p,
         })
+    }
+
+    /// The least values of the terms, added, given the ends of the product in
+    /// the last one asked for. Where one has none: by squares.
+    fn least_by_terms(&mut self, l: &mut Least, product: Option<Ends>) -> Next<Bound> {
+        if let Some((low, high)) = product
+            && let Some((_, c)) = l.left.pop()
+        {
+            let end = if c.is_negative() { high } else { low };
+            let end = end.and_then(|e| End::new(e.value.mul(&c)?, e.at));
+            if end.and_then(|end| l.sum.add(end)).is_none() {
+                return Is((self.least_of_squares(&l.p), None));
+            }
+        }
+        while let Some((m, c)) = l.left.last() {
+            if !m.is_one() {
+                let atoms = m.factors().map(|(n, _)| n).collect();
+                return Ask(Bound::Product(m.clone(), atoms));
+            }
+            let number = End::new(c.clone(), truth(true));
+            if number.and_then(|end| l.sum.add(end)).is_none() {
+                return Is((self.least_of_squares(&l.p), None));
+            }
+            l.left.pop();
+        }
+        Is((Some(l.sum.clone()), None))
+    }
+
+    fn least_of_squares(&mut self, p: &Poly) -> Option<End> {
+        if !p.may_have_least() {
+            return None;
+        }
+        let (squares, rest) = p.squares(p.len(), &self.work)?;
+        let value = rest.as_constant()?;
+        let zero = |(c, l): &(Rat, Poly)| {
+            let above = !c.is_negative();
+            above.then(|| Some(Claim::Zero(self.expr(l)?)))?
+        };
+        let all = squares.iter().map(zero).collect::<Option<All>>()?;
+        End::new(value, vec![all])
     }
 
     /// `p` with an arccosine, which is 0 at its least, for each arcsine in
@@ -59,42 +198,18 @@ impl Rewriter<'_> {
         let quarter = self.read(div(self.half_turn(), number(2)).part(), false)?;
         let (_, mut sum) = p.parted(|m| found.iter().any(|(n, ..)| n == m));
         for (_, c, u, quarters) in found {
-            let angle = self.opaque(call(Acos, u).part()).scale(&c, &self.work)?;
+            let angle = self.opaque(call(Acos, u).part())?.scale(&c, &self.work)?;
             let turn = quarter.scale(&c.mul(&Rat::int(quarters))?, &self.work)?;
             sum = sum.add(&angle, &self.work)?.sub(&turn, &self.work)?;
         }
         Some(sum)
     }
 
-    pub(super) fn high(&mut self, p: &Poly) -> Option<End> {
-        negated((self.low(&p.neg()), None)).1
-    }
-
-    pub(super) fn low_by_terms(&mut self, p: &Poly) -> Option<End> {
-        let mut sum = End {
-            value: Rat::int(0),
-            at: truth(true),
-        };
-        for (m, c) in p.terms() {
-            let end = if m.is_one() {
-                End::new(c.clone(), truth(true))
-            } else {
-                let (lo, hi) = self.ends(m);
-                let end = if c.is_negative() { hi } else { lo };
-                end.and_then(|e| End::new(e.value.mul(c)?, e.at))
-            }?;
-            sum.value = sum.value.add(&end.value)?;
-            sum.at = both(&sum.at, &end.at)?;
-        }
-        Some(sum)
-    }
-
     /// The ends of a product: of its one factor, or of factors each of which
     /// is never below 0 or never above.
-    pub(super) fn ends(&mut self, m: &Mono) -> Ends {
-        let factors: Vec<(usize, i32)> = m.factors().collect();
-        let of = |(n, k)| powered(self.ends_of_atom(n), k, &self.atoms[n].e);
-        let mut all: Vec<Ends> = factors.into_iter().map(of).collect();
+    fn ends_of_product(&self, m: &Mono, factors: Vec<Ends>) -> Ends {
+        let power = |((n, k), ends): ((usize, i32), Ends)| powered(ends, k, &self.atoms[n].e);
+        let mut all: Vec<Ends> = m.factors().zip(factors).map(power).collect();
         if all.len() <= 1 {
             return all.pop().unwrap_or((None, None));
         }
@@ -115,32 +230,29 @@ impl Rewriter<'_> {
         if minus { negated(ends) } else { ends }
     }
 
-    pub(super) fn ends_of_atom(&mut self, n: usize) -> Ends {
-        self.deeper(|r| Some(r.ends_by_rule(n)))
-            .unwrap_or((None, None))
-    }
-
-    pub(super) fn ends_by_rule(&mut self, n: usize) -> Ends {
+    /// What the function of the atom `n` says of its ends.
+    fn ends_by_rule(&mut self, n: usize) -> Next<Bound> {
         use Func::*;
         let e = self.atoms[n].e.clone();
         self.spend_copy(e.part());
         let one = || Rat::int(1);
         let nil = || Rat::int(0);
         if !Self::varies(e.part()) {
-            return self.ends_of_constant(e.part());
+            return Is(self.ends_of_constant(e.part()));
         }
         if self.atoms[n].head == Head::Sum {
-            let Some(p) = self.read(e.part(), false) else {
-                return (None, None);
-            };
-            return (self.low(&p), self.high(&p));
+            return As(Bound::Expr(e));
         }
         if let Some((_, u, rises)) = self.exponential(e.part()) {
             let u = if rises { u } else { neg(u) };
-            return self.ends_of_exponential(u.part());
+            return As(Bound::Exponential(u));
         }
         if let Some((a, _, x)) = self.power(e.part()) {
-            return self.ends_of_power(a, &x);
+            return match x.parity {
+                Parity::Odd => As(Bound::OddPower(a, x.sign)),
+                Parity::Even | Parity::Base => Is(ends_of_power(true, &a, x.sign)),
+                Parity::Unknown => Is((None, None)),
+            };
         }
         let (f, args) = match e.part().view() {
             // a^b is 0 where a = 0 and b > 0, else above it.
@@ -149,21 +261,21 @@ impl Rewriter<'_> {
                     Claim::Zero(a.to_expr()),
                     Claim::bound(neg(b.to_expr()), true),
                 ];
-                return (End::new(nil(), vec![at]), None);
+                return Is((End::new(nil(), vec![at]), None));
             }
             View::Call(f, args) => (f, args.in_order()),
-            _ => return (None, None),
+            _ => return Is((None, None)),
         };
         let u = || args[0].to_expr();
-        match f {
-            Abs => {
-                let ends = self.ends_of(args[0]);
-                (End::new(nil(), zero_at(u())), magnitude(&ends))
-            }
+        let all = || args.iter().map(|a| a.to_expr());
+        Is(match f {
+            Abs => return As(Bound::Size(u())),
+            Max => return As(Bound::Greatest(all().collect())),
+            Min => return As(Bound::MinusGreatest(all().map(neg).collect())),
             Sqrt => (End::new(nil(), zero_at(u())), None),
             Sin | Cos => {
                 if let Some((_, ends)) = self.waves.iter().find(|(m, _)| *m == n) {
-                    return ends.clone();
+                    return Is(ends.clone());
                 }
                 // sin u = 1 where the cosine it is, is: whole turns.
                 let mut at = |minus| {
@@ -184,17 +296,8 @@ impl Rewriter<'_> {
             Acosh | Acos | Asec | Asech => (End::new(nil(), zero_at(sub(u(), number(1)))), None),
             Acot | DoubleFactorial => (End::open(nil()), None),
             Mod => self.ends_of_mod(&e, args[1]),
-            Max => self.ends_of_max(&args, false),
-            Min => negated(self.ends_of_max(&args, true)),
             _ => (None, None),
-        }
-    }
-
-    pub(super) fn ends_of(&mut self, e: Part<'_>) -> Ends {
-        match self.read(e, false) {
-            Some(p) => (self.low(&p), self.high(&p)),
-            None => (None, None),
-        }
+        })
     }
 
     /// Of a constant that is no rational written: just outside its
@@ -209,44 +312,6 @@ impl Rewriter<'_> {
         (end(v.lo().next_down()), end(v.hi().next_up()))
     }
 
-    /// Of c^u for c > 1: above 0, and against 1 as u against 0.
-    pub(super) fn ends_of_exponential(&mut self, u: Part<'_>) -> Ends {
-        let (lo, hi) = self.ends_of(u);
-        let one = |at: Any| End::new(Rat::int(1), at);
-        let low = match lo {
-            Some(lo) if lo.value.is_zero() => one(lo.at),
-            Some(lo) if lo.not_negative() => one(truth(false)),
-            _ => End::open(Rat::int(0)),
-        };
-        let high = match hi {
-            Some(hi) if hi.value.is_zero() => one(hi.at),
-            Some(hi) if hi.value.is_negative() => one(truth(false)),
-            _ => None,
-        };
-        (low, high)
-    }
-
-    /// Of a^k: no less than 0 for an even k, for a base ≥ 0 only, or where a
-    /// is never below 0; 0 where a is, never for k < 0.
-    pub(super) fn ends_of_power(&mut self, a: Expr, x: &Exponent) -> Ends {
-        let low = match x.parity {
-            Parity::Even | Parity::Base => true,
-            Parity::Odd => self.ends_of(a.part()).0.is_some_and(|lo| lo.not_negative()),
-            Parity::Unknown => false,
-        };
-        let at = match x.sign {
-            Ordering::Greater => zero_at(a),
-            _ => truth(false),
-        };
-        (
-            low.then_some(End {
-                value: Rat::int(0),
-                at,
-            }),
-            None,
-        )
-    }
-
     /// Of mod(a, b), with b's sign and nearer 0 than b.
     pub(super) fn ends_of_mod(&self, e: &Expr, b: Part<'_>) -> Ends {
         let zero = End::new(Rat::int(0), zero_at(e.clone()));
@@ -257,34 +322,58 @@ impl Rewriter<'_> {
             None => (None, None),
         }
     }
+}
 
-    /// Of max(args), each negated first if `minus`.
-    pub(super) fn ends_of_max(&mut self, args: &[Part<'_>], minus: bool) -> Ends {
-        let sign = |e: &Part<'_>| if minus { neg(e.to_expr()) } else { e.to_expr() };
-        let args: Vec<Expr> = args.iter().map(sign).collect();
-        let ends = args.iter().map(|a| self.ends_of(a.part()));
-        let ends: Vec<Ends> = ends.collect();
-        let greatest = |a: Rat, b: Rat| if a.cmp(&b).is_lt() { b } else { a };
-        // No less than the greatest of their least values, and that only
-        // where none of them is more.
-        let low = ends
-            .iter()
-            .filter_map(|(lo, _)| Some(lo.as_ref()?.value.clone()));
-        let low = low.reduce(greatest).and_then(|m| {
-            let m_e = exact_number(m.clone())?;
-            let above = args.iter().map(|a| sub(a.clone(), m_e.clone()));
-            End::new(m, vec![above.map(|e| Claim::bound(e, false)).collect()])
-        });
-        // The greatest of their greatest values, where one of them takes it.
-        let high: Option<Vec<&End>> = ends.iter().map(|(_, hi)| hi.as_ref()).collect();
-        let high = high.and_then(|all| {
-            let m = all.iter().map(|e| e.value.clone()).reduce(greatest)?;
-            let there = all.iter().filter(|e| e.value == m);
-            let at = there.flat_map(|e| e.at.clone()).collect();
-            End::new(m, at)
-        });
-        (low, high)
-    }
+/// Of c^u for c > 1, from those of u: above 0, and against 1 as u against 0.
+fn ends_of_exponential((lo, hi): Ends) -> Ends {
+    let one = |at: Any| End::new(Rat::int(1), at);
+    let low = match lo {
+        Some(lo) if lo.value.is_zero() => one(lo.at),
+        Some(lo) if lo.not_negative() => one(truth(false)),
+        _ => End::open(Rat::int(0)),
+    };
+    let high = match hi {
+        Some(hi) if hi.value.is_zero() => one(hi.at),
+        Some(hi) if hi.value.is_negative() => one(truth(false)),
+        _ => None,
+    };
+    (low, high)
+}
+
+/// Of a^k, k against 0 as `sign`: no less than 0 if that `is_low`, as for an
+/// even k, for a base ≥ 0 only, or where a is never below 0; 0 where a is,
+/// never for k < 0.
+fn ends_of_power(is_low: bool, a: &Expr, sign: Ordering) -> Ends {
+    let at = match sign {
+        Ordering::Greater => zero_at(a.clone()),
+        _ => truth(false),
+    };
+    let value = Rat::int(0);
+    (is_low.then_some(End { value, at }), None)
+}
+
+/// Of max(args), from those of each.
+fn ends_of_max(args: &[Expr], ends: &[Ends]) -> Ends {
+    let greatest = |a: Rat, b: Rat| if a.cmp(&b).is_lt() { b } else { a };
+    // No less than the greatest of their least values, and that only
+    // where none of them is more.
+    let low = ends
+        .iter()
+        .filter_map(|(lo, _)| Some(lo.as_ref()?.value.clone()));
+    let low = low.reduce(greatest).and_then(|m| {
+        let m_e = exact_number(m.clone())?;
+        let above = args.iter().map(|a| sub(a.clone(), m_e.clone()));
+        End::new(m, vec![above.map(|e| Claim::bound(e, false)).collect()])
+    });
+    // The greatest of their greatest values, where one of them takes it.
+    let high: Option<Vec<&End>> = ends.iter().map(|(_, hi)| hi.as_ref()).collect();
+    let high = high.and_then(|all| {
+        let m = all.iter().map(|e| e.value.clone()).reduce(greatest)?;
+        let there = all.iter().filter(|e| e.value == m);
+        let at = there.flat_map(|e| e.at.clone()).collect();
+        End::new(m, at)
+    });
+    (low, high)
 }
 
 /// The ends of −a from those of a.

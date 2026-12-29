@@ -28,6 +28,7 @@
 //! **Only what helps.** Where no rule applies to the relation itself it is
 //! left as typed, its terms in their order.
 
+mod ask;
 mod cancel;
 mod domain;
 mod ends;
@@ -371,6 +372,13 @@ impl End {
     fn not_negative(&self) -> bool {
         !self.value.is_negative()
     }
+
+    /// This and `other` added, taken where both are.
+    fn add(&mut self, other: End) -> Option<()> {
+        self.value = self.value.add(&other.value)?;
+        self.at = both(&self.at, &other.at)?;
+        Some(())
+    }
 }
 
 /// The least and the greatest value, where there is one that is known.
@@ -461,17 +469,6 @@ impl<'a> Rewriter<'a> {
     fn spend(&self, work: usize) {
         // (Too much shows where the next is asked for.)
         let _ = self.work.spend(work);
-    }
-
-    /// `f`, one level down; `None` past the last ([`MOST_DEPTH`]).
-    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
-        if self.depth == MOST_DEPTH {
-            return None;
-        }
-        self.depth += 1;
-        let r = f(self);
-        self.depth -= 1;
-        r
     }
 
     /// `all` with each claim replaced by what the rules make of it, until
