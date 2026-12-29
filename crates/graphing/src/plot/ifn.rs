@@ -226,7 +226,7 @@ impl IntervalFn {
                     BinOp::Div if !b.is_zero() => a.div(b),
                     // The TI rule: 0 to a power ≤ 0 is undefined.
                     BinOp::Pow if b.is_int() && !(a.is_zero() && b.signum() <= 0) => {
-                        a.powi(b.as_int().filter(|k| k.abs() <= 64)?)
+                        a.powi(b.as_int().filter(|k| k.unsigned_abs() <= 64)?)
                     }
                     _ => None,
                 }
@@ -240,6 +240,18 @@ impl IntervalFn {
 mod tests {
     use super::*;
     use crate::Equation;
+
+    #[test]
+    fn exact_at_declines_the_most_negative_exponent_and_its_neighbour() {
+        for text in ["y=x^(-9223372036854775808)", "y=x^(-9223372036854775807)"] {
+            let eq = Equation::parse(text).expect("it parses");
+            let (_, f) = eq.explicit().expect("a curve");
+            let curve = IntervalFn::new(f.clone(), &CompileOptions::default());
+            for x in [1, -1, 2] {
+                assert_eq!(curve.exact_at(Q::int(x)), None, "{text} at x = {x}");
+            }
+        }
+    }
 
     #[test]
     fn swapped_is_enclosed_with_y_for_x() {
