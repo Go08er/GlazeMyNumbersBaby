@@ -1629,7 +1629,7 @@ impl ThemeSettings {
                         widest: &[&ends[0], &ends[1], "0000"],
                         layers: self.ctx.layers.clone(),
                     },
-                    move |text| {
+                    Box::new(move |text| {
                         let read = |text: &str| {
                             appcore::variable::parse_beside_slider(text, percent, separator)
                         };
@@ -1641,10 +1641,10 @@ impl ThemeSettings {
                         } else {
                             Some(v)
                         }
-                    },
+                    }),
                     {
                         let def = Rc::clone(def);
-                        move |s, v| {
+                        Box::new(move |s, v| {
                             // Its rows are being built again: this one goes.
                             if building.upgrade().is_none_or(|t| t.building.get()) {
                                 return;
@@ -1658,7 +1658,7 @@ impl ThemeSettings {
                             // step.
                             unheard(s, &own_id, || s.set_value(v));
                             apply(s, v, v != saved);
-                        }
+                        })
                     },
                 );
                 entry.add_css_class("wc-option-field");
@@ -1961,11 +1961,11 @@ fn percent_field(
     NumberField::new(
         scale,
         beside,
-        move |text| {
+        Box::new(move |text| {
             let v = appcore::variable::parse_beside_slider(text, true, separator)?;
             Some((v * 100.0).round() / 100.0)
-        },
-        |scale, v| scale.set_value(v),
+        }),
+        Box::new(|scale, v| scale.set_value(v)),
     )
 }
 
@@ -2050,8 +2050,8 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
             widest: &["20", "Off"],
             layers: ctx.layers.clone(),
         },
-        move |text| Some(f64::from(P::typed(text, separator)?.position())),
-        |scale, position| scale.set_value(position),
+        Box::new(move |text| Some(f64::from(P::typed(text, separator)?.position()))),
+        Box::new(|scale, position| scale.set_value(position)),
     );
     // (The words under the slider: "14 digits (TI-84 Plus CE)".)
     entry.update_property(&[gtk::accessible::Property::Description(&now.describe())]);

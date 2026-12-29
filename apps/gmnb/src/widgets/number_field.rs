@@ -47,8 +47,10 @@ pub struct Typing {
     selection: (i32, i32),
 }
 
-type ReadFn = Box<dyn Fn(&str) -> Option<f64>>;
-type SetFn = Box<dyn Fn(&gtk::Scale, f64)>;
+/// The number a typed text is, in the slider's own unit.
+pub type ReadFn = Box<dyn Fn(&str) -> Option<f64>>;
+/// Moves the slider to a number.
+pub type SetFn = Box<dyn Fn(&gtk::Scale, f64)>;
 
 /// The number field beside one slider. (It holds its widgets weakly: their
 /// handlers hold it.)
@@ -103,13 +105,12 @@ fn with_room(entry: &gtk::Entry, texts: &[&str]) -> gtk::Widget {
 
 impl NumberField {
     /// The field beside `scale`, its entry, and that with the room it needs,
-    /// for the row. `read`: the number a typed text is, in the slider's own
-    /// unit. `set`: moves the slider to it.
+    /// for the row.
     pub fn new(
         scale: &gtk::Scale,
         beside: Beside<'_>,
-        read: impl Fn(&str) -> Option<f64> + 'static,
-        set: impl Fn(&gtk::Scale, f64) + 'static,
+        read: ReadFn,
+        set: SetFn,
     ) -> (Rc<Self>, gtk::Entry, gtk::Widget) {
         let entry = gtk::Entry::builder()
             .text(beside.shown)
@@ -130,8 +131,8 @@ impl NumberField {
             scale: scale.downgrade(),
             layers: beside.layers,
             shown: RefCell::new(beside.shown.to_string()),
-            read: Box::new(read),
-            set: Box::new(set),
+            read,
+            set,
             changed: RefCell::default(),
             leave_selection: Cell::new(false),
         });
