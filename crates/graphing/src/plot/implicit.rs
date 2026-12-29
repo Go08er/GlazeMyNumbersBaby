@@ -36,8 +36,8 @@ pub(crate) struct ContourResult {
     /// Cells of a line within an area that it passes through, but not at the
     /// nodes ([`PlotOptions::find_missed`]).
     pub missed: Vec<Polyline>,
-    /// The same with those of each block as one rectangle, for when there are
-    /// more than [`CROWDED`].
+    /// The same with those of each block as one rectangle, for when they are
+    /// too many ([`PX_EACH`]).
     pub crowded: Vec<Polyline>,
     pub missing: bool,
 }
@@ -94,10 +94,12 @@ const UNCLEAR: f64 = 0.25;
 /// show it well.
 const DOUBTFUL: f64 = 1.0 / 16.0;
 
-/// With more outlines of missed cells than this, those of each block are one
-/// rectangle, however few they are. Each takes some 3.5 µs to paint, and the
-/// rest of a picture up to 70 ms of the 100 that a frame may take.
-pub(crate) const CROWDED: usize = 8000;
+/// Pixels of the view for each outline of missed cells, at least: there may be
+/// two to a square of 16. With more of them, those of each block are one
+/// rectangle, however few they are. Each takes some 3.5 µs to paint, so in a
+/// view of 1276x816 they take up to 28 ms; the rest of a picture takes up to 70
+/// of the 100 that a frame may.
+pub(crate) const PX_EACH: f64 = 128.0;
 
 /// Points of a cell at which [`Lattice::missed`] asks for the field.
 const CELL_PROBES: usize = 16;
