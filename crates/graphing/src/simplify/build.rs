@@ -1,5 +1,5 @@
-//! The smart constructors for the flat form. (Until nothing needs the old
-//! one, that has its own in [`super`], by the same rules.)
+//! Smart constructors, which keep generated expressions small: constants are
+//! folded, and what changes nothing (`+ 0`, `· 1`) is left out.
 
 use super::{exact_add, exact_div, exact_mul};
 use crate::ast::{BinOp, Func};
@@ -161,6 +161,9 @@ pub(crate) fn call(f: Func, a: Expr) -> Expr {
 }
 
 #[cfg(test)]
+mod tree;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::parser::parse_expression;
@@ -196,14 +199,14 @@ mod tests {
             fn(crate::ast::Expr, crate::ast::Expr) -> crate::ast::Expr,
         );
         let both: [Both; 4] = [
-            (add, super::super::add),
-            (sub, super::super::sub),
-            (mul, super::super::mul),
-            (div, super::super::div),
+            (add, tree::add),
+            (sub, tree::sub),
+            (mul, tree::mul),
+            (div, tree::div),
         ];
         let read = |text: &str| parse_expression(text).unwrap();
         for a in texts.map(read) {
-            assert_eq!(neg(a.flat()), super::super::neg(a.clone()).flat());
+            assert_eq!(neg(a.flat()), tree::neg(a.clone()).flat());
             for (p, q) in [
                 (0, 1),
                 (1, 1),
@@ -213,7 +216,7 @@ mod tests {
                 (-1, 3),
                 (1 << 60, 1),
             ] {
-                let power = super::super::pow_rat(a.clone(), p, q);
+                let power = tree::pow_rat(a.clone(), p, q);
                 assert_eq!(pow_rat(a.flat(), p, q), power.flat());
             }
             for b in texts.map(read) {

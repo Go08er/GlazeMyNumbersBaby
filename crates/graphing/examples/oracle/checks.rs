@@ -86,6 +86,7 @@ pub fn load(expr: &str, set: &Setting<'_>) -> Result<(Equation, F, Sliders), NoF
     let Some((_, ast)) = eq.explicit() else {
         return Err(NoFunction::NotCompiled);
     };
+    let ast = &ast.part().tree();
     let Ok(prog) = Program::compile_typed(ast, &opts) else {
         return Err(NoFunction::NotCompiled);
     };

@@ -402,7 +402,7 @@ mod tests {
     fn form(s: &str) -> Option<RationalForm> {
         let text = format!("y={s}");
         let eq = Equation::parse(&text).unwrap();
-        rational_form(eq.explicit().unwrap().1.flat().part())
+        rational_form(eq.explicit().unwrap().1.part())
     }
 
     fn q(n: i128, d: i128) -> Q {

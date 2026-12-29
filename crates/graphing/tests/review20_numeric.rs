@@ -20,13 +20,20 @@ fn parse(text: &str, digits: Option<u8>) -> Equation {
 
 fn program(text: &str) -> (Equation, Program) {
     let eq = parse(text, None);
-    let p = Program::compile_typed(eq.explicit().unwrap().1, &CompileOptions::default())
-        .expect("compiles");
+    let p = Program::compile_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        &CompileOptions::default(),
+    )
+    .expect("compiles");
     (eq, p)
 }
 
 fn reference(eq: &Equation, x: f64) -> R {
-    reval_typed(eq.explicit().unwrap().1, x, TrigUnit::Radians)
+    reval_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        x,
+        TrigUnit::Radians,
+    )
 }
 
 /// "Can't tell" at the default 14 digits (as typed, after "off|"),
@@ -37,8 +44,11 @@ fn unknown_everywhere(text: &str) {
         Some(t) => (parse(t, None), t),
         None => (parse(text, Some(14)), text),
     };
-    let p = Program::compile_typed(eq.explicit().unwrap().1, &CompileOptions::default())
-        .expect("compiles");
+    let p = Program::compile_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        &CompileOptions::default(),
+    )
+    .expect("compiles");
     assert!(p.eval(0.0, 0.0).is_nan(), "{text}: {}", p.eval(0.0, 0.0));
     assert!(p.undecided(0.0, 0.0), "{text}: unknown, not undefined");
     let mut batch = [0.0; 2];
@@ -61,8 +71,11 @@ fn unknown_everywhere(text: &str) {
 /// Decided as `want` at the default 14 digits (NaN: known undefined).
 fn decided(text: &str, want: f64) {
     let eq = parse(text, Some(14));
-    let p = Program::compile_typed(eq.explicit().unwrap().1, &CompileOptions::default())
-        .expect("compiles");
+    let p = Program::compile_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        &CompileOptions::default(),
+    )
+    .expect("compiles");
     let v = p.eval(0.0, 0.0);
     assert!(
         v.to_bits() == want.to_bits() || (v.is_nan() && want.is_nan()) || v == want,

@@ -5,10 +5,11 @@ use std::cmp::Ordering;
 use super::poly::{Mono, Poly};
 use super::{All, Any, Claim, End, Ends, Exponent, Head, Parity, Rewriter};
 use super::{both, number, truth, zero_at};
-use crate::ast::{BinOp, Expr, Func};
+use crate::ast::{BinOp, Func};
 use crate::big::Rat;
 use crate::compile::exact_number;
-use crate::simplify::{div, neg, sub};
+use crate::flat::{Expr, Part, View};
+use crate::simplify::build::{call, div, neg, sub};
 
 impl Rewriter<'_> {
     /// The least value of `p`: each term's, added. Taken where each term
@@ -41,13 +42,13 @@ impl Rewriter<'_> {
         use Func::{Acos, Asin};
         let mut found = Vec::new();
         for (m, c) in p.terms() {
-            let angle = m.single().map(|n| &self.atoms[n].e);
+            let angle = m.single().and_then(|n| self.atoms[n].call());
             let (u, quarters) = match angle {
                 // arcsin u = π/2 − arccos u = arccos(−u) − π/2
-                Some(Expr::Call(Asin, u)) if c.is_negative() => (u[0].clone(), 1),
-                Some(Expr::Call(Asin, u)) => (neg(u[0].clone()), 1),
+                Some((Asin, u)) if c.is_negative() => (u.to_expr(), 1),
+                Some((Asin, u)) => (neg(u.to_expr()), 1),
                 // −arccos u = arccos(−u) − π
-                Some(Expr::Call(Acos, u)) if c.is_negative() => (neg(u[0].clone()), 2),
+                Some((Acos, u)) if c.is_negative() => (neg(u.to_expr()), 2),
                 _ => continue,
             };
             found.push((m.clone(), c.clone().abs(), u, quarters));
@@ -55,10 +56,10 @@ impl Rewriter<'_> {
         if found.is_empty() {
             return None;
         }
-        let quarter = self.read(&div(self.half_turn(), number(2)), false)?;
+        let quarter = self.read(div(self.half_turn(), number(2)).part(), false)?;
         let (_, mut sum) = p.parted(|m| found.iter().any(|(n, ..)| n == m));
         for (_, c, u, quarters) in found {
-            let angle = self.opaque(&Expr::call1(Acos, u)).scale(&c, &self.work)?;
+            let angle = self.opaque(call(Acos, u).part()).scale(&c, &self.work)?;
             let turn = quarter.scale(&c.mul(&Rat::int(quarters))?, &self.work)?;
             sum = sum.add(&angle, &self.work)?.sub(&turn, &self.work)?;
         }
@@ -122,40 +123,41 @@ impl Rewriter<'_> {
     pub(super) fn ends_by_rule(&mut self, n: usize) -> Ends {
         use Func::*;
         let e = self.atoms[n].e.clone();
-        self.spend_copy(&e);
+        self.spend_copy(e.part());
         let one = || Rat::int(1);
         let nil = || Rat::int(0);
-        if !Self::varies(&e) {
-            return self.ends_of_constant(&e);
+        if !Self::varies(e.part()) {
+            return self.ends_of_constant(e.part());
         }
         if self.atoms[n].head == Head::Sum {
-            let Some(p) = self.read(&e, false) else {
+            let Some(p) = self.read(e.part(), false) else {
                 return (None, None);
             };
             return (self.low(&p), self.high(&p));
         }
-        if let Some((_, u, rises)) = self.exponential(&e) {
-            return self.ends_of_exponential(if rises { u } else { neg(u) });
+        if let Some((_, u, rises)) = self.exponential(e.part()) {
+            let u = if rises { u } else { neg(u) };
+            return self.ends_of_exponential(u.part());
         }
-        if let Some((a, _, x)) = self.power(&e) {
+        if let Some((a, _, x)) = self.power(e.part()) {
             return self.ends_of_power(a, &x);
         }
-        let (f, args) = match &e {
+        let (f, args) = match e.part().view() {
             // a^b is 0 where a = 0 and b > 0, else above it.
-            Expr::Bin(BinOp::Pow, a, b) => {
+            View::Bin(BinOp::Pow, a, b) => {
                 let at = vec![
-                    Claim::Zero((**a).clone()),
-                    Claim::bound(neg((**b).clone()), true),
+                    Claim::Zero(a.to_expr()),
+                    Claim::bound(neg(b.to_expr()), true),
                 ];
                 return (End::new(nil(), vec![at]), None);
             }
-            Expr::Call(f, args) => (f, args),
+            View::Call(f, args) => (f, args.in_order()),
             _ => return (None, None),
         };
-        let u = || args[0].clone();
+        let u = || args[0].to_expr();
         match f {
             Abs => {
-                let ends = self.ends_of(&u());
+                let ends = self.ends_of(args[0]);
                 (End::new(nil(), zero_at(u())), magnitude(&ends))
             }
             Sqrt => (End::new(nil(), zero_at(u())), None),
@@ -165,7 +167,7 @@ impl Rewriter<'_> {
                 }
                 // sin u = 1 where the cosine it is, is: whole turns.
                 let mut at = |minus| {
-                    let angle = self.as_cosine(*f, &args[0], minus)?;
+                    let angle = self.as_cosine(f, args[0], minus)?;
                     Some(zero_at(self.half_sine(angle)))
                 };
                 let (low, high) = (at(true), at(false));
@@ -181,14 +183,14 @@ impl Rewriter<'_> {
             Tanh => (End::open(one().neg()), End::open(one())),
             Acosh | Acos | Asec | Asech => (End::new(nil(), zero_at(sub(u(), number(1)))), None),
             Acot | DoubleFactorial => (End::open(nil()), None),
-            Mod => self.ends_of_mod(&e, &args[1]),
-            Max => self.ends_of_max(args, false),
-            Min => negated(self.ends_of_max(args, true)),
+            Mod => self.ends_of_mod(&e, args[1]),
+            Max => self.ends_of_max(&args, false),
+            Min => negated(self.ends_of_max(&args, true)),
             _ => (None, None),
         }
     }
 
-    pub(super) fn ends_of(&mut self, e: &Expr) -> Ends {
+    pub(super) fn ends_of(&mut self, e: Part<'_>) -> Ends {
         match self.read(e, false) {
             Some(p) => (self.low(&p), self.high(&p)),
             None => (None, None),
@@ -198,7 +200,7 @@ impl Rewriter<'_> {
     /// Of a constant that is no rational written: just outside its
     /// enclosure, so that it is never reached. (√4 is enclosed as
     /// 2 alone, and is 2.)
-    pub(super) fn ends_of_constant(&self, e: &Expr) -> Ends {
+    pub(super) fn ends_of_constant(&self, e: Part<'_>) -> Ends {
         let v = self.enclosed(e);
         if v.is_empty() {
             return (None, None);
@@ -208,8 +210,8 @@ impl Rewriter<'_> {
     }
 
     /// Of c^u for c > 1: above 0, and against 1 as u against 0.
-    pub(super) fn ends_of_exponential(&mut self, u: Expr) -> Ends {
-        let (lo, hi) = self.ends_of(&u);
+    pub(super) fn ends_of_exponential(&mut self, u: Part<'_>) -> Ends {
+        let (lo, hi) = self.ends_of(u);
         let one = |at: Any| End::new(Rat::int(1), at);
         let low = match lo {
             Some(lo) if lo.value.is_zero() => one(lo.at),
@@ -229,7 +231,7 @@ impl Rewriter<'_> {
     pub(super) fn ends_of_power(&mut self, a: Expr, x: &Exponent) -> Ends {
         let low = match x.parity {
             Parity::Even | Parity::Base => true,
-            Parity::Odd => self.ends_of(&a).0.is_some_and(|lo| lo.not_negative()),
+            Parity::Odd => self.ends_of(a.part()).0.is_some_and(|lo| lo.not_negative()),
             Parity::Unknown => false,
         };
         let at = match x.sign {
@@ -246,7 +248,7 @@ impl Rewriter<'_> {
     }
 
     /// Of mod(a, b), with b's sign and nearer 0 than b.
-    pub(super) fn ends_of_mod(&self, e: &Expr, b: &Expr) -> Ends {
+    pub(super) fn ends_of_mod(&self, e: &Expr, b: Part<'_>) -> Ends {
         let zero = End::new(Rat::int(0), zero_at(e.clone()));
         match self.rational(b) {
             Some(b) if b.is_zero() => (None, None),
@@ -257,10 +259,11 @@ impl Rewriter<'_> {
     }
 
     /// Of max(args), each negated first if `minus`.
-    pub(super) fn ends_of_max(&mut self, args: &[Expr], minus: bool) -> Ends {
-        let sign = |e: &Expr| if minus { neg(e.clone()) } else { e.clone() };
+    pub(super) fn ends_of_max(&mut self, args: &[Part<'_>], minus: bool) -> Ends {
+        let sign = |e: &Part<'_>| if minus { neg(e.to_expr()) } else { e.to_expr() };
         let args: Vec<Expr> = args.iter().map(sign).collect();
-        let ends: Vec<Ends> = args.iter().map(|a| self.ends_of(a)).collect();
+        let ends = args.iter().map(|a| self.ends_of(a.part()));
+        let ends: Vec<Ends> = ends.collect();
         let greatest = |a: Rat, b: Rat| if a.cmp(&b).is_lt() { b } else { a };
         // No less than the greatest of their least values, and that only
         // where none of them is more.

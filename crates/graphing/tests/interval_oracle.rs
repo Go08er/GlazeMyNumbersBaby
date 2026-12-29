@@ -2182,7 +2182,7 @@ fn run_taylor(n_boxes: usize, seed: u64) -> Tally {
     for (src, unit) in taylor_cases() {
         let text = format!("y={src}");
         let eq = Equation::parse(&text).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-        let (_, ast) = eq.explicit().expect("explicit");
+        let ast = &eq.explicit().expect("explicit").1.part().tree();
         let opts = CompileOptions {
             trig_unit: unit,
             ..CompileOptions::default()
@@ -2307,7 +2307,7 @@ fn taylor_coefficients_enclose_mpfr_fuzz() {
 fn exact_literals_place_poles_exactly() {
     let text = "y=(x-1000000000000)/(x-1000000000000.0625)";
     let eq = Equation::parse(text).unwrap();
-    let (_, ast) = eq.explicit().unwrap();
+    let ast = &eq.explicit().unwrap().1.part().tree();
     let ctx = Ctx::new(CompileOptions::default());
     let r = graphing::interval::enclose(ast, Interval::point(1000000000000.0625), &ctx);
     assert!(r.is_empty() && r.dec <= Dec::Trv, "{r:?}");
@@ -2322,7 +2322,7 @@ fn exact_literals_place_poles_exactly() {
 fn a_varying_degree_is_no_constant_root() {
     let text = "y=root(x,x)";
     let eq = Equation::parse(text).unwrap();
-    let (_, ast) = eq.explicit().unwrap();
+    let ast = &eq.explicit().unwrap().1.part().tree();
     let ctx = Ctx::new(CompileOptions::default());
     let s = taylor(ast, Interval::point(2.0), 3, &ctx);
     let two = Float::with_val(P, 2u32);
@@ -2333,7 +2333,7 @@ fn a_varying_degree_is_no_constant_root() {
     // And the square root itself keeps its series.
     let text = "y=root(x,2)";
     let eq = Equation::parse(text).unwrap();
-    let (_, ast) = eq.explicit().unwrap();
+    let ast = &eq.explicit().unwrap().1.part().tree();
     let s = taylor(ast, Interval::point(2.0), 3, &ctx);
     assert!(derivs_valid(&s, 3));
     let half = Float::with_val(P, f.clone().recip()) / 2u32;
@@ -2347,7 +2347,7 @@ fn min_max_keep_the_loser_undefined() {
     let series = |src: &str, b: Interval| {
         let text = format!("y={src}");
         let eq = Equation::parse(&text).unwrap();
-        let (_, ast) = eq.explicit().unwrap();
+        let ast = &eq.explicit().unwrap().1.part().tree();
         let ctx = Ctx::new(CompileOptions::default());
         taylor(ast, b, 3, &ctx)
     };
@@ -2395,7 +2395,7 @@ fn a_value_alone_has_no_derivatives_at_a_domain_end() {
     init();
     let parse = |src: &str| {
         let eq = Equation::parse(&format!("y={src}")).unwrap();
-        eq.explicit().unwrap().1.clone()
+        eq.explicit().unwrap().1.part().tree()
     };
     let ctx = Ctx::new(CompileOptions::default());
     for (src, x) in [
@@ -2507,7 +2507,7 @@ fn large_root_degrees_keep_their_odd_integers() {
     let at = |src: &str, x: f64| {
         let text = format!("y={src}");
         let eq = Equation::parse(&text).unwrap();
-        let (_, ast) = eq.explicit().unwrap();
+        let ast = &eq.explicit().unwrap().1.part().tree();
         let ctx = Ctx::new(CompileOptions::default());
         taylor(ast, Interval::point(x), 3, &ctx)
     };
@@ -2564,7 +2564,7 @@ fn far_negative_root_degree_boxes_keep_their_odd_integers() {
     let odd_in = |lo: f64| -> rug::Integer { rug::Integer::from_f64(lo).unwrap() + 1u32 };
     let ctx = Ctx::new(CompileOptions::default());
     let eq = Equation::parse("y=root(-8,x)").unwrap();
-    let (_, root_of_x) = eq.explicit().unwrap();
+    let root_of_x = &eq.explicit().unwrap().1.part().tree();
     for (lo, hi) in [
         (-1e302, -1e301),
         (-1e308, -1e307),
@@ -2625,7 +2625,7 @@ fn far_negative_root_degree_boxes_keep_their_odd_integers() {
     let at = |src: &str, x: f64| {
         let text = format!("y={src}");
         let eq = Equation::parse(&text).unwrap();
-        let (_, ast) = eq.explicit().unwrap();
+        let ast = &eq.explicit().unwrap().1.part().tree();
         taylor(ast, Interval::point(x), 3, &ctx)
     };
     let odd_src = format!("root(x,-1{}1)", "0".repeat(300));
@@ -2704,7 +2704,7 @@ fn written_ratios_of_any_size_are_enclosed() {
                 ..Default::default()
             };
             let eq = Equation::parse_with(&format!("y={src}"), opts).unwrap();
-            let (_, f) = eq.explicit().unwrap();
+            let f = &eq.explicit().unwrap().1.part().tree();
             let ctx = Ctx::new(CompileOptions::default());
             let truth = |x: f64| mp_eval(f, &mp(x), TrigUnit::Radians, P);
             for x in points {
@@ -2806,7 +2806,7 @@ fn an_odd_exponent_past_the_doubles_is_enclosed() {
         if *x < 0 { -m } else { m }
     };
     let eq = Equation::parse("y=x^9007199254740993").unwrap();
-    let (_, f) = eq.explicit().unwrap();
+    let f = &eq.explicit().unwrap().1.part().tree();
     let ctx = Ctx::new(CompileOptions::default());
     let one_minus = 1.0f64.next_down();
     let one_plus = 1.0f64.next_up();
@@ -2930,7 +2930,7 @@ fn run_relations(
     for (src, unit) in relations {
         // (With `=`, one that can be solved for y would be a curve y = f(x).)
         let eq = Equation::parse(&format!("{src}<0")).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-        let f = &eq.conditions().expect("a relation")[0].g;
+        let f = &eq.conditions().expect("a relation")[0].g.part().tree();
         let swapped = f.swap_xy();
         let opts = CompileOptions {
             trig_unit: unit,

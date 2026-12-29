@@ -33,8 +33,9 @@
 //! a − b as a + (−b), and each number by its exact value. Never by their
 //! enclosures: 0.1 and 0.1000000000000000001 have the same one.
 
+use super::field::Compiled;
 use super::{Field, Parts, Rect, Truth};
-use crate::ast::{BinOp, Expr, Func, Lit};
+use crate::ast::{BinOp, Func, Lit};
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
 use crate::flat::{self, Below, FromLast, New, View, What};
@@ -232,8 +233,8 @@ struct Site {
     arg: usize,
     lattice: Lattice,
     jumps: Vec<Jumps>,
-    /// The argument as a field.
-    field: Option<Box<Field>>,
+    /// The argument, compiled.
+    field: Option<Compiled>,
 }
 
 /// A line in a cell that alone decides whether a condition holds there: the
@@ -784,12 +785,12 @@ pub(super) struct Cuts {
 impl Cuts {
     /// `None` for a field without steps, poles and domain ends that are cut.
     /// `f`'s literals are folded ([`crate::compile::fold_literals`]).
-    pub(super) fn new(f: &Expr, opts: &CompileOptions<'_>) -> Option<Cuts> {
+    pub(super) fn new(f: &flat::Expr, opts: &CompileOptions<'_>) -> Option<Cuts> {
         Cuts::made(f, opts, |_, _| {})
     }
 
     /// A field with a slope, cut where it is 0; `None` for any other.
-    pub(super) fn at_zero(f: &Expr, opts: &CompileOptions<'_>) -> Option<Cuts> {
+    pub(super) fn at_zero(f: &flat::Expr, opts: &CompileOptions<'_>) -> Option<Cuts> {
         Cuts::made(f, opts, |b, root| {
             if b.nodes[root].slope.is_some() {
                 b.cut_zero(root);
@@ -801,12 +802,13 @@ impl Cuts {
 
     /// The cuts of `f` and those that `more` makes, if any.
     fn made(
-        f: &Expr,
+        f: &flat::Expr,
         opts: &CompileOptions<'_>,
         more: impl FnOnce(&mut Builder<'_>, usize),
     ) -> Option<Cuts> {
         // 5° is an angle in degrees and nothing else: F is ill-formed.
-        if opts.trig_unit != TrigUnit::Degrees && f.any(&|e| matches!(e, Expr::Degrees(_))) {
+        let is_angle = |e: flat::Part<'_>| matches!(e.view(), View::Degrees(_));
+        if opts.trig_unit != TrigUnit::Degrees && f.part().any(is_angle) {
             return None;
         }
         let mut b = Builder {
@@ -814,7 +816,7 @@ impl Cuts {
             nodes: Vec::new(),
             sites: Vec::new(),
         };
-        let root = b.lower(f.flat().part());
+        let root = b.lower(f.part());
         more(&mut b, root);
         (!b.sites.is_empty()).then_some(Cuts {
             nodes: b.nodes,
@@ -823,11 +825,11 @@ impl Cuts {
         })
     }
 
-    /// With the argument of every site as a field.
+    /// With the argument of every site compiled.
     pub(super) fn with_arguments(mut self, opts: &CompileOptions<'_>) -> Cuts {
         for k in 0..self.sites.len() {
-            let argument = self.tree(self.sites[k].arg).part().tree();
-            self.sites[k].field = Field::continuous(&argument, opts).ok().map(Box::new);
+            let argument = self.tree(self.sites[k].arg);
+            self.sites[k].field = Compiled::new(&argument, opts).ok();
         }
         self
     }
@@ -1151,7 +1153,7 @@ impl Builder<'_> {
         if negative != minus {
             e = flat::Expr::minus(e);
         }
-        let v = IntervalFn::new(e.part().tree(), self.opts).enclose(0.0, 0.0);
+        let v = IntervalFn::new(e.clone(), self.opts).enclose(0.0, 0.0);
         self.node(Op::Const(e, v))
     }
 
@@ -1184,7 +1186,7 @@ impl Builder<'_> {
             }
         };
         let f = flat::Expr::over(what, operands.iter().map(operand));
-        let f = IntervalFn::new(f.part().tree(), self.opts);
+        let f = IntervalFn::new(f, self.opts);
         let first = below.next().expect("an operand");
         let a = self.kept(first, domain(&f));
         self.node(Op::Other(f, a, below.next()))

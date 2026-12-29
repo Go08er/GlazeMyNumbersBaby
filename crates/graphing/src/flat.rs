@@ -644,6 +644,15 @@ impl<'a> Part<'a> {
         })
     }
 
+    /// This with x and y exchanged.
+    pub(crate) fn swap_xy(self) -> Expr {
+        self.map(|e| match e.view() {
+            View::X => Put::Other(Expr::leaf(What::Y)),
+            View::Y => Put::Other(Expr::leaf(What::X)),
+            _ => Put::Node,
+        })
+    }
+
     /// The names of the sliders in it, each once, in the order they are read.
     pub(crate) fn variables(self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();

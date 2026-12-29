@@ -21,7 +21,11 @@ fn parse(text: &str, digits: Option<u8>) -> Equation {
 }
 
 fn program(eq: &Equation) -> Program {
-    Program::compile_typed(eq.explicit().unwrap().1, &CompileOptions::default()).unwrap()
+    Program::compile_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        &CompileOptions::default(),
+    )
+    .unwrap()
 }
 
 /// "Can't tell", with literals off and at the default 14 digits: one point

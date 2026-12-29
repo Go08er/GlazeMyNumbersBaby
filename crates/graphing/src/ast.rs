@@ -610,16 +610,6 @@ impl Expr {
         (depth, size)
     }
 
-    /// What is under the minus signs in front, and whether they make it
-    /// negative: `--x` is x, `-(-(-x))` is −x.
-    pub(crate) fn past_signs(&self) -> (&Expr, bool) {
-        let (mut e, mut negative) = (self, false);
-        while let Expr::Neg(a) = e {
-            (e, negative) = (a, !negative);
-        }
-        (e, negative)
-    }
-
     /// Until everything reads the flat form: this one in it.
     pub fn flat(&self) -> flat::Expr {
         self.into()

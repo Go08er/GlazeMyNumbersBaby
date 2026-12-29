@@ -1,18 +1,19 @@
 //! The rules for e = 0.
 
 use super::poly::{Mono, Poly};
-use super::settle::is_step;
+use super::settle::{is_step, offers};
 use super::{Any, Choice, Claim, End, Head, MOST_CHOICES, Parity, Rewriter};
 use super::{none_of, number, truth, zero_at};
-use crate::ast::{Constant, Expr, Func};
+use crate::ast::{Constant, Func};
 use crate::big::{Rat, Round};
 use crate::compile::exact_number;
+use crate::flat::{Expr, Part, View, What};
 use crate::functions::TrigUnit;
-use crate::simplify::{add, div, mul, neg, pow_rat, sub};
+use crate::simplify::build::{add, call, div, mul, pow_rat, sub};
 
 impl Rewriter<'_> {
     /// e ≠ 0, from the rules for e = 0: none of its alternatives holds.
-    pub(super) fn not_zero(&mut self, e: &Expr, line: bool) -> Option<Any> {
+    pub(super) fn not_zero(&mut self, e: Part<'_>, line: bool) -> Option<Any> {
         if let Some(v) = self.rational(e) {
             return Some(truth(!v.is_zero()));
         }
@@ -20,15 +21,15 @@ impl Rewriter<'_> {
     }
 
     /// e = 0 by one rule, or `None` where none applies.
-    pub(super) fn zero(&mut self, e: &Expr) -> Option<Any> {
+    pub(super) fn zero(&mut self, e: Part<'_>) -> Option<Any> {
         self.deeper(|r| r.zero_by_rule(e))
     }
 
-    pub(super) fn zero_by_rule(&mut self, e: &Expr) -> Option<Any> {
+    pub(super) fn zero_by_rule(&mut self, e: Part<'_>) -> Option<Any> {
         let p = self.read(e, false)?;
         if let Some(c) = p.as_constant() {
             // An identity. (0 itself is as simple as it gets.)
-            let done = *e == number(0);
+            let done = e == number(0).part();
             return match c.is_zero() {
                 true if done => None,
                 true => Some(zero_at(number(0))),
@@ -69,30 +70,31 @@ impl Rewriter<'_> {
         if self.atoms[n].head == Head::Sum {
             return Some(zero_at(e));
         }
-        if let Expr::Call(f, args) = &e {
-            let u = || args[0].clone();
+        if let View::Call(f, args) = e.part().view() {
+            let args = args.in_order();
+            let u = || args[0].to_expr();
             match f {
                 // 1/sin and the like; Γ has no zero, nor has n!!.
                 Sec | Csc | Csch | Coth | Acsch | Acoth | Acsc | Factorial | DoubleFactorial => {
                     return Some(truth(false));
                 }
                 // sin/cos and cos/sin: no pole left to look into.
-                Tan => return Some(zero_at(Expr::call1(Sin, u()))),
-                Cot => return Some(zero_at(Expr::call1(Cos, u()))),
+                Tan => return Some(zero_at(call(Sin, u()))),
+                Cot => return Some(zero_at(call(Cos, u()))),
                 // a − b·⌊a/b⌋ is 0 just where a/b is a whole number.
-                Mod => return Some(self.whole(div(u(), args[1].clone()))),
+                Mod => return Some(self.whole(div(u(), args[1].to_expr()))),
                 // 0 just where u is, or where u is 1.
                 Cbrt | Sinh | Tanh | Asinh | Atanh | Asin | Atan | Sign => {
                     return Some(zero_at(u()));
                 }
-                Ln | Log => return Some(zero_at(self.difference(&u(), &number(1)))),
-                LogBase if !Self::varies(&args[0]) => {
-                    return Some(zero_at(self.difference(&args[1], &number(1))));
+                Ln | Log => return Some(zero_at(self.difference(args[0], number(1)))),
+                LogBase if !Self::varies(args[0]) => {
+                    return Some(zero_at(self.difference(args[1], number(1))));
                 }
                 _ => {}
             }
         }
-        if let Some((a, _, x)) = self.power(&e)
+        if let Some((a, _, x)) = self.power(e.part())
             && x.parity == Parity::Odd
         {
             // (Where it is 1 over a power, F's domain has a ≠ 0.)
@@ -106,7 +108,7 @@ impl Rewriter<'_> {
     /// which crosses 0 there, as u − ⌊u⌋ doesn't.
     pub(super) fn whole(&mut self, u: Expr) -> Any {
         let turns = self.tidy(mul(self.half_turn(), u));
-        zero_at(Expr::call1(Func::Sin, turns))
+        zero_at(call(Func::Sin, turns))
     }
 
     /// A sum = 0, no atom in all its terms.
@@ -151,10 +153,8 @@ impl Rewriter<'_> {
         if terms.next().is_some() || !(is_sum || *c == d.clone().neg()) {
             return None;
         }
-        let angle = |n: &Mono, minus: bool| match &self.atoms[n.single()?].e {
-            Expr::Call(f, u) if Self::varies(&u[0]) && !u[0].any(&is_step) => {
-                self.as_cosine(*f, &u[0], minus)
-            }
+        let angle = |n: &Mono, minus: bool| match self.atoms[n.single()?].call()? {
+            (f, u) if Self::varies(u) && !u.any(is_step) => self.as_cosine(f, u, minus),
             _ => None,
         };
         let (a, b) = (angle(m, false)?, angle(n, is_sum)?);
@@ -202,20 +202,20 @@ impl Rewriter<'_> {
     /// The angle whose cosine is sin u or cos u, or (`minus`) its opposite:
     /// sin u = cos(¼ − u), −sin u = cos(¼ + u), −cos u = cos(½ − u), in
     /// turns.
-    pub(super) fn as_cosine(&self, f: Func, u: &Expr, minus: bool) -> Option<Expr> {
+    pub(super) fn as_cosine(&self, f: Func, u: Part<'_>, minus: bool) -> Option<Expr> {
         let quarter = div(self.half_turn(), number(2));
         Some(match (f, minus) {
-            (Func::Cos, false) => u.clone(),
-            (Func::Cos, true) => sub(self.half_turn(), u.clone()),
-            (Func::Sin, false) => sub(quarter, u.clone()),
-            (Func::Sin, true) => add(quarter, u.clone()),
+            (Func::Cos, false) => u.to_expr(),
+            (Func::Cos, true) => sub(self.half_turn(), u.to_expr()),
+            (Func::Sin, false) => sub(quarter, u.to_expr()),
+            (Func::Sin, true) => add(quarter, u.to_expr()),
             _ => return None,
         })
     }
 
     pub(super) fn half_turn(&self) -> Expr {
         match self.opts.trig_unit {
-            TrigUnit::Radians => Expr::Const(Constant::Pi),
+            TrigUnit::Radians => Expr::leaf(What::Const(Constant::Pi)),
             TrigUnit::Degrees => number(180),
             TrigUnit::Grads => number(200),
         }
@@ -224,12 +224,12 @@ impl Rewriter<'_> {
     /// sin(u/2), 0 just where u is a number of whole turns.
     pub(super) fn half_sine(&mut self, u: Expr) -> Expr {
         let half = div(u, number(2));
-        let p = self.read(&half, false);
+        let p = self.read(half.part(), false);
         let half = p
             .and_then(|p| self.opened_sums(&p))
             .and_then(|p| self.expr(&p))
             .unwrap_or(half);
-        Expr::call1(Func::Sin, half)
+        call(Func::Sin, half)
     }
 
     /// c·sin² u − c is −c·cos² u, and c·cosh² u − c is c·sinh² u. Taken only
@@ -242,7 +242,7 @@ impl Rewriter<'_> {
             let Some(n) = m.root(2).and_then(|m| m.single()) else {
                 continue;
             };
-            let Expr::Call(f, u) = &self.atoms[n].e else {
+            let Some((f, u)) = self.atoms[n].call() else {
                 continue;
             };
             let (other, sign) = match f {
@@ -254,10 +254,10 @@ impl Rewriter<'_> {
             if c != k.clone().neg() {
                 continue;
             }
-            let other = Expr::call1(other, u[0].clone());
+            let other = call(other, u.to_expr());
             let k = if sign < 0 { k.clone().neg() } else { k.clone() };
             let (_, rest) = p.parted(|n| n == m || n.is_one());
-            let square = self.opaque(&other).powi(2, &self.work)?;
+            let square = self.opaque(other.part()).powi(2, &self.work)?;
             let new = rest.add(&square.scale(&k, &self.work)?, &self.work)?;
             if new.len() <= 1 {
                 return Some(zero_at(self.expr(&new)?));
@@ -270,13 +270,13 @@ impl Rewriter<'_> {
     pub(super) fn zero_of_step(&mut self, p: &Poly) -> Option<Any> {
         for (m, c) in p.terms() {
             let Some(n) = m.single() else { continue };
-            let Expr::Call(Func::Floor | Func::Ceil | Func::Round, u) = &self.atoms[n].e else {
+            let Some((Func::Floor | Func::Ceil | Func::Round, u)) = self.atoms[n].call() else {
                 continue;
             };
-            let u = u[0].clone();
+            let u = u.to_expr();
             let (_, rest) = p.parted(|n| n == m);
             let rest = self.multiplied_out(&rest)?;
-            let steps = self.read(&u, true)?.scale(c, &self.work)?;
+            let steps = self.read(u.part(), true)?.scale(c, &self.work)?;
             let sum = rest.add(&steps, &self.work)?;
             if sum.is_zero() {
                 return Some(self.whole(u));
@@ -294,7 +294,7 @@ impl Rewriter<'_> {
         for w in &choice.offers {
             helps |= w.as_constant().is_some();
             let e = self.expr(w)?;
-            helps |= self.zero(&e).is_some();
+            helps |= self.zero(e.part()).is_some();
         }
         if !helps {
             return None;
@@ -318,15 +318,13 @@ impl Rewriter<'_> {
         let mut found = Vec::new();
         for (m, c) in p.terms() {
             let Some(n) = m.single() else { continue };
-            let (greatest, args) = match &self.atoms[n].e {
-                Expr::Call(Func::Abs, u) => (true, vec![u[0].clone(), neg(u[0].clone())]),
-                Expr::Call(Func::Max, args) => (true, args.clone()),
-                Expr::Call(Func::Min, args) => (false, args.clone()),
-                _ => continue,
+            let Some((f, args)) = offers(self.atoms[n].e.part()) else {
+                continue;
             };
+            let greatest = f != Func::Min;
             let (_, rest) = p.parted(|n| n == m);
             let rest = rest.scale(&Rat::int(1).div(c)?, &self.work)?;
-            let offer = |a: &Expr| self.read(a, false)?.add(&rest, &self.work);
+            let offer = |a: &Expr| self.read(a.part(), false)?.add(&rest, &self.work);
             let offers = args.iter().map(offer).collect::<Option<_>>()?;
             found.push((c.clone(), Choice { greatest, offers }));
         }
@@ -335,7 +333,7 @@ impl Rewriter<'_> {
 
     pub(super) fn multiplied_out(&mut self, p: &Poly) -> Option<Poly> {
         let e = self.expr(p)?;
-        self.read(&e, true)
+        self.read(e.part(), true)
     }
 }
 
@@ -360,6 +358,6 @@ fn square_root(c: &Rat) -> Option<Expr> {
     let under = Rat::nat(c.denominator().clone());
     match (whole(&c.numerator()), whole(&under)) {
         (Some(a), Some(b)) => exact_number(a.div(&b)?),
-        _ => Some(Expr::call1(Func::Sqrt, exact_number(c)?)),
+        _ => Some(call(Func::Sqrt, exact_number(c)?)),
     }
 }

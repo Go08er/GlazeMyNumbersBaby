@@ -148,12 +148,13 @@ fn args() -> Vec<f64> {
 fn compile(src: &str, unit: TrigUnit) -> Option<(Expr, Program)> {
     let text = format!("y={src}");
     let eq = Equation::parse(&text).ok()?;
-    let (_, ast) = eq.explicit()?;
+    let ast = eq.explicit()?.1.part().tree();
     let opts = CompileOptions {
         trig_unit: unit,
         ..CompileOptions::default()
     };
-    Some((ast.clone(), Program::compile_typed(ast, &opts).ok()?))
+    let program = Program::compile_typed(&ast, &opts).ok()?;
+    Some((ast, program))
 }
 
 fn within_ulps(a: f64, b: f64, n: f64) -> bool {

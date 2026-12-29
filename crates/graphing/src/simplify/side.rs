@@ -313,7 +313,7 @@ mod tests {
 
     fn f(s: &str) -> Expr {
         let eq = Equation::parse(&format!("y={s}")).unwrap();
-        eq.explicit().unwrap().1.flat()
+        eq.explicit().unwrap().1.clone()
     }
 
     #[test]

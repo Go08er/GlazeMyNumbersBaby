@@ -4,7 +4,8 @@
 //! prices of their own: they are evaluated otherwise, from a tape.)
 
 use super::IntervalFn;
-use crate::ast::{BinOp, Expr, Func};
+use crate::ast::{BinOp, Func};
+use crate::flat::{Part, View};
 use crate::functions::SMALL_COUNT;
 
 /// The work of an enclosure, and of a series of order 2.
@@ -20,9 +21,8 @@ impl IntervalFn {
     /// The work of [`IntervalFn::enclose`], and of [`IntervalFn::series`] up
     /// to the second derivative, but for [`IntervalFn::factors`].
     pub(crate) fn price(&self) -> Price {
-        let mut all = START;
-        self.expr.visit(&mut |e| all = plus(all, self.price_of(e)));
-        all
+        let of_each = self.part().all().map(|e| self.price_of(e));
+        of_each.fold(START, plus)
     }
 
     /// The rest of that work: nCr and nPr with a constant r multiply its
@@ -31,9 +31,9 @@ impl IntervalFn {
     /// the curve is told of it.
     pub(crate) fn factors(&self) -> Price {
         let mut all = [0, 0];
-        self.expr.visit(&mut |e| {
-            if let Expr::Call(Func::NCr | Func::NPr, args) = e
-                && let Some(r) = args.last().and_then(|r| self.constant(r))
+        for e in self.part().all() {
+            if let View::Call(Func::NCr | Func::NPr, mut args) = e.view()
+                && let Some(r) = args.next().and_then(|r| self.constant(r))
                 && (0.0..=SMALL_COUNT).contains(&r)
                 && r.fract() == 0.0
             {
@@ -41,31 +41,31 @@ impl IntervalFn {
                 let product = [700 + 310 * r, 520 + 950 * r];
                 all = plus(all, [0, 1].map(|n| product[n].saturating_sub(COUNT[n])));
             }
-        });
+        }
         all
     }
 
     /// The price of `e`'s own operation, without its operands'.
-    fn price_of(&self, e: &Expr) -> Price {
-        match e {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => [20, 90],
-            Expr::Neg(_) | Expr::Degrees(_) => [60, 100],
-            Expr::Bin(op, _, b) => match op {
+    fn price_of(&self, e: Part<'_>) -> Price {
+        match e.view() {
+            View::Num(..) | View::Const(_) | View::X | View::Y | View::Var(_) => [20, 90],
+            View::Neg(_) | View::Degrees(_) => [60, 100],
+            View::Bin(op, _, b) => match op {
                 BinOp::Add | BinOp::Sub => [100, 320],
                 BinOp::Mul => [120, 340],
                 BinOp::Div => [180, 860],
                 BinOp::Pow => power(self.constant(b)),
             },
-            Expr::Call(f, _) => function(*f),
+            View::Call(f, _) => function(f),
         }
     }
 
     /// The value of a number or a slider.
-    fn constant(&self, e: &Expr) -> Option<f64> {
+    fn constant(&self, e: Part<'_>) -> Option<f64> {
         let (e, negative) = e.past_signs();
-        let v = match e {
-            Expr::Num(v, _) => *v,
-            Expr::Var(name) => self.vars.0.get(name)?.0,
+        let v = match e.view() {
+            View::Num(v, _) => v,
+            View::Var(name) => self.vars.0.get(name)?.0,
             _ => return None,
         };
         Some(if negative { -v } else { v })

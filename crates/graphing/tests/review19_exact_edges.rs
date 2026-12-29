@@ -53,7 +53,7 @@ fn views_at(text: &str, digits: Option<u8>, unit: TrigUnit, x: f64, a: f64) -> V
         trig_unit: unit,
         variables: &sliders,
     };
-    let (_, ast) = eq.explicit().expect("y = f(x)");
+    let ast = &eq.explicit().expect("y = f(x)").1.part().tree();
     let compiled = match Program::compile_typed(ast, &opts) {
         Err(_) => V::Refused,
         Ok(p) => {

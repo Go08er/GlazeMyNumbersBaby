@@ -59,13 +59,17 @@ fn reference(src: &str, x: f64, digits: Option<u8>) -> R {
         ..Default::default()
     };
     let eq = Equation::parse_with(&format!("y={src}"), opts).unwrap();
-    reval_typed(eq.explicit().unwrap().1, x, TrigUnit::Radians)
+    reval_typed(
+        &eq.explicit().unwrap().1.part().tree(),
+        x,
+        TrigUnit::Radians,
+    )
 }
 
 /// f's Taylor coefficients through order 3 on the box [lo, hi].
 fn series(src: &str, lo: f64, hi: f64) -> graphing::interval::Series {
     let eq = Equation::parse(&format!("y={src}")).unwrap();
-    let (_, f) = eq.explicit().unwrap();
+    let f = &eq.explicit().unwrap().1.part().tree();
     taylor(
         f,
         Interval::new(lo, hi),
@@ -392,11 +396,7 @@ fn a_limit_needs_its_constants_defined() {
     let lim = |src: &str, dir: Dir| {
         let eq = Equation::parse(&format!("y={src}")).unwrap();
         let opts = CompileOptions::default();
-        limit_at(
-            eq.explicit().unwrap().1.flat().part(),
-            dir,
-            &Settings::new(&opts),
-        )
+        limit_at(eq.explicit().unwrap().1.part(), dir, &Settings::new(&opts))
     };
     let c = "floor(sqrt(sin(4)^2+cos(4)^2-1-10^(-30)))";
     for (src, dirs) in [

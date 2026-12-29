@@ -354,7 +354,7 @@ fn counts_far_out_and_next_to_zero_are_drawn() {
     let drawn = |text: &str| {
         let eq = Equation::parse(&format!("y={text}")).unwrap();
         let p = plot(&eq.compile(&opts).unwrap(), &v, &PlotOptions::default());
-        let f = eq.explicit().unwrap().1.clone();
+        let f = eq.explicit().unwrap().1.part().tree();
         let program = Program::compile_typed(&f, &opts).unwrap();
         (p, f, program)
     };

@@ -20,7 +20,7 @@ use graphing::equation::Equation;
 
 fn prog(src: &str, unit: TrigUnit) -> Program {
     let eq = Equation::parse(&format!("y={src}")).unwrap();
-    let (_, ast) = eq.explicit().unwrap();
+    let ast = &eq.explicit().unwrap().1.part().tree();
     Program::compile(
         ast,
         &CompileOptions {
@@ -173,7 +173,7 @@ fn the_reference_keeps_what_a_huge_exponent_leaves_known() {
     use graphing::analysis::truth::{R, reval};
     let eval = |src: &str, x: f64| {
         let eq = Equation::parse(&format!("y={src}")).unwrap();
-        let (_, ast) = eq.explicit().unwrap();
+        let ast = &eq.explicit().unwrap().1.part().tree();
         reval(ast, x, TrigUnit::Radians)
     };
     // 1 to a power beyond the doubles is exactly 1 (1/x at a subnormal x).
@@ -212,7 +212,7 @@ fn the_reference_knows_the_sine_of_a_tiny_angle_in_degrees() {
         (TrigUnit::Grads, std::f64::consts::PI / 200.0),
     ] {
         let eq = Equation::parse("y=sin(x)/x").unwrap();
-        let (_, ast) = eq.explicit().unwrap();
+        let ast = &eq.explicit().unwrap().1.part().tree();
         for x in [-1e-323, 5e-324, 1e-310] {
             match reval(ast, x, unit) {
                 R::V(v) => assert!(ulps(v.f(), k) <= 2.0, "{unit:?} {x:e}: {:e}", v.f()),

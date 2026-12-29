@@ -8,7 +8,7 @@
 use crate::ast::{BinOp, Constant, Expr, Func, Lit};
 use crate::big::{Nat, Rat};
 use crate::error::{EquationError, EvaluationErrorCode};
-use crate::flat::{self, Asks, Below, FromLast, Part, Put, View};
+use crate::flat::{self, Asks, Below, FromLast, Part, Put, View, What};
 use crate::functions::{self as fns, TrigUnit};
 use crate::wide::{self, Wide};
 
@@ -437,7 +437,7 @@ impl Program {
     /// (each `Num(v)` exactly v). For an expression typed by a user,
     /// [`Program::compile_typed`] reads its literals as the decimals typed.
     pub fn compile(expr: &Expr, opts: &CompileOptions<'_>) -> Result<Program, EquationError> {
-        let piece = lower(expr, opts, Reading::FaceValue)?;
+        let piece = lower(expr.flat(), opts, Reading::FaceValue)?;
         let ops = piece.into_code();
         Ok(Program::from_ops(ops))
     }
@@ -451,6 +451,14 @@ impl Program {
     /// is a non-integer power, defined for x ≥ 0 only; `x^(0.1 + 0.9)` is
     /// x¹).
     pub fn compile_typed(expr: &Expr, opts: &CompileOptions<'_>) -> Result<Program, EquationError> {
+        Program::of_flat(expr.flat(), opts)
+    }
+
+    /// The same of the flat form.
+    pub(crate) fn of_flat(
+        expr: flat::Expr,
+        opts: &CompileOptions<'_>,
+    ) -> Result<Program, EquationError> {
         let piece = lower(expr, opts, Reading::Typed)?;
         let ops = piece.into_code();
         Ok(Program::from_ops(ops))
@@ -1325,11 +1333,6 @@ pub(crate) fn written_as(e: Part<'_>, reading: Reading) -> Option<Written> {
     }))
 }
 
-/// Until everything reads the flat form: [`written_as`] of the old one.
-pub(crate) fn written(e: &Expr, reading: Reading) -> Option<Written> {
-    written_as(e.flat().part(), reading)
-}
-
 /// [`written_as`]'s ratio, if it is one.
 pub(crate) fn written_ratio(e: Part<'_>, reading: Reading) -> Option<Ratio> {
     match written_as(e, reading)? {
@@ -1938,7 +1941,7 @@ fn fold_extreme(f: Func, arguments: Below<'_, Fold>) -> Fold {
 
 /// The number that stands for `r` exactly ([`Lit::Folded`] where no double
 /// is it), under a sign if it is below 0; `None` beyond the doubles.
-pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
+pub(crate) fn exact_number(r: Rat) -> Option<flat::Expr> {
     let v = r.to_f64(crate::big::Round::Nearest);
     if !v.is_finite() || (v == 0.0 && !r.is_zero()) {
         return None;
@@ -1949,8 +1952,8 @@ pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
     } else {
         Lit::Folded(crate::ast::Folded::new(r))
     };
-    let n = Expr::Num(v.abs(), lit);
-    Some(if v < 0.0 { Expr::Neg(Box::new(n)) } else { n })
+    let n = flat::Expr::leaf(What::Num(v.abs(), lit));
+    Some(if v < 0.0 { flat::Expr::minus(n) } else { n })
 }
 
 /// For interval evaluation of a typed expression: `e` with each largest
@@ -1962,26 +1965,25 @@ pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
 /// exponent written as a ratio of integers (`x^(1/3)`, a real root) is
 /// kept as written, and so is a value beyond the doubles, and a subtree
 /// too long to fold.
-pub(crate) fn fold_literals(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
+pub(crate) fn fold_literals(e: Part<'_>, opts: &CompileOptions<'_>) -> flat::Expr {
     let as_number = |e: Part<'_>| match fold(e, opts) {
         Fold::Value(r, _) => exact_number(r),
         _ => None,
     };
     // (Written as a ratio, any size: its parities, not its value.)
     let is_written = |exponent: Part<'_>| written_as(exponent, Reading::Typed).is_some();
-    let copy = exact_calls(e.flat(), opts).part().map(|e| {
+    exact_calls(e.to_expr(), opts).part().map(|e| {
         if !is_leaf(e)
             && constant(e)
             && let Some(n) = as_number(e)
         {
-            return Put::Other(n.flat());
+            return Put::Other(n);
         }
         match e.view() {
             View::Bin(BinOp::Pow, a, b) if is_written(b) => Put::Power(a, b.to_expr()),
             _ => Put::Node,
         }
-    });
-    copy.part().tree()
+    })
 }
 
 /// What [`typed_value`] makes of a subtree.
@@ -2498,12 +2500,12 @@ fn pow_kind(b: Part<'_>, opts: &CompileOptions<'_>, lx: Reading) -> PowKind {
     PowKind::Plain
 }
 
-fn lower(e: &Expr, opts: &CompileOptions<'_>, lx: Reading) -> Result<Piece, EquationError> {
+fn lower(e: flat::Expr, opts: &CompileOptions<'_>, lx: Reading) -> Result<Piece, EquationError> {
     let e = match lx {
         // A function of an exact value that rounds onto a number the
         // function turns on: from the value's exact distance to that number.
-        Reading::Typed => exact_calls(e.flat(), opts),
-        Reading::FaceValue => e.flat(),
+        Reading::Typed => exact_calls(e, opts),
+        Reading::FaceValue => e,
     };
     let lowering = Lowering { opts, lx };
     let combine = |e, below: Below<'_, Piece>| lowering.combine(e, below);
@@ -2782,18 +2784,18 @@ mod tests {
     /// Written ratios of any size, reduced first (review 15, R15-M-01).
     #[test]
     fn written_ratios_of_any_size() {
-        let exponent = |src: &str| -> Expr {
+        let exponent = |src: &str| -> flat::Expr {
             let eq = crate::equation::Equation::parse(&format!("y=x^({src})")).unwrap();
-            match eq.explicit().unwrap().1 {
-                Expr::Bin(BinOp::Pow, _, b) => (**b).clone(),
+            match eq.explicit().unwrap().1.part().view() {
+                View::Bin(BinOp::Pow, _, b) => b.to_expr(),
                 e => panic!("{e:?}"),
             }
         };
-        let ratio = |src: &str| written_ratio(exponent(src).flat().part(), Reading::Typed).unwrap();
+        let ratio = |src: &str| written_ratio(exponent(src).part(), Reading::Typed).unwrap();
         // Reduced first: the cube root, and the old fast path's pairs.
         assert_eq!(ratio("1000001/3000003").small(), Some((1, 3)));
         assert_eq!(
-            syntactic_rational(exponent("-2/4").flat().part(), Reading::Typed),
+            syntactic_rational(exponent("-2/4").part(), Reading::Typed),
             Some((-1, 2))
         );
         // Past it: by p's sign and the parities of p and q.
@@ -2808,8 +2810,8 @@ mod tests {
         let r = ratio("1/9007199254740993");
         assert!(r.odd_q() && r.parts() == Some((1, 9007199254740993)));
         // Not written so: a decimal, an expression.
-        assert!(written(&exponent("1.5/3"), Reading::Typed).is_none());
-        assert!(written(&exponent("10^6/3"), Reading::Typed).is_none());
+        assert!(written_as(exponent("1.5/3").part(), Reading::Typed).is_none());
+        assert!(written_as(exponent("10^6/3").part(), Reading::Typed).is_none());
         // x^(1000001/3): sign(x)·|x|^(1000001/3), and at face value too.
         for src in ["x^(1000001/3)", "x^(-1000001/3)", "x^(1/1000001)"] {
             for (x, want) in [(-1.0, -1.0), (1.0, 1.0)] {
@@ -2961,10 +2963,9 @@ mod tests {
     /// its sign; and only what is free of x is folded.
     #[test]
     fn folded_steps_are_written_as_their_exact_value() {
-        let parse = |src: &str| crate::parser::parse_expression(src).unwrap();
-        let folded = |src: &str| fold_literals(&parse(src), &CompileOptions::default());
-        let num = |v: f64| Expr::Num(v, Lit::Exact);
-        let neg = |e: Expr| Expr::Neg(Box::new(e));
+        let parse = |src: &str| crate::parser::parse_expression(src).unwrap().flat();
+        let folded = |src: &str| fold_literals(parse(src).part(), &CompileOptions::default());
+        let (num, neg) = (flat::Expr::exact, flat::Expr::minus);
         assert_eq!(folded("ceil(1.00000000000000000001)"), num(2.0));
         assert_eq!(folded("floor(-1.00000000000000000001)"), neg(num(2.0)));
         assert_eq!(folded("round(-0.5)"), neg(num(1.0)));
@@ -2976,13 +2977,11 @@ mod tests {
             ("floor(9007199254740993.5)", false),
             ("ceil(-9007199254740993.5)", true),
         ] {
-            let e = match folded(src) {
-                Expr::Neg(a) if negative => *a,
-                e if !negative => e,
-                e => panic!("{src}: {e:?}"),
-            };
-            match e {
-                Expr::Num(v, Lit::Folded(r)) => {
+            let e = folded(src);
+            let (size, below_0) = e.part().past_signs();
+            assert_eq!(below_0, negative, "{src}");
+            match size.view() {
+                View::Num(v, Lit::Folded(r)) => {
                     assert_eq!(v, 9007199254740992.0, "{src}");
                     assert_eq!(*r.0, Rat::from_decimal("9007199254740993").unwrap());
                 }
@@ -2990,17 +2989,14 @@ mod tests {
             }
         }
         // Beside x only the part free of it; with x inside, nothing.
-        assert_eq!(
-            folded("x+ceil(1.00000000000000000001)"),
-            Expr::bin(BinOp::Add, Expr::X, num(2.0))
-        );
+        assert_eq!(folded("x+ceil(1.00000000000000000001)"), parse("x+2"));
         assert_eq!(folded("ceil(x+0.5)"), parse("ceil(x+0.5)"));
         // A slider alone is a number: folded at its value.
         let e = parse("ceil(a+0.00000000000000000001)");
         let at = |a: f64| {
             let vars = [("a", a)];
             fold_literals(
-                &e,
+                e.part(),
                 &CompileOptions {
                     trig_unit: TrigUnit::Radians,
                     variables: &vars,

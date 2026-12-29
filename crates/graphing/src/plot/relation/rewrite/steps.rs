@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 
 use super::poly::SPENT;
 use super::*;
-use crate::Equation;
 use crate::plot::relation::field::once_each;
+use crate::{Equation, ast};
 
 thread_local! {
     /// The most work for a relation, where it is to run out earlier.
@@ -15,8 +15,8 @@ thread_local! {
 }
 
 /// `e` as text to read, and node by node: two trees can have one text.
-fn written(e: &Expr) -> String {
-    format!("{e} {:?}", e.flat())
+fn written(e: Part<'_>) -> String {
+    format!("{} {:?}", e.tree(), e.to_expr())
 }
 
 fn claim(c: &Claim) -> String {
@@ -84,7 +84,8 @@ pub(crate) fn relation(eq: &Equation, opts: &CompileOptions<'_>) -> String {
 }
 
 /// What each rule makes of `e`, in turn and from every depth near the last.
-pub(crate) fn rules(e: &Expr, opts: &CompileOptions<'_>) -> String {
+pub(crate) fn rules(e: &ast::Expr, opts: &CompileOptions<'_>) -> String {
+    let e = &e.flat();
     let mut out = String::new();
     let mut spent = 0;
     for depth in [0, MOST_DEPTH - 2, MOST_DEPTH - 1, MOST_DEPTH] {
@@ -113,45 +114,51 @@ fn told(e: &Expr, opts: &CompileOptions<'_>, depth: usize, out: &mut String) {
         )
         .unwrap();
     };
-    let p = r.read(e, false);
+    let p = r.read(e.part(), false);
     say(&r, "read", format!("{p:?}"));
-    let d = r.read(e, true);
+    let d = r.read(e.part(), true);
     say(&r, "multiplied out", format!("{d:?}"));
-    let f = r.factor(e, false);
+    let f = r.factor(e.part(), false);
     say(&r, "factor", format!("{f:?}"));
     for p in [&p, &d].into_iter().flatten() {
         let found = (r.low(p), r.high(p));
         say(&r, "ends", ends(&found));
         let e = r.expr(p);
-        say(&r, "expr", e.as_ref().map_or("none".into(), written));
+        say(
+            &r,
+            "expr",
+            e.as_ref().map_or("none".into(), |e| written(e.part())),
+        );
     }
     for n in 0..r.atoms.len() {
         let found = r.ends_of_atom(n);
         say(&r, "atom", ends(&found));
     }
     let any = |any: Option<Any>| any.as_ref().map_or("none".into(), claims);
-    let zero = r.zero(e);
+    let zero = r.zero(e.part());
     say(&r, "zero", any(zero));
-    let domain = r.conditions(e);
+    let domain = r.conditions(e.part());
     say(&r, "domain", any(domain.clone().map(|all| vec![all])));
     r.learn(&domain.unwrap_or_default());
-    let zero = r.zero(e);
+    let zero = r.zero(e.part());
     say(&r, "zero where defined", any(zero));
-    let alone = r.splits_alone(e);
+    let alone = r.splits_alone(e.part());
     say(&r, "zero alone", any(alone));
-    let shorter = r.shorter(e);
+    let shorter = r.shorter(e.part());
     say(
         &r,
         "shorter",
-        shorter.as_ref().map_or("none".into(), written),
+        shorter
+            .as_ref()
+            .map_or("none".into(), |e| written(e.part())),
     );
     for strict in [false, true] {
         for bounds in [Bounds::Single, Bounds::Between, Bounds::Other] {
-            let sign = r.sign(e, Sign { strict, line: true }, bounds);
+            let sign = r.sign(e.part(), Sign { strict, line: true }, bounds);
             say(&r, "sign", any(sign));
         }
     }
-    let fills = r.may_fill(e);
+    let fills = r.may_fill(e.part());
     say(&r, "fills", fills.to_string());
     let all = r.settle(vec![Claim::Zero(e.clone())], &All::new());
     say(&r, "settled", any(all.map(|all| vec![all])));
@@ -162,6 +169,6 @@ fn told(e: &Expr, opts: &CompileOptions<'_>, depth: usize, out: &mut String) {
             Head::Pow => "power".into(),
             Head::Sum => "sum".into(),
         };
-        writeln!(out, "{head} {} {:?}", written(&a.e), a.args).unwrap();
+        writeln!(out, "{head} {} {:?}", written(a.e.part()), a.args).unwrap();
     }
 }

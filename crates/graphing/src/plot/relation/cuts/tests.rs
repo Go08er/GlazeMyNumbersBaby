@@ -1,5 +1,6 @@
 use super::*;
 use crate::compile::fold_literals;
+use crate::flat::Expr;
 use crate::plot::relation::search::search;
 use crate::plot::relation::{Cell, Cells, Condition, Field, State, Truth, Want};
 use crate::plot::{Cancel, PlotOptions};
@@ -42,7 +43,7 @@ fn condition(text: &str, line: bool) -> Condition {
 
 /// The same with its literals folded, as [`Cuts::new`] takes it.
 fn tree(text: &str) -> Expr {
-    fold_literals(&field_of(text), &CompileOptions::default())
+    fold_literals(field_of(text).part(), &CompileOptions::default())
 }
 
 fn rect(x: (f64, f64), y: (f64, f64)) -> Rect {
@@ -123,8 +124,10 @@ fn a_field_without_steps_poles_and_ends_has_no_cuts() {
     assert!(Cuts::at_zero(&tree("x^2+y^2=25"), &opts).is_none());
     assert!(Cuts::at_zero(&tree("floor(x)=y"), &opts).is_none());
     // An angle in degrees has no value as a number.
-    let degrees = Expr::Degrees(Box::new(Expr::X));
-    let sum = Expr::bin(BinOp::Add, Expr::call1(Func::Floor, Expr::X), degrees);
+    let x = Expr::leaf(What::X);
+    let degrees = Expr::over(What::Degrees, [x.clone()]);
+    let step = Expr::over(What::Call(Func::Floor), [x]);
+    let sum = Expr::over(What::Bin(BinOp::Add), [step, degrees]);
     assert!(Cuts::new(&sum, &opts).is_none());
 }
 
@@ -169,14 +172,17 @@ fn every_operation_agrees_with_the_evaluator() {
     ]
     .map(tree)
     .to_vec();
-    let log = |b, a| Expr::Call(Func::LogBase, vec![b, a]);
-    fields.push(log(Expr::X, Expr::Y));
-    fields.push(log(Expr::X, Expr::num(2.0)));
-    fields.push(log(Expr::num(0.5), Expr::X));
+    let near = |v| What::Num(v, Lit::Near);
+    let two = What::Num(2.0, Lit::Exact);
+    for (b, a) in [(What::X, What::Y), (What::X, two), (near(0.5), What::X)] {
+        let operands = [b, a].map(Expr::leaf);
+        fields.push(Expr::over(What::Call(Func::LogBase), operands));
+    }
     for f in fields {
         let Some(cuts) = Cuts::new(&f, &opts) else {
             // (Only log to a base that is a number has none.)
-            assert!(matches!(f, Expr::Call(Func::LogBase, _)), "{f}");
+            let is_log = matches!(f.part().view(), View::Call(Func::LogBase, _));
+            assert!(is_log, "{f}");
             continue;
         };
         let value = IntervalFn::new(f.clone(), &opts);
@@ -393,7 +399,7 @@ fn a_rectangle_without_width_is_all_there() {
             assert!(inner.iter().any(right), "{text} at {x}: {inner:?}");
             // Nor is a condition decided for want of an entry.
             for (k, wrong) in [(0.0, Truth::False), (1.0, Truth::True)] {
-                let minus = Expr::bin(BinOp::Sub, field_of(text), Expr::exact(v + k));
+                let minus = Expr::bin(BinOp::Sub, field_of(text), Expr::exact(v + k).part());
                 let field = Field::new(&minus, &CompileOptions::default());
                 let field = field.expect("it compiles");
                 let want = Want::Zero;
@@ -685,8 +691,9 @@ fn numbers_that_share_a_double_are_two_arguments() {
     };
     assert_eq!(nodes("floor(x+0.1)-floor(x+0.1000000000000000001)=y"), 2);
     assert_eq!(nodes("floor(x+0.1)-floor(0.10+x)=y"), 1);
-    let near = Expr::Num(0.1, Lit::Near);
-    for e in [near.flat(), Expr::call1(Func::Sin, near).flat()] {
+    let near = Expr::leaf(What::Num(0.1, Lit::Near));
+    let sine = Expr::over(What::Call(Func::Sin), [near.clone()]);
+    for e in [near, sine] {
         assert!(!same_tree(e.part(), e.part()));
     }
 }
@@ -753,7 +760,7 @@ fn nesting_costs_once() {
 
 #[test]
 fn nesting_remainders_does_not_double_the_cut_argument_at_each_step() {
-    // Count the trees given to Field::continuous, where sharing in the
+    // Count the trees given to Compiled::new, where sharing in the
     // list of nodes no longer helps. Each new level needs one more mod.
     let largest = |n| {
         let text = format!("{}x{} + y^2 = 0", "mod(".repeat(n), ",2)".repeat(n));
@@ -1159,13 +1166,12 @@ mod oracle {
     /// edges.
     fn missed(cuts: &Cuts, f: &Expr, r: &Rect) -> Option<(f64, f64)> {
         let (inner, edges) = parts_of(cuts, f, r);
-        let flat = f.flat();
         const N: u32 = 8;
         let on = |iv: Interval, k: u32| iv.lo() + (iv.hi() - iv.lo()) * f64::from(k) / f64::from(N);
         for i in 0..N {
             for j in 0..N {
                 let (x, y) = (on(r.x, i), on(r.y, j));
-                let v = at(flat.part(), &rational(x), &rational(y));
+                let v = at(f.part(), &rational(x), &rational(y));
                 // (No width, no edges.)
                 let edge = (i == 0 && !r.x.is_point()) || (j == 0 && !r.y.is_point());
                 let mut all = inner.iter().chain(edges.iter().filter(|_| edge));
@@ -1190,9 +1196,9 @@ mod oracle {
 
         fn leaf(&mut self) -> Expr {
             match self.below(9) {
-                0..=2 => Expr::X,
-                3..=5 => Expr::Y,
-                k => Expr::num((k - 5) as f64),
+                0..=2 => Expr::leaf(What::X),
+                3..=5 => Expr::leaf(What::Y),
+                k => Expr::exact((k - 5) as f64),
             }
         }
 
@@ -1223,16 +1229,16 @@ mod oracle {
             match self.below(22) {
                 k @ 0..=8 => {
                     let ops = [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div];
-                    Expr::bin(ops[k % 4], a, b.clone())
+                    Expr::bin(ops[k % 4], a, b.part())
                 }
                 9 => {
                     let n = [-3.0, -2.0, -1.0, 0.0, 2.0, 3.0][self.below(6)];
-                    Expr::bin(BinOp::Pow, a, Expr::num(n))
+                    Expr::bin(BinOp::Pow, a, Expr::exact(n).part())
                 }
-                10 | 11 => Expr::Call(Func::Mod, vec![a, b.clone()]),
+                10 | 11 => Expr::over(What::Call(Func::Mod), [a, b.clone()]),
                 k @ 20.. => {
                     let ends = [Func::Sqrt, [Func::Asin, Func::Acosh][self.below(2)]];
-                    Expr::call1(ends[k - 20], a)
+                    Expr::over(What::Call(ends[k - 20]), [a])
                 }
                 k => {
                     let functions = [
@@ -1245,7 +1251,7 @@ mod oracle {
                         [Func::Cot, Func::Csc][self.below(2)],
                         [Func::Abs, Func::Sin][self.below(2)],
                     ];
-                    Expr::call1(functions[k - 12], a)
+                    Expr::over(What::Call(functions[k - 12]), [a])
                 }
             }
         }
@@ -1275,7 +1281,7 @@ mod oracle {
         for n in 0..trees {
             let depth = 2 + n % 3;
             let f = rng.tree(depth);
-            let f = fold_literals(&f, &CompileOptions::default());
+            let f = fold_literals(f.part(), &CompileOptions::default());
             let Some(cuts) = Cuts::new(&f, &CompileOptions::default()) else {
                 continue;
             };

@@ -1427,7 +1427,7 @@ mod tests {
         let at0 = |s: &str, vars: &dyn crate::compile::VariableValues| {
             let e = crate::equation::Equation::parse(&format!("y={s}")).unwrap();
             let e = e.explicit().unwrap().1.clone();
-            eval(e.flat().part(), Ex::int(0), TrigUnit::Radians, vars)
+            eval(e.part(), Ex::int(0), TrigUnit::Radians, vars)
         };
         for s in [
             "x mod a",
@@ -1525,7 +1525,7 @@ mod tests {
         let f = |s: &str, x: Ex, u: TrigUnit| {
             let eq = crate::Equation::parse(&format!("y={s}")).unwrap();
             let (_, e) = eq.explicit().unwrap();
-            eval(e.flat().part(), x, u, &vars)
+            eval(e.part(), x, u, &vars)
         };
         let half_pi = Ex::Pi(q(1, 2));
         assert_eq!(f("cos(x)", half_pi, TrigUnit::Radians), Some(Ex::int(0)));

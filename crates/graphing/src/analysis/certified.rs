@@ -32,7 +32,7 @@ use super::{
     AnalysisData, AsymptoteSide, Family as DataFamily, KeyGraphFeatures, Monotonicity, Parity,
     Periodicity, flags,
 };
-use crate::ast::{self, BinOp, Constant, Func, Lit};
+use crate::ast::{BinOp, Constant, Func, Lit};
 use crate::certify::fun::{Fun, at_path};
 use crate::certify::pole::{self, Found};
 use crate::certify::rows::EndSrc;
@@ -762,7 +762,7 @@ impl<'a> Ctx<'a> {
         let period_enc = piq
             .and_then(certify::rows::piq_interval)
             .map(|iv| Enc::new(iv.lo(), iv.hi()));
-        let fun = Fun::new(&f.part().tree(), *opts, PANEL_BUDGET, cancel);
+        let fun = Fun::new(&f, *opts, PANEL_BUDGET, cancel);
         let mut cx = Ctx {
             f,
             unit,
@@ -1940,12 +1940,12 @@ impl Out {
 
 /// The panel for `f` from its certified analysis.
 pub(super) fn features(
-    f: &ast::Expr,
+    f: &Expr,
     opts: &CompileOptions<'_>,
     a: &Analysis,
     cancel: Option<&AtomicBool>,
 ) -> Option<KeyGraphFeatures> {
-    let cx = Ctx::new(certify::canonical(f.flat().part()), opts, a, cancel);
+    let cx = Ctx::new(certify::canonical(f.part()), opts, a, cancel);
     let mut out = Out {
         k: KeyGraphFeatures::default(),
     };
