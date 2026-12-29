@@ -1218,6 +1218,14 @@ impl ThemeSettings {
             .filter(|_| same)
             .find_map(|(id, field)| Some((id.clone(), field.typing()?)));
         self.building.set(true);
+        // Out of that field first. The window keeps it alive until the next
+        // one has the focus; gone only then, the dialog, which goes by its
+        // own note of the focus, took the focus from the next one.
+        if typing.is_some()
+            && let Some(root) = self.options_box.root()
+        {
+            root.set_focus(gtk::Widget::NONE);
+        }
         while let Some(child) = self.options_box.first_child() {
             self.options_box.remove(&child);
         }
