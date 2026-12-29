@@ -635,6 +635,7 @@ fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, Equa
             return Err(EquationError {
                 code: ErrorCode::General,
                 span: whole,
+                splits: None,
             });
         }
         return Ok(Form::Explicit {

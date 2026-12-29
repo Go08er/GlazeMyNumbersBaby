@@ -105,6 +105,9 @@ pub struct EquationError {
     /// Character range in the input text (char indices). May be empty
     /// (`start == end`) for errors at a position, e.g. end of input.
     pub span: Range<usize>,
+    /// For an ambiguous list, two possible positions for an explicit
+    /// separator. All other direct commas would be decimal.
+    pub splits: Option<[usize; 2]>,
 }
 
 impl EquationError {
@@ -112,6 +115,7 @@ impl EquationError {
         EquationError {
             code: ErrorCode::Syntax(code),
             span,
+            splits: None,
         }
     }
 
@@ -119,6 +123,7 @@ impl EquationError {
         EquationError {
             code: ErrorCode::Evaluation(code),
             span,
+            splits: None,
         }
     }
 

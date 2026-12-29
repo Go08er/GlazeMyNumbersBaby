@@ -1,7 +1,7 @@
 //! Number boundaries in the original text. Only an implicit product can
 //! be a thousands gap: the space in log_2 000 starts the argument instead.
 
-use super::{Call, PResult, ParseOptions, Parser, Range, SyntaxErrorCode, Tok, Token, err};
+use super::{Call, EquationError, Func, Open, PResult, ParseOptions, Parser, Range, SyntaxErrorCode, Tok, Token, err};
 use crate::lexer::literal;
 
 /// How the numbers on a line were read, in character offsets.
@@ -9,6 +9,10 @@ use crate::lexer::literal;
 pub struct Reading {
     /// Whole runs of adjacent numbers, in source order.
     pub spaces: Vec<SpaceRun>,
+    /// Decimal commas, in source order. All other commas separate arguments.
+    pub decimals: Vec<usize>,
+    /// Calls that need an explanation, in source order.
+    pub calls: Vec<CallReading>,
 }
 
 /// Numbers separated by white space where they would otherwise multiply.
@@ -20,64 +24,241 @@ pub struct SpaceRun {
     pub grouped: bool,
 }
 
-#[derive(Default)]
+/// A call where a comma could be mistaken for a decimal separator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallReading {
+    /// The entire call, from its name through the closing bracket.
+    pub span: Range<usize>,
+    /// A comma separating arguments.
+    pub separator: usize,
+    /// The number the comma could instead be part of, or None for the
+    /// only possible split of a list with both kinds of comma.
+    pub alternative: Option<Range<usize>>,
+}
+
 pub(super) struct Scan {
-    /// Index of the number after each implicit multiplication by a number.
-    gaps: Vec<usize>,
+    comma: bool,
+    /// Indexed by token: a multiplication before a number, or a comma
+    /// that belongs to the numbers on either side.
+    gaps: Vec<bool>,
+    joins: Vec<bool>,
+    calls: Vec<CallReading>,
 }
 
 impl Parser<'_> {
-    /// A semicolon makes it the only list separator for this call.
-    pub(super) fn list(&self, call: &Call) -> PResult<()> {
-        let mark = |i: usize| self.text[self.toks[i].span.start];
-        if call.marks.iter().any(|&i| mark(i) == ';')
-            && let Some(&comma) = call.marks.iter().find(|&&i| mark(i) == ',')
-        {
-            return err(SyntaxErrorCode::InvalidToken, self.toks[comma].span.clone());
-        }
-        Ok(())
-    }
-
-
     pub(super) fn gap(&mut self) {
         if let Some(scan) = &mut self.scan
             && let [a, b] = &self.toks[self.pos - 1..=self.pos]
             && matches!((&a.tok, &b.tok), (Tok::Num(..), Tok::Num(..)))
         {
-            scan.gaps.push(self.pos);
+            scan.gaps[self.pos] = true;
         }
     }
+
+    /// The comma has to join here if it cannot end a list argument. A
+    /// bare function can end one, but its unfinished exponent cannot.
+    pub(super) fn compulsory_decimal(&mut self, base: bool) {
+        let Some(scan) = &mut self.scan else { return };
+        let i = self.pos;
+        if !scan.comma || !can_join(self.text, self.toks, i) {
+            return;
+        }
+        let list = self.waiting.iter().rev().find_map(|w| match w.open {
+            Open::Argument(..) => Some(true),
+            Open::Group(_) | Open::Bars(_) | Open::LogBase(..) | Open::Exponent(_) => Some(false),
+            _ => None,
+        });
+        if base || list != Some(true) {
+            scan.joins[i] = true;
+            self.pos += 2;
+        }
+    }
+
+    /// Resolve only the separators this call actually reached. Do not
+    /// try a different reading because of a domain or evaluation error.
+    pub(super) fn list(&mut self, call: &mut Call) -> PResult<()> {
+        let span = call.name.start..self.prev_end();
+        let scan = self.scan.as_mut().unwrap();
+        let at = |i: usize| self.toks[i].span.start;
+        let semi = |i: usize| self.text[at(i)] == ';';
+        let can = |i| can_join(self.text, self.toks, i);
+        let marks = &call.marks;
+        if marks.iter().copied().any(semi) {
+            for &i in marks {
+                if !semi(i) {
+                    if !scan.comma || !can(i) || (i >= 2 && scan.joins[i - 2]) {
+                        return err(SyntaxErrorCode::InvalidToken, self.toks[i].span.clone());
+                    }
+                    scan.joins[i] = true;
+                    call.arguments -= 1;
+                }
+            }
+            return Ok(());
+        }
+
+        let (min, max) = match call.func {
+            Func::Log => (1, 2),
+            Func::LogBase => (1, 1), // log_ already supplied the base
+            f => f.arity(),
+        };
+        // An existing list always wins. Even in a point language a
+        // grouped number can warrant showing the split (max(1 000,5)).
+        if (min..=max).contains(&(marks.len() + 1)) {
+            if min < max && let Some(i) = marks.iter().copied().find(|&i| can(i)) {
+                scan.calls.push(CallReading {
+                    span,
+                    separator: at(i),
+                    alternative: Some(self.toks[i - 1].span.start..self.toks[i + 1].span.end),
+                });
+            }
+            return Ok(());
+        }
+        if !scan.comma {
+            return Ok(()); // ordinary arity error
+        }
+        let split = if max == 1 {
+            if marks.iter().any(|&i| !can(i)) || marks.windows(2).any(|p| p[0] + 2 == p[1]) {
+                return Ok(());
+            }
+            None
+        } else {
+            match splits(marks, can).as_slice() {
+                [] => return Ok(()),
+                &[i] => {
+                    scan.calls.push(CallReading { span, separator: at(i), alternative: None });
+                    Some(i)
+                }
+                &[i, j, ..] => {
+                    let mut error = EquationError::syntax(SyntaxErrorCode::IncorrectNumParameter, span);
+                    error.splits = Some([at(j), at(i)]);
+                    return Err(error);
+                }
+            }
+        };
+        for &i in marks {
+            if Some(i) != split {
+                scan.joins[i] = true;
+                call.arguments -= 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A decimal joins two touching ASCII integers, never a point number,
+/// subscript, superscript or the digits across a space.
+fn can_join(text: &[char], toks: &[Token], i: usize) -> bool {
+    let Some([a, mark, b]) = toks.get(i - 1..=i + 1) else { return false };
+    let integer = |t: &Token| {
+        matches!(t.tok, Tok::Num(..)) && text[t.span.clone()].iter().all(char::is_ascii_digit)
+    };
+    mark.tok == Tok::Comma && text[mark.span.start] == ','
+        && a.span.end == mark.span.start && mark.span.end == b.span.start
+        && integer(a) && integer(b)
+}
+
+/// Which single separator can remain? An unjoinable comma has to stay.
+/// Two joins sharing a numeral require one of those two to stay. After
+/// the first restriction at most two candidates need checking.
+fn splits(marks: &[usize], can: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut choices: Option<Vec<usize>> = None;
+    let mut restrict = |possible: &[usize]| match &mut choices {
+        None => choices = Some(possible.to_vec()),
+        Some(c) => c.retain(|i| possible.contains(i)),
+    };
+    for (n, &i) in marks.iter().enumerate() {
+        if !can(i) {
+            restrict(&[i]);
+        }
+        if n > 0 && marks[n - 1] + 2 == i {
+            restrict(&marks[n - 1..=n]);
+        }
+    }
+    choices.unwrap_or_else(|| marks[..2].to_vec())
 }
 
 /// Walk the same grammar once to locate the gaps, then combine only the
 /// numbers that belong together. Depth is measured on the final tree.
-pub(super) fn resolve(
+pub(crate) fn resolve(
     text: &[char],
     toks: &mut Vec<Token>,
     opts: ParseOptions,
 ) -> PResult<Reading> {
     let numbers = |ts: &[Token]| ts.iter().all(|t| matches!(t.tok, Tok::Num(..)));
-    if !text.contains(&';') && !toks.windows(2).any(numbers) {
+    if !(text.contains(&';') || opts.decimal_comma && text.contains(&',')
+        || toks.windows(2).any(numbers))
+    {
         return Ok(Reading::default());
     }
     let mut parser = Parser::new(text, toks);
-    parser.scan = Some(Scan::default());
+    parser.scan = Some(Scan {
+        comma: opts.decimal_comma,
+        gaps: vec![false; toks.len()],
+        joins: vec![false; toks.len()],
+        calls: Vec::new(),
+    });
     parser.input()?;
     let scan = parser.scan.take().unwrap();
     let mut reading = Reading::default();
-    let mut gaps = scan.gaps.into_iter().peekable();
-    while let Some(gap) = gaps.next() {
-        let mut last = gap;
-        while gaps.next_if_eq(&(last + 1)).is_some() {
-            last += 1;
+    let spans = scan.numbers(text, toks, &mut reading);
+    merge(text, toks, opts, spans.into_iter())?;
+    // Extend the alternative over grouped digits on either side.
+    for mut call in scan.calls {
+        if let Some(other) = &mut call.alternative {
+            let mut grouped = false;
+            let first = reading.spaces.partition_point(|r| r.span.end <= other.start);
+            for run in &reading.spaces[first..] {
+                if run.span.start >= other.end {
+                    break;
+                }
+                if run.grouped {
+                    other.start = other.start.min(run.span.start);
+                    other.end = other.end.max(run.span.end);
+                    grouped = true;
+                }
+            }
+            if !opts.decimal_comma && !grouped {
+                continue;
+            }
         }
-        let span = toks[gap - 1].span.start..toks[last].span.end;
-        let grouped = thousands(&text[span.clone()]);
-        reading.spaces.push(SpaceRun { span, grouped });
+        reading.calls.push(call);
     }
-    let groups = reading.spaces.iter().filter(|s| s.grouped);
-    merge(text, toks, opts, groups.map(|s| s.span.clone()))?;
+    reading.calls.sort_by_key(|c| c.span.start);
     Ok(reading)
+}
+
+impl Scan {
+    /// First resolve decimals, then take the entire run across spaces.
+    /// If it isn't grouped, the decimals still belong together.
+    fn numbers(&self, text: &[char], toks: &[Token], reading: &mut Reading) -> Vec<Range<usize>> {
+        let mut spans = Vec::new();
+        let mut i = 0;
+        while i < toks.len() {
+            let first = i;
+            let before = spans.len();
+            loop {
+                if self.joins.get(i + 1) == Some(&true) {
+                    reading.decimals.push(toks[i + 1].span.start);
+                    spans.push(toks[i].span.start..toks[i + 2].span.end);
+                    i += 2;
+                }
+                i += 1;
+                if self.gaps.get(i) != Some(&true) {
+                    break;
+                }
+            }
+            if i > first + 1 && self.gaps[first + 1..i].contains(&true) {
+                let span = toks[first].span.start..toks[i - 1].span.end;
+                let grouped = thousands(&text[span.clone()]);
+                if grouped {
+                    spans.truncate(before);
+                    spans.push(span.clone());
+                }
+                reading.spaces.push(SpaceRun { span, grouped });
+            }
+        }
+        spans
+    }
 }
 
 /// Read from the original digits, never the rounded values of the parts.

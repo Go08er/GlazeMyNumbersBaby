@@ -41,8 +41,10 @@
 //! `parser_cases.rs` checks each text in `parser.tsv` four ways. Each
 //! must give the recorded expression or the same error at the same place.
 
-mod numbers;
-pub use numbers::{Reading, SpaceRun};
+#[cfg(test)]
+mod comma_cases;
+pub(crate) mod numbers;
+pub use numbers::{CallReading, Reading, SpaceRun};
 
 use crate::ast::{BinOp, Func, Lit};
 use crate::error::{EquationError, EvaluationErrorCode, SyntaxErrorCode};
@@ -99,17 +101,27 @@ fn too_complex(span: Range<usize>) -> EquationError {
 /// [`MAX_DEPTH`], or producing an expression deeper than
 /// [`MAX_TREE_DEPTH`] is rejected with `EquationTooComplexToPlot`.
 pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, EquationError> {
+    read(input, opts, false)
+}
+
+/// Only the certificate checker and its original parser corpus need the
+/// older number conventions. Both use the same expression grammar.
+pub(crate) fn read(input: &str, opts: ParseOptions, legacy: bool) -> Result<ParsedInput, EquationError> {
     let length = input.chars().count();
     if length > MAX_EXPRESSION_LEN {
         return Err(too_complex(0..length));
     }
     let text: Vec<char> = input.chars().collect();
-    let mut toks = tokenize(input, opts)?;
+    let mut toks = tokenize(input, opts, legacy)?;
     if toks.is_empty() {
         return err(SyntaxErrorCode::EmptyExpression, 0..text.len());
     }
     let function_name = take_function_head(&mut toks);
-    let reading = numbers::resolve(&text, &mut toks, opts)?;
+    let reading = if legacy {
+        Reading::default()
+    } else {
+        numbers::resolve(&text, &mut toks, opts)?
+    };
     let mut parsed = Parser::new(&text, &toks).input()?;
     parsed.reading = reading;
     parsed.function_name = function_name;
@@ -431,12 +443,16 @@ impl<'a> Parser<'a> {
     /// has of its operand so far.
     fn node(&mut self, what: What) {
         let start = self.waiting.last().map_or(0, |w| w.operand);
-        cover(&mut self.nodes, what, start);
+        if self.scan.is_none() {
+            cover(&mut self.nodes, what, start);
+        }
     }
 
     fn leaf(&mut self, what: What) {
         let start = self.nodes.len();
-        cover(&mut self.nodes, what, start);
+        if self.scan.is_none() {
+            cover(&mut self.nodes, what, start);
+        }
     }
 
     /// Reads the signs before an operand that takes in `takes`.
@@ -475,6 +491,7 @@ impl<'a> Parser<'a> {
                 let Some(what) = leaf(&t.tok) else {
                     return unexpected(t);
                 };
+                self.compulsory_decimal(false);
                 self.leaf(what);
                 return Ok(Next::Operator);
             }
@@ -524,6 +541,7 @@ impl<'a> Parser<'a> {
         let Some(what) = leaf(&t.tok) else {
             return unexpected(t);
         };
+        self.compulsory_decimal(true);
         self.leaf(what);
         self.arguments(call)
     }
@@ -693,9 +711,9 @@ impl<'a> Parser<'a> {
     }
 
     /// Writes a call whose arguments are all there, and its exponent.
-    fn call(&mut self, call: Call) -> PResult<()> {
+    fn call(&mut self, mut call: Call) -> PResult<()> {
         if self.scan.is_some() && !call.marks.is_empty() {
-            self.list(&call)?;
+            self.list(&mut call)?;
         }
         let func = match (call.func, call.arguments) {
             (Func::Log, 2) => Func::LogBase,
@@ -705,6 +723,10 @@ impl<'a> Parser<'a> {
         if !(least..=most).contains(&call.arguments) {
             let span = call.name.start..self.prev_end();
             return err(SyntaxErrorCode::IncorrectNumParameter, span);
+        }
+        // The scan needs the call as an operand, never its value or tree.
+        if self.scan.is_some() {
+            return Ok(());
         }
         let Some(exponent) = call.exponent else {
             self.node(What::Call(func));

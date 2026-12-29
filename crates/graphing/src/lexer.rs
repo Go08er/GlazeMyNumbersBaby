@@ -97,11 +97,11 @@ pub(crate) struct Token {
     pub span: Range<usize>,
 }
 
-/// Options affecting tokenization.
+/// Options affecting how numbers are read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParseOptions {
-    /// Use `,` as the decimal separator and `;` as the argument separator
-    /// (the original's `DecimalCommaAndListSemicolon` localization).
+    /// Also accept a decimal comma where the grammar allows it. A point
+    /// is always decimal and a semicolon always separates arguments.
     pub decimal_comma: bool,
     /// Each number typed is rounded on entry to this many significant
     /// decimal digits, half away from zero (`round_decimal`), and the
@@ -238,11 +238,15 @@ fn is_letter(c: char) -> bool {
     c != 'π' && c != 'Π' && normalize_letter(c).is_alphabetic()
 }
 
-pub(crate) fn tokenize(input: &str, opts: ParseOptions) -> Result<Vec<Token>, EquationError> {
+pub(crate) fn tokenize(
+    input: &str,
+    opts: ParseOptions,
+    legacy: bool,
+) -> Result<Vec<Token>, EquationError> {
     let chars: Vec<char> = input.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
-    let (decimal_sep, list_sep) = if opts.decimal_comma {
+    let (decimal_sep, list_sep) = if legacy && opts.decimal_comma {
         (',', ';')
     } else {
         ('.', ',')
@@ -362,7 +366,7 @@ pub(crate) fn tokenize(input: &str, opts: ParseOptions) -> Result<Vec<Token>, Eq
                 }
                 _ => single(Tok::Rel(RelOp::Eq)),
             },
-            c if c == list_sep || c == ';' => single(Tok::Comma),
+            c if c == list_sep || (!legacy && c == ';') => single(Tok::Comma),
             _ => {
                 return Err(EquationError::syntax(
                     SyntaxErrorCode::InvalidToken,
@@ -617,7 +621,7 @@ mod tests {
     }
 
     fn toks(s: &str) -> Vec<Tok> {
-        tokenize(s, ParseOptions::default())
+        tokenize(s, ParseOptions::default(), false)
             .unwrap()
             .into_iter()
             .map(|t| t.tok)
@@ -659,12 +663,12 @@ mod tests {
 
     #[test]
     fn number_errors() {
-        let e = tokenize("7.3.2", ParseOptions::default()).unwrap_err();
+        let e = tokenize("7.3.2", ParseOptions::default(), false).unwrap_err();
         assert_eq!(
             e.code,
             crate::error::ErrorCode::Syntax(SyntaxErrorCode::TooManyDecimalPoints)
         );
-        let e = tokenize("3+.+4", ParseOptions::default()).unwrap_err();
+        let e = tokenize("3+.+4", ParseOptions::default(), false).unwrap_err();
         assert_eq!(
             e.code,
             crate::error::ErrorCode::Syntax(SyntaxErrorCode::DecimalPointWithoutDigits)
@@ -673,18 +677,17 @@ mod tests {
     }
 
     #[test]
-    fn decimal_comma() {
-        let t: Vec<Tok> = tokenize(
-            "root(2,5; 3)",
-            ParseOptions {
-                decimal_comma: true,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .into_iter()
-        .map(|t| t.tok)
-        .collect();
+    fn decimal_comma_after_resolving_the_call() {
+        let text = "root(2,5; 3)";
+        let opts = ParseOptions {
+            decimal_comma: true,
+            ..Default::default()
+        };
+        let mut tokens = tokenize(text, opts, false).unwrap();
+        crate::parser::numbers::resolve(&text.chars().collect::<Vec<_>>(), &mut tokens, opts)
+            .unwrap();
+        assert_eq!(tokens[2].span, 5..8);
+        let t: Vec<Tok> = tokens.into_iter().map(|t| t.tok).collect();
         assert_eq!(
             t,
             vec![
@@ -735,7 +738,7 @@ mod tests {
                 Tok::Num(v, lit) => Some((v, lit.digits().map(str::to_string))),
                 _ => None,
             };
-            let toks = tokenize(s, opts).unwrap();
+            let toks = tokenize(s, opts, false).unwrap();
             toks.into_iter().filter_map(of).collect()
         };
         assert_eq!(

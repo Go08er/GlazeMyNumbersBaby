@@ -1,4 +1,4 @@
-//! Parser answers, one text per line, sorted by the expanded input.
+//! Parser answers under the conventions through 0.5.1, one text per line, sorted by the expanded input.
 //! The recorder in the commit that added the file took every text in src,
 //! tests and examples that parsed at least one way.
 //! For the rest it kept the three shortest per error, offending text and
@@ -158,6 +158,28 @@ fn answers(read: [Result<ParsedInput, EquationError>; 4]) -> String {
     }
 }
 
+/// The original snapshots exercise all four ways old certificates could
+/// have been written. Run the same corpus through the current reader too:
+/// every successful point-mode parse must keep its meaning in both modes.
+/// None of the valid inputs in this corpus has a real thousands gap.
+fn current(text: &str, opts: ParseOptions) {
+    let point = ParseOptions { decimal_comma: false, ..opts };
+    let old = crate::parser::read(text, point, true);
+    let new = crate::parser::parse_input(text, opts);
+    if old.is_ok() || !(text.contains(';') || opts.decimal_comma && text.contains(',')) {
+        assert_eq!(answer(new), answer(old), "{text:?} {opts:?}");
+    } else if let Ok(parsed) = new {
+        // Newly valid spellings must be expressible by the old grammar.
+        let mut explicit: Vec<_> = text.chars().collect();
+        for i in &parsed.reading.decimals {
+            explicit[*i] = '.';
+        }
+        let explicit = explicit.into_iter().collect::<String>().replace(';', ",");
+        let reference = crate::parser::read(&explicit, point, true);
+        assert_eq!(answer(Ok(parsed)), answer(reference), "{text:?} {opts:?}");
+    }
+}
+
 /// For a deliberate change, keep the inputs and replace only the answers:
 /// `GRAPHING_UPDATE_PARSER=1 cargo test -p graphing --lib parser_cases::recorded`.
 /// Check the changed lines with `git diff -- crates/graphing/parser.tsv`.
@@ -173,7 +195,10 @@ fn recorded() {
         let (source, expected) = line.split_once('\t').unwrap();
         let text = expand(source);
         assert!(previous.as_ref().is_none_or(|p| p < &text), "{source}");
-        let actual = answers(WAYS.map(|w| crate::parser::parse_input(&text, w)));
+        let actual = answers(WAYS.map(|w| crate::parser::read(&text, w, true)));
+        for opts in WAYS {
+            current(&text, opts);
+        }
         if update {
             writeln!(out, "{source}\t{actual}").unwrap();
         } else {
