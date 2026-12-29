@@ -87,6 +87,9 @@ mod imp {
         pub trace: RefCell<Option<(EquationId, TracePoint)>>,
         pub draw_in: RefCell<HashMap<EquationId, Instant>>,
         pub drag_origin: Cell<Option<Viewport>>,
+        /// A wheel step or a slider change has no matching release here.
+        pub stepped: Cell<bool>,
+        pub light_outline: Cell<bool>,
         pub zoom_origin: Cell<Option<(Viewport, f64, f64)>>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         /// The window asked whether it can be seen.
@@ -123,6 +126,8 @@ mod imp {
                 trace: RefCell::new(None),
                 draw_in: RefCell::default(),
                 drag_origin: Cell::new(None),
+                stepped: Cell::new(false),
+                light_outline: Cell::new(false),
                 zoom_origin: Cell::new(None),
                 tick: RefCell::new(None),
                 suspended: RefCell::default(),
@@ -366,6 +371,13 @@ impl GraphView {
 
     /// Re-sample everything (equations, variables or units changed).
     pub fn invalidate(&self) {
+        if self
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|w| w.is::<gtk::Scale>())
+        {
+            self.imp().stepped.set(true);
+        }
         self.imp().jobs.borrow_mut().graph_changed();
         self.discard_drawing();
     }
@@ -472,10 +484,11 @@ impl GraphView {
                 let id = glib::timeout_add_local_full(TRACE_TICK, after, ticks);
                 imp.trace_tick.replace(Some(id));
             }
-        } else if self.end_ticks()
-            && let Some((_, t)) = imp.trace.borrow().as_ref()
-        {
-            crate::a11y::announce(self, &t.spoken_text());
+        } else if self.end_ticks() {
+            self.end_move();
+            if let Some((_, t)) = imp.trace.borrow().as_ref() {
+                crate::a11y::announce(self, &t.spoken_text());
+            }
         }
     }
 
@@ -647,6 +660,12 @@ impl GraphView {
         self.imp().tick.replace(Some(id));
     }
 
+    fn end_move(&self) {
+        if self.imp().light_outline.get() {
+            self.queue_draw();
+        }
+    }
+
     fn setup_input(&self) {
         let drag = gtk::GestureDrag::new();
         let weak = self.downgrade();
@@ -667,6 +686,13 @@ impl GraphView {
                 g.set_vp(vp);
             }
         });
+        let weak = self.downgrade();
+        drag.connect_drag_end(move |_, _, _| {
+            if let Some(g) = weak.upgrade() {
+                g.imp().drag_origin.take();
+                g.end_move();
+            }
+        });
         self.add_controller(drag);
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -684,6 +710,7 @@ impl GraphView {
                 .get()
                 .unwrap_or((vp.width / 2.0, vp.height / 2.0));
             g.imp().anim.set(None);
+            g.imp().stepped.set(true);
             vp.wheel_zoom(px, py, -dy * Viewport::WHEEL_DELTA_LINE);
             g.set_manual(true);
             g.set_vp(vp);
@@ -708,6 +735,13 @@ impl GraphView {
                 vp.zoom_about_pixel(cx, cy, 1.0 / scale.max(0.05));
                 g.set_manual(true);
                 g.set_vp(vp);
+            }
+        });
+        let weak = self.downgrade();
+        zoom.connect_end(move |_, _| {
+            if let Some(g) = weak.upgrade() {
+                g.imp().zoom_origin.take();
+                g.end_move();
             }
         });
         self.add_controller(zoom);
@@ -1034,9 +1068,30 @@ impl GraphView {
             label(&layout, x, (y + cap / 2.0).round());
         }
 
+        // A heavy plot's texture moves as a whole. Keep it and copies at
+        // full quality. Only lighten strokes we redraw on each move.
+        if on_screen {
+            imp.light_outline.set(false);
+        }
+        let stepped = on_screen && imp.stepped.take();
         let paths = if on_screen && let Some(paths) = self.draw_picture(s, &style, &look, &vp) {
             paths
         } else {
+            if on_screen && look.outline.is_some() {
+                if stepped {
+                    // Use the graph's next tick, coalesced with any further step.
+                    self.ensure_ticking();
+                }
+                if stepped
+                    || imp.drag_origin.get().is_some()
+                    || imp.zoom_origin.get().is_some()
+                    || imp.anim.get().is_some()
+                    || imp.trace_keys.get().held()
+                {
+                    imp.light_outline.set(true);
+                    look.strokes = MOVING_STROKES;
+                }
+            }
             let paths = self.paths(&vp);
             self.draw_plots(s, &style, &look, &vp, &paths);
             paths
@@ -1286,17 +1341,29 @@ impl GraphView {
         // A later curve's outline mustn't cut an earlier curve in two.
         // Keep both passes at the same instant as the lines grow.
         if let Some(edge) = look.outline {
-            for outline in [Some(edge), None] {
-                for &(p, color, drawn) in &curves {
-                    // Solid, so that no outline shows inside it.
-                    if outline.is_none()
-                        && self.quick_plot()
-                        && let Some(area) = &p.dense
-                    {
-                        s.append_fill(area, gsk::FillRule::Winding, &rgba3(color, drawn));
-                    }
-                    self.draw_curve(s, look, p, color, drawn, outline);
+            let shared = gsk::PathBuilder::new();
+            for &(p, color, drawn) in &curves {
+                self.draw_curve(s, look, p, color, drawn, Some((edge, &shared)));
+            }
+            let path = shared.to_path();
+            if !path.is_empty() {
+                for &(grow, opacity) in look.strokes {
+                    let width = self.line_width() as f32 + grow * edge.width;
+                    s.append_stroke(
+                        &path,
+                        &stroke(width, &[]),
+                        &rgba(alpha(edge.color, opacity)),
+                    );
                 }
+            }
+            for (p, color, drawn) in curves {
+                // Solid, so that no outline shows inside it.
+                if self.quick_plot()
+                    && let Some(area) = &p.dense
+                {
+                    s.append_fill(area, gsk::FillRule::Winding, &rgba3(color, drawn));
+                }
+                self.draw_curve(s, look, p, color, drawn, None);
             }
         }
     }
@@ -1309,7 +1376,7 @@ impl GraphView {
         p: &PlotPaths,
         color: [f32; 3],
         drawn: f32,
-        outline: Option<Border>,
+        outline: Option<(Border, &gsk::PathBuilder)>,
     ) {
         let width = self.imp().line_width.get() as f32;
         // The curve is cut away inside its holes ((x²−1)/(x−1) at 1).
@@ -1335,10 +1402,18 @@ impl GraphView {
             if part.curve.is_empty() {
                 continue;
             }
-            if let Some(edge) = outline {
-                // Fade out in three strokes. A blur would have to be
-                // recomputed over the whole plot on each drag.
-                for (grow, opacity) in [(5.0, 0.16), (3.2, 0.42), (2.0, 0.75)] {
+            if let Some((edge, shared)) = outline {
+                // Share one mask per width. Keep Cairo's long lines in
+                // groups, and each dash pattern and cutout on its own.
+                if dash.is_empty()
+                    && p.holes.is_none()
+                    && width == self.line_width() as f32
+                    && let [(path, _)] = part.curve.as_slice()
+                {
+                    shared.add_path(path);
+                    continue;
+                }
+                for &(grow, opacity) in look.strokes {
                     let width = width + grow * edge.width;
                     part.stroke(s, width, dash, rgb3(edge.color), edge.color[3] * opacity);
                 }
@@ -1353,7 +1428,7 @@ impl GraphView {
             part.stroke(s, width, dash, color, 1.0);
         }
         let (extra, ink) = match outline {
-            Some(edge) => (2.0 * edge.width, rgba(alpha(edge.color, drawn))),
+            Some((edge, _)) => (2.0 * edge.width, rgba(alpha(edge.color, drawn))),
             None => (0.0, rgba3(color, drawn)),
         };
         if let Some(points) = &p.points {
@@ -1733,6 +1808,11 @@ fn append_striped(
     s.pop();
 }
 
+// Extra widths of the outline and the fraction of its colour at each.
+// While moving, approximate the three bands with one of similar weight.
+const MOVING_STROKES: &[(f32, f32)] = &[(3.0, 0.80)];
+const RESTING_STROKES: &[(f32, f32)] = &[(5.0, 0.16), (3.2, 0.42), (2.0, 0.75)];
+
 /// What the canvas is drawn with, from the style (`graph.canvas`).
 struct Look {
     background: Paint,
@@ -1744,6 +1824,7 @@ struct Look {
     axis: (Rgba, f32),
     label: Text,
     outline: Option<Border>,
+    strokes: &'static [(f32, f32)],
     fill_opacity: f32,
     /// Blur, width (times the line's), opacity.
     glow: Option<(f32, f32, f32)>,
@@ -1879,6 +1960,7 @@ impl Look {
             },
             outline: border(style.get("graph.canvas.outline"))
                 .filter(|edge| edge.width > 0.0 && edge.color[3] > 0.0),
+            strokes: RESTING_STROKES,
             fill_opacity: style.number("graph.canvas.fill_opacity"),
             glow,
             hair_opacity: style.number("graph.canvas.trace.hair_opacity"),
