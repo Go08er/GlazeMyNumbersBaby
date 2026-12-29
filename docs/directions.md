@@ -136,14 +136,21 @@ owner's rulings after it, which are kept outside this repository.
 
 - **No recursion in code written for this project.** Libraries may still use
   it inside themselves, and so may what a base project already had before we
-  changed it; our Rust port of Windows Calculator's engine is ours. What
-  counts is any function that calls itself, directly or through others,
-  closures included — in the apps, tests, tools, scripts, and themes' Luau
-  and modules — and any type that contains itself, because copying,
-  comparing and dropping it is recursion written by the compiler. Use a loop
-  with a list of its own instead, with the same results and the same limits
-  on depth and size — limits people meet today stay or get higher, never
-  lower.
+  changed it; our Rust port of Windows Calculator's engine is ours. The rule
+  holds in the apps, tests, tools, scripts, and themes' Luau and modules. In
+  Rust the measure is the compiled program: what counts is a function that
+  can be entered again before it has returned, directly or through other
+  code (another function, a closure, a trait object or a library's
+  callback), and any type that contains itself, because copying, comparing
+  and dropping it is recursion written by the compiler. A general helper
+  used inside its own closure with another closure (`map` in `map`, our
+  `Part::up` in `Part::up`, a table in a table of the themes' SDK) doesn't
+  count: that is loops within loops, their depth written in the source. In
+  Python, Luau and shell scripts, which we don't compile, what counts is any
+  function that calls itself, directly or through others, closures included.
+  Use a loop with a list of its own instead, with the same results and the
+  same limits on depth and size — limits people meet today stay or get
+  higher, never lower.
 
   Handlers and timers don't count if the call that set them up has returned
   by the time they run; a handler that sets off its own signal while it is
