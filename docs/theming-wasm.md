@@ -40,7 +40,7 @@ themes GMNB ships) or `modules/`.
    crate-type = ["cdylib"]
 
    [dependencies]
-   gmnb-sdk = { git = "https://github.com/Go08er/GlazeMyNumbersBaby", tag = "v0.5.0", features = ["panic-handler"] }
+   gmnb-sdk = { git = "https://github.com/Go08er/GlazeMyNumbersBaby", tag = "v0.5.1", features = ["panic-handler"] }
 
    [profile.release]
    lto = true
@@ -56,7 +56,8 @@ themes GMNB ships) or `modules/`.
    in place of `git` and `tag` does the same. The SDK of `v0.4.0` has the
    encoder but not the helpers below, [`theme`, `style` and
    `options`](#the-sdks-helpers): with it, a build script writes the table,
-   as GMNB 0.4.0's template did.)
+   as GMNB 0.4.0's template did. A slider's `.fine(…)` needs the SDK of
+   `v0.5.1`.)
 
    `.cargo/config.toml`: so that `cargo build` makes WebAssembly, with
    SIMD (GMNB turns relaxed SIMD off: don't enable it):
@@ -675,7 +676,7 @@ The imports that read what a hook is told take a field's number:
 | `ctx_number` | 0 dark, 1 opacity, 2 motion, 3 there is an accent, 4–6 its r, g, b, 7 the desktop font's size; `ctx_text` 0 its family |
 | `key_number(cell, field)` | 0 id, 1–4 rect, 5 row, 6 col, 7 radius, 8 enabled, 9 hovered, 10 pressed, 11 checked; `key_word(cell, 0)` its kind |
 | `value_number` | 0 there is a value, 1 size, 2–5 rect, 6–9 band, 10 error, 11 set against the end, 12 the change's age, 13 its first glyph (from 1), 14 glyphs, 15 the old value is there, 16 its size, 17–20 its rect, 21 its glyphs; `value_word` 0 role (calculator, converter, date), 1 the change's kind (typing, result, replace, error) |
-| `glyph_number(previous, i, field)` (`i` from 0, where `glyph`'s index is from 1) | 0 x, 1 y, 2 w, 3 h |
+| `glyph_number(previous, i, field)` (`i` from 0, where `glyph`'s index is from 1) | 0 x, 1 y, 2 w, 3 h. Where a value too long for its place is cut, `value_text` and the indices keep the whole value: a character left out is 0 wide, and the last one left out at each cut has the box of the ellipsis, which `glyph` draws as "…" |
 | `ctx_base_number` | 0 radius, 1 row_radius, 2 card_radius; then each text style's size and weight: body 3, 4; strong 5, 6; small 7, 8; caption 9, 10; key 11, 12; title 13, 14 |
 | `picture_number` | 0 width, 1 height, 2 frames, 3 duration |
 | `paint_gradient`'s placement | 12 `f64`: angle, at x, y, from x, y, to x, y, center x, y, radius, radius_y, extent (closest-side, farthest-side, closest-corner, farthest-corner); NaN for one not given |
