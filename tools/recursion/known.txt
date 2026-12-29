@@ -53,24 +53,38 @@ calls crates/graphing/src/plot/relation/rewrite/zero.rs Rewriter::zero_of_sum
 # Types that contain themselves.
 type graphing::ast::Expr
 
-# Functions that make a closure which leads back to them, and hold it or hand it to
-# a library. A handler or a timer isn't recursion when the call that set it up has
-# returned before it runs; one that sets off its own signal while it is still
-# running is. Those in crates/graphing are recursion. Those in apps/gmnb are to be
-# looked at one by one; what is fine stays here, with a word on why.
+# The check sees a way back through a closure. These calls don't nest.
+# After the paint, a timer starts the next step.
 may apps/gmnb/src/bench.rs Bench::next
+# Both callers are fresh workers. The app owns the main context while it
+# runs, so invoke queues the result. Off the loop a worker has no Hub or
+# waiting job of its own, even if invoke runs the closure there and then.
 may apps/gmnb/src/compile.rs arrived
+# Both retries set a timer and return.
 may apps/gmnb/src/main.rs focus_now
+# On each retry the timer is the last thing set up before returning.
 may apps/gmnb/src/main.rs take_screenshot
+# Attaching a controller sends no key or click. The menu acts on idle.
 may apps/gmnb/src/menu.rs attach_to
+# Making the row neither activates its entry nor clicks Remove.
 may apps/gmnb/src/pages/graphing.rs GraphingPage::add_equation
+# Giving the next entry focus doesn't activate it.
 may apps/gmnb/src/pages/graphing.rs GraphingPage::entered
+# Connecting the button doesn't click it. A click asks for a rebuild on idle.
 may apps/gmnb/src/prefs.rs ThemeSettings::action_button
+# The values are set before the handlers. A stale row is replaced on idle.
 may apps/gmnb/src/prefs.rs ThemeSettings::option_row
+# Each button's state and group are set before connecting toggled.
 may apps/gmnb/src/prefs.rs ThemeSettings::rebuild_list
+# An idle source runs the rebuild on a later turn of the main loop.
 may apps/gmnb/src/prefs.rs ThemeSettings::rebuild_soon
+# Even on map, even with zero delay, the next step runs from a timer.
 may apps/gmnb/src/steps.rs next
+# The timer runs sync later, with the pending timer still marked.
 may apps/gmnb/src/watch.rs Watch::settle
+# Folder changes reach the next sync only through the settle timer.
 may apps/gmnb/src/watch.rs Watch::sync
+# The main loop polls the future later. Only then can it update the trace.
 may apps/gmnb/src/widgets/graph_view.rs GraphView::replot_if_dirty
+# The worker may finish before spawn returns, always on a separate stack.
 may crates/gmnb-theme/src/module.rs Job::spawn
