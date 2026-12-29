@@ -1001,7 +1001,7 @@ return {
         assert!(near(n, want), "{id}: {saved} is told as {n}, not {want}");
         assert_eq!(told(id, n), n, "{id}: {saved} moves at the next start");
     }
-    let noted: Vec<String> = theme.notes.iter().map(|n| n.to_string()).collect();
+    let noted: Vec<String> = theme.notes.list.iter().map(|n| n.to_string()).collect();
     assert_eq!(noted.len(), 5, "{noted:#?}");
     assert!(noted.iter().all(|n| n.contains("fine")), "{noted:#?}");
 }
