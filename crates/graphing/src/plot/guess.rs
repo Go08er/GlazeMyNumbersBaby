@@ -5,7 +5,7 @@
 //! areas end. So its lines go on where the proven ones stop, and it stays the
 //! same as the view is moved.
 
-use super::implicit::{ContourResult, Look, Sampled, contour_within};
+use super::implicit::{CROWDED, ContourResult, Look, Sampled, contour_within};
 use super::relation::{RelationFn, smallest_cell};
 use super::{
     Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, UNNOTICED_PX, signed_area,
@@ -30,7 +30,8 @@ pub struct Guess {
     pub unclear: Vec<Polyline>,
     /// Closed polygons that a curve passes through and `curves` don't show:
     /// it is finer there than samples are apart, but covers too little for it
-    /// to be `unclear` (the tips of `y² = 25sin(4/x)`). Only looked for with
+    /// to be `unclear` (the tips of `y² = 25sin(4/x)`). If they are very many,
+    /// with what is between them. Only looked for with
     /// [`PlotOptions::find_missed`].
     pub missed: Vec<Polyline>,
     /// The work it took, in the units of [`PlotOptions::max_work`]: the
@@ -136,12 +137,17 @@ fn of_lines(
         ..*opts
     };
     let mut out = Guess::default();
+    let mut crowded = Vec::new();
     for f in looked_for {
         let found = contour_within(*f, Look::Line, within, vp, &opts, cancel);
         out.curves.extend(found.curves);
         out.fill.extend(found.fill);
         out.unclear.extend(found.unclear);
         out.missed.extend(found.missed);
+        crowded.extend(found.crowded);
+    }
+    if out.missed.len() > CROWDED {
+        out.missed = crowded;
     }
     out
 }
@@ -701,9 +707,12 @@ mod tests {
 
     /// The guess at a relation of which nothing is known in those areas.
     fn guess_in(text: &str, areas: &[Polyline], opts: &PlotOptions) -> Guess {
-        let eq = compiled(text);
+        guess_at(text, &view(), areas, opts)
+    }
+
+    fn guess_at(text: &str, vp: &Viewport, areas: &[Polyline], opts: &PlotOptions) -> Guess {
         let found = nothing_known(areas);
-        with_guess(found, &eq, &view(), opts, &Cancel(None)).guess
+        with_guess(found, &compiled(text), vp, opts, &Cancel(None)).guess
     }
 
     fn at(x: f64, y: f64) -> Point {
@@ -1147,8 +1156,10 @@ mod tests {
     }
 
     /// Where samples miss most cells of a dense curve, what is missed is a few
-    /// rectangles and not each cell, which would be slow to paint. There is
-    /// none where the field only jumps, nor over the end of its domain.
+    /// rectangles and not each cell, which would be slow to paint: at any zoom,
+    /// though at some they miss less than two thirds of each block. Then they
+    /// are cells as long as they aren't many. There is none where the field
+    /// only jumps, nor over the end of its domain.
     #[test]
     fn a_dense_curve_is_missed_in_few_shapes() {
         let ask = PlotOptions {
@@ -1156,8 +1167,19 @@ mod tests {
             ..opts()
         };
         let missed = |text: &str| guess_in(text, &[whole()], &ask).missed;
-        let dense = missed("sin(997x+1013y)=0.95");
-        assert!((1..2000).contains(&dense.len()), "{}", dense.len());
+        for text in ["sin(997x+1013y)=0.95", "sin(997x+1013y)=0.97"] {
+            for px in [40.0, 30.0, 20.0, 17.0, 10.0] {
+                let to = 200.0 / px;
+                let vp = Viewport::new(-to, to, -to, to, 400.0, 400.0);
+                let all = vec![at(-to, -to), at(to, -to), at(to, to), at(-to, to)];
+                let shapes = guess_at(text, &vp, &[all], &ask).missed.len();
+                assert!((1..2000).contains(&shapes), "{text}, {px}: {shapes}");
+            }
+        }
+        // (A quarter of the area at 20, where more than the limit are missed.)
+        let quarter = vec![at(-8.0, -8.0), at(0.0, -8.0), at(0.0, 0.0), at(-8.0, 0.0)];
+        let few = guess_in("sin(997x+1013y)=0.95", &[quarter], &ask).missed;
+        assert!((2000..=CROWDED).contains(&few.len()), "{}", few.len());
         assert_eq!(missed("floor(sin(997x+1013y))=-0.5").len(), 0);
         let ends = missed("sin(997x+1013y)=0.95+0*sqrt(x+y)");
         assert!(!ends.is_empty());
@@ -1171,20 +1193,23 @@ mod tests {
 
     /// Nor is what is missed one rectangle over a gap in the field's domain
     /// with lines on both sides: here for x from 3/16 to 5/16, two cells. Each
-    /// has a corner on one of the edges, where the field is defined.
+    /// has a corner on one of the edges, where the field is defined. So it is
+    /// where most cells of a block are missed, and where very many are.
     #[test]
     fn a_gap_in_the_domain_is_not_missed() {
         let ask = PlotOptions {
             find_missed: true,
             ..opts()
         };
-        let text = "cos(32*pi*x)+0.9=y^2/16+0*sqrt((16x-4)^2-1)";
-        let missed = guess_in(text, &[whole()], &ask).missed;
-        assert!(!missed.is_empty());
-        let over = |shape: &&Polyline| {
-            shape.iter().any(|p| p.x < 5.0 / 16.0) && shape.iter().any(|p| p.x > 3.0 / 16.0)
-        };
-        assert_eq!(missed.iter().filter(over).count(), 0);
+        for line in ["cos(32*pi*x)+0.9=y^2/16", "sin(997x+1013y)=0.95"] {
+            let text = format!("{line}+0*sqrt((16x-4)^2-1)");
+            let missed = guess_in(&text, &[whole()], &ask).missed;
+            assert!((1..CROWDED).contains(&missed.len()), "{line}");
+            let over = |shape: &&Polyline| {
+                shape.iter().any(|p| p.x < 5.0 / 16.0) && shape.iter().any(|p| p.x > 3.0 / 16.0)
+            };
+            assert_eq!(missed.iter().filter(over).count(), 0, "{line}");
+        }
     }
 
     /// A field that is 0 because its terms cancel is an area; one that is so by

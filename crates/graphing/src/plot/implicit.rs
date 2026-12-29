@@ -36,6 +36,9 @@ pub(crate) struct ContourResult {
     /// Cells of a line within an area that it passes through, but not at the
     /// nodes ([`PlotOptions::find_missed`]).
     pub missed: Vec<Polyline>,
+    /// The same with those of each block as one rectangle, for when there are
+    /// more than [`CROWDED`].
+    pub crowded: Vec<Polyline>,
     pub missing: bool,
 }
 
@@ -90,6 +93,11 @@ const UNCLEAR: f64 = 0.25;
 /// is looked at then ([`Lattice::missed`]): this only saves that where they
 /// show it well.
 const DOUBTFUL: f64 = 1.0 / 16.0;
+
+/// With more outlines of missed cells than this, those of each block are one
+/// rectangle, however few they are. Each takes some 3.5 µs to paint, and the
+/// rest of a picture up to 70 ms of the 100 that a frame may take.
+pub(crate) const CROWDED: usize = 8000;
 
 /// Points of a cell at which [`Lattice::missed`] asks for the field.
 const CELL_PROBES: usize = 16;
@@ -732,6 +740,7 @@ struct Drawing<'a> {
     fill: Vec<Polyline>,
     unclear: Vec<Polyline>,
     missed: Vec<Polyline>,
+    crowded: Vec<Polyline>,
     /// What cells cost to cut, and areas to ask about, since the last block was
     /// told of.
     work: usize,
@@ -754,6 +763,7 @@ impl<'a> Drawing<'a> {
             fill: Vec::new(),
             unclear: Vec::new(),
             missed: Vec::new(),
+            crowded: Vec::new(),
             work: 0,
         }
     }
@@ -829,6 +839,9 @@ impl<'a> Drawing<'a> {
     /// the line is as fine in between: they are one rectangle then, which is
     /// far less to paint. Not so if the field isn't defined at a corner in
     /// it: if that is in a narrow strip, each of its cells has others.
+    ///
+    /// Adds them to [`Drawing::crowded`] too, there as one rectangle however
+    /// few they are, but for that.
     fn missed(&mut self, k: usize, area: &Area) {
         let (lat, n) = (self.lat, self.n);
         let (i, j) = lat.node(k);
@@ -861,15 +874,21 @@ impl<'a> Drawing<'a> {
         let within =
             |c: &&(i64, i64)| (from..=to).contains(&c.0) && (low.1..=high.1).contains(&c.1);
         let is_dense = 3 * found.len() > 2 * asked.iter().filter(within).count();
-        if is_dense && !undefined.iter().any(|c| within(&c)) {
-            let rectangle = Part {
-                x: (lat.x(from), lat.x(to + 1)),
-                y: (lat.y(low.1), lat.y(high.1 + 1)),
-            };
-            add_parts(&mut self.missed, &area.parts(rectangle));
-        } else {
-            for (i, j) in found {
-                add_parts(&mut self.missed, &area.parts(lat.square(i, j, 1)));
+        let is_defined = !undefined.iter().any(|c| within(&c));
+        let rectangle = Part {
+            x: (lat.x(from), lat.x(to + 1)),
+            y: (lat.y(low.1), lat.y(high.1 + 1)),
+        };
+        for (outlines, as_one) in [
+            (&mut self.missed, is_dense && is_defined),
+            (&mut self.crowded, is_defined),
+        ] {
+            if as_one {
+                add_parts(outlines, &area.parts(rectangle));
+                continue;
+            }
+            for &(i, j) in &found {
+                add_parts(outlines, &area.parts(lat.square(i, j, 1)));
             }
         }
     }
@@ -1113,6 +1132,7 @@ impl<'a> Drawing<'a> {
             fill: self.fill,
             unclear: self.unclear,
             missed: self.missed,
+            crowded: self.crowded,
             missing: false,
         };
         if cancel.is_set() {
