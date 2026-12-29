@@ -5,7 +5,7 @@
 -- breath of wind on top of it, which dies down to the breeze again, and a
 -- result shakes one leaf loose.
 
-local mix, alpha, hsl = gmnb.mix, gmnb.alpha, gmnb.hsl
+local mix, alpha, hsl, laid = gmnb.mix, gmnb.alpha, gmnb.hsl, gmnb.over
 local white, black = gmnb.white, gmnb.black
 local ease = gmnb.ease
 
@@ -209,6 +209,10 @@ end
 ---------------------------------------------------------------------------
 
 local FAMILY = "Ysabeau Office"
+-- Corners, the same in every window, so a key never turns into a circle or a
+-- pill: of a key, of what is lower than a key (tabs, fields, the graph's own
+-- keypad), and of a key in a window with hardly any room.
+local CORNER, LOW_CORNER, SHORT_CORNER = 12, 10, 5
 local function face(size: number, weight: number): Font return { size = size, weight = weight } end
 
 local function style(ctx: Ctx): Style
@@ -225,6 +229,10 @@ local function style(ctx: Ctx): Style
 	local leaf = gmnb.color(here.leaf)
 	local on_leaf = if gmnb.contrast(white, leaf) >= 4.5 then white else gmnb.color(if dark then under else ink)
 	on_leaf = legible(on_leaf, leaf, 4.6)
+	local deep_leaf = gmnb.luminance(on_leaf) > gmnb.luminance(leaf) -- its sign is the lighter of the two
+	-- (Under the pointer a deep leaf gets deeper, but one that is all but black
+	-- can't: it gets lighter.)
+	local turned = if deep_leaf and gmnb.luminance(leaf) >= 0.03 then black else white
 	local dim = legible(mix(ink, wall, math.max(0.04, 0.26 - 0.4 * see)), if dark then wall else under, 4.6)
 	local faint = mix(ink, wall, 0.48)
 
@@ -233,47 +241,108 @@ local function style(ctx: Ctx): Style
 	local line = if dark then mix(wall, white, 0.20) else mix(wall, here.shade, 0.32)
 	local danger = legible(if dark then "#ffab9c" else "#a3281c", if dark then second else under, 4.6)
 
-	-- The wall of a see-through window is as thin as the setting says, so what
-	-- is written on it brings its own bit of wall along: a soft patch, densest
-	-- behind the label and gone before the edge. None is needed near
-	-- full opacity. (At night it is of shaded wall, which needs less of it.)
+	-- A key is a slab of the wall, one shape and one edge for all of them. What
+	-- it is for shows in its tone alone: numbers lie in the sun, functions in
+	-- the shade, operators have a trace of leaf in them, and equals is the leaf.
+	--
+	-- The wall of a see-through window is as thin as the setting says, so a slab
+	-- brings its own bit of wall along: no more of it than its sign needs over
+	-- the worst desktop, so that the leaves still show on it. What is written
+	-- has a halo and needs little (WRITTEN); a sign that is drawn, as the
+	-- operators and backspace are, has none and needs it all (DRAWN).
 	local patch = patch_of(here, dark)
-	local function behind(solid: number): number return backing(see, solid) end
-	local function soft(solid: number, rim: number): Fill
-		local a = behind(solid)
-		if a <= 0 then return gmnb.transparent end
-		return gmnb.radial({ radius = "closest-side", colors = { alpha(patch, a), alpha(patch, a * (0.94 + 0.06 * rim)), alpha(patch, a * (0.42 + 0.58 * rim)), alpha(patch, a * rim) }, stops = { 0, 0.4, 0.75, 1 } })
+	local worst, whole = mix(wall, if dark then white else black, see), wall
+	if not dark then
+		-- (By day the shade is the darkest place, or a black desktop is.)
+		local shaded_wall = mix(worst, here.shade, 0.62 * strength)
+		if gmnb.luminance(shaded_wall) < gmnb.luminance(worst) then worst = shaded_wall end
+		whole = mix(wall, here.shade, 0.62 * strength)
+	end
+	-- (A slab gives up only what the halo takes on, and a light halo does less
+	-- for dark letters than a dark one for light ones.)
+	local much = math.min(1, 4 * see)
+	-- By day a deeper red over a dark desktop: towards black, not the ink, so
+	-- that it stays red.
+	if not dark then danger = mix(danger, black, 0.35 * much) end
+	local DRAWN = 4.7
+	local WRITTEN = DRAWN - (if dark then 1.65 else 0.7) * much
+	local function on_wall(fill: Rgba): Rgba return laid(fill, worst) end
+	-- A sign starts from what it is on the whole wall, so that it doesn't leap
+	-- as the wall begins to thin, and goes towards the ink from there: on a slab
+	-- of middling tone black may be nearer than white, and it must not end up
+	-- there.
+	local function reads(sign: Color, fill: Rgba, target: number): Rgba
+		local first = legible(sign, laid(fill, whole), target)
+		if see <= 0 then return first end
+		local t = 0
+		while t < 1 and gmnb.contrast(mix(first, ink, t), on_wall(fill)) < target do t = math.min(1, t + 0.02) end
+		return mix(first, ink, t)
+	end
+	local function needs(tone: Rgba, sign: Color, target: number, own: Rgba?): number
+		local a = 0
+		while a < 0.92 and gmnb.contrast(sign, on_wall(laid(tone, alpha(own or patch, a)))) < target do a += 0.01 end
+		return if see > 0 then a else 0
 	end
 
-	local function band(solid: number): Fill
-		local a = behind(solid)
-		if a <= 0 then return gmnb.transparent end
-		return gmnb.linear({ angle = 180, colors = { alpha(patch, 0), alpha(patch, a), alpha(patch, a), alpha(patch, 0) }, stops = { 0, 0.36, 0.64, 1 } })
-	end
-	local written = if dark then 0.70 else 0.66
+	local sun = alpha(white, if dark then 0.10 else 0.54 - 0.33 * see)
+	local sun_over = alpha(white, if dark then 0.16 else 0.80 - 0.33 * see)
+	local dusk = if dark then alpha(black, 0.17) else alpha(here.shade, 0.13)
+	local dusk_over = if dark then laid(alpha(black, 0.08 * much), alpha(white, 0.03 * (1 - much))) else alpha(here.shade, 0.04)
+	local green = if dark then alpha(mix(here.leaf, here.shade, 0.58), 0.56 - 0.62 * math.min(see, 0.6)) else alpha(here.leaf, 0.15 - 0.10 * see)
+	local green_over = if dark then alpha(mix(here.leaf, here.shade, 0.48), 0.60 - 0.62 * math.min(see, 0.6)) else alpha(here.leaf, 0.08 - 0.05 * see)
+	-- What a pressed key has on top. Each slab is as dense as its sign needs in
+	-- the state it reads worst in: hovered by night, pressed by day.
+	local weight = if dark then alpha(black, 0.16) else alpha(here.shade, 0.16 - 0.09 * see)
+	local sunlit = needs(if dark then sun_over else laid(weight, sun), ink, WRITTEN)
+	local stone, stone_over = laid(sun, alpha(patch, sunlit)), laid(sun_over, alpha(patch, sunlit))
+	-- (In the shade as dense as pure white or black would need, so that ink
+	-- itself does, also where it is drawn without a halo: backspace.)
+	local purest = mix(ink, if dark then white else black, much)
+	local dusk_worst = if dark then dusk_over else laid(weight, dusk)
+	local dim_lit = math.max(needs(dusk_worst, purest, DRAWN), needs(dusk_worst, ink, WRITTEN))
+	local shaded, shaded_over = laid(dusk, alpha(patch, dim_lit)), laid(dusk_over, alpha(patch, dim_lit))
+	-- (An operator's slab brings wall in the leaf's colour along, and its sign
+	-- comes most of the way towards the ink: so the least of it will do.)
+	local hue, rich = gmnb.to_hsl(here.leaf)
+	local moss = hsl(hue, math.min(1.8 * rich, 0.8), if dark then 0.12 else 0.86)
+	local hardest = if dark then green_over else laid(weight, green)
+	local sign = mix(legible(here.leaf, laid(hardest, whole), DRAWN), ink, math.min(0.85, 2.5 * see))
+	local leafy = alpha(moss, needs(hardest, sign, DRAWN, moss))
+	local tinted, tinted_over = laid(green, leafy), laid(green_over, leafy)
+	sign = reads(sign, laid(hardest, leafy), DRAWN)
+	leaf_text = reads(leaf_text, stone, math.min(4.6, WRITTEN))
+	local dim_sign = reads(dim, stone, math.min(4.6, WRITTEN))
 
-	-- A pebble: the wall's own stuff, a little proud of it. The shade passes
-	-- over it as over the wall, only fainter.
-	local function pebble(light: number): Fill
-		if not dark then return alpha(white, light) end
-		local own = gmnb.linear({ colors = { alpha(white, light), alpha(white, light) } })
-		return if behind(0.78) > 0 then { own, soft(0.78, 0.35) } else own
-	end
-	local stone = pebble(if dark then 0.085 else 0.52 - 0.06 * see)
-	local stone_over = pebble(if dark then 0.15 else 0.82)
-	leaf_text = legible(leaf_text, if dark then mix(patch, white, math.min(see, 0.28)) else mix(patch, black, math.min(see, 0.30)), if see > 0 then 3.4 else 1)
-	local dab, small_dab = soft(if dark then 0.84 else 0.76, 0), soft(if dark then 0.76 else 0.70, 0)
-	local stone_down = if dark then alpha(white, 0.045) else alpha(mix(here.shade, white, 0.35), 0.34)
-	-- The sun stands to the upper right, as in the picture.
+	-- The sun stands to the upper right, as in the picture: it catches the
+	-- slab's edge there, and the slab's shadow falls the other way. Pressed, the
+	-- slab sinks into the wall, and the wall's shadow falls on it.
 	local cast = alpha(if dark then black else here.shade, if dark then 0.34 else 0.36)
-	local proud: { Shadow } = { { x = -2, y = 4, blur = 3, spread = -1, color = cast } }
-	local flush: { Shadow } = { { x = -1, y = 1, blur = 1, spread = -1, color = cast } }
+	local lit = alpha(white, if dark then 0.08 else 0.55)
+	local proud: { Shadow } = { { inset = true, x = -1, y = 1, color = lit }, { x = -1, y = 2, blur = 2, color = cast } }
+	local sunk: { Shadow } = { { inset = true, x = -2, y = 3, blur = 4, color = alpha(if dark then black else here.shade, if dark then 0.42 else 0.55) } }
 	local afloat: { Shadow } = { { x = -8, y = 18, blur = 22, spread = -8, color = alpha(if dark then black else here.shade, 0.5) }, { spread = 1, color = alpha(if dark then black else here.shade, 0.22) } }
 
 	local bare = gmnb.transparent
-	local press: State = { background = stone_down, shadow = flush, transition = { background = 0, shadow = 0 } }
-	local picked: State = { background = leaf, color = on_leaf }
-	local chosen: State = { background = alpha(leaf, if dark then 0.20 else 0.18), color = leaf_text }
+	local press: State = { overlay = weight, shadow = sunk, transition = { background = 0, shadow = 0 } }
+	-- What is chosen is the leaf. On a see-through window its label has the halo
+	-- too, which would smear a label of the halo's own tone: so the leaf comes
+	-- towards the halo and the label is of ink, the same at every opacity.
+	local chosen_leaf, on_chosen = leaf, on_leaf
+	if dark ~= deep_leaf then
+		chosen_leaf, on_chosen = legible(mix(here.leaf, if dark then here.shade else white, if dark then 0.52 else 0.5), ink, 4.7), ink
+	end
+	local picked: State = { background = chosen_leaf, color = on_chosen }
+	-- By night what can be chosen sinks when it is pressed, as a key does: more
+	-- light on the leaf would come too near to its label.
+	local tap: State = { overlay = if dark then weight else alpha(ink, 0.13) }
+	local trace = alpha(leaf, if dark then 0.20 else 0.18)
+	local chosen_fill = laid(trace, alpha(patch, needs(trace, mix(here.leaf, ink, 0.5), DRAWN)))
+	local chosen_sign = reads(leaf_text, chosen_fill, 4.6)
+	local chosen: State = { background = chosen_fill, color = chosen_sign }
+	-- A key that is off lies flush in the wall, hardly there: no light on its
+	-- edge, no shadow. As the wall gets clear it takes a hairline, for its fill
+	-- alone would be lost over a desktop of the same tone.
+	local off: State = { background = laid(if dark then alpha(white, 0.035) else alpha(here.shade, 0.07), alpha(patch, sunlit * 0.5)), fade = 0.36, shadow = if see > 0 then { { inset = true, spread = 1, color = alpha(ink, 0.25 * see) } } else {} }
 
 	-- Text has it as a glow, close to the letters and then wide: laid on more
 	-- often the thinner the wall is, as one blurred copy of thin letters is
@@ -293,6 +362,12 @@ local function style(ctx: Ctx): Style
 			left -= 1
 		end
 		return list
+	end
+	-- On a slab there is wall already, so what is written there needs far less of
+	-- it: a soft breath of shade close to the letters, no print of them.
+	local raised: { Shadow } = {}
+	if see > 0 then
+		raised = { { blur = 3, color = alpha(glow, 0.9 * much) }, { blur = 7, color = alpha(glow, 0.9 * much) } }
 	end
 	local series = {}
 	for _, c in if dark
@@ -328,7 +403,7 @@ local function style(ctx: Ctx): Style
 			title = face(18.5, 640),
 			key = face(20, 500),
 		},
-		shape = { radius = 999, row_radius = 14, card_radius = 18 },
+		shape = { radius = LOW_CORNER, row_radius = CORNER, card_radius = 18 },
 		icons = { stroke = 1.6, taper = 0.6 },
 		motion = { panel = 220, history_row = 260, page = 140 },
 		layout = {
@@ -337,8 +412,8 @@ local function style(ctx: Ctx): Style
 			date = { margin = { 10, 18, 16, 18 }, gap = 13 },
 			graph = { margin = { 4, 10, 10, 10 } },
 		},
-		window = { background = wall, text_halo = halo(2, 8, 1), raised_text_halo = {} },
-		plain = { background = band(written), radius = 14 },
+		window = { background = wall, text_halo = halo(2, 8, 1), raised_text_halo = raised },
+		plain = { background = alpha(patch, needs(gmnb.transparent, dim, WRITTEN)), radius = CORNER },
 		focus = { width = 2, offset = 3, color = leaf_text, edge = false },
 		scrim = alpha(if dark then black else here.shade, if dark then 0.45 else 0.42),
 
@@ -346,14 +421,14 @@ local function style(ctx: Ctx): Style
 		nav = {
 			background = surface,
 			shadow = { { x = 10, blur = 24, color = alpha(if dark then black else here.shade, 0.4) } },
-			row = { checked = chosen, radius = 999 },
+			row = { checked = chosen },
 		},
-		icon_button = { checked = chosen },
-		text_button = { font = face(13.5, 640), padding = { 0, 4 }, radius = 999, checked = picked },
+		icon_button = { checked = chosen, radius = LOW_CORNER },
+		text_button = { font = face(13.5, 640), padding = { 0, 4 }, checked = picked, active = tap },
 		flyout_button = { font = face(13.5, 640) },
-		segmented = { gap = 4, item = { background = stone, checked = picked, radius = 999, font = face(14, 640) } },
-		button = { background = second, radius = 999, padding = { 0, 12 } },
-		field = { background = if dark then mix(wall, black, 0.3) else white, border = { width = 1, color = line }, radius = 14, focus = { border = { width = 2, color = leaf_text } }, selection = alpha(leaf, 0.34) },
+		segmented = { gap = 4, item = { background = stone, checked = picked, active = tap, font = face(14, 640) } },
+		button = { background = second, padding = { 0, 12 } },
+		field = { background = if dark then mix(wall, black, 0.3) else white, border = { width = 1, color = line }, focus = { border = { width = 2, color = leaf_text } }, selection = alpha(leaf, 0.34) },
 		switch = { off = legible(line, surface, 1.9), on = leaf, knob = white, knob_on = on_leaf },
 		slider = { track = { height = 4, color = legible(line, surface, 1.9), radius = 2 }, knob = { size = 17 } },
 		scrollbar = { width = 4, radius = 2, color = alpha(ink, 0.34) },
@@ -377,24 +452,30 @@ local function style(ctx: Ctx): Style
 		keys = {
 			gap = 7,
 			gap_compact = 5,
-			radius = 999,
+			radius = CORNER,
 			number = { background = stone, color = ink, font = face(28, 480), shadow = proud, hover = { background = stone_over }, active = press },
-			func = { background = small_dab, color = ink, font = face(20, 520), hover = { background = stone }, active = { background = stone_down, transition = { background = 0 } } },
-			operator = { background = dab, color = leaf_text, font = face(38, 600), hover = { background = stone }, active = { background = stone_down, transition = { background = 0 } } },
-			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = mix(leaf, white, 0.12) }, active = { background = mix(leaf, black, 0.14), shadow = flush, transition = { background = 0, shadow = 0 } } },
-			icon = { size = 22, stroke = 1.6 },
-			on = picked,
-			disabled = { fade = 0.36 },
+			func = { background = shaded, color = ink, font = face(20, 520), shadow = proud, hover = { background = shaded_over }, active = press },
+			operator = { background = tinted, color = sign, font = face(38, 600), shadow = proud, hover = { background = tinted_over }, active = press },
+			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = mix(leaf, turned, 0.12) }, active = { background = if deep_leaf then mix(leaf, turned, 0.28) else mix(leaf, black, 0.14), shadow = sunk, transition = { background = 0, shadow = 0 } } },
+			-- (Two whole pixels: on fewer, a minus never gets its full colour.)
+			icon = { size = 22, stroke = 2 },
+			-- (The leaf twice, as the slab and as a sheet over all of it: the first
+			-- stays while the key is pressed, the second under the pointer, where
+			-- the slab is a hovered key's. It comes first: the toolkit draws inner
+			-- shadows in their order, and the light on the edge lies on it.)
+			on = { background = chosen_leaf, color = on_chosen, shadow = { { inset = true, spread = 999, color = chosen_leaf }, proud[1], proud[2] } },
+			disabled = off,
 			transition = if ctx.motion then { background = 220, shadow = 160 } else {},
-			pad = { gap = 4, radius = 999 },
+			pad = { gap = 4, radius = LOW_CORNER },
 			short = {
 				below = 34,
 				gap = 3,
+				-- (At 15 the minus lies on a row of pixels, and a thin line fills it.)
 				icon = { size = 15, stroke = 1.4 },
-				number = { font = face(18, 520), shadow = flush },
-				func = { font = face(14.5, 560) },
-				operator = { font = face(20, 560) },
-				equals = { font = face(20, 600), shadow = flush },
+				number = { font = face(18, 520), radius = SHORT_CORNER },
+				func = { font = face(14.5, 560), radius = SHORT_CORNER },
+				operator = { font = face(20, 560), radius = SHORT_CORNER },
+				equals = { font = face(20, 600), radius = SHORT_CORNER },
 			},
 		},
 
@@ -402,34 +483,35 @@ local function style(ctx: Ctx): Style
 			background = stone,
 			radius = 22,
 			padding = 10,
-			tabs = { gap = 4, item = { checked = picked, radius = 999 } },
+			tabs = { gap = 4, item = { checked = picked, active = tap } },
 			sheet = { background = surface, border = false, shadow = afloat, radius = 22, padding = { 24, 10, 10, 10 } },
-			row = { radius = 14 },
-			expression = { color = dim },
-			result = { font = face(27, 460) },
-			memory_button = { background = second, radius = 999 },
+			row = { radius = CORNER },
+			expression = { color = dim_sign, shadow = raised },
+			empty = { color = dim_sign },
+			result = { font = face(27, 460), shadow = raised },
+			memory_button = { background = second },
 		},
 		programmer = {
-			radix = { row = { checked = chosen, radius = 999 }, name_checked = leaf_text, value = { font = face(15.5, 520) } },
-			bit = { radius = 8, checked = picked, font = face(17, 520) },
+			radix = { row = { checked = chosen }, name_checked = chosen_sign, value = { font = face(15.5, 520) } },
+			bit = { radius = 8, checked = picked, active = tap, font = face(17, 520) },
 			bit_index = { font = { size = 11.5 } },
 		},
 		date = {
-			field = { background = stone, radius = 999, min_height = 42, shadow = proud },
+			field = { background = stone, min_height = 42, shadow = proud, checked = picked, active = tap },
 			result = { size = 32, font = face(32, 440) },
 			add_result = { size = 32, font = face(32, 440) },
-			calendar = { day = { checked = picked }, today = { width = 1.5, color = leaf_text } },
+			calendar = { day = { checked = picked, active = tap }, today = { width = 1.5, color = leaf_text } },
 		},
 		converter = {
 			marker = { color = leaf, width = 28, height = 4 },
 			value = { size = 50, font = { weight = 380 }, checked_weight = 480 },
-			unit = { background = stone, radius = 999, font = face(15, 600), shadow = proud },
-			chip = { background = stone },
-			whimsy = { background = alpha(leaf, if dark then 0.24 else 0.2), color = leaf_text },
+			unit = { background = stone, font = face(15, 600), shadow = proud, checked = picked, active = tap },
+			chip = { background = stone, radius = LOW_CORNER },
+			whimsy = chosen,
 		},
 		graph = {
 			divider = false,
-			row = { radius = 14 },
+			row = { radius = CORNER },
 			toolbar = { background = alpha(surface, 0.94), radius = 16 },
 			analysis = { card = { background = second, border = false, radius = 16 } },
 			canvas = {
@@ -477,8 +559,8 @@ local function preview(draw: Draw, frame: Preview, choice: string)
 	draw:pop()
 	draw:pop()
 	draw:text("42", 9, 4, { family = FAMILY, size = 25, weight = 440 }, here.ink)
-	draw:rounded_rect(10, 37, 26, 13, 6.5, if frame.ctx.dark then alpha(white, 0.16) else alpha(white, 0.75))
-	draw:rounded_rect(41, 37, 26, 13, 6.5, here.leaf)
+	draw:rounded_rect(10, 37, 26, 13, 4, if frame.ctx.dark then alpha(white, 0.16) else alpha(white, 0.75))
+	draw:rounded_rect(41, 37, 26, 13, 4, here.leaf)
 end
 
 local function own(o: { [string]: OptionValue }, _ctx: Ctx): boolean return o.palette == "system" or o.palette == "custom" end
