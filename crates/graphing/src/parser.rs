@@ -41,7 +41,7 @@
 //! `parser_cases.rs` checks each text in `parser.tsv` four ways. Each
 //! must give the recorded expression or the same error at the same place.
 
-use crate::ast::{self, BinOp, Func, Lit};
+use crate::ast::{BinOp, Func, Lit};
 use crate::error::{EquationError, EvaluationErrorCode, SyntaxErrorCode};
 use crate::flat::{Expr, Node, Part, View, What, cover};
 use crate::lexer::{ParseOptions, RelOp, Tok, Token, tokenize};
@@ -50,9 +50,9 @@ use std::ops::Range;
 /// Result of parsing a whole input line: one or more sides separated by
 /// relation operators.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ParsedInput<E = ast::Expr> {
+pub struct ParsedInput {
     /// The sides, left to right (`sides.len() == rels.len() + 1`).
-    pub sides: Vec<E>,
+    pub sides: Vec<Expr>,
     /// Character spans of the sides.
     pub side_spans: Vec<Range<usize>>,
     /// Relation operators between consecutive sides, with their spans.
@@ -63,7 +63,7 @@ pub struct ParsedInput<E = ast::Expr> {
 }
 
 /// Parses a single expression (no relation operators allowed).
-pub fn parse_expression(input: &str) -> Result<ast::Expr, EquationError> {
+pub fn parse_expression(input: &str) -> Result<Expr, EquationError> {
     let parsed = parse_input(input, ParseOptions::default())?;
     if let Some((_, span)) = parsed.rels.first() {
         return err(SyntaxErrorCode::InvalidEquationFormat, span.clone());
@@ -75,9 +75,8 @@ pub fn parse_expression(input: &str) -> Result<ast::Expr, EquationError> {
 /// limit). Longer input is an equation error rather than unbounded work.
 pub const MAX_EXPRESSION_LEN: usize = 1000;
 
-/// Deepest expression accepted. Much of what comes after (compilation,
-/// differentiation, analysis, `Drop`) still goes into it recursively; this
-/// keeps that far inside a 2 MiB thread stack.
+/// Deepest expression accepted. (Nothing that comes after needs stack for
+/// it: the limit is the one people know.)
 pub const MAX_TREE_DEPTH: usize = 256;
 
 /// Deepest nesting accepted: each sign, each operand and each thing opened
@@ -89,26 +88,12 @@ fn too_complex(span: Range<usize>) -> EquationError {
     EquationError::eval(EvaluationErrorCode::EquationTooComplexToPlot, span)
 }
 
-/// [`parse_flat`], with the sides in the form everything else still reads.
-pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, EquationError> {
-    let parsed = parse_flat(input, opts)?;
-    Ok(ParsedInput {
-        sides: parsed.sides.iter().map(|s| s.part().into()).collect(),
-        side_spans: parsed.side_spans,
-        rels: parsed.rels,
-        function_name: parsed.function_name,
-    })
-}
-
 /// Parses an input line into sides and relation operators.
 ///
 /// Input longer than [`MAX_EXPRESSION_LEN`], nested deeper than
 /// [`MAX_DEPTH`], or producing an expression deeper than
 /// [`MAX_TREE_DEPTH`] is rejected with `EquationTooComplexToPlot`.
-pub(crate) fn parse_flat(
-    input: &str,
-    opts: ParseOptions,
-) -> Result<ParsedInput<Expr>, EquationError> {
+pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, EquationError> {
     let length = input.chars().count();
     if length > MAX_EXPRESSION_LEN {
         return Err(too_complex(0..length));
@@ -353,7 +338,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn input(mut self) -> PResult<ParsedInput<Expr>> {
+    fn input(mut self) -> PResult<ParsedInput> {
         if let Some(t) = self.peek()
             && let Tok::Rel(op) = t.tok
         {
@@ -727,6 +712,7 @@ mod tests {
     fn f(s: &str) -> String {
         parse_expression(s)
             .unwrap_or_else(|e| panic!("{s}: {e}"))
+            .part()
             .formula()
     }
 
@@ -854,11 +840,11 @@ mod tests {
         assert_eq!(p.rels[0].0, RelOp::Ge);
         let p = parse_input("f(x) = x^2", ParseOptions::default()).unwrap();
         assert_eq!(p.function_name.as_deref(), Some("f"));
-        assert_eq!(p.sides[0], ast::Expr::Y);
+        assert_eq!(p.sides[0], Expr::leaf(What::Y));
         // Not a function definition: multiplication.
         let p = parse_input("a(x+1) = y", ParseOptions::default()).unwrap();
         assert_eq!(p.function_name, None);
-        assert_eq!(p.sides[0].formula(), "Mul(a,Add(x,1))");
+        assert_eq!(p.sides[0].part().formula(), "Mul(a,Add(x,1))");
     }
 
     #[test]

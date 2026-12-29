@@ -204,7 +204,7 @@ mod tests {
             (mul, tree::mul),
             (div, tree::div),
         ];
-        let read = |text: &str| parse_expression(text).unwrap();
+        let read = |text: &str| parse_expression(text).unwrap().part().tree();
         for a in texts.map(read) {
             assert_eq!(neg(a.flat()), tree::neg(a.clone()).flat());
             for (p, q) in [

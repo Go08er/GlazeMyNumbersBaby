@@ -13,7 +13,7 @@ use crate::compile::{CompileOptions, Program};
 use crate::error::{EquationError, ErrorCode, SyntaxErrorCode};
 use crate::flat::{self, Asks, Expr, View, What};
 use crate::lexer::{ParseOptions, RelOp};
-use crate::parser::{ParsedInput, parse_flat};
+use crate::parser::{ParsedInput, parse_input};
 use crate::plot::{IntervalFn, RelationFn};
 use crate::simplify::build::sub;
 use std::sync::Arc;
@@ -112,7 +112,7 @@ impl Equation {
 
     /// Parses and classifies equation text.
     pub fn parse_with(text: &str, opts: ParseOptions) -> Result<Equation, EquationError> {
-        let parsed = parse_flat(text, opts)?;
+        let parsed = parse_input(text, opts)?;
         let whole = 0..text.chars().count();
         let form = classify(&parsed, whole)?;
         let mut variables: Vec<String> = Vec::new();
@@ -621,7 +621,7 @@ fn condition(a: &Expr, op: RelOp, b: &Expr) -> Condition {
     }
 }
 
-fn classify(p: &ParsedInput<Expr>, whole: std::ops::Range<usize>) -> Result<Form, EquationError> {
+fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, EquationError> {
     if p.rels.is_empty() {
         let e = &p.sides[0];
         if e.part().contains_y() {

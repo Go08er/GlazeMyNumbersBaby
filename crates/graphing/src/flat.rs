@@ -724,11 +724,11 @@ impl From<Part<'_>> for ast::Expr {
 mod tests {
     use super::*;
     use crate::lexer::ParseOptions;
-    use crate::parser::parse_flat;
+    use crate::parser::parse_input;
     use std::convert::Infallible;
 
     fn read(text: &str) -> Expr {
-        let parsed = parse_flat(text, ParseOptions::default()).unwrap();
+        let parsed = parse_input(text, ParseOptions::default()).unwrap();
         parsed.sides.into_iter().next().unwrap()
     }
 

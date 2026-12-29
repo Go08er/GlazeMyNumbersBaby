@@ -574,8 +574,9 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
     let parsed = parse_input(text, eq.parse_options()).unwrap();
     let plotted = eq.explicit().map(|(_, f)| f).or(eq.implicit());
     let plotted = plotted.map(|f| f.part().tree());
+    let sides = all_old(parsed.sides);
     let mut asked: Vec<&Expr> = Vec::new();
-    for e in parsed.sides.iter().chain(&plotted) {
+    for e in sides.iter().chain(&plotted) {
         if !asked.contains(&e) {
             asked.push(e);
         }
@@ -698,7 +699,7 @@ fn equations(extra: usize) -> Vec<String> {
         let parsed = parse_input(t, ParseOptions::default()).ok()?;
         Some(format!(
             "{:?} {:?}",
-            parsed.sides,
+            all_old(parsed.sides),
             Equation::parse(t).ok()?.relations()
         ))
     };

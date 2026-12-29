@@ -416,13 +416,12 @@ mod tests {
 
     fn check(src: &str, unit: TrigUnit, xs: &[f64]) {
         let e = parse_expression(src).unwrap();
-        let de =
-            derivative(e.flat().part(), unit).unwrap_or_else(|| panic!("no derivative for {src}"));
+        let de = derivative(e.part(), unit).unwrap_or_else(|| panic!("no derivative for {src}"));
         let opts = CompileOptions {
             trig_unit: unit,
             variables: &(),
         };
-        let f = Program::compile(&e, &opts).unwrap();
+        let f = Program::compile(&e.part().tree(), &opts).unwrap();
         let df = Program::compile(&de.part().tree(), &opts).unwrap();
         for &x in xs {
             let h = 1e-6 * x.abs().max(1.0);
@@ -479,25 +478,11 @@ mod tests {
 
     #[test]
     fn simple_forms() {
-        let de = derivative(
-            parse_expression("3x^2").unwrap().flat().part(),
-            TrigUnit::Radians,
-        )
-        .unwrap();
+        let de = derivative(parse_expression("3x^2").unwrap().part(), TrigUnit::Radians).unwrap();
         assert_eq!(de.part().formula(), "Mul(6,x)");
-        let de = derivative(
-            parse_expression("x").unwrap().flat().part(),
-            TrigUnit::Radians,
-        )
-        .unwrap();
+        let de = derivative(parse_expression("x").unwrap().part(), TrigUnit::Radians).unwrap();
         assert_eq!(de.part().formula(), "1");
-        assert!(
-            derivative(
-                parse_expression("x!").unwrap().flat().part(),
-                TrigUnit::Radians
-            )
-            .is_none()
-        );
+        assert!(derivative(parse_expression("x!").unwrap().part(), TrigUnit::Radians).is_none());
     }
 
     /// A normal folded coefficient can lose a residual below 2^-1074.

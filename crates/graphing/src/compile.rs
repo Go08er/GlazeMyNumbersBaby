@@ -2760,8 +2760,8 @@ fn call(f: Func, unit: TrigUnit, mut args: Below<'_, Piece>) -> Piece {
 /// Variables take their default value.
 pub fn compile_str(src: &str, unit: TrigUnit) -> Result<Program, EquationError> {
     let e = crate::parser::parse_expression(src)?;
-    Program::compile_typed(
-        &e,
+    Program::of_flat(
+        e,
         &CompileOptions {
             trig_unit: unit,
             variables: &(),
@@ -2882,7 +2882,10 @@ mod tests {
     fn constant_folding_and_variables() {
         let p = compile_str("2*3+sin(0)", TrigUnit::Radians).unwrap();
         assert_eq!(p.as_constant(), Some(6.0));
-        let e = crate::parser::parse_expression("a x + b").unwrap();
+        let e = crate::parser::parse_expression("a x + b")
+            .unwrap()
+            .part()
+            .tree();
         let vars = [("a", 2.0), ("b", 3.0)];
         let p = Program::compile(
             &e,
@@ -2899,7 +2902,10 @@ mod tests {
         // Literal division by zero is an evaluation error; through a variable it is not.
         let err = compile_str("x/0", TrigUnit::Radians).unwrap_err();
         assert_eq!(err.message(), "Cannot divide by zero");
-        let e = crate::parser::parse_expression("x/a").unwrap();
+        let e = crate::parser::parse_expression("x/a")
+            .unwrap()
+            .part()
+            .tree();
         let vars = [("a", 0.0)];
         assert!(
             Program::compile(
@@ -2952,7 +2958,10 @@ mod tests {
         assert_eq!(at("x^(1/3)", -8.0), -2.0);
         assert!(at("x^0.2", -32.0).is_nan());
         // A program compiled without its text takes numbers at face value.
-        let e = crate::parser::parse_expression("x^1.0000000000000001").unwrap();
+        let e = crate::parser::parse_expression("x^1.0000000000000001")
+            .unwrap()
+            .part()
+            .tree();
         let p = Program::compile(&e, &CompileOptions::default()).unwrap();
         assert_eq!(p.eval(-2.0, 0.0), -2.0);
     }
@@ -2963,7 +2972,7 @@ mod tests {
     /// its sign; and only what is free of x is folded.
     #[test]
     fn folded_steps_are_written_as_their_exact_value() {
-        let parse = |src: &str| crate::parser::parse_expression(src).unwrap().flat();
+        let parse = |src: &str| crate::parser::parse_expression(src).unwrap();
         let folded = |src: &str| fold_literals(parse(src).part(), &CompileOptions::default());
         let (num, neg) = (flat::Expr::exact, flat::Expr::minus);
         assert_eq!(folded("ceil(1.00000000000000000001)"), num(2.0));

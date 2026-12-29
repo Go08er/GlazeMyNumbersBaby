@@ -529,12 +529,12 @@ mod tests {
         ] {
             let read = |text: &str| crate::parser::parse_expression(text).unwrap();
             assert_eq!(
-                once_each(&read(typed).flat()).part().tree().formula(),
-                read(once).formula(),
+                once_each(&read(typed)).part().formula(),
+                read(once).part().formula(),
                 "{typed}"
             );
             let opts = CompileOptions::default();
-            let [a, b] = [typed, once].map(|t| Program::compile_typed(&read(t), &opts).unwrap());
+            let [a, b] = [typed, once].map(|t| Program::of_flat(read(t), &opts).unwrap());
             for (x, y) in [(1.5, 2.0), (-3.0, 0.25), (0.0, -1.0), (2.0, 2.0)] {
                 let [a, b] = [&a, &b].map(|f| f.eval(x, y));
                 assert!(

@@ -111,7 +111,10 @@ fn folded_constants_keep_their_value() {
     }
     // A constant beyond a double inside a program keeps its value there.
     let p = Program::compile(
-        &graphing::parser::parse_expression("x/exp(-1000)*exp(-1000)").unwrap(),
+        &graphing::parser::parse_expression("x/exp(-1000)*exp(-1000)")
+            .unwrap()
+            .part()
+            .tree(),
         &CompileOptions::default(),
     )
     .unwrap();
