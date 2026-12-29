@@ -72,6 +72,14 @@ pub enum Func {
 }
 
 impl Func {
+    /// A complete callable name as typed, including an alias.
+    pub fn from_name(name: &str) -> Option<Func> {
+        FUNCTION_NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, f)| f)
+    }
+
     /// Canonical name, used when printing.
     pub fn name(self) -> &'static str {
         use Func::*;

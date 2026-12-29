@@ -3,6 +3,9 @@
 //! limits both twins enforce on input; how a variable's slider and the
 //! trace cursor move; and how what a plot doesn't know is shown and said.
 
+mod reading;
+pub use reading::EquationLine;
+
 use std::f64::consts::FRAC_1_SQRT_2;
 use std::time::{Duration, Instant};
 
@@ -14,6 +17,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::input::{Key, KeyPress, Named};
 use crate::metrics::graph as mg;
+
+/// Set the language before any saved equation is read. Changing the
+/// precision later preserves the graph's other parsing options.
+pub fn new_graph(language_separator: char) -> graphing::Graph {
+    let mut graph = graphing::Graph::new();
+    graph.set_parse_options(graphing::lexer::ParseOptions {
+        decimal_comma: language_separator == ',',
+        ..graph.parse_options()
+    });
+    graph
+}
 
 /// Longest equation text the apps accept (typed, pasted or restored).
 pub const MAX_EQUATION_CHARS: usize = 1000;
@@ -83,15 +97,23 @@ pub fn restore(mut value: Option<serde_json::Value>) -> Vec<SavedEquation> {
 
 /// `"x^2;sin(x)"` (the dev hook format) → equations with distinct colours.
 pub fn from_list(list: &str) -> Vec<SavedEquation> {
+    let mut brackets = 0usize;
     sanitize(
-        list.split(';')
-            .enumerate()
-            .map(|(i, t)| SavedEquation {
-                text: t.into(),
-                color: i,
-                ..Default::default()
-            })
-            .collect(),
+        list.split(|c| {
+            match c {
+                '(' | '{' => brackets += 1,
+                ')' | '}' => brackets = brackets.saturating_sub(1),
+                _ => {}
+            }
+            c == ';' && brackets == 0
+        })
+        .enumerate()
+        .map(|(i, t)| SavedEquation {
+            text: t.into(),
+            color: i,
+            ..Default::default()
+        })
+        .collect(),
     )
 }
 
@@ -889,6 +911,9 @@ mod tests {
         let eqs = from_list("x;;y=x^2");
         assert_eq!(eqs.len(), 2);
         assert_eq!(next_color(&eqs), 3);
+        let calls = from_list("min(1;log{2;8});x");
+        assert_eq!(calls[0].text, "min(1;log{2;8})");
+        assert_eq!(calls[1].text, "x");
     }
 
     /// A slider's value is a multiple of its step, or an end of its range
