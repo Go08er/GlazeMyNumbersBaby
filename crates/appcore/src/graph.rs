@@ -257,11 +257,14 @@ impl TraceKeys {
 
 /// Lay out a traced point in the room beside or below the toolbar.
 /// `tools` gives its inner edge, bottom and side (left in a mirrored
-/// window), or is absent in a copy of the graph.
+/// window), or is absent in a copy of the graph. `key` is the bubble of the
+/// graph's key ([`KeyLayout::bubble`]) or of its note, if it has one: the
+/// label goes above or beside it where there is room.
 pub fn trace_bubble<T>(
     (x, y): (f32, f32),
     (w, h): (f32, f32),
     tools: Option<(f32, f32, bool)>,
+    key: Option<[f32; 4]>,
     layout: impl FnOnce(f32) -> (T, f32),
 ) -> (T, [f32; 4]) {
     let (edge, bottom, mirrored) = tools.unwrap_or((w, 0.0, false));
@@ -292,6 +295,39 @@ pub fn trace_bubble<T>(
             left = left.max(edge);
         } else {
             left = left.min(edge - bw);
+        }
+    }
+    if let Some([key_x, key_y, key_w, key_h]) = key {
+        let on_key = |left: f32, top: f32| {
+            left < key_x + key_w && left + bw > key_x && top < key_y + key_h && top + bh > key_y
+        };
+        let is_free = |&(left, top): &(f32, f32)| {
+            let is_inside = left >= 0.0 && left + bw <= w && top >= 0.0 && top <= last;
+            let on_tools = top < bottom
+                && if mirrored {
+                    left < edge
+                } else {
+                    left + bw > edge
+                };
+            let on_point = x > left
+                && x < left + bw
+                && y + mg::BUBBLE_OFFSET > top
+                && y - mg::BUBBLE_OFFSET < top + bh;
+            is_inside && !on_tools && !on_point && !on_key(left, top)
+        };
+        if on_key(left, top) {
+            let above = key_y - mg::BUBBLE_EDGE - bh;
+            let beside_tools = if mirrored {
+                left.max(edge)
+            } else {
+                left.min(edge - bw)
+            };
+            let places = [
+                (left, above),
+                (beside_tools, above),
+                (key_x + key_w + mg::BUBBLE_EDGE, top),
+            ];
+            (left, top) = places.into_iter().find(is_free).unwrap_or((left, top));
         }
     }
     (line, [left, top, bw, bh])
@@ -901,6 +937,7 @@ mod tests {
                                     (x, y),
                                     (w, h),
                                     Some((edge, bottom, left)),
+                                    None,
                                     |room| ((), width.min(room)),
                                 );
                                 assert!(l >= 0.0 && l + bw <= w && t >= 0.0 && t + bh <= h);
@@ -920,8 +957,63 @@ mod tests {
                 }
             }
         }
-        let (_, copied) = trace_bubble((30.0, 150.0), (284.0, 240.0), None, |room| ((), room));
+        let (_, copied) =
+            trace_bubble((30.0, 150.0), (284.0, 240.0), None, None, |room| ((), room));
         assert_eq!(copied, [0.0, 108.0, 284.0, 28.0]);
+    }
+
+    /// Nor does it lie on the key or the note in the corner, in the least
+    /// window too, or in a mirrored one or a copy. Where it doesn't anyway,
+    /// they don't move it.
+    #[test]
+    fn a_trace_label_stays_off_the_key() {
+        let bottom =
+            mg::TOOLBAR_TOP + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + 2.0 * mg::TOOLBAR_PAD_Y;
+        let mut moved = 0;
+        for (w, h) in [
+            (284.0, 230.0),
+            (284.0, 300.0),
+            (344.0, 540.0),
+            (800.0, 700.0),
+        ] {
+            let edge = w - mg::TOOLBAR_RIGHT;
+            let mirrored = (mg::TOOLBAR_RIGHT, bottom, true);
+            for (rows, equations) in [(1, 0), (1, 1), (3, 4)] {
+                let key = KeyLayout::new(rows, equations, 104.0, (w, h))
+                    .unwrap()
+                    .bubble;
+                for tools in [Some((edge, bottom, false)), Some(mirrored), None] {
+                    for (x, y) in (0..w as i32)
+                        .step_by(8)
+                        .flat_map(|x| (0..h as i32).step_by(5).map(move |y| (x, y)))
+                    {
+                        let at = (x as f32, y as f32);
+                        let place = |key| trace_bubble(at, (w, h), tools, key, |_| ((), 120.0)).1;
+                        let apart = |[l, t, bw, bh]: [f32; 4]| {
+                            let [x, y, w, h] = key;
+                            l >= x + w || l + bw <= x || t >= y + h || t + bh <= y
+                        };
+                        let (before, now) = (place(None), place(Some(key)));
+                        let what = format!("{at:?} on {w}x{h}, key {key:?}, {tools:?}: {now:?}");
+                        assert!(apart(now), "{what}");
+                        if apart(before) {
+                            assert_eq!(now, before, "{what}");
+                            continue;
+                        }
+                        moved += 1;
+                        let [l, t, bw, bh] = now;
+                        assert!(l >= 0.0 && l + bw <= w && t >= 0.0 && t + bh <= h, "{what}");
+                        let beside = |(edge, bottom, left): (f32, f32, bool)| {
+                            t >= bottom || if left { l >= edge } else { l + bw <= edge }
+                        };
+                        assert!(tools.is_none_or(beside), "{what}");
+                        let on_point = at.0 > l && at.0 < l + bw && at.1 > t && at.1 < t + bh;
+                        assert!(!on_point, "{what}");
+                    }
+                }
+            }
+        }
+        assert!(moved > 1000, "{moved}");
     }
 
     /// The held arrows move the trace cursor together, 5 pixels a tick, 1
