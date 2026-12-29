@@ -1,3 +1,20 @@
+gmnb (0.5.1-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Graphing: checking graphs can be turned off, so that a graph that
+    takes time to draw can move more smoothly; the picture is then only
+    approximate. The plotter draws or marks more of what 0.5.0 could
+    leave out, and the angle unit is kept over a restart.
+  * A slider in Settings has a number field beside it, and the signs on
+    the keys grow with large keys.
+  * A long value that is cut shows "…", and a long binary number stands
+    in two lines. Currency keeps the two currencies chosen.
+  * GMNB: in languages read from right to left, the converter,
+    Programmer and Date stand on their side, and Tab goes as the keys
+    stand.
+
+ -- Go08er <Go08er@users.noreply.github.com>  Wed, 30 Dec 2026 12:00:00 +0000
+
 gmnb (0.5.0-1) unstable; urgency=medium
 
   * New upstream release.

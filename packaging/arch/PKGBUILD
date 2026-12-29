@@ -1,7 +1,7 @@
 # Maintainer: Go08er <https://github.com/Go08er>
 pkgbase=gmnb
 pkgname=('gmnb' 'dgmnb')
-pkgver=0.5.0
+pkgver=0.5.1
 pkgrel=1
 pkgdesc='Windows Calculator ported to Rust, twice: pointlessly beautiful (GMNB) and lean (DGMNB)'
 arch=('x86_64' 'aarch64')
@@ -20,11 +20,11 @@ makedepends=('cargo' 'gtk4' 'libadwaita' 'wayland' 'libxkbcommon')
 # C++ (AWS-LC, Luau). base-devel's gcc builds both.
 options=('!lto' '!debug')
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# The v0.5.0 tag tarball's checksum. At the tag itself it was ('SKIP'): the
-# tag's PKGBUILD can't hold the sum of the archive it is in (the Packages
-# workflow requires it there, checks the archive's tree against the tag's and
-# writes the .SRCINFO with its sum).
-sha256sums=('3029d88038905e2a56e67fd316d204ff2a71662922335272116bb8f4c785e271')
+# ('SKIP') at the v0.5.1 tag: the tag's PKGBUILD can't hold the sum of the
+# archive it is in (the Packages workflow requires it there, checks the
+# archive's tree against the tag's and writes the .SRCINFO with its sum).
+# The tag tarball's checksum is pinned in a commit after the tag.
+sha256sums=('SKIP')
 
 _src="GlazeMyNumbersBaby-$pkgver"
 

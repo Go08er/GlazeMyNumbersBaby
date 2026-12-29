@@ -5,7 +5,7 @@
 %global debug_package %{nil}
 
 Name:           gmnb
-Version:        0.5.0
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        GlazeMyNumbers,Baby: a pointlessly beautiful calculator
 # The Inter, Noto subset, Outfit, Ysabeau Office, Zen Maru Gothic and Jersey 10 typefaces embedded
@@ -114,6 +114,18 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
+* Wed Dec 30 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.1-1
+- Graphing: checking graphs can be turned off, so that a graph that
+  takes time to draw can move more smoothly; the picture is then only
+  approximate. The plotter draws or marks more of what 0.5.0 could
+  leave out, and the angle unit is kept over a restart
+- A slider in Settings has a number field beside it, and the signs on
+  the keys grow with large keys
+- A long value that is cut shows "…", and a long binary number stands
+  in two lines. Currency keeps the two currencies chosen
+- GMNB: in languages read from right to left, the converter,
+  Programmer and Date stand on their side, and Tab goes as the keys
+  stand
 * Tue Dec 29 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.0-1
 - Graphing: equations in x and y, and inequalities, use a new plotter
   that proves where the line runs. What it can't prove within its work

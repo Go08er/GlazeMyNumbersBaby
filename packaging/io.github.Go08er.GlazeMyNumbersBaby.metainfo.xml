@@ -39,23 +39,23 @@
   <screenshots>
     <screenshot type="default">
       <caption>Standard mode with history, in the Aurora theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/standard.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.1/docs/screenshots/standard.png</image>
     </screenshot>
     <screenshot>
       <caption>Graphing in the Glaze theme: four equations, a variable slider and an inequality</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/graphing.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.1/docs/screenshots/graphing.png</image>
     </screenshot>
     <screenshot>
       <caption>Programmer mode in the default look</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/programmer.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.1/docs/screenshots/programmer.png</image>
     </screenshot>
     <screenshot>
       <caption>Live currency conversion in the Dapple theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/currency.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.1/docs/screenshots/currency.png</image>
     </screenshot>
     <screenshot>
       <caption>Settings: the built-in themes and their options</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/themes.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.1/docs/screenshots/themes.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -72,6 +72,22 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.5.1" date="2026-12-30">
+      <description>
+        <p>Checking graphs that can be turned off, a field beside each slider in Settings, and signs that grow with the keys.</p>
+        <ul>
+          <li>Graphing: the shield between Trace and Copy turns the checking of graphs off and on. With it off, a graph that takes time to draw can move more smoothly, but is only approximate: fine detail can be missing, and a note says "Approximate". Checking is on at the start, and your choice is kept.</li>
+          <li>The plotter now draws or marks thin strips of inequalities, single points at the end of where a function is defined, and lines along a logarithm's edge, which 0.5.0 could leave out without a mark. The angle unit is kept over a restart.</li>
+          <li>Each slider in Settings, a theme's too, has a number field beside it to type its value in.</li>
+          <li>In a large window the signs on the keys grow with the keys.</li>
+          <li>A long value or calculation that is cut shows "…" where something is missing, and a long binary number stands in two lines.</li>
+          <li>Currency keeps the two currencies chosen, and no longer takes rates that lack one of them.</li>
+          <li>On a desktop set to a language read from right to left, the converter's values, Programmer's four values and Date calculation stand on their side, and Tab goes as the keys stand.</li>
+          <li>Dapple's keys are flat slabs, and Dapple and Glaze keep the graph readable on a see-through window.</li>
+        </ul>
+        <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-29">
       <description>
         <p>Proven graphs of equations in x and y, a new plain look, and themes that keep moving.</p>
