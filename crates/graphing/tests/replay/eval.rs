@@ -129,6 +129,40 @@ impl Lits {
         Lits::of_with(text, false, None)
     }
 
+    /// Take only the boundaries from the parser. Check them against
+    /// the original characters, then round the complete source numbers
+    /// independently. Never admit both a grouped value and its parts.
+    pub fn from_equation(eq: &graphing::Equation) -> Result<Lits, String> {
+        let mut text: Vec<char> = eq.text().chars().collect();
+        for &i in &eq.reading().decimals {
+            if !eq.parse_options().decimal_comma || text[i] != ','
+                || !text[i - 1].is_ascii_digit() || !text[i + 1].is_ascii_digit() {
+                return Err(format!("binding: invalid decimal at {i}"));
+            }
+            text[i] = '.';
+        }
+        for run in &eq.reading().spaces {
+            let source = &mut text[run.span.clone()];
+            let s: String = source.iter().collect();
+            let (integer, fraction) = s.split_once('.').unwrap_or((&s, ""));
+            let groups: Vec<_> = integer.split([' ', '\u{a0}', '\u{202f}', '\u{2009}']).collect();
+            let grouped = groups.len() > 1 && (1..=3).contains(&groups[0].len())
+                && groups[1..].iter().all(|g| g.len() == 3)
+                && groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_digit()))
+                && fraction.bytes().all(|b| b.is_ascii_digit());
+            if run.grouped != grouped {
+                return Err(format!("binding: wrong number boundaries in {s:?}"));
+            }
+            if grouped {
+                for c in source.iter_mut().filter(|c| c.is_whitespace()) {
+                    *c = '\0';
+                }
+            }
+        }
+        let digits: String = text.into_iter().filter(|&c| c != '\0').collect();
+        Ok(Self::of_with(&digits, false, eq.parse_options().literal_digits))
+    }
+
     /// The same with `,` as the decimal separator (`comma`), each number
     /// rounded to `digits` significant digits when the binding says so.
     pub fn of_with(text: &str, comma: bool, digits: Option<u8>) -> Lits {

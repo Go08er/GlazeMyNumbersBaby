@@ -1131,15 +1131,8 @@ fn replay_catches_planted_errors() {
 /// claims (not refuse them on their binding).
 #[test]
 fn rounded_literals_are_refuted() {
-    // The reviewers' certificates, unaltered but for the version of the
-    // certifier in their binding, which the replay requires to be its own:
-    // the certifier's code these claims came from is unchanged since.
-    let fixture = |text: &str| -> serde_json::Value {
-        let mut v: serde_json::Value = serde_json::from_str(text).unwrap();
-        let ours = format!("graphing {}", env!("CARGO_PKG_VERSION"));
-        v["binding"]["certifier"] = serde_json::json!(ours);
-        v
-    };
+    // Replay the original version and the grammar it recorded.
+    let fixture = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
     let mut square = certificate("x^2");
     square["source"] = serde_json::json!("y=x^2.0000000000000001");
     let cases = [
@@ -6144,5 +6137,45 @@ fn a_wrong_number_of_operands_is_unreadable() {
     ] {
         let why = with(src, tree).unwrap_or_else(|| panic!("{src} as {tree} passed"));
         assert!(why.contains("unreadable"), "{src} as {tree}: {why}");
+    }
+}
+
+#[test]
+fn number_boundaries_come_from_the_certified_source() {
+    use graphing::certify::certify_text_with;
+    use graphing::lexer::ParseOptions;
+    for (source, other) in [
+        ("x+log(2,8)", "x+log((2,8))"),
+        ("x+2 500", "x+2*500"),
+        ("x+1 234,56789", "x+1*234,56789"),
+        ("x+1,5+log(2,8)", "x+1,5+log((2,8))"),
+        ("x+log(10;2,8)", "x+log(2,8)"),
+    ] {
+        let opts = ParseOptions { decimal_comma: true, literal_digits: Some(5) };
+        let a = certify_text_with(source, opts, CompileOptions::default(), DEFAULT_BUDGET, None).unwrap();
+        let mut v = serde_json::to_value(&a).unwrap();
+        assert_eq!(rejected(&v), None, "{source}");
+        v["source"] = serde_json::json!(format!("y={other}"));
+        assert!(replay::function(&v).is_err(), "{other}");
+    }
+}
+
+#[test]
+fn old_certificates_still_multiply_across_spaces_and_use_a_single_decimal_sign() {
+    for (old, equivalent, comma) in [
+        ("y=x+2 500", "x+2*500", false),
+        ("y=x+log(2,8)", "x+log(2.8)", true),
+        ("y=x+log(2;8)", "x+log(2,8)", true),
+        ("y=x+,5", "x+0.5", true),
+    ] {
+        let mut v = certificate(equivalent);
+        v["source"] = serde_json::json!(old);
+        v["binding"]["decimal_comma"] = serde_json::json!(comma);
+        v["binding"]["certifier"] = serde_json::json!("graphing 0.5.1");
+        assert_eq!(rejected(&v), None, "{old}");
+        if !old.contains(';') {
+            v["binding"]["certifier"] = serde_json::json!(graphing::certify::certifier());
+            assert!(replay::function(&v).is_err(), "{old}");
+        }
     }
 }

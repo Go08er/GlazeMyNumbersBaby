@@ -113,7 +113,17 @@ impl Equation {
 
     /// Parses and classifies equation text.
     pub fn parse_with(text: &str, opts: ParseOptions) -> Result<Equation, EquationError> {
-        let parsed = parse_input(text, opts)?;
+        Self::from_input(text, opts, parse_input(text, opts)?)
+    }
+
+    /// Read a certificate written through 0.5.1, when adjacent numbers
+    /// multiplied and the comma option displaced the point.
+    #[cfg(feature = "mpfr-oracle")]
+    pub fn parse_legacy(text: &str, opts: ParseOptions) -> Result<Equation, EquationError> {
+        Self::from_input(text, opts, crate::parser::read(text, opts, true)?)
+    }
+
+    fn from_input(text: &str, opts: ParseOptions, parsed: ParsedInput) -> Result<Equation, EquationError> {
         let whole = 0..text.chars().count();
         let form = classify(&parsed, whole)?;
         let mut variables: Vec<String> = Vec::new();

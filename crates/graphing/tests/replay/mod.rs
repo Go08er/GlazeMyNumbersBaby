@@ -748,6 +748,14 @@ impl Fx {
     }
 }
 
+/// Number conventions in the earlier certifiers. Before bindings there
+/// was no way to ask for a decimal comma on replay.
+fn legacy(a: &Value) -> bool {
+    matches!(a["binding"]["certifier"].as_str(),
+        None | Some("graphing 0.2.0" | "graphing 0.3.0" | "graphing 0.4.0"
+            | "graphing 0.4.1" | "graphing 0.4.2" | "graphing 0.5.0" | "graphing 0.5.1"))
+}
+
 /// Reads the source and the trees the analysis names; checks that the
 /// source's canonical tree is the formula the claims are about.
 pub fn function(a: &Value) -> Result<Fx, String> {
@@ -782,12 +790,21 @@ pub fn function(a: &Value) -> Result<Fx, String> {
         decimal_comma: comma,
         literal_digits: digits,
     };
-    let eq = graphing::Equation::parse_with(&text, po).map_err(|e| format!("parse: {e:?}"))?;
+    let old = legacy(a);
+    let eq = if old {
+        graphing::Equation::parse_legacy(&text, po)
+    } else {
+        graphing::Equation::parse_with(&text, po)
+    }.map_err(|e| format!("parse: {e:?}"))?;
     let Some((graphing::equation::Axis::X, expr)) = eq.explicit() else {
         return Err("the source is not y = f(x)".into());
     };
     let expr = Expr::of(expr.part());
-    let lits = Lits::of_with(&text, comma, digits);
+    let lits = if old {
+        Lits::of_with(&text, comma, digits)
+    } else {
+        Lits::from_equation(&eq)?
+    };
     // Each number of the tree is the occurrence the parser read, with its
     // own value; checked against the replay's own reading of the text.
     lits.check(expr.part())?;
@@ -1164,8 +1181,8 @@ fn binding(a: &Value) -> Result<Vec<String>, String> {
     };
     let get = |k: &str| b.get(k).ok_or_else(|| format!("binding: no {k}"));
     let certifier = get("certifier")?.as_str().unwrap_or_default();
-    let ours = format!("graphing {}", env!("CARGO_PKG_VERSION"));
-    if certifier != ours {
+    let ours = graphing::certify::certifier();
+    if certifier != ours && (certifier.is_empty() || !legacy(a)) {
         return Err(format!(
             "binding: made by {certifier:?}, the replay is for {ours:?}"
         ));

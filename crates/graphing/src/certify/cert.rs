@@ -736,7 +736,7 @@ pub struct Binding {
     /// other slider is exactly its double.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub slider_decimals: std::collections::BTreeMap<String, String>,
-    /// `,` was the decimal separator (and `;` the argument separator).
+    /// Decimal commas were allowed alongside points.
     pub decimal_comma: bool,
     /// Each number typed was rounded on entry to this many significant
     /// digits, half away from zero, and is that rounded decimal
@@ -747,6 +747,15 @@ pub struct Binding {
     pub literal_digits: Option<u8>,
     /// Interval evaluations allowed per phase.
     pub budget: u64,
+}
+
+/// Until the workspace version advances, distinguish development
+/// certificates from the released grammar with the same crate version.
+pub fn certifier() -> &'static str {
+    match env!("CARGO_PKG_VERSION") {
+        "0.5.1" => "graphing 0.5.1+commas",
+        _ => concat!("graphing ", env!("CARGO_PKG_VERSION")),
+    }
 }
 
 impl Binding {
@@ -773,7 +782,7 @@ impl Binding {
             .filter_map(|v| Some((v.clone(), opts.variables.lit(v).digits()?.to_string())))
             .collect();
         Binding {
-            certifier: format!("graphing {}", env!("CARGO_PKG_VERSION")),
+            certifier: certifier().into(),
             rules: rules_hash(),
             power: POWER_CONVENTION.into(),
             sliders,
