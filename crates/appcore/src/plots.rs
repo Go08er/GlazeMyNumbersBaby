@@ -278,7 +278,9 @@ impl PlotJobs {
         let left = |p: &EquationPlot| {
             let EquationPlot { id, plot, .. } = p;
             let guess = &plot.guess;
-            let guessed = has_line(&guess.curves, view) || has_area(&guess.fill, view);
+            let guessed = has_line(&guess.curves, view)
+                || has_area(&guess.fill, view)
+                || has_area(&guess.missed, view);
             // (A speck says little.)
             let too_fine = plot.leaves_out(view) && has_area(striped(plot), view);
             // A short search can miss an isolated point without leaving
@@ -909,6 +911,25 @@ mod tests {
                 note = jobs.key_update(&vp, &note).unwrap_or(note);
                 assert_eq!(!note.is_empty(), lasts, "{text}, at rest");
             }
+        }
+    }
+
+    /// Cells that samples miss a curve in are painted solid: the note says so
+    /// also if nothing else is a guess.
+    #[test]
+    fn the_note_counts_what_samples_miss() {
+        let vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("y=x");
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        for (x, note) in [(vp.x_max + 1.0, ""), (vp.x_min, "Approximate")] {
+            let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let cell = corners.map(|(u, v)| Point::new(x + u, vp.y_min + v));
+            jobs.plots[0].plot.guess.missed = vec![cell.to_vec()];
+            assert!(!jobs.plots[0].plot.guess.is_empty());
+            assert_eq!(jobs.left_out(&vp).quick_note(), note);
         }
     }
 

@@ -40,7 +40,8 @@ pub struct Guess {
 
 impl Guess {
     pub fn is_empty(&self) -> bool {
-        self.curves.is_empty() && self.fill.is_empty() && self.unclear.is_empty()
+        let areas = [&self.fill, &self.unclear, &self.missed];
+        self.curves.is_empty() && areas.iter().all(|list| list.is_empty())
     }
 }
 
@@ -1107,8 +1108,8 @@ mod tests {
 
     /// Where a curve is finer than samples but covers little, they show scraps
     /// of it. If asked, the guess has the cells they miss it in. That adds
-    /// nothing to a curve they do show, nor to a region, and changes nothing
-    /// else.
+    /// nothing to a curve they do show, nor to a region, nor where the field
+    /// only jumps or has a pole, and changes nothing else.
     #[test]
     fn a_guess_has_what_samples_miss_of_a_curve_if_asked() {
         let ask = PlotOptions {
@@ -1122,6 +1123,17 @@ mod tests {
             ("x^2+y^2=9", 0.0, 0.0),
             ("(y-x)*(y+x)=0", 0.0, 0.0),
             ("sin(997x+1013y)<-0.95", 0.0, 0.0),
+            // (Far larger at every node than at the jump, or the pole.)
+            (
+                "floor(cos(32*pi*x)+0.9)+e^(10*cos(32*pi*x))=y^2/400-0.5",
+                0.0,
+                0.0,
+            ),
+            (
+                "csch(cos(32*pi*x)+0.9)+e^(10*cos(32*pi*x))=y^2/400",
+                0.0,
+                0.0,
+            ),
         ] {
             let plain = guess_in(text, &[whole()], &opts());
             let asked = guess_in(text, &[whole()], &ask);

@@ -348,9 +348,11 @@ impl<'a> Lattice<'a> {
     /// Whether the field is 0 between two points where it has either sign, and
     /// doesn't only jump there or have a pole. [`Lattice::crossing`] looks
     /// often enough for a line that the nodes show; this goes on until the
-    /// waves of one much finer than they are apart are left behind.
+    /// waves of one much finer than they are apart are left behind. From both
+    /// sides: by a very large value alone, a jump far smaller than that would
+    /// pass for a zero.
     fn vanishes(&self, p: (f64, f64), vp: f64, q: (f64, f64), vq: f64) -> bool {
-        let small = 1e-3 * vp.abs().max(vq.abs());
+        let small = 1e-3 * vp.abs().min(vq.abs());
         let (mut a, mut fa, mut b, mut fb) = (p, vp, q, vq);
         for _ in 0..HALVINGS {
             if fa.abs().max(fb.abs()) <= small {
