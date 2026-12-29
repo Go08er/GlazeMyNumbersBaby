@@ -1148,45 +1148,16 @@ impl ConverterPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use crate::pages::testing;
     use std::time::{Duration, Instant};
 
     /// New rates while a list of currencies is open and searched: the search
     /// and the focus stay, and Enter chooses the currency that has the focus.
-    /// Both lists offer the new ones once it is closed. (In a process of its
-    /// own: GTK in this one would keep the main context other tests need.)
+    /// Both lists offer the new ones once it is closed.
     #[test]
     fn new_rates_leave_an_open_list_as_it_is() {
-        let Some(display) = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
-            .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"))
-        else {
-            eprintln!("skipped: run on the test compositor");
-            return;
-        };
-        if std::env::var_os("GMNB_OPEN_LIST_CHILD").is_some() {
-            return refresh_with_a_list_open();
-        }
         let name = "pages::converter::tests::new_rates_leave_an_open_list_as_it_is";
-        let home = std::env::temp_dir().join(format!("gmnb-open-list-{}", std::process::id()));
-        let mut child = Command::new(std::env::current_exe().unwrap());
-        for dir in ["CONFIG", "DATA", "CACHE", "STATE"] {
-            child.env(format!("XDG_{dir}_HOME"), home.join(dir));
-        }
-        let status = child
-            .args(["--exact", name, "--nocapture"])
-            .env("GMNB_OPEN_LIST_CHILD", "1")
-            .env("WAYLAND_DISPLAY", display)
-            .env_remove("WAYLAND_SOCKET")
-            .env("GDK_BACKEND", "wayland")
-            .env("GSK_RENDERER", "cairo")
-            .env("GTK_A11Y", "none")
-            .env("GSETTINGS_BACKEND", "memory")
-            .env("GMNB_SOUND", "null")
-            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
-            .status()
-            .expect("the test run again");
-        let _ = std::fs::remove_dir_all(&home);
-        assert!(status.success(), "the open list: {status}");
+        testing::on_its_own(name, refresh_with_a_list_open);
     }
 
     fn within<W: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> W {
@@ -1226,34 +1197,10 @@ mod tests {
 
     /// The page in a window, as GMNB makes it, without the window's own parts.
     fn shown_page() -> (adw::ApplicationWindow, Rc<ConverterPage>) {
-        use crate::theme::{Config, Hub};
         adw::init().unwrap();
-        let store = Rc::new(crate::settings::Store::ephemeral());
         let window = adw::ApplicationWindow::builder().build();
         window.set_default_size(360, 600);
-        let page = ConverterPage::new(Rc::new(Ctx {
-            hub: Hub::new(Config {
-                theme: String::new(),
-                store: store.clone(),
-                run_options: Vec::new(),
-                opacity: 1.0,
-                system_accent: false,
-                accent: None,
-                dev_dir: None,
-                sound: false,
-                sound_volume: 0.0,
-                built_ins: Default::default(),
-            }),
-            backdrop: Default::default(),
-            toasts: adw::ToastOverlay::new(),
-            store,
-            compact: Default::default(),
-            flyouts: Default::default(),
-            switch_keys: Default::default(),
-            layers: crate::inert::Layers::new(&window),
-            precision: crate::pages::Followed::new(appcore::graph::NumberPrecision::DEFAULT),
-            language_separator: '.',
-        }));
+        let page = ConverterPage::new(testing::ctx(&window));
         window.set_content(Some(&page.root));
         window.present();
         gtk::test_widget_wait_for_draw(&window);
