@@ -16,9 +16,9 @@ use super::arith::Interval;
 use super::dec::{Dec, DecInterval};
 use super::elem;
 use super::series::Series;
-use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::ast::{BinOp, Constant, Func};
 use crate::compile::{CompileOptions, Ratio, Reading, Written, written_as};
-use crate::flat::{Asks, Below, FromLast, Part, View};
+use crate::flat::{Asks, Below, Expr, FromLast, Part, View};
 use crate::functions::TrigUnit;
 use std::convert::Infallible;
 
@@ -63,7 +63,7 @@ impl<'a> Ctx<'a> {
 
 /// Taylor coefficients `c[0..=n]` of `e` in x over the box `x`.
 pub fn taylor(e: &Expr, x: Interval, n: usize, ctx: &Ctx<'_>) -> Series {
-    series(e.flat().part(), x, n, ctx)
+    series(e.part(), x, n, ctx)
 }
 
 /// An enclosure of `e` over the box `x` (order 0).

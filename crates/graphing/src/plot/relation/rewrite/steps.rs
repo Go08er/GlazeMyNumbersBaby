@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 
 use super::poly::SPENT;
 use super::*;
+use crate::Equation;
 use crate::plot::relation::field::once_each;
-use crate::{Equation, ast};
 
 thread_local! {
     /// The most work for a relation, where it is to run out earlier.
@@ -16,7 +16,7 @@ thread_local! {
 
 /// `e` as text to read, and node by node: two trees can have one text.
 fn written(e: Part<'_>) -> String {
-    format!("{} {:?}", e.tree(), e.to_expr())
+    format!("{} {:?}", e, e.to_expr())
 }
 
 fn claim(c: &Claim) -> String {
@@ -84,8 +84,7 @@ pub(crate) fn relation(eq: &Equation, opts: &CompileOptions<'_>) -> String {
 }
 
 /// What each rule makes of `e`, in turn and from every depth near the last.
-pub(crate) fn rules(e: &ast::Expr, opts: &CompileOptions<'_>) -> String {
-    let e = &e.flat();
+pub(crate) fn rules(e: &Expr, opts: &CompileOptions<'_>) -> String {
     let mut out = String::new();
     let mut spent = 0;
     for depth in [0, MOST_DEPTH - 2, MOST_DEPTH - 1, MOST_DEPTH] {

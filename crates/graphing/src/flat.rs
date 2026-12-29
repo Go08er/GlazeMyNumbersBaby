@@ -1,5 +1,5 @@
-//! The flat form of an expression: its nodes in one list, children before
-//! what they belong to, the whole last.
+//! An expression: its nodes in one list, children before what they belong
+//! to, the whole last.
 //!
 //! `2x+1` is `2 x Mul 1 Add`. Each node knows how many nodes it covers,
 //! itself included (`1 1 3 1 5`), so every subexpression is an unbroken
@@ -21,7 +21,8 @@
 //! (Children are found from the last to the first, so pushed in that order
 //! they come off the list from the first to the last.)
 
-use crate::ast::{self, BinOp, Constant, Func, Lit, fmt_lit};
+use crate::ast::{BinOp, Constant, Func, Lit, fmt_lit};
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt;
 use std::rc::Rc;
@@ -43,7 +44,7 @@ pub(crate) struct Node {
 
 /// What a node is. Its children are the subexpressions right before it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum What {
+pub enum What {
     Num(f64, Lit),
     Const(Constant),
     X,
@@ -258,10 +259,78 @@ pub enum Down<B> {
     Stop(B),
 }
 
-/// Until everything reads the flat form: as the old one is written.
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.part().tree().fmt(f)
+        self.part().fmt(f)
+    }
+}
+
+/// Linear (ASCII) rendering with minimal parentheses and explicit `*`,
+/// e.g. `2*x^2+sin(x)`. The output is read as the same expression again.
+impl fmt::Display for Part<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        enum Todo<'e> {
+            Text(Cow<'e, str>),
+            /// In brackets if it binds less than this.
+            Part(Part<'e>, u8),
+        }
+        let text = |text: &'static str| Todo::Text(text.into());
+        let mut todo = vec![Todo::Part(*self, 0)];
+        while let Some(next) = todo.pop() {
+            let (e, binds) = match next {
+                Todo::Text(text) => {
+                    f.write_str(&text)?;
+                    continue;
+                }
+                Todo::Part(e, binds) => (e, binds),
+            };
+            let mut pieces = match e.view() {
+                View::Num(v, lit) => vec![Todo::Text(fmt_lit(v, lit).into())],
+                View::Const(Constant::Pi) => vec![text("π")],
+                View::Const(Constant::E) => vec![text("e")],
+                View::X => vec![text("x")],
+                View::Y => vec![text("y")],
+                View::Var(n) => vec![Todo::Text(n.into())],
+                View::Neg(a) => vec![text("-"), Todo::Part(a, 4)],
+                View::Degrees(a) => vec![Todo::Part(a, 5), text("°")],
+                View::Bin(op, a, b) => {
+                    let (left, sign, right) = match op {
+                        BinOp::Add => (1, "+", 2),
+                        BinOp::Sub => (1, "-", 2),
+                        BinOp::Mul => (2, "*", 3),
+                        BinOp::Div => (2, "/", 3),
+                        BinOp::Pow => (5, "^", 4),
+                    };
+                    vec![Todo::Part(a, left), text(sign), Todo::Part(b, right)]
+                }
+                View::Call(func, args) => {
+                    let args = args.in_order();
+                    let after = match func {
+                        Func::Factorial => Some("!"),
+                        Func::DoubleFactorial => Some("!!"),
+                        _ => None,
+                    };
+                    if let Some(sign) = after {
+                        vec![Todo::Part(args[0], 5), text(sign)]
+                    } else {
+                        let mut pieces = vec![text(func.name()), text("(")];
+                        for (i, a) in args.into_iter().enumerate() {
+                            pieces.extend((i > 0).then(|| text(",")));
+                            pieces.push(Todo::Part(a, 0));
+                        }
+                        pieces.push(text(")"));
+                        pieces
+                    }
+                }
+            };
+            if e.binds() < binds {
+                pieces.insert(0, text("("));
+                pieces.push(text(")"));
+            }
+            // (What is pushed last comes first.)
+            todo.extend(pieces.into_iter().rev());
+        }
+        Ok(())
     }
 }
 
@@ -281,7 +350,7 @@ impl Expr {
     }
 
     /// `a op b`, both used up: the longer list is kept, not copied.
-    pub(crate) fn join(op: BinOp, a: Expr, b: Expr) -> Expr {
+    pub fn join(op: BinOp, a: Expr, b: Expr) -> Expr {
         let mut nodes = if a.nodes.len() < b.nodes.len() {
             let mut nodes = b.nodes;
             nodes.splice(..0, a.nodes);
@@ -296,25 +365,25 @@ impl Expr {
     }
 
     /// `what` over these operands, the first one first.
-    pub(crate) fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
+    pub fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
         let mut nodes: Vec<Node> = operands.into_iter().flat_map(|a| a.nodes).collect();
         cover(&mut nodes, what, 0);
         Expr { nodes }
     }
 
     /// `what`, a node without operands.
-    pub(crate) fn leaf(what: What) -> Expr {
+    pub fn leaf(what: What) -> Expr {
         Expr::over(what, [])
     }
 
     /// The double `v` itself, exactly (a slider's value).
-    pub(crate) fn exact(v: f64) -> Expr {
+    pub fn exact(v: f64) -> Expr {
         Expr::leaf(What::Num(v, Lit::Exact))
     }
 
     /// A number written by the program, not typed: exact when it is a whole
     /// number of magnitude at most 2⁵³, otherwise only near `v`.
-    pub(crate) fn num(v: f64) -> Expr {
+    pub fn num(v: f64) -> Expr {
         let whole = v == v.trunc() && v.abs() <= 9007199254740992.0;
         let lit = if whole { Lit::Exact } else { Lit::Near };
         Expr::leaf(What::Num(v, lit))
@@ -323,16 +392,21 @@ impl Expr {
     /// The whole number `n` ≥ 0 exactly: past 2⁵³, where its double is no
     /// longer n, by its digits.
     pub(crate) fn int(n: u128) -> Expr {
-        ast::Expr::int(n).flat()
+        let v = n as f64;
+        let lit = match n <= 1 << 53 {
+            true => Lit::Exact,
+            false => Lit::typed(v, &n.to_string()),
+        };
+        Expr::leaf(What::Num(v, lit))
     }
 
     /// `x`.
-    pub(crate) fn x() -> Expr {
+    pub fn x() -> Expr {
         Expr::leaf(What::X)
     }
 
     /// `f(a)`.
-    pub(crate) fn call(f: Func, a: Part<'_>) -> Expr {
+    pub fn call(f: Func, a: Part<'_>) -> Expr {
         Expr::over(What::Call(f), [a.to_expr()])
     }
 
@@ -658,13 +732,21 @@ impl<'a> Part<'a> {
         self.0.iter().any(|node| node.what == What::Y)
     }
 
-    /// Until everything reads the flat form: this in the old one.
-    pub fn tree(self) -> ast::Expr {
-        self.into()
+    /// How closely its outermost node holds what is in it together.
+    fn binds(self) -> u8 {
+        match self.view() {
+            View::Bin(BinOp::Add | BinOp::Sub, ..) => 1,
+            View::Bin(BinOp::Mul | BinOp::Div, ..) => 2,
+            View::Neg(_) => 3,
+            View::Bin(BinOp::Pow, ..) => 4,
+            View::Num(v, _) if v < 0.0 => 3,
+            _ => 5,
+        }
     }
 
-    /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`.
-    pub(crate) fn formula(self) -> String {
+    /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`, in the spirit of
+    /// the original engine's `Formula` format.
+    pub fn formula(self) -> String {
         let Ok(text) = self.up(|e, below| {
             let below = below.collect::<Vec<String>>().join(",");
             let name = match e.view() {
@@ -697,7 +779,7 @@ impl<'a> Part<'a> {
     }
 
     /// This with x and y exchanged.
-    pub(crate) fn swap_xy(self) -> Expr {
+    pub fn swap_xy(self) -> Expr {
         self.map(|e| match e.view() {
             View::X => Put::Other(Expr::leaf(What::Y)),
             View::Y => Put::Other(Expr::leaf(What::X)),
@@ -726,66 +808,20 @@ impl<'a> Part<'a> {
     }
 }
 
-/// Until everything reads the flat form: its nodes, from the old one.
-impl From<&ast::Expr> for Expr {
-    fn from(e: &ast::Expr) -> Expr {
-        write(e, New::from)
-    }
-}
-
-/// The outermost node of the old form, over its operands.
-impl<'a> From<&'a ast::Expr> for New<&'a ast::Expr> {
-    fn from(e: &'a ast::Expr) -> New<&'a ast::Expr> {
-        let (what, operands) = match e {
-            ast::Expr::Num(v, lit) => (What::Num(*v, lit.clone()), vec![]),
-            ast::Expr::Const(c) => (What::Const(*c), vec![]),
-            ast::Expr::X => (What::X, vec![]),
-            ast::Expr::Y => (What::Y, vec![]),
-            ast::Expr::Var(name) => (What::Var(name.as_str().into()), vec![]),
-            ast::Expr::Neg(a) => (What::Neg, vec![&**a]),
-            ast::Expr::Degrees(a) => (What::Degrees, vec![&**a]),
-            ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![&**a, &**b]),
-            ast::Expr::Call(f, args) => (What::Call(*f), args.iter().collect()),
-        };
-        New::Node(what, operands)
-    }
-}
-
-/// Until everything reads the flat form: the old one, for what doesn't yet.
-impl From<Part<'_>> for ast::Expr {
-    fn from(part: Part<'_>) -> ast::Expr {
-        let Ok(e) = part.up(|p, mut below| {
-            let mut child = || Box::new(below.next().expect("a child for each place"));
-            Ok::<_, Infallible>(match p.view() {
-                View::Num(v, lit) => ast::Expr::Num(v, lit.clone()),
-                View::Const(c) => ast::Expr::Const(c),
-                View::X => ast::Expr::X,
-                View::Y => ast::Expr::Y,
-                View::Var(name) => ast::Expr::Var(name.to_string()),
-                View::Neg(_) => ast::Expr::Neg(child()),
-                View::Degrees(_) => ast::Expr::Degrees(child()),
-                View::Bin(op, ..) => ast::Expr::Bin(op, child(), child()),
-                View::Call(f, _) => ast::Expr::Call(f, below.collect()),
-            })
-        });
-        e
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::lexer::ParseOptions;
-    use crate::parser::parse_flat;
+    use crate::parser::parse_input;
     use std::convert::Infallible;
 
     fn read(text: &str) -> Expr {
-        let parsed = parse_flat(text, ParseOptions::default()).unwrap();
+        let parsed = parse_input(text, ParseOptions::default()).unwrap();
         parsed.sides.into_iter().next().unwrap()
     }
 
     fn text(part: Part<'_>) -> String {
-        ast::Expr::from(part).to_string()
+        part.to_string()
     }
 
     #[test]

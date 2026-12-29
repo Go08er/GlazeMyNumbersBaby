@@ -375,7 +375,7 @@ fn part(text: &str) -> Part {
         let p = parse_input(piece, ParseOptions::default())
             .unwrap_or_else(|e| panic!("{piece}: {e:?}"));
         for (i, (op, _)) in p.rels.iter().enumerate() {
-            let (a, b) = (p.sides[i].flat(), p.sides[i + 1].flat());
+            let (a, b) = (p.sides[i].clone(), p.sides[i + 1].clone());
             let (f, op) = match op {
                 RelOp::Gt => (Expr::bin(BinOp::Sub, b, a.part()), RelOp::Lt),
                 RelOp::Ge => (Expr::bin(BinOp::Sub, b, a.part()), RelOp::Le),

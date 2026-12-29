@@ -39,8 +39,8 @@ fn drawn(text: &str, vp: &Viewport) -> Drawn {
         variables: &(),
     };
     let compiled = eq.compile(&opts).expect("compiles");
-    let program = Program::compile_typed(&eq.explicit().expect("y = f(x)").1.part().tree(), &opts)
-        .expect("compiles");
+    let program =
+        Program::compile_typed(eq.explicit().expect("y = f(x)").1, &opts).expect("compiles");
     Drawn {
         plot: plot(&compiled, vp, &PlotOptions::default()),
         program,
@@ -55,7 +55,7 @@ impl Drawn {
             variables: &(),
         };
         let e = enclose(
-            &self.eq.explicit().unwrap().1.part().tree(),
+            self.eq.explicit().unwrap().1,
             Interval::point(x),
             &Ctx::new(opts),
         );

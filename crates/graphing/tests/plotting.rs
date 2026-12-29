@@ -354,12 +354,12 @@ fn counts_far_out_and_next_to_zero_are_drawn() {
     let drawn = |text: &str| {
         let eq = Equation::parse(&format!("y={text}")).unwrap();
         let p = plot(&eq.compile(&opts).unwrap(), &v, &PlotOptions::default());
-        let f = eq.explicit().unwrap().1.part().tree();
+        let f = eq.explicit().unwrap().1.clone();
         let program = Program::compile_typed(&f, &opts).unwrap();
         (p, f, program)
     };
     let enclosure =
-        |f: &graphing::ast::Expr, x: f64| enclose(f, Interval::point(x), &Ctx::new(opts));
+        |f: &graphing::flat::Expr, x: f64| enclose(f, Interval::point(x), &Ctx::new(opts));
 
     // nPr(x, 62): a stroke across the view at each zero 0, 1, …, 17, as
     // nPr(x, 60) has (the polynomial's enclosure).

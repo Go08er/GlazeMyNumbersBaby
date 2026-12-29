@@ -19,8 +19,9 @@
 use super::eval::{Lits, contains_x, written_rational};
 use super::exact;
 use super::iv::Unit;
+use super::tree::{Expr, Part, View};
 use super::walk::{Read, operands, up};
-use graphing::ast::{BinOp, Constant, Expr, Func};
+use graphing::ast::{BinOp, Constant, Func};
 use rug::{Integer, Rational};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -517,12 +518,12 @@ impl<'a> Field<'a> {
 
     /// The tree as a fraction, or None (a number with no exact value, too
     /// many terms, a function read no way).
-    pub fn read<'e>(&mut self, e: &'e Expr) -> Option<Frac> {
+    pub fn read<'e>(&mut self, e: Part<'e>) -> Option<Frac> {
         let lits = self.lits;
         // (A constant exponent is not read here: by [`Field::pow`].)
-        let constant = |e: &Expr| written_rational(e, lits).is_some() || !contains_x(e);
-        let reads = |e: &'e Expr, _: usize| match e {
-            Expr::Bin(BinOp::Pow, a, b) if constant(b) => Read::Of(vec![&**a]),
+        let constant = |e: Part<'_>| written_rational(e, lits).is_some() || !contains_x(e);
+        let reads = |e: Part<'e>, _: usize| match e.view() {
+            View::Bin(BinOp::Pow, a, b) if constant(b) => Read::Of(vec![a]),
             _ => Read::Of(operands(e)),
         };
         up(e, reads, |e, of| self.node(e, of))
@@ -530,22 +531,22 @@ impl<'a> Field<'a> {
 
     /// A node as a fraction, over the fractions of what [`Field::read`]
     /// reads of it.
-    fn node(&mut self, e: &Expr, of: Vec<Frac>) -> Option<Frac> {
+    fn node(&mut self, e: Part<'_>, of: Vec<Frac>) -> Option<Frac> {
         let mut of = of.into_iter();
         let (a, b) = (of.next(), of.next());
-        Some(match (e, a, b) {
-            (Expr::Num(v, lit), ..) => Frac::constant(self.lits.exact(*v, lit)?),
-            (Expr::Const(Constant::Pi), ..) => self.pi()?,
-            (Expr::Const(Constant::E), ..) => self.atom("e".into(), Atom::Const)?,
-            (Expr::X, ..) => Frac::of(Poly::var(0)),
-            (Expr::Var(n), ..) => Frac::constant(
+        Some(match (e.view(), a, b) {
+            (View::Num(v, lit), ..) => Frac::constant(self.lits.exact(v, lit)?),
+            (View::Const(Constant::Pi), ..) => self.pi()?,
+            (View::Const(Constant::E), ..) => self.atom("e".into(), Atom::Const)?,
+            (View::X, ..) => Frac::of(Poly::var(0)),
+            (View::Var(n), ..) => Frac::constant(
                 self.lits
                     .slider_exact(n, self.vars.iter().find(|(m, _)| m == n)?.1)?,
             ),
-            (Expr::Neg(_), Some(a), _) => a.neg(),
+            (View::Neg(_), Some(a), _) => a.neg(),
             // (The language refuses ° outside degrees mode: no value.)
-            (Expr::Degrees(_), Some(a), _) if self.unit == Unit::Degrees => a,
-            (Expr::Bin(BinOp::Pow, _, b), Some(base), None) => {
+            (View::Degrees(_), Some(a), _) if self.unit == Unit::Degrees => a,
+            (View::Bin(BinOp::Pow, _, b), Some(base), None) => {
                 // (A power not multiplied out is not read: never as a
                 // constant exponent below, the positive-base rule.)
                 let (p, q) = written_rational(b, self.lits).or_else(|| {
@@ -556,24 +557,24 @@ impl<'a> Field<'a> {
                 })?;
                 self.pow_ratio(base, &p, &q)?
             }
-            (Expr::Bin(BinOp::Pow, ..), Some(base), Some(ex)) => {
+            (View::Bin(BinOp::Pow, ..), Some(base), Some(ex)) => {
                 let name = format!("pow{}{}", base.key(), ex.key());
                 self.atom(name, Atom::PowVar(base, ex))?
             }
-            (Expr::Bin(BinOp::Add, ..), Some(a), Some(b)) => a.add(&b)?,
-            (Expr::Bin(BinOp::Sub, ..), Some(a), Some(b)) => a.sub(&b)?,
-            (Expr::Bin(BinOp::Mul, ..), Some(a), Some(b)) => a.mul(&b)?,
-            (Expr::Bin(BinOp::Div, ..), Some(a), Some(b)) => a.div(&b)?,
-            (Expr::Call(f, args), Some(a), Some(b)) if args.len() == 2 => {
-                self.call2(*f, a, b, &args[1])?
+            (View::Bin(BinOp::Add, ..), Some(a), Some(b)) => a.add(&b)?,
+            (View::Bin(BinOp::Sub, ..), Some(a), Some(b)) => a.sub(&b)?,
+            (View::Bin(BinOp::Mul, ..), Some(a), Some(b)) => a.mul(&b)?,
+            (View::Bin(BinOp::Div, ..), Some(a), Some(b)) => a.div(&b)?,
+            (View::Call(f, args), Some(a), Some(b)) if args.len() == 2 => {
+                self.call2(f, a, b, args[1])?
             }
-            (Expr::Call(f, _), Some(u), None) => self.call(*f, u)?,
+            (View::Call(f, _), Some(u), None) => self.call(f, u)?,
             _ => return None,
         })
     }
 
     /// A function of a and b, `last` the tree of b.
-    fn call2(&mut self, f: Func, a: Frac, b: Frac, last: &Expr) -> Option<Frac> {
+    fn call2(&mut self, f: Func, a: Frac, b: Frac, last: Part<'_>) -> Option<Frac> {
         match f {
             // log_b u = ln u / ln b.
             Func::LogBase => self.of("ln", b)?.div(&self.of("ln", a)?),
@@ -759,7 +760,7 @@ impl<'a> Field<'a> {
             }
         }
         // (What an atom is made of was read before it: it comes first.)
-        let mut trees = BTreeMap::from([(0, Expr::X)]);
+        let mut trees = BTreeMap::from([(0, Expr::x())]);
         for i in needed {
             if let Some(tree) = self.atom_tree(i as usize - 1, &trees) {
                 trees.insert(i, tree);
@@ -770,11 +771,11 @@ impl<'a> Field<'a> {
 
     /// Atom k as a tree, from the trees of what it is made of.
     fn atom_tree(&self, k: usize, trees: &BTreeMap<u16, Expr>) -> Option<Expr> {
-        let call = |f: Func, a: Expr| Expr::Call(f, vec![a]);
+        let call = |f: Func, a: Expr| Expr::call1(f, a);
         Some(match self.atoms.get(k)? {
             Atom::Const => match self.names[k].as_str() {
-                "π" => Expr::Const(Constant::Pi),
-                "e" => Expr::Const(Constant::E),
+                "π" => Expr::constant(Constant::Pi),
+                "e" => Expr::constant(Constant::E),
                 _ => return None,
             },
             Atom::Steps => return None,
@@ -784,7 +785,7 @@ impl<'a> Field<'a> {
                 match q {
                     2 => call(Func::Sqrt, u),
                     3 => call(Func::Cbrt, u),
-                    _ => Expr::Call(Func::Root, vec![u, Expr::exact(f64::from(q))]),
+                    _ => Expr::call(Func::Root, vec![u, Expr::exact(f64::from(q))]),
                 }
             }
             Atom::PowVar(a, b) => Expr::bin(
@@ -824,15 +825,11 @@ impl<'a> Field<'a> {
             let power = if *k == 1 {
                 var
             } else {
-                Expr::Bin(
-                    BinOp::Pow,
-                    Box::new(var),
-                    Box::new(Expr::exact(f64::from(*k))),
-                )
+                Expr::bin(BinOp::Pow, var, Expr::exact(f64::from(*k)))
             };
             out = Some(match out {
                 None => power,
-                Some(o) => Expr::Bin(BinOp::Mul, Box::new(o), Box::new(power)),
+                Some(o) => Expr::bin(BinOp::Mul, o, power),
             });
         }
         Some(out.unwrap_or(Expr::exact(1.0)))
@@ -890,35 +887,23 @@ impl<'a> Field<'a> {
             let rest = Self::less(&Self::less(m, cut), &common);
             let mut term = whole(c.numer())?;
             if *c.denom() != 1 {
-                term = Expr::Bin(BinOp::Div, Box::new(term), Box::new(whole(c.denom())?));
+                term = Expr::bin(BinOp::Div, term, whole(c.denom())?);
             }
             if !rest.is_empty() {
-                term = Expr::Bin(
-                    BinOp::Mul,
-                    Box::new(term),
-                    Box::new(Field::mono_tree(&rest, trees)?),
-                );
+                term = Expr::bin(BinOp::Mul, term, Field::mono_tree(&rest, trees)?);
             }
             let negative = *c < 0;
             sum = Some(match sum {
-                None if negative => Expr::Neg(Box::new(term)),
+                None if negative => Expr::neg(term),
                 None => term,
-                Some(s) => Expr::Bin(
-                    if negative { BinOp::Sub } else { BinOp::Add },
-                    Box::new(s),
-                    Box::new(term),
-                ),
+                Some(s) => Expr::bin(if negative { BinOp::Sub } else { BinOp::Add }, s, term),
             });
         }
         let sum = sum?;
         Some(if common.is_empty() {
             sum
         } else {
-            Expr::Bin(
-                BinOp::Mul,
-                Box::new(Field::mono_tree(&common, trees)?),
-                Box::new(sum),
-            )
+            Expr::bin(BinOp::Mul, Field::mono_tree(&common, trees)?, sum)
         })
     }
 
@@ -952,7 +937,7 @@ impl<'a> Field<'a> {
         if d == Expr::exact(1.0) {
             return Some(n);
         }
-        Some(Expr::Bin(BinOp::Div, Box::new(n), Box::new(d)))
+        Some(Expr::bin(BinOp::Div, n, d))
     }
 }
 
@@ -965,7 +950,12 @@ impl<'a> Field<'a> {
 /// (√u·ln u's f′ is √u·(ln u + 2)/(2u), each factor of one sign beside u =
 /// 0, where the series' √u′·ln u + √u·ln u′ is −∞ + ∞.) None where the
 /// field doesn't read f, or an atom has no tree (a step).
-pub fn derivative_tree(f: &Expr, lits: &Lits, vars: &[(String, f64)], unit: Unit) -> Option<Expr> {
+pub fn derivative_tree(
+    f: Part<'_>,
+    lits: &Lits,
+    vars: &[(String, f64)],
+    unit: Unit,
+) -> Option<Expr> {
     let mut field = Field::new(lits, vars, unit);
     let value = field.read(f)?;
     let derivative = field.d(&value)?;
@@ -975,7 +965,7 @@ pub fn derivative_tree(f: &Expr, lits: &Lits, vars: &[(String, f64)], unit: Unit
 /// f read in the replay's field and written back: f wherever f is defined
 /// (log(x, 2) − log(x, 2) + x² is x², 1 too where x = 1, f is not). None
 /// where the field doesn't read f, or an atom has no tree (a step).
-pub fn reduced_tree(f: &Expr, lits: &Lits, vars: &[(String, f64)], unit: Unit) -> Option<Expr> {
+pub fn reduced_tree(f: Part<'_>, lits: &Lits, vars: &[(String, f64)], unit: Unit) -> Option<Expr> {
     let mut field = Field::new(lits, vars, unit);
     let value = field.read(f)?;
     field.tree(&value)
@@ -984,7 +974,7 @@ pub fn reduced_tree(f: &Expr, lits: &Lits, vars: &[(String, f64)], unit: Unit) -
 /// f⁽ᵏ⁾ as a tree of the replay's own ([`derivative_tree`] k times, in one
 /// field).
 pub fn derivative_tree_k(
-    f: &Expr,
+    f: Part<'_>,
     k: usize,
     lits: &Lits,
     vars: &[(String, f64)],
@@ -1002,8 +992,8 @@ pub fn derivative_tree_k(
 /// replay's field, with no step in either): a = λ·b wherever both are
 /// defined, on any interval they are continuous on. None otherwise.
 pub fn constant_ratio(
-    a: &Expr,
-    b: &Expr,
+    a: Part<'_>,
+    b: Part<'_>,
     lits: &Lits,
     vars: &[(String, f64)],
     unit: Unit,
@@ -1030,9 +1020,9 @@ pub struct Verified {
 }
 
 pub fn verify(
-    f: &Expr,
-    f_eval: Option<&Expr>,
-    d: [Option<&Expr>; 2],
+    f: Part<'_>,
+    f_eval: Option<Part<'_>>,
+    d: [Option<Part<'_>>; 2],
     lits: &Lits,
     vars: &[(String, f64)],
     unit: Unit,
@@ -1049,7 +1039,7 @@ pub fn verify(
     for (k, dk) in d.iter().enumerate() {
         let Some(next) = fld.d(&cur) else { break };
         if let Some(t) = dk
-            && let Some(g) = fld.read(t)
+            && let Some(g) = fld.read(*t)
         {
             out.d[k] = next.same(&g) == Some(true);
         }
@@ -1061,8 +1051,8 @@ pub fn verify(
 /// `a` and `b` (negated with `negate`) are the same function wherever both
 /// are defined, shown exactly.
 pub fn same_trees(
-    a: &Expr,
-    b: &Expr,
+    a: Part<'_>,
+    b: Part<'_>,
     negate: bool,
     lits: &Lits,
     vars: &[(String, f64)],
@@ -1087,20 +1077,16 @@ pub fn piq_expr(p: i64, d: i64, k: i32) -> Option<Expr> {
         }
         // (Exact: m ≤ 2⁵³.)
         let n = Expr::exact(m as f64);
-        Some(if v < 0 { Expr::Neg(Box::new(n)) } else { n })
+        Some(if v < 0 { Expr::neg(n) } else { n })
     };
     let q = if d == 1 {
         int(p)?
     } else {
-        Expr::Bin(BinOp::Div, Box::new(int(p)?), Box::new(int(d)?))
+        Expr::bin(BinOp::Div, int(p)?, int(d)?)
     };
     match k {
         0 => Some(q),
-        1 => Some(Expr::Bin(
-            BinOp::Mul,
-            Box::new(q),
-            Box::new(Expr::Const(Constant::Pi)),
-        )),
+        1 => Some(Expr::bin(BinOp::Mul, q, Expr::constant(Constant::Pi))),
         _ => None,
     }
 }
@@ -1137,7 +1123,7 @@ fn coeffs(p: &Poly) -> Option<Vec<Rational>> {
 /// The derivative is identically zero wherever f is defined, by the
 /// replay's own field of fractions (including cancellation of atoms such
 /// as (exp(x)−1)/(exp(x)−1)). Domain continuity is checked by the caller.
-pub fn zero_derivative(f: &Expr, lits: &Lits, vars: &[(String, f64)], unit: Unit) -> bool {
+pub fn zero_derivative(f: Part<'_>, lits: &Lits, vars: &[(String, f64)], unit: Unit) -> bool {
     let mut field = Field::new(lits, vars, unit);
     let Some(value) = field.read(f) else {
         return false;
@@ -1154,7 +1140,7 @@ pub fn zero_derivative(f: &Expr, lits: &Lits, vars: &[(String, f64)], unit: Unit
 /// each divisor of f's tree is nonzero, so is D (their product), and f is
 /// N/D there; so f⁽ᵏ⁾'s zeros are among N's.
 pub fn numerator(
-    f: &Expr,
+    f: Part<'_>,
     k: usize,
     lits: &Lits,
     vars: &[(String, f64)],
@@ -1173,7 +1159,7 @@ pub fn numerator(
 
 impl Rat {
     /// f as N/D over the rationals in x alone (no atoms), if it is one.
-    pub fn of(f: &Expr, lits: &Lits, vars: &[(String, f64)], unit: Unit) -> Option<Rat> {
+    pub fn of(f: Part<'_>, lits: &Lits, vars: &[(String, f64)], unit: Unit) -> Option<Rat> {
         let mut fld = Field::new(lits, vars, unit);
         let fr = fld.read(f)?;
         let (n, d) = (coeffs(&fr.n)?, coeffs(&fr.d)?);

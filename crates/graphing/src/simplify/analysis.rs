@@ -407,7 +407,7 @@ mod tests {
         MOST.set(0);
         for text in texts {
             let e = parse_expression(text).unwrap();
-            simplify(e.flat().part(), &Settings::new(&CompileOptions::default())).unwrap();
+            simplify(e.part(), &Settings::new(&CompileOptions::default())).unwrap();
         }
         assert_eq!(MOST.get(), 2);
     }

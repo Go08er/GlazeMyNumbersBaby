@@ -1,7 +1,6 @@
-//! Expression tree produced by the parser.
+//! What an expression ([`crate::flat`]) is made of: functions, operations,
+//! constants, and what a number stands for.
 
-use crate::flat::{self, New};
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
@@ -283,7 +282,7 @@ pub enum Lit {
     Exact,
     /// A decimal that its double only rounds: one typed (`0.1`,
     /// `1.0000000000000001`), or a whole number past 2⁵³ an analysis wrote
-    /// exactly ([`Expr::int`]). Its digits, canonical (one integer digit at
+    /// exactly (`Expr::int`). Its digits, canonical (one integer digit at
     /// least, no leading zeros before it, none trailing after the point),
     /// with a `-` in front once a sign is folded onto it.
     Decimal(Decimal),
@@ -502,190 +501,6 @@ fn cmp_decimal(a: (&str, &str), b: &(String, String)) -> Ordering {
         })
 }
 
-/// An expression.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Expr {
-    /// A number: the double it is evaluated as, and what it stands for
-    /// exactly ([`Lit`]).
-    Num(f64, Lit),
-    /// π or e.
-    Const(Constant),
-    /// The horizontal graph variable.
-    X,
-    /// The vertical graph variable.
-    Y,
-    /// Any other variable (a slider parameter), e.g. `a` or `k_1`.
-    Var(String),
-    /// Unary minus.
-    Neg(Box<Expr>),
-    /// Binary operation.
-    Bin(BinOp, Box<Expr>, Box<Expr>),
-    /// Function call.
-    Call(Func, Vec<Expr>),
-    /// `value°`: an angle given in degrees. Only valid in degrees mode, like
-    /// the original (`RequireDegreesMode`).
-    Degrees(Box<Expr>),
-}
-
-impl Expr {
-    /// Convenience constructor for a binary node.
-    pub fn bin(op: BinOp, a: Expr, b: Expr) -> Expr {
-        Expr::Bin(op, Box::new(a), Box::new(b))
-    }
-
-    /// Convenience constructor for a single-argument call.
-    pub fn call1(f: Func, a: Expr) -> Expr {
-        Expr::Call(f, vec![a])
-    }
-
-    /// A number written by the program, not typed: exact when it is a
-    /// whole number of magnitude at most 2⁵³, otherwise known only to
-    /// round to `v` ([`Lit::Near`]).
-    pub fn num(v: f64) -> Expr {
-        if v == v.trunc() && v.abs() <= 9007199254740992.0 {
-            Expr::Num(v, Lit::Exact)
-        } else {
-            Expr::Num(v, Lit::Near)
-        }
-    }
-
-    /// The double `v` itself, exactly (a slider's value).
-    pub fn exact(v: f64) -> Expr {
-        Expr::Num(v, Lit::Exact)
-    }
-
-    /// The whole number `n` ≥ 0 exactly: its double, and past 2⁵³ (where
-    /// that is no longer n) its digits ([`Lit::Decimal`]): 10¹⁶ + 1 is not
-    /// the 10¹⁶ its double is.
-    pub fn int(n: u128) -> Expr {
-        let v = n as f64;
-        if n <= 1 << 53 {
-            Expr::Num(v, Lit::Exact)
-        } else {
-            Expr::Num(v, Lit::typed(v, &n.to_string()))
-        }
-    }
-
-    /// The double of a number that is exactly its double (`Lit::Exact`).
-    pub fn exact_value(&self) -> Option<f64> {
-        match self {
-            Expr::Num(v, Lit::Exact) => Some(*v),
-            _ => None,
-        }
-    }
-
-    /// The operands, from the first to the last.
-    fn children(&self) -> impl DoubleEndedIterator<Item = &Expr> {
-        let (operands, args) = match self {
-            Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => {
-                ([None; 2], &[][..])
-            }
-            Expr::Neg(a) | Expr::Degrees(a) => ([Some(&**a), None], &[][..]),
-            Expr::Bin(_, a, b) => ([Some(&**a), Some(&**b)], &[][..]),
-            Expr::Call(_, args) => ([None; 2], &args[..]),
-        };
-        operands.into_iter().flatten().chain(args)
-    }
-
-    /// Every subexpression, each before its operands and the first operand
-    /// first.
-    fn all(&self) -> impl Iterator<Item = &Expr> {
-        let mut todo = vec![self];
-        std::iter::from_fn(move || {
-            let e = todo.pop()?;
-            todo.extend(e.children().rev());
-            Some(e)
-        })
-    }
-
-    /// Depth (a leaf is 1) and number of nodes.
-    pub fn depth_and_size(&self) -> (usize, usize) {
-        let mut todo = vec![(self, 1)];
-        let (mut depth, mut size) = (0, 0);
-        while let Some((e, d)) = todo.pop() {
-            size += 1;
-            depth = depth.max(d);
-            todo.extend(e.children().map(|a| (a, d + 1)));
-        }
-        (depth, size)
-    }
-
-    /// Until everything reads the flat form: this one in it.
-    pub fn flat(&self) -> flat::Expr {
-        self.into()
-    }
-
-    /// True if `x` occurs anywhere.
-    pub fn contains_x(&self) -> bool {
-        self.any(&|e| matches!(e, Expr::X))
-    }
-
-    /// True if `y` occurs anywhere.
-    pub fn contains_y(&self) -> bool {
-        self.any(&|e| matches!(e, Expr::Y))
-    }
-
-    /// True if the predicate holds for this node or any descendant.
-    pub fn any(&self, pred: &dyn Fn(&Expr) -> bool) -> bool {
-        self.all().any(pred)
-    }
-
-    /// Visits every node (pre-order).
-    pub fn visit(&self, f: &mut dyn FnMut(&Expr)) {
-        self.all().for_each(f);
-    }
-
-    /// Names of the parameter variables used (excluding x and y), in order of
-    /// first appearance, without duplicates.
-    pub fn variables(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        self.visit(&mut |e| {
-            if let Expr::Var(n) = e
-                && !out.iter().any(|o| o == n)
-            {
-                out.push(n.clone());
-            }
-        });
-        out
-    }
-
-    /// Returns a copy with `x` and `y` swapped (used to treat `x = g(y)`
-    /// with the same machinery as `y = f(x)`).
-    pub fn swap_xy(&self) -> Expr {
-        self.map(&|e| match e {
-            Expr::X => Some(Expr::Y),
-            Expr::Y => Some(Expr::X),
-            _ => None,
-        })
-    }
-
-    /// Rebuilds the tree, replacing nodes for which `f` returns `Some`.
-    pub fn map(&self, f: &dyn Fn(&Expr) -> Option<Expr>) -> Expr {
-        let copy = flat::write(self, |e| match f(e) {
-            Some(other) => New::Ready(other.flat()),
-            None => New::from(e),
-        });
-        copy.part().tree()
-    }
-
-    /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`. Handy for tests,
-    /// in the spirit of the original engine's `Formula` format.
-    pub fn formula(&self) -> String {
-        self.flat().part().formula()
-    }
-
-    fn precedence(&self) -> u8 {
-        match self {
-            Expr::Bin(BinOp::Add | BinOp::Sub, ..) => 1,
-            Expr::Bin(BinOp::Mul | BinOp::Div, ..) => 2,
-            Expr::Neg(_) => 3,
-            Expr::Bin(BinOp::Pow, ..) => 4,
-            Expr::Num(v, _) if *v < 0.0 => 3,
-            _ => 5,
-        }
-    }
-}
-
 fn fmt_num(v: f64) -> String {
     if v == v.trunc() && v.abs() < 1e15 {
         format!("{}", v as i64)
@@ -694,7 +509,7 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
-/// A number as written in [`Expr::formula`] and [`Expr`]'s `Display`: the
+/// A number as written in `Part::formula` and `Part`'s `Display`: the
 /// decimal it stands for, which reads back as the same number. A typed
 /// decimal as typed (`1.0000000000000001`, not 1); a number exactly its
 /// double in the shortest digits that are exactly it (`0.5`), else in all
@@ -716,67 +531,5 @@ pub(crate) fn fmt_lit(v: f64, lit: &Lit) -> String {
             }
         }
         _ => fmt_num(v),
-    }
-}
-
-/// Linear (ASCII) rendering with minimal parentheses and explicit `*`,
-/// e.g. `2*x^2+sin(x)`. The output re-parses to the same tree.
-impl fmt::Display for Expr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        enum Todo<'e> {
-            Text(Cow<'e, str>),
-            /// In brackets if it binds less than this.
-            Part(&'e Expr, u8),
-        }
-        use Todo::Part;
-        let text = |text: &'static str| Todo::Text(text.into());
-        let mut todo = vec![Part(self, 0)];
-        while let Some(next) = todo.pop() {
-            let (e, binds) = match next {
-                Todo::Text(text) => {
-                    f.write_str(&text)?;
-                    continue;
-                }
-                Part(e, binds) => (e, binds),
-            };
-            let mut pieces = match e {
-                Expr::Num(v, lit) => vec![Todo::Text(fmt_lit(*v, lit).into())],
-                Expr::Const(Constant::Pi) => vec![text("π")],
-                Expr::Const(Constant::E) => vec![text("e")],
-                Expr::X => vec![text("x")],
-                Expr::Y => vec![text("y")],
-                Expr::Var(n) => vec![Todo::Text(n.into())],
-                Expr::Neg(a) => vec![text("-"), Part(a, 4)],
-                Expr::Degrees(a) => vec![Part(a, 5), text("°")],
-                Expr::Bin(op, a, b) => {
-                    let (left, sign, right) = match op {
-                        BinOp::Add => (1, "+", 2),
-                        BinOp::Sub => (1, "-", 2),
-                        BinOp::Mul => (2, "*", 3),
-                        BinOp::Div => (2, "/", 3),
-                        BinOp::Pow => (5, "^", 4),
-                    };
-                    vec![Part(a, left), text(sign), Part(b, right)]
-                }
-                Expr::Call(Func::Factorial, args) => vec![Part(&args[0], 5), text("!")],
-                Expr::Call(Func::DoubleFactorial, args) => vec![Part(&args[0], 5), text("!!")],
-                Expr::Call(func, args) => {
-                    let mut pieces = vec![text(func.name()), text("(")];
-                    for (i, a) in args.iter().enumerate() {
-                        pieces.extend((i > 0).then(|| text(",")));
-                        pieces.push(Part(a, 0));
-                    }
-                    pieces.push(text(")"));
-                    pieces
-                }
-            };
-            if e.precedence() < binds {
-                pieces.insert(0, text("("));
-                pieces.push(text(")"));
-            }
-            // (What is pushed last comes first.)
-            todo.extend(pieces.into_iter().rev());
-        }
-        Ok(())
     }
 }

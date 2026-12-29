@@ -604,12 +604,7 @@ mod tests {
     /// so and has a line or not.
     fn conditions(all: &[(&str, Want, bool)]) -> Vec<Condition> {
         let opts = CompileOptions::default();
-        let field = |text| {
-            Field::new(
-                &crate::parser::parse_expression(text).unwrap().flat(),
-                &opts,
-            )
-        };
+        let field = |text| Field::new(&crate::parser::parse_expression(text).unwrap(), &opts);
         all.iter()
             .map(|&(text, want, line)| Condition {
                 field: field(text).unwrap(),
