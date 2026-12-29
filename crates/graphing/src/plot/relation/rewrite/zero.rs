@@ -180,6 +180,8 @@ impl Rewriter<'_> {
     /// both sides are the same, or a number apart, once multiplied out:
     /// (x + y)² = x² + 2xy + y².
     fn zero_by_opening(&mut self, p: &Poly) -> Option<Any> {
+        // (An atom alone has no other side. Multiplied out it would cost work,
+        // and number atoms that nothing asks for.)
         if p.len() < 2 {
             return None;
         }
