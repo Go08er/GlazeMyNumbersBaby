@@ -896,14 +896,14 @@ On large keys, labels and icons grow by one factor for the whole keypad:
 size, never below 1 and at most `keys.grow`. With the base look's 24 px
 numbers, growth starts when a key's shorter side reaches about 90 px and
 ends at about 136 px, with 38 px numbers. A grown number is rounded down
-to a multiple of `keys.grow_step`, keeping numbers strictly within
-`keys.grow`; other labels are rounded to the nearest step afterwards, so
-a large step can push one past that factor (with 32 px numbers, 16 px
-functions and a step of 16, C goes from 16 to 32). Icons grow by the
-same factor in whole pixels, with their strokes in proportion. A keypad
-without number keys never grows, and a short keypad keeps its sizes. The
-0.8 of the key's height still holds. The built-in themes use the
-defaults; Sprinkles sets `grow_step` to one pixel of its pixel font.
+to a multiple of `keys.grow_step`, so numbers never exceed `keys.grow`;
+other labels are rounded to the nearest step afterwards, so a large step
+can push one past that factor (with 32 px numbers, 16 px functions and a
+step of 16, C goes from 16 to 32). Icons grow by the same factor in whole
+pixels, with their strokes in proportion. A keypad without number keys
+never grows, and a short keypad keeps its sizes. The 0.8 of the key's
+height still holds. The built-in themes use the defaults; Sprinkles sets
+`grow_step` to one pixel of its pixel font.
 
 In the base look, keys have no tiles of their own: the digits share one
 plate, the operators another, and the function keys lie on the window.
