@@ -7,7 +7,8 @@ only; the copyright notices are in each source file's header. They are
 collected here so that the full notice, copyright and permission, ships
 with every binary that contains this code.
 
-Collected from upstream commit 85430b3e (as vendored by core-math-sys 1.4.0)
+Collected from upstream commits 85430b3e (as vendored by core-math-sys 1.4.0)
+and 441f0ee7 (asinpi, lgamma, pow.c, pow.h and tan)
 by running `grep -h '^Copyright' binary64/*/*.[ch]` in crates/crmath/vendor
 over all 32 vendored files, which each carry one copyright line. When a
 function is added, rerun that command and update this list.
