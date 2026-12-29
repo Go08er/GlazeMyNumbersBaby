@@ -325,7 +325,9 @@ impl CalculatorPage {
         {
             let weak = Rc::downgrade(&page);
             page.compact_btn.connect_toggled(move |b| {
-                if let Some(p) = weak.upgrade() {
+                let Some(p) = weak.upgrade() else { return };
+                // Not as `set_compact` itself moves the button.
+                if p.compact.get() != b.is_active() {
                     p.set_compact(b.is_active());
                 }
             });
@@ -2374,6 +2376,85 @@ impl CalculatorPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::testing;
+
+    /// A bit flipped after an error, which still shows the bits from before
+    /// it: they go, the bit is on alone, and no bit's handler of `toggled`
+    /// runs within the flipped one's.
+    #[test]
+    fn a_bit_flipped_after_an_error_is_on_alone() {
+        let name = "pages::calculator::tests::a_bit_flipped_after_an_error_is_on_alone";
+        testing::on_its_own(name, flip_after_an_error);
+    }
+
+    fn flip_after_an_error() {
+        adw::init().unwrap();
+        let window = adw::ApplicationWindow::builder().build();
+        let page = CalculatorPage::new(testing::ctx(&window));
+        page.switch_mode(ViewMode::Programmer);
+        for b in [B::One, B::Lsh, B::Six, B::Five, B::Equals] {
+            page.press_resolved(b);
+        }
+        assert!(page.vm.borrow().is_error());
+
+        let grid = page.bitflip.borrow().as_ref().unwrap().root.clone();
+        // They stand from bit 63 down to bit 0.
+        let mut bits: Vec<gtk::ToggleButton> =
+            std::iter::successors(grid.first_child(), |w| w.next_sibling())
+                .filter_map(|w| w.downcast().ok())
+                .collect();
+        bits.reverse();
+        let on = || -> Vec<usize> { (0..64).filter(|i| bits[*i].is_active()).collect() };
+        assert_eq!(on(), [0, 6]);
+
+        // Each other bit that changes, and whether its handler ran for it.
+        let changed = Rc::new(RefCell::new(Vec::new()));
+        let toggled =
+            glib::subclass::SignalId::lookup("toggled", gtk::ToggleButton::static_type()).unwrap();
+        for (i, bit) in bits.iter().enumerate().filter(|(i, _)| *i != 1) {
+            let changed = changed.clone();
+            bit.connect_active_notify(move |b| {
+                let ran = glib::signal::signal_has_handler_pending(b, toggled, None, false);
+                changed.borrow_mut().push((i, ran));
+            });
+        }
+        bits[1].emit_clicked();
+        assert_eq!(page.vm.borrow().display_value(), "2");
+        assert_eq!(on(), [1]);
+        assert_eq!(*changed.borrow(), [(0, false), (6, false)]);
+    }
+
+    /// "Keep on top" goes on and off by its button and by its keys (which
+    /// call `set_compact`): the button shows it, and the window is told once.
+    #[test]
+    fn keep_on_top_is_told_once_by_its_button_and_its_keys() {
+        let name = "pages::calculator::tests::keep_on_top_is_told_once_by_its_button_and_its_keys";
+        testing::on_its_own(name, keep_on_top);
+    }
+
+    fn keep_on_top() {
+        adw::init().unwrap();
+        let window = adw::ApplicationWindow::builder().build();
+        let ctx = testing::ctx(&window);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let telling = told.clone();
+        ctx.compact
+            .replace(Some(Box::new(move |on| telling.borrow_mut().push(on))));
+        let page = CalculatorPage::new(ctx);
+        page.switch_mode(ViewMode::Standard);
+        for by_button in [true, false] {
+            for on in [true, false] {
+                if by_button {
+                    page.compact_btn.emit_clicked();
+                } else {
+                    page.set_compact(on);
+                }
+                let shown = page.compact_btn.is_active();
+                assert_eq!((page.compact.get(), shown), (on, on), "{by_button}");
+                assert_eq!(told.take(), [on], "{by_button}");
+            }
+        }
+    }
 
     /// Each button a key types is told as the cell it's on (gpt-6.3-astra's
     /// 0.4.1 review: Shift+S, Ctrl+S and Rotate's `>` told themes nothing).

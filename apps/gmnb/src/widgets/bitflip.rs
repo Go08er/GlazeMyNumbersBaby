@@ -14,6 +14,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use crate::inert::{OwnHandler, unheard};
+
 /// Called with the bit the user toggled: its button, and its index.
 type FlipFn = Box<dyn Fn(&gtk::ToggleButton, u32)>;
 
@@ -139,9 +141,9 @@ glib::wrapper! {
 
 pub struct BitFlip {
     pub root: BitGrid,
-    bits: Vec<gtk::ToggleButton>,
+    /// By bit, each with its handler, which [`BitFlip::sync`] leaves out.
+    bits: Vec<(gtk::ToggleButton, OwnHandler)>,
     on_flip: RefCell<Option<FlipFn>>,
-    syncing: std::cell::Cell<bool>,
 }
 
 impl BitFlip {
@@ -197,20 +199,19 @@ impl BitFlip {
         });
         let this = Rc::new(BitFlip {
             root,
-            bits,
+            bits: bits.into_iter().map(|b| (b, OwnHandler::new())).collect(),
             on_flip: RefCell::new(None),
-            syncing: Default::default(),
         });
-        for (i, b) in this.bits.iter().enumerate() {
+        for (i, (b, own)) in this.bits.iter().enumerate() {
             let weak = Rc::downgrade(&this);
-            b.connect_toggled(move |b| {
+            let id = b.connect_toggled(move |b| {
                 if let Some(t) = weak.upgrade()
-                    && !t.syncing.get()
                     && let Some(f) = t.on_flip.borrow().as_ref()
                 {
                     f(b, i as u32);
                 }
             });
+            own.set(id).expect("a bit is connected once");
         }
         this
     }
@@ -221,11 +222,11 @@ impl BitFlip {
 
     /// Reflect `bit(i)` for every bit and enable only those inside `width`.
     pub fn sync(&self, bit: impl Fn(u32) -> bool, width: u32) {
-        self.syncing.set(true);
-        for (i, b) in self.bits.iter().enumerate() {
+        for (i, (b, own)) in self.bits.iter().enumerate() {
             let i = i as u32;
             let on = i < width && bit(i);
-            b.set_active(on);
+            // A bit just flipped is shown from within its own handler.
+            unheard(b, own, || b.set_active(on));
             let shown = if on { "1" } else { "0" };
             if b.label().as_deref() != Some(shown) {
                 b.set_label(shown);
@@ -237,6 +238,5 @@ impl BitFlip {
             }
             b.set_sensitive(i < width);
         }
-        self.syncing.set(false);
     }
 }

@@ -214,3 +214,75 @@ pub trait Page {
         None
     }
 }
+
+/// What a test needs that shows one page.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::process::Command;
+
+    /// Does `run`, what the test `name` does, in a process of its own on the
+    /// test compositor: GTK in this one would keep the main context other
+    /// tests need.
+    pub fn on_its_own(name: &str, run: fn()) {
+        let Some(display) = std::env::var_os("GMNB_TEST_WAYLAND_DISPLAY")
+            .or_else(|| std::env::var_os("DGMNB_TEST_WAYLAND_DISPLAY"))
+        else {
+            eprintln!("skipped: run on the test compositor");
+            return;
+        };
+        if std::env::var_os("GMNB_TEST_ON_ITS_OWN").is_some() {
+            return run();
+        }
+        let folder = format!("{}-{}", name.replace("::", "-"), std::process::id());
+        let home = std::env::temp_dir().join(folder);
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        for dir in ["CONFIG", "DATA", "CACHE", "STATE"] {
+            child.env(format!("XDG_{dir}_HOME"), home.join(dir));
+        }
+        let status = child
+            .args(["--exact", name, "--nocapture"])
+            .env("GMNB_TEST_ON_ITS_OWN", "1")
+            .env("WAYLAND_DISPLAY", display)
+            .env_remove("WAYLAND_SOCKET")
+            .env("GDK_BACKEND", "wayland")
+            .env("GSK_RENDERER", "cairo")
+            .env("GTK_A11Y", "none")
+            .env("GSETTINGS_BACKEND", "memory")
+            .env("GMNB_SOUND", "null")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .status()
+            .expect("the test run again");
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(status.success(), "{name}: {status}");
+    }
+
+    /// What a page in `window` gets from GMNB, in the base look, with
+    /// nothing saved and none of the window's own parts.
+    pub fn ctx(window: &adw::ApplicationWindow) -> Rc<Ctx> {
+        let store = Rc::new(Store::ephemeral());
+        Rc::new(Ctx {
+            hub: Hub::new(crate::theme::Config {
+                theme: String::new(),
+                store: store.clone(),
+                run_options: Vec::new(),
+                opacity: 1.0,
+                system_accent: false,
+                accent: None,
+                dev_dir: None,
+                sound: false,
+                sound_volume: 0.0,
+                built_ins: Default::default(),
+            }),
+            backdrop: Default::default(),
+            toasts: adw::ToastOverlay::new(),
+            store,
+            compact: Default::default(),
+            flyouts: Default::default(),
+            switch_keys: Default::default(),
+            layers: crate::inert::Layers::new(window),
+            precision: Followed::new(appcore::graph::NumberPrecision::DEFAULT),
+            language_separator: '.',
+        })
+    }
+}
