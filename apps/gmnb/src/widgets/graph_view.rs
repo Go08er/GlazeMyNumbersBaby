@@ -1013,7 +1013,17 @@ impl GraphView {
             self.draw_plots(s, &style, &look, &vp, &paths);
             paths
         };
-        self.draw_key(s, &style, &look, &paths);
+        // The screen's key can wait for the second picture. A copy has the key
+        // to the plots it shows: nothing puts it right later.
+        let left_out = if on_screen {
+            imp.left_out.borrow().clone()
+        } else {
+            imp.jobs.borrow().left_out(&vp)
+        };
+        let key = self.draw_key(s, &style, &look, &paths, &left_out);
+        if on_screen {
+            imp.key.replace(key);
+        }
 
         // Trace.
         if let Some((id, tp)) = imp.trace.borrow().as_ref() {
@@ -1281,13 +1291,19 @@ impl GraphView {
         }
     }
 
-    /// The key in the corner of the canvas, while not all it shows is
-    /// certain.
-    fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
-        self.imp().key.replace(None);
+    /// The key to `left_out` in the corner of the canvas, while not all it
+    /// shows is certain: where it is, and what its rows are about.
+    fn draw_key(
+        &self,
+        s: &gtk::Snapshot,
+        style: &Style,
+        look: &Look,
+        paths: &Paths,
+        left_out: &LeftOut,
+    ) -> Option<(KeyLayout, Vec<Known>)> {
         let bubble = &look.key;
         if self.quick_plot() {
-            let note = self.imp().left_out.borrow().quick_note();
+            let note = left_out.quick_note();
             if !note.is_empty() {
                 let text = self.label_layout(note, &bubble.font);
                 let canvas = (self.width() as f32, self.height() as f32);
@@ -1298,23 +1314,19 @@ impl GraphView {
                     draw_line(s, &text, key.words, base, &rgba(bubble.color));
                 }
             }
-            return;
+            return None;
         }
         if paths.of.is_empty() {
-            return;
+            return None;
         }
-        let rows = self.imp().left_out.borrow().key().into_iter();
+        let rows = left_out.key().into_iter();
         let rows: Vec<_> = rows
             .map(|(known, of)| (known, of, self.label_layout(known.words(), &bubble.font)))
             .collect();
-        let Some(equations) = rows.first().map(|row| row.1.len()) else {
-            return;
-        };
+        let equations = rows.first()?.1.len();
         let words = rows.iter().map(|r| layout_width(&r.2)).fold(0.0, f32::max);
         let canvas = (self.width() as f32, self.height() as f32);
-        let Some(key) = KeyLayout::new(rows.len(), equations, words, canvas) else {
-            return;
-        };
+        let key = KeyLayout::new(rows.len(), equations, words, canvas)?;
         let [x, y, w, h] = key.bubble;
         bubble.draw(s, &graphene::Rect::new(x, y, w, h));
         let cap = self.cap(&bubble.font);
@@ -1330,7 +1342,7 @@ impl GraphView {
             draw_line(s, words, key.words, base, &rgba(bubble.color));
         }
         let known = rows.iter().map(|row| row.0).collect();
-        self.imp().key.replace(Some((key, known)));
+        Some((key, known))
     }
 
     /// A piece of the `i`th plot as the canvas has it where it is so

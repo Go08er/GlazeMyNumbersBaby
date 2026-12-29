@@ -2020,7 +2020,14 @@ impl GraphPage {
         if !controls || !self.draw_picture(f, r, &vp, &colors) {
             self.draw_plots(&mut f.cv, f.text, t, r, &vp, &colors);
         }
-        self.key_to_plots(f, r, &vp, &colors);
+        // The screen's key can wait for the second picture. A copy has the key
+        // to the plots it shows: nothing puts it right later.
+        let left_out = if controls {
+            self.noted_now(&vp)
+        } else {
+            self.jobs.left_out(&vp)
+        };
+        self.key_to_plots(f, r, &left_out, &colors);
         // Trace.
         if let Some((eid, tp)) = &self.trace {
             let color = colors
@@ -2162,15 +2169,8 @@ impl GraphPage {
         }
     }
 
-    /// The key in the corner of the canvas `r`, while not all it shows is
-    /// certain.
-    fn key_to_plots(
-        &mut self,
-        f: &mut Frame,
-        r: Rect,
-        vp: &Viewport,
-        colors: &[(EquationId, Color)],
-    ) {
+    /// What the key on the screen says now, and whether that is news.
+    fn noted_now(&mut self, vp: &Viewport) -> LeftOut {
         if let Some(left_out) = self.jobs.key_update(vp, &self.noted.0) {
             let news = if self.graph.quick_plot() {
                 self.noted.0.is_empty() && !left_out.is_empty()
@@ -2179,7 +2179,18 @@ impl GraphPage {
             };
             self.noted = (left_out, news);
         }
-        let left_out = self.noted.0.clone();
+        self.noted.0.clone()
+    }
+
+    /// The key to `left_out` in the corner of the canvas `r`, while not all it
+    /// shows is certain.
+    fn key_to_plots(
+        &self,
+        f: &mut Frame,
+        r: Rect,
+        left_out: &LeftOut,
+        colors: &[(EquationId, Color)],
+    ) {
         if left_out.is_empty() {
             return;
         }
@@ -3324,8 +3335,23 @@ mod tests {
         draw_into(g, &mut tiny_skia::Pixmap::new(760, 700).unwrap())
     }
 
+    /// What would be accessible of a copied picture.
+    fn copy_nodes(g: &mut GraphPage) -> Vec<ui::Node> {
+        let r = g.canvas_rect();
+        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+        let at = Rect::new(0.0, 0.0, r.w, r.h);
+        let nodes = drawn(&mut pm, |f| g.draw_canvas(f, at, false));
+        g.restore_canvas_rect(r);
+        nodes
+    }
+
     /// The page drawn into `pm`, 760x700, and its accessible nodes.
     fn draw_into(g: &mut GraphPage, pm: &mut tiny_skia::Pixmap) -> Vec<ui::Node> {
+        drawn(pm, |f| g.view(f, Rect::new(0.0, 46.0, 760.0, 654.0)))
+    }
+
+    /// What `draw` draws into `pm`, and its accessible nodes.
+    fn drawn(pm: &mut tiny_skia::Pixmap, draw: impl FnOnce(&mut Frame)) -> Vec<ui::Node> {
         let (mut text, mut icons, input) = (
             crate::text::Text::new(),
             ui::Icons::default(),
@@ -3341,7 +3367,7 @@ mod tests {
             &mut scrolls,
             true,
         );
-        g.view(&mut f, Rect::new(0.0, 46.0, 760.0, 654.0));
+        draw(&mut f);
         f.nodes.take().unwrap()
     }
 
@@ -4033,6 +4059,41 @@ mod tests {
         }
         assert_eq!(seen, [(true, true, false), (false, false, false)]);
         assert!(g.held_jobs.as_ref().unwrap().is_empty(), "no third");
+    }
+
+    /// The key waits for the second picture on the screen. A copy of the first
+    /// has its own, and takes nothing from what the screen says later.
+    #[test]
+    fn a_copied_first_picture_has_its_own_key() {
+        for (text, verify, lasts) in [
+            ("sin(x^2+y^2)=cos(x*y)", true, false),
+            ("sin(1000(x+y)) < 0", false, true),
+        ] {
+            let mut g = GraphPage::for_test(session::from_list(text));
+            g.set_verification(verify);
+            g.held_jobs = Some(Vec::new());
+            let mut focus = None;
+            let key = |nodes: Vec<ui::Node>| {
+                let key = nodes.into_iter().find(|n| n.id == id("graph-key"));
+                key.map(|n| (n.label, n.live))
+            };
+            // The words on a copy, then the key on the screen.
+            let mut seen = Vec::new();
+            frame_nodes(&mut g);
+            for _ in 0..2 {
+                let job = g.held_jobs.as_mut().unwrap().pop().expect("a picture");
+                let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
+                with_cx(&mut g, &mut focus, |g, cx| g.plot_done(job.seq, plots, cx));
+                let copied = key(copy_nodes(&mut g)).map(|key| key.0);
+                seen.push((copied, key(frame_nodes(&mut g))));
+            }
+            let words = if verify { text } else { "Approximate" };
+            let first = seen[0].0.as_ref();
+            assert!(first.is_some_and(|key| key.contains(words)), "{seen:?}");
+            assert_eq!(seen[0].1, None, "{text}");
+            let last = lasts.then(|| words.to_string());
+            assert_eq!(seen[1], (last.clone(), last.map(|key| (key, true))));
+        }
     }
 
     /// With no thread to plot on, a page plots by itself: the first picture is
