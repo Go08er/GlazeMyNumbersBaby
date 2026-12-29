@@ -489,11 +489,10 @@ impl GraphView {
                 let id = glib::timeout_add_local_full(TRACE_TICK, after, ticks);
                 imp.trace_tick.replace(Some(id));
             }
-        } else if self.end_ticks() {
-            self.end_move();
-            if let Some((_, t)) = imp.trace.borrow().as_ref() {
-                crate::a11y::announce(self, &t.spoken_text());
-            }
+        } else if self.end_ticks()
+            && let Some((_, t)) = imp.trace.borrow().as_ref()
+        {
+            crate::a11y::announce(self, &t.spoken_text());
         }
     }
 
@@ -879,6 +878,8 @@ impl GraphView {
     /// Nobody sees it: the plot under way is made again when it is next drawn.
     fn stop_plotting(&self) {
         self.cancel_step_end();
+        self.imp().halo_hidden.set(false);
+        self.imp().halo_fade.set(None);
         self.imp().picture.take();
         if self.imp().jobs.borrow_mut().cancel() {
             self.imp().dirty.set(true);
@@ -1110,7 +1111,6 @@ impl GraphView {
                     || imp.drag_origin.get().is_some()
                     || imp.zoom_origin.get().is_some()
                     || imp.anim.get().is_some()
-                    || imp.trace_keys.get().held()
                 {
                     imp.halo_hidden.set(true);
                     imp.halo_fade.set(None);
