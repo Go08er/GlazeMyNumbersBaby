@@ -8,7 +8,7 @@ use crate::lexer::ParseOptions;
 use crate::parser::ParsedInput;
 use std::fmt::Write as _;
 
-/// How the texts are read: as in the apps, and with every option.
+/// Decimal point with a 14-digit limit or none, then decimal comma with a 5-digit limit or none.
 pub(super) const WAYS: [ParseOptions; 4] = [
     ParseOptions {
         decimal_comma: false,

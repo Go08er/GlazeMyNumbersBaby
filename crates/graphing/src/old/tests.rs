@@ -92,6 +92,26 @@ const DIRECTION: &str = concat!(
     "\u{200e}\u{200f}\u{61c}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}",
     "\u{2066}\u{2067}\u{2068}\u{2069}"
 );
+const OPERATORS: &str = "\u{2061}\u{2062}\u{2063}\u{2064}";
+const FRACTIONS: &str = "½¼¾⅓⅔⅛";
+const WIDE_LETTERS: &str = concat!(
+    "ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ",
+    "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ"
+);
+const MARKS: [(&str, &str); 5] = [
+    ("space:", SPACES),
+    ("invisible:", INVISIBLE),
+    ("direction:", DIRECTION),
+    ("operator:", OPERATORS),
+    ("fraction:", FRACTIONS),
+];
+const PIECES: [(&str, &[&str]); 2] = [
+    (
+        "line end:",
+        &["\n", "\r\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"],
+    ),
+    ("script:", &["²", "³", "⁻¹", "₁", "⁻³", "⁻", "⁽²", "⁽²⁾"]),
+];
 
 type Groups = BTreeMap<&'static str, BTreeSet<String>>;
 
@@ -157,20 +177,70 @@ fn insert_marks(text: &str, groups: &mut Groups, saving: bool) {
             continue;
         }
         let (left, right) = text.split_at(at);
-        for (kind, marks) in [
-            ("space:", SPACES),
-            ("invisible:", INVISIBLE),
-            ("direction:", DIRECTION),
-        ] {
+        for (kind, marks) in MARKS {
             groups
                 .entry(kind)
                 .or_default()
                 .extend(marks.chars().map(|mark| format!("{left}{mark}{right}")));
         }
-        groups
-            .entry("line end:")
-            .or_default()
-            .extend(["\n", "\r\n", "\u{2028}"].map(|end| format!("{left}{end}{right}")));
+        for (kind, pieces) in PIECES {
+            groups
+                .entry(kind)
+                .or_default()
+                .extend(pieces.iter().map(|piece| format!("{left}{piece}{right}")));
+        }
+    }
+}
+
+/// Keep these in context even when the sample from the files changes.
+fn in_context(groups: &mut Groups) {
+    for fraction in FRACTIONS.chars() {
+        let sign = fraction.to_string();
+        groups.entry("fraction:").or_default().extend(
+            "½ y=½x 2½x x½ ½(x+1) x^½ (½)"
+                .split_whitespace()
+                .map(|s| s.replace('½', &sign)),
+        );
+    }
+    groups.entry("script:").or_default().extend(
+        "x² x³ x⁻¹ (x+1)² 2²x x₁ sin²x sin⁻¹(x) 10⁻³x x⁻ x⁽²"
+            .split_whitespace()
+            .map(str::to_owned),
+    );
+    groups
+        .entry("wide letters:")
+        .or_default()
+        .extend(WIDE_LETTERS.chars().map(|wide| format!("y={wide}x")));
+}
+
+fn check_signs(groups: &Groups, example: &str) {
+    assert_eq!(groups.len(), 20, "missing edit kind");
+    for (kind, signs) in [
+        ("wrong:", BRACKETS),
+        ("minus:", "−–—－"),
+        ("times:", "×·⋅∙∗＊"),
+        ("divide:", "÷∕⁄／"),
+        ("wide brackets:", "（）［］｛｝｜"),
+        ("wide digits:", "０１２３４５６７８９"),
+        ("wide letters:", WIDE_LETTERS),
+        ("wide punctuation:", "，．＝"),
+    ]
+    .into_iter()
+    .chain(MARKS)
+    {
+        let seen: HashSet<_> = groups[kind].iter().flat_map(|s| s.chars()).collect();
+        for c in signs.chars() {
+            assert!(seen.contains(&c), "{kind} missing U+{:04X}", c as u32);
+        }
+    }
+    // A substring check would let CRLF count for both CR and LF.
+    for (kind, pieces) in PIECES {
+        for piece in pieces {
+            assert!(
+                groups[kind].contains(&[*piece, example].concat()),
+                "{kind} missing {piece:?}"
+            );
+        }
     }
 }
 
@@ -197,20 +267,25 @@ fn edits(pool: &[String], saving: bool) -> Groups {
             );
         }
     }
-    let pasted: Vec<_> = spread(&equations, 24).collect();
-    for text in spread(&pasted, if saving { 4 } else { pasted.len() }) {
+    let mut pasted: Vec<_> = spread(&equations, 24).copied().collect();
+    if saving {
+        pasted = spread(&pasted, 4).copied().collect();
+    }
+    for text in &pasted {
         insert_marks(text, &mut groups, saving);
     }
+    in_context(&mut groups);
+    check_signs(&groups, pasted[0]);
     groups
 }
 
+/// We test raw text here, while the apps first use `single_line` to take the
+/// first nonblank line, turn tabs into spaces and drop other controls.
 #[test]
 fn unfinished_and_pasted() {
     let mut pool = in_the_files();
     pool.retain(|t| old::parse_input(t, WAYS[1]).is_ok());
-    let groups = edits(&pool, false);
-    assert_eq!(groups.len(), 17, "missing edit kind");
-    for (kind, texts) in groups {
+    for (kind, texts) in edits(&pool, false) {
         let mut codes = BTreeMap::new();
         let mut refused = 0;
         let mut total = 0;
@@ -364,12 +439,17 @@ fn from_files() -> (Vec<String>, Vec<String>) {
     (keep, pool)
 }
 
-/// Make space and direction changes visible in a diff. JSON already
+/// Make spaces and invisible signs visible in a diff. JSON already
 /// escapes tabs, carriage returns and newlines.
 fn quoted(text: &str) -> String {
     let mut out = String::new();
     for c in serde_json::to_string(text).unwrap().chars() {
-        if !c.is_ascii() && (c.is_whitespace() || INVISIBLE.contains(c) || DIRECTION.contains(c)) {
+        if !c.is_ascii()
+            && (c.is_whitespace()
+                || INVISIBLE.contains(c)
+                || DIRECTION.contains(c)
+                || OPERATORS.contains(c))
+        {
             write!(out, "\\u{:04x}", c as u32).unwrap();
         } else {
             out.push(c);
@@ -408,6 +488,20 @@ fn record() {
             },
         );
     });
+    std::fs::write(file, checked_answers(cases)).unwrap();
+}
+
+/// The two parsers share some rules. Check the previous answers before
+/// replacing them, even for texts no longer picked from the files.
+fn checked_answers(cases: BTreeMap<String, String>) -> String {
+    let before = std::fs::read_to_string("parser.tsv").unwrap();
+    let mut previous = BTreeMap::new();
+    for line in before.lines() {
+        let (source, answer) = line.split_once('\t').unwrap();
+        previous.insert(parser_cases::expand(source), answer);
+    }
+    let mut common = 0;
+    let count = cases.len();
     let mut out = String::new();
     for (text, source) in cases {
         let read = WAYS.map(|w| {
@@ -418,7 +512,25 @@ fn record() {
                 function_name: p.function_name,
             })
         });
-        writeln!(out, "{source}\t{}", parser_cases::answers(read)).unwrap();
+        let answer = parser_cases::answers(read);
+        if let Some(expected) = previous.remove(&text) {
+            assert_eq!(answer, expected, "changed answer for {source}");
+            common += 1;
+        }
+        writeln!(out, "{source}\t{answer}").unwrap();
     }
-    std::fs::write(file, out).unwrap();
+    println!(
+        "{common} in both, {} new, {} only in the previous file",
+        count - common,
+        previous.len()
+    );
+    for (text, expected) in previous {
+        let read = WAYS.map(|w| new::parse_flat(&text, w));
+        assert_eq!(
+            parser_cases::answers(read),
+            expected,
+            "previous input {text:?}"
+        );
+    }
+    out
 }
