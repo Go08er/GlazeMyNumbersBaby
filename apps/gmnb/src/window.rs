@@ -14,6 +14,7 @@ use appcore::{KeyPress, Named};
 use gtk::{gdk, glib};
 
 use crate::access::{self, Hints};
+use crate::inert::{own_handler, tree, unheard};
 use crate::keymap::key_press;
 use crate::pages::{self, Ctx, Page};
 use crate::settings::{Persist, Store};
@@ -378,8 +379,7 @@ pub fn hide_ring_on_press(widget: &impl IsA<gtk::Widget>) {
 /// the label's justification, set here from its alignment
 /// (DGMNB's own text is placed this way).
 pub fn exact_text(w: &impl IsA<gtk::Widget>) {
-    let w = w.as_ref();
-    if let Some(label) = w.downcast_ref::<gtk::Label>() {
+    for label in tree(w.as_ref()).filter_map(|w| w.downcast::<gtk::Label>().ok()) {
         let x = label.xalign();
         // (A label at its start is placed exactly as it is.)
         if x >= 0.25 && label.ellipsize() == gtk::pango::EllipsizeMode::None && !label.wraps() {
@@ -392,11 +392,6 @@ pub fn exact_text(w: &impl IsA<gtk::Widget>) {
         } else {
             gtk::Justification::Center
         });
-    }
-    let mut child = w.first_child();
-    while let Some(c) = child {
-        exact_text(&c);
-        child = c.next_sibling();
     }
 }
 
@@ -533,7 +528,8 @@ impl WindowControls {
             let b = icon_button(glyph, name);
             b.remove_css_class("wc-icon-button");
             b.add_css_class("wc-window-button");
-            b.set_focus_on_click(false);
+            // As Windows' own: Tab then Enter mustn't close the window.
+            b.set_focusable(false);
             follow_icon(hub, &b, path);
             root.append(&b);
             b
@@ -639,6 +635,24 @@ pub fn apply_theme_setting(theme: &str) {
 /// window (the scrim, the halos) is the style's.
 pub fn apply_backdrop(backdrop: &Backdrop, alpha: f32) {
     backdrop.set_alpha(alpha.min(1.0));
+}
+
+/// The window's saved (or overridden) size, kept to what a window can be: it
+/// is a hint, and GTK aborts on anything below -1.
+fn window_size(settings: &crate::settings::Settings) -> (i32, i32) {
+    let usual = crate::settings::Settings::default();
+    let least = appcore::metrics::window::MIN_SIZE;
+    let fit = |v: i32, least: f64, usual: i32| {
+        if v <= 0 {
+            usual
+        } else {
+            v.clamp(least as i32, 16384)
+        }
+    };
+    (
+        fit(settings.width, least.0, usual.width),
+        fit(settings.height, least.1, usual.height),
+    )
 }
 
 /// A screenshot's run: it doesn't touch saved state unless asked to read
@@ -760,25 +774,15 @@ impl Window {
         let hub = Hub::new(theme_config(store.clone(), built_ins));
         crate::theme::follow_portal_accent(&hub);
 
-        // Saved (or overridden) sizes are hints: keep them to what a window
-        // can be. GTK aborts on anything below -1.
-        let defaults = crate::settings::Settings::default();
+        let (width, height) = window_size(&settings);
         let (min_width, min_height) = appcore::metrics::window::MIN_SIZE;
-        let (min_width, min_height) = (min_width as i32, min_height as i32);
-        let fit = |v: i32, min: i32, fallback: i32| {
-            if v <= 0 {
-                fallback
-            } else {
-                v.clamp(min, 16384)
-            }
-        };
         let win = adw::ApplicationWindow::builder()
             .application(app)
             .title(crate::APP_NAME)
-            .default_width(fit(settings.width, min_width, defaults.width))
-            .default_height(fit(settings.height, min_height, defaults.height))
-            .width_request(min_width)
-            .height_request(min_height)
+            .default_width(width)
+            .default_height(height)
+            .width_request(min_width as i32)
+            .height_request(min_height as i32)
             .css_classes(["gmnb"])
             .build();
         hub.attach(&win);
@@ -837,11 +841,8 @@ impl Window {
         start.append(&back);
         let title = FitLabel::new();
         title.add_css_class("wc-title");
-        // Beside the menu button, which is on the right in a language read
-        // that way (the label's own ends are the screen's).
-        if title.direction() == gtk::TextDirection::Rtl {
-            title.set_align(crate::widgets::fit::Align::End);
-        }
+        // Beside the menu button.
+        title.align_as_read();
         let min = appcore::metrics::text::TITLE_MIN_SIZE;
         crate::widgets::fit::follow(&title, "header.title", min, None);
         let gap = wm::HEADER_BUTTON_STEP - ctl::ICON_BUTTON + wm::HEADER_TITLE_GAP;
@@ -1057,24 +1058,21 @@ impl Window {
             let weak = Rc::downgrade(&this);
             let menu = menu.clone();
             let back_ = back.clone();
-            let saved = Cell::new((0, 0));
             *this.ctx.compact.borrow_mut() = Some(Box::new(move |on| {
                 let Some(w) = weak.upgrade() else { return };
+                w.note_size();
                 menu.set_visible(!on);
                 back_.set_visible(on);
                 w.title.set_visible(!on);
                 w.header_end.set_visible(!on);
                 controls.set_compact(on);
                 if on {
-                    saved.set((w.win.width(), w.win.height()));
                     w.win.unmaximize();
                     w.win.set_default_size(320, 420);
                     w.win.add_css_class("wc-compact");
                 } else {
-                    let (sw, sh) = saved.get();
-                    if sw > 0 {
-                        w.win.set_default_size(sw, sh);
-                    }
+                    let (width, height) = window_size(&w.ctx.store.data.borrow());
+                    w.win.set_default_size(width, height);
                     w.win.remove_css_class("wc-compact");
                 }
                 // Upstream's OnDisplayVisualStateCompleted
@@ -1112,7 +1110,8 @@ impl Window {
             // list is covered (crate::inert): covered, or left with no
             // row, the list marks the current mode again (R15-M-02).
             let weak = Rc::downgrade(&this);
-            nav.connect_row_selected(move |nav, row| {
+            let (own, id) = own_handler();
+            own.set(nav.connect_row_selected(move |nav, row| {
                 let Some(w) = weak.upgrade() else { return };
                 // set_mode has set the mode before it selects the mode's
                 // row, holding the rows (shared, so this borrow succeeds).
@@ -1128,9 +1127,10 @@ impl Window {
                     && row != Some(&current)
                     && (row.is_none() || w.ctx.layers.covers(nav))
                 {
-                    nav.select_row(Some(&current));
+                    unheard(nav, &id, || nav.select_row(Some(&current)));
                 }
-            });
+            }))
+            .unwrap();
         }
         {
             let weak = Rc::downgrade(&this);
@@ -1156,8 +1156,8 @@ impl Window {
             // This handler owns the Window for as long as the toplevel lives;
             // GTK drops it (breaking the cycle) when the window is destroyed.
             let this = this.clone();
-            win.connect_close_request(move |win| {
-                this.persist(win);
+            win.connect_close_request(move |_| {
+                this.persist();
                 glib::Propagation::Proceed
             });
         }
@@ -1756,18 +1756,25 @@ impl Window {
         });
     }
 
-    fn persist(&self, win: &adw::ApplicationWindow) {
+    fn persist(&self) {
         for page in self.pages.borrow().values() {
             page.save();
         }
-        {
-            let mut d = self.ctx.store.data.borrow_mut();
-            if !win.is_maximized() && !win.is_fullscreen() {
-                d.width = win.width();
-                d.height = win.height();
-            }
-        }
+        self.note_size();
         self.ctx.store.persist();
+    }
+
+    /// Notes the window's size, the one it has again after keep on top and
+    /// at the next start: not keep on top's own, nor a maximized one, nor
+    /// none (before it is on screen).
+    fn note_size(&self) {
+        let win = &self.win;
+        let on_top = win.has_css_class("wc-compact");
+        if !on_top && !win.is_maximized() && !win.is_fullscreen() && win.width() > 0 {
+            let mut d = self.ctx.store.data.borrow_mut();
+            d.width = win.width();
+            d.height = win.height();
+        }
     }
 }
 

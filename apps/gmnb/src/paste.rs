@@ -26,6 +26,8 @@ use glib::translate::{Borrowed, FromGlibPtrBorrow, IntoGlib};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
+use crate::inert::{own_handler, unheard};
+
 /// Every field's and page's own limit is far below this (an equation is at
 /// most 1000 characters); a longer clipboard is cut here, while reading,
 /// instead of being read whole first.
@@ -270,13 +272,15 @@ fn guard_text(text: &gtk::Text) {
     // including IM commits and AT-SPI SetTextContents/InsertText, which do
     // not pass through our clipboard or drop handlers. Keep GTK's edit
     // operation intact: only replace the insertion's text, at its cursor.
-    text.connect_insert_text(|text, given, position| {
+    let (own, id) = own_handler();
+    own.set(text.connect_insert_text(move |text, given, position| {
         let line = appcore::input::single_line(given);
         if line != given {
             text.stop_signal_emission_by_name("insert-text");
-            text.insert_text(&line, position);
+            unheard(text, &id, || text.insert_text(&line, position));
         }
-    });
+    }))
+    .unwrap();
     // Runs before the class handler, which this stops.
     text.connect_local("paste-clipboard", false, |args| {
         let text = args[0].get::<gtk::Text>().ok()?;

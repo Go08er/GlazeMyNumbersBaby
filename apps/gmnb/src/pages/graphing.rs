@@ -14,14 +14,15 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use appcore::KeyPress;
-use appcore::graph::{self as session, SavedEquation};
+use appcore::graph::{self as session, AngleUnit, SavedEquation};
 use appcore::input::{self, GraphAction, Named};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg};
 use appcore::modes::ViewMode;
+use appcore::variable::{bound_shown, parse_bound};
 use gmnb_theme::Style;
 use gmnb_theme::types::{Rgba, Spacing, Value};
-use graphing::{EquationId, Graph, TrigUnit};
+use graphing::{EquationId, Graph};
 use gtk::{gdk, gio, glib};
 
 use super::{Ctx, Page};
@@ -123,15 +124,15 @@ fn colour_provider(widget: &impl IsA<gtk::Widget>) -> gtk::CssProvider {
 fn load_colour(css: &gtk::CssProvider, c: Rgba, style: Option<&Style>) {
     use gmnb_theme::css;
     let rgb = css::color(c);
-    let glow = match style.and_then(|s| s.get("graph.swatch.glow")) {
-        Some(Value::Record(g)) => {
+    let glow = match style.and_then(|s| s.parts("graph.swatch.glow")) {
+        Some(g) => {
             let n = |k: &str| match g.get(k) {
                 Some(Value::Number(n)) => *n as f32,
                 _ => 0.0,
             };
             format!("0 0 {} {} {rgb}", css::px(n("blur")), css::px(n("spread")))
         }
-        _ => "none".to_string(),
+        None => "none".to_string(),
     };
     css.load_from_string(&format!(
         "box.wc-swatch-dot {{ background-color: {rgb}; box-shadow: {glow}; }}"
@@ -319,15 +320,28 @@ impl ModeToggle {
     }
 }
 
+/// Shows a row that slides open whole. Opened anew without a duration, it is
+/// there at once; but the slide begun goes on with the next frame, from
+/// nothing, so it is begun again from where the row is now: open.
+fn end_slide(row: &gtk::Revealer) {
+    for ms in [0, row.transition_duration()] {
+        row.set_transition_duration(ms);
+        row.set_reveal_child(false);
+        row.set_reveal_child(true);
+    }
+}
+
 impl GraphingPage {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Self> {
         let graph = Rc::new(RefCell::new(Graph::new()));
+        let verified = ctx.store.data.borrow().verify_graph;
+        graph.borrow_mut().set_quick_plot(!verified);
         let graph_view = GraphView::default();
         graph_view.set_graph(graph.clone());
         graph_view.set_hexpand(true);
         graph_view.set_vexpand(true);
 
-        // Graph toolbar overlay: DGMNB's six 34 px buttons, 2 apart.
+        // Graph toolbar overlay: DGMNB's seven 34 px buttons, 2 apart.
         let tool = "wc-tool-button";
         let mut icons: Vec<(PathIcon, &'static str)> = Vec::new();
         let (zoom_in, i) = small_button(paths::ZOOM_IN, "Zoom in (Ctrl+Plus)", tool);
@@ -346,6 +360,22 @@ impl GraphingPage {
         // A click leaves the focus on the graph: taken from it, the focus
         // would end the trace first, and the click start it again.
         trace_btn.set_focus_on_click(false);
+        icons.push((i, "graph.toolbar_button"));
+        let gv = graph_view.clone();
+        let (verify, i) = small_toggle(paths::VERIFY, paths::CHECK_GRAPHS, tool, move || {
+            gv.toggle_verification()
+        });
+        let describe = |button: &gtk::ToggleButton| {
+            button.set_tooltip_text(Some(paths::verification_tip(button.is_active())));
+            button.update_property(&[
+                gtk::accessible::Property::Label(paths::CHECK_GRAPHS),
+                gtk::accessible::Property::Description(paths::VERIFICATION_HELP),
+            ]);
+        };
+        verify.set_active(verified);
+        describe(&verify);
+        verify.connect_toggled(describe);
+        verify.add_css_class("wc-graph-verify");
         icons.push((i, "graph.toolbar_button"));
         let (copy, i) = small_button(paths::COPY, COPY_IMAGE, tool);
         icons.push((i, "graph.toolbar_button"));
@@ -367,6 +397,7 @@ impl GraphingPage {
             zoom_out.upcast_ref(),
             manual.upcast_ref(),
             trace_btn.upcast_ref(),
+            verify.upcast_ref(),
             copy.upcast_ref(),
             settings.upcast_ref(),
         ] {
@@ -430,13 +461,17 @@ impl GraphingPage {
             .halign(gtk::Align::Start)
             .build();
         let bb = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        bb.append(&PathIcon::new(paths::CHEVRON_LEFT, 16));
+        // It points to where the equations were: back, as it is read.
+        let chevron = match bb.direction() {
+            gtk::TextDirection::Rtl => paths::CHEVRON_RIGHT,
+            _ => paths::CHEVRON_LEFT,
+        };
+        bb.append(&PathIcon::new(chevron, 16));
         bb.append(&gtk::Label::new(Some("Function analysis")));
         back.set_child(Some(&bb));
         let analysis_title = gtk::Label::new(None);
         analysis_title.add_css_class("wc-analysis-title");
-        analysis_title.set_xalign(0.0);
-        analysis_title.set_wrap(true);
+        wrap_left_to_right(&analysis_title);
         let analysis_body = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let an_col = gtk::Box::new(gtk::Orientation::Vertical, 8);
         // Its text lies straight on the page, as the equations' does.
@@ -459,6 +494,8 @@ impl GraphingPage {
             .row_homogeneous(true)
             .build();
         pad.add_css_class("wc-graph-pad");
+        // As the calculator's keypads: 7 8 9 in every language.
+        pad.set_direction(gtk::TextDirection::Ltr);
         pad.set_size_request(-1, (mg::PAD_H - mg::PAD_TRIM) as i32);
         pad.set_margin_top((mg::PAD_TRIM - mg::DIVIDER) as i32);
         let divider = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -547,20 +584,15 @@ impl GraphingPage {
                     p.side
                         .set_width_request(style.number("layout.graph.side_width").round() as i32);
                 }
-                let (gap, pad_font) = match style.get("keys.pad") {
-                    Some(Value::Record(r)) => (
-                        match r.get("gap") {
-                            Some(Value::Number(n)) => *n as u32,
-                            _ => 0,
-                        },
-                        // The pad's keys in their classes' fonts unless the
-                        // theme gives one (anything but the base's).
-                        match (r.get("font"), style.control("keys.func")) {
-                            (Some(Value::Font(f)), Some(func)) => *f != func.font,
-                            _ => false,
-                        },
-                    ),
-                    _ => (0, false),
+                let gap = match style.part("keys.pad", "gap") {
+                    Some(Value::Number(n)) => *n as u32,
+                    _ => 0,
+                };
+                // The pad's keys in their classes' fonts unless the theme
+                // gives one (anything but the base's).
+                let pad_font = match (style.part("keys.pad", "font"), style.control("keys.func")) {
+                    (Some(Value::Font(f)), Some(func)) if *f != func.font => Some(f),
+                    _ => None,
                 };
                 p.pad.set_row_spacing(gap);
                 p.pad.set_column_spacing(gap);
@@ -568,13 +600,7 @@ impl GraphingPage {
                     let own = style
                         .control(if number { "keys.number" } else { "keys.func" })
                         .map(|c| c.font.clone());
-                    match (pad_font, style.get("keys.pad")) {
-                        (true, Some(Value::Record(r))) => match r.get("font") {
-                            Some(Value::Font(f)) => Some(f.clone()),
-                            _ => own,
-                        },
-                        _ => own,
-                    }
+                    pad_font.cloned().or(own)
                 };
                 for (label, number) in p.pad_labels.borrow().iter() {
                     if let Some(f) = font(*number) {
@@ -642,6 +668,24 @@ impl GraphingPage {
                 }
             });
             graph_view.add_controller(keys);
+        }
+        {
+            // A new equation that slides open has the focus before it is
+            // shown, and GTK drops a key on the way to what isn't shown: one
+            // typed straight after Enter shows it at once.
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            keys.connect_key_pressed(|keys, _, _, _| {
+                let focus = keys.widget().and_then(|list| list.root()?.focus());
+                let row = focus
+                    .filter(|field| !field.is_mapped())
+                    .and_then(|field| field.ancestor(gtk::Revealer::static_type()));
+                if let Some(row) = row.and_downcast::<gtk::Revealer>() {
+                    end_slide(&row);
+                }
+                glib::Propagation::Proceed
+            });
+            page.list.add_controller(keys);
         }
         {
             let weak = Rc::downgrade(&page);
@@ -775,6 +819,8 @@ impl GraphingPage {
                 } else {
                     let text = FitLabel::drawn();
                     text.set_text(label);
+                    // As the calculator's keys: "(" isn't mirrored.
+                    text.set_direction(gtk::TextDirection::Ltr);
                     text.set_align(Align::Center);
                     // As the calculator's keys: a key may be smaller than
                     // its label (the least window is 300 × 400).
@@ -996,12 +1042,19 @@ impl GraphingPage {
         // At rest its text is set as DGMNB's field sets it (fit.rs
         // `rest_line`); the entry's own shows while it has the focus.
         let rest = entry.delegate().and_downcast::<gtk::Text>().map(|text| {
+            // At the left, where the line is, and so the toolkit's own hint
+            // (a label in the text), which shows with the focus.
+            fit::read_left_to_right(&text);
+            let hint = text.first_child();
+            if let Some(hint) = hint.filter(|c| c.css_name() == "placeholder") {
+                fit::read_left_to_right(&hint);
+            }
             let rest = fit::rest_line(
                 &entry,
                 &entry,
                 &text,
                 "Enter an expression",
-                appcore::metrics::controls::FIELD_PAD_X,
+                || appcore::metrics::controls::FIELD_PAD_X,
                 "wc-eq-rest",
             );
             fit::follow(&rest.line, "graph.entry", 1.0, None);
@@ -1082,10 +1135,7 @@ impl GraphingPage {
         self.show_drawn(&row);
         self.graph_view.set_color(id, series(&style_now, color));
         self.list.append(&revealer);
-        glib::idle_add_local_once({
-            let r = revealer.clone();
-            move || r.set_reveal_child(true)
-        });
+        revealer.set_reveal_child(true);
         self.rows.borrow_mut().push(row.clone());
         self.sync_actions();
 
@@ -1298,9 +1348,6 @@ impl GraphingPage {
         for (_, name, label) in session::STYLES {
             styles.add(adw::Toggle::builder().name(name).label(label).build());
         }
-        styles.set_active_name(Some(session::style_key(
-            self.graph.borrow().line_style(row.id),
-        )));
         let (weak, id) = (Rc::downgrade(self), row.id);
         styles.connect_active_name_notify(move |t| {
             if let Some(p) = weak.upgrade() {
@@ -1308,6 +1355,10 @@ impl GraphingPage {
                     .active_name()
                     .and_then(|n| session::style_from_key(&n))
                     .unwrap_or_default();
+                // The picker was only opened: nothing to plot again.
+                if p.graph.borrow().line_style(id) == style {
+                    return;
+                }
                 p.graph.borrow_mut().set_line_style(id, style);
                 p.graph_view.invalidate();
             }
@@ -1333,6 +1384,14 @@ impl GraphingPage {
             .build();
         crate::window::own_keys(&pop);
         self.ctx.switch_keys(&pop);
+        // As it opens: a saved equation is given its line after its row.
+        let weak = Rc::downgrade(self);
+        pop.connect_show(move |_| {
+            if let Some(p) = weak.upgrade() {
+                let style = p.graph.borrow().line_style(id);
+                styles.set_active_name(Some(session::style_key(style)));
+            }
+        });
         // Closed, it leaves the focus with its equation.
         let entry = row.entry.downgrade();
         pop.connect_closed(move |_| {
@@ -1471,8 +1530,8 @@ impl GraphingPage {
                 "Variable {name}"
             ))]);
             let value = gtk::SpinButton::with_range(
-                -super::variable::LIMIT,
-                super::variable::LIMIT,
+                -appcore::variable::LIMIT,
+                appcore::variable::LIMIT,
                 var.step().max(1e-9),
             );
             // Named as DGMNB's field.
@@ -1590,6 +1649,8 @@ impl GraphingPage {
     fn show_analysis(self: &Rc<Self>, id: EquationId) {
         self.show_pending(id);
         self.side_stack.set_visible_child_name("analysis");
+        // Its keys type into an equation, and none is shown.
+        self.pad.set_sensitive(false);
         if !self.wide.get() {
             self.mode_toggle.set_active_name(Some("equations"));
         }
@@ -1656,6 +1717,7 @@ impl GraphingPage {
         self.cancel_analysis();
         let row = self.analysis_id.take().and_then(|id| self.row(id));
         self.analysis_seq.set(self.analysis_seq.get() + 1);
+        self.pad.set_sensitive(true);
         // Before the stack, which gives the focus back itself, the whole
         // text selected.
         if let Some(row) = row {
@@ -1711,13 +1773,14 @@ impl GraphingPage {
             }
             for v in &item.display_items {
                 let l = gtk::Label::new(Some(v));
-                l.add_css_class(if item.is_text {
-                    "wc-kgf-text"
+                if item.is_text {
+                    l.add_css_class("wc-kgf-text");
+                    l.set_xalign(0.0);
+                    l.set_wrap(true);
                 } else {
-                    "wc-kgf-value"
-                });
-                l.set_xalign(0.0);
-                l.set_wrap(true);
+                    l.add_css_class("wc-kgf-value");
+                    wrap_left_to_right(&l);
+                }
                 l.set_selectable(true);
                 spoken(&l, v);
                 card.append(&l);
@@ -1726,6 +1789,7 @@ impl GraphingPage {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                 let a = gtk::Label::new(Some(&g.expression));
                 a.add_css_class("wc-kgf-value");
+                fit::read_left_to_right(&a);
                 spoken(&a, &g.expression);
                 let b = gtk::Label::new(Some(&g.direction));
                 b.add_css_class("wc-kgf-text");
@@ -1757,6 +1821,9 @@ impl GraphingPage {
                 .width_chars(7)
                 .css_classes(["wc-range-entry"])
                 .build();
+            if let Some(text) = e.delegate() {
+                EntryExt::set_alignment(&e, fit::read_left_to_right(&text));
+            }
             e.update_property(&[gtk::accessible::Property::Label(label)]);
             e
         };
@@ -1777,10 +1844,12 @@ impl GraphingPage {
             grid.attach(*e, (i % 2 * 2 + 1) as i32, (i / 2) as i32, 1, 1);
         }
         let units = adw::ToggleGroup::new();
-        for (n, l) in [("rad", "Radians"), ("deg", "Degrees"), ("grad", "Gradians")] {
-            units.add(adw::Toggle::builder().name(n).label(l).build());
+        for unit in AngleUnit::ALL {
+            let label = unit.label();
+            units.add(adw::Toggle::builder().name(label).label(label).build());
         }
-        units.set_active_name(Some("rad"));
+        let saved = self.ctx.store.data.borrow().angle_unit;
+        units.set_active_name(Some(saved.label()));
         let thick = adw::ToggleGroup::new();
         for (i, w) in graphing::graph::LINE_WIDTHS.iter().enumerate() {
             thick.add(
@@ -1819,6 +1888,7 @@ impl GraphingPage {
         crate::window::own_keys(&pop);
         self.ctx.switch_keys(&pop);
 
+        let separator = self.ctx.language_separator;
         // Weak both ways: the GraphView keeps this callback, and the entries'
         // handlers reach the GraphView.
         let fill = {
@@ -1838,9 +1908,12 @@ impl GraphingPage {
                 for ((e, undo), t) in entries.iter().zip(&undo).zip(texts) {
                     // The one being edited (its GtkText has the focus) keeps
                     // what is typed.
-                    let text = e.upgrade().and_then(|e| e.delegate());
+                    let Some(e) = e.upgrade() else { continue };
+                    let text = e.delegate();
                     if text.is_some_and(|text| !text.is_focus() || !undo.can_undo()) {
-                        undo.write(&t);
+                        undo.write(&bound_shown(&t, separator));
+                        // The range that was refused is gone.
+                        e.remove_css_class("error");
                     }
                 }
             }
@@ -1878,7 +1951,7 @@ impl GraphingPage {
                 ) else {
                     return;
                 };
-                let p = |e: &gtk::Entry| e.text().replace('−', "-").trim().parse::<f64>().ok();
+                let p = |e: &gtk::Entry| parse_bound(&e.text(), separator);
                 let ok = match (p(&a), p(&b), p(&c), p(&d)) {
                     (Some(x0), Some(x1), Some(y0), Some(y1)) => gv.set_ranges(x0, x1, y0, y1),
                     _ => false,
@@ -1897,12 +1970,10 @@ impl GraphingPage {
         let weak = Rc::downgrade(self);
         units.connect_active_name_notify(move |t| {
             if let Some(p) = weak.upgrade() {
-                let unit = match t.active_name().as_deref() {
-                    Some("deg") => TrigUnit::Degrees,
-                    Some("grad") => TrigUnit::Grads,
-                    _ => TrigUnit::Radians,
-                };
-                p.graph.borrow_mut().set_trig_unit(unit);
+                let name = t.active_name();
+                let chosen = |unit: &AngleUnit| Some(unit.label()) == name.as_deref();
+                let unit = AngleUnit::ALL.into_iter().find(chosen).unwrap_or_default();
+                p.graph.borrow_mut().set_trig_unit(unit.into());
                 p.equations_reread();
             }
         });
@@ -1912,11 +1983,20 @@ impl GraphingPage {
             gv.set_line_width(graphing::graph::LINE_WIDTHS[i.min(3)]);
         });
         let gv = self.graph_view.clone();
-        reset.connect_clicked(move |_| gv.reset_view());
+        reset.connect_clicked(move |_| {
+            gv.reset_view();
+            // Written even if the view was this one: a range that was
+            // refused stays typed otherwise.
+            if let Some(vp) = gv.viewport() {
+                fill(&vp);
+            }
+        });
         pop
     }
 
     fn restore(self: &Rc<Self>) {
+        let unit = self.ctx.store.data.borrow().angle_unit;
+        self.graph.borrow_mut().set_trig_unit(unit.into());
         let saved: Vec<SavedEquation> = match std::env::var("GMNB_EQUATIONS") {
             Ok(list) => session::from_list(&list),
             Err(_) => session::restore(self.ctx.store.page_state(appcore::settings::GRAPHING_PAGE)),
@@ -2019,6 +2099,11 @@ impl Page for GraphingHandle {
         let p = &self.0;
         p.tell_edits();
         let graph = p.graph.borrow();
+        {
+            let mut settings = p.ctx.store.data.borrow_mut();
+            settings.angle_unit = graph.trig_unit().into();
+            settings.verify_graph = !graph.quick_plot();
+        }
         let saved: Vec<SavedEquation> = p
             .rows
             .borrow()
@@ -2050,6 +2135,17 @@ fn series(style: &Style, i: usize) -> [f32; 3] {
     let c = &style.tokens.colors.series;
     let c = c[i % c.len()];
     [c[0], c[1], c[2]]
+}
+
+/// Has `label`, an equation over as many lines as it needs, read from left
+/// to right ([`fit::read_left_to_right`]), each line at the window's side.
+fn wrap_left_to_right(label: &gtk::Label) {
+    let side = fit::read_left_to_right(label);
+    label.set_xalign(side);
+    if side > 0.0 {
+        label.set_justify(gtk::Justification::Right);
+    }
+    label.set_wrap(true);
 }
 
 /// A value's accessible label: "≈" (a value known to its digits only)

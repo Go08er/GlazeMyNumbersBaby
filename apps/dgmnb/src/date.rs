@@ -66,7 +66,7 @@ impl DatePage {
             days: Calendar::new(today),
             offsets: std::array::from_fn(|_| {
                 let mut e = TextEdit::new("0", 3);
-                e.digits_only = true;
+                (e.digits_only, e.number) = (true, true);
                 e
             }),
             told: None,
@@ -84,7 +84,7 @@ impl DatePage {
 
     pub fn update(&mut self, m: Msg, cx: &mut Cx) {
         match m {
-            Msg::DiffMode(diff) => self.state.set_is_date_diff_mode(diff),
+            Msg::DiffMode(diff) => self.state.choose_date_diff_mode(diff),
             Msg::Add(add) => self.state.set_is_add_mode(add),
             Msg::Step(i, d) => {
                 let v = self.offset(i as usize) + d;
@@ -452,14 +452,8 @@ impl DatePage {
                     self.offset(i) > 0,
                     None,
                 );
-                f.text_field(
-                    offset_id(i),
-                    field.inset_xy(md::OFFSET_FIELD_INSET, 0.0),
-                    &self.offsets[i],
-                    "0",
-                    false,
-                    label,
-                );
+                let field = field.inset_xy(md::OFFSET_FIELD_INSET, 0.0);
+                f.text_field(offset_id(i), field, &self.offsets[i], "0", false, label);
                 f.icon_button(
                     id(("date-plus", i)),
                     plus.inset(md::OFFSET_STEP_INSET),
@@ -623,6 +617,7 @@ impl DatePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::Ink;
 
     fn day_id(d: NaiveDate) -> crate::ui::Id {
         cell_id(Scope::Month, d)
@@ -637,6 +632,71 @@ mod tests {
             focus,
             language_separator: '.',
         })
+    }
+
+    /// "Add or subtract days" in a window `window` wide with `typed` in its
+    /// boxes, the focus on box `focus`: each box, with what is drawn in it.
+    fn offsets_drawn(window: u16, typed: &str, focus: Option<usize>) -> Vec<(Rect, Ink)> {
+        let mut d = DatePage::new();
+        with_cx(&mut None, |cx| d.update(Msg::DiffMode(false), cx));
+        for i in 0..3 {
+            d.offsets[i].set_text(typed);
+        }
+        let mut pm = tiny_skia::Pixmap::new(window.into(), 600).unwrap();
+        let (mut text, mut icons) = (crate::text::Text::new(), crate::ui::Icons::default());
+        let input = crate::ui::Input {
+            focus: focus.map(offset_id),
+            ..Default::default()
+        };
+        let mut scrolls = std::collections::HashMap::new();
+        text.record_boxes(true);
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            true,
+        );
+        d.view(&mut f, Rect::new(0.0, 46.0, window.into(), 554.0));
+        let drawn = f.text.take_boxes();
+        let boxes = (0..3).map(|i| {
+            let r = f.hits.iter().find(|h| h.id == offset_id(i)).unwrap().rect;
+            let within = |b: &&Ink| {
+                let (x, y) = ((b.x + b.w / 2) as f32, (b.y + b.h / 2) as f32);
+                (r.x..r.right()).contains(&x) && (r.y..r.bottom()).contains(&y)
+            };
+            (r, drawn.iter().find(within).unwrap().clone())
+        });
+        boxes.collect()
+    }
+
+    /// From 360 wide, the least a new window has, three digits stand whole
+    /// in each box, with the focus and without; from 394 on beside the usual
+    /// padding.
+    #[test]
+    fn three_digits_stand_whole_in_the_offsets() {
+        let mut text = crate::text::Text::new();
+        let mut width = |n: u16| text.width(&n.to_string(), BODY);
+        let widest = (100..1000).max_by(|&a, &b| width(a).total_cmp(&width(b)));
+        let widest = widest.unwrap().to_string();
+        for window in (360..=400).chain([516, 900]) {
+            for focus in [None, Some(0), Some(1), Some(2)] {
+                for (r, ink) in offsets_drawn(window, &widest, focus) {
+                    let pad = crate::ui::field_pad_x(r.w);
+                    if window >= 394 {
+                        assert_eq!(pad, ctl::FIELD_PAD_X, "{window}");
+                        continue;
+                    }
+                    let (from, to) = ((r.x + pad).round() as i32, (r.right() - pad).round() as i32);
+                    assert!(
+                        from <= ink.x && ink.x + ink.w <= to,
+                        "{window}, {focus:?}: {ink:?} in {from}..{to}"
+                    );
+                }
+            }
+        }
     }
 
     /// Ctrl+Up shows the year's months and Ctrl+Down the days again, the

@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use appcore::dbus;
 use appcore::input::{self, ClosedList};
 use appcore::keys::{self, conv};
 use appcore::metrics::{controls as ctl, converter as mc, shape, text as txt};
 use appcore::{Key, KeyPress, Named};
+use appcore::{converter, dbus};
 use unitconv::{ConverterMode, UnitConverterViewModel};
 use winit::event_loop::EventLoopProxy;
 
@@ -195,10 +195,10 @@ impl ConvPage {
                 self.set_picker(None);
                 *cx.focus = None;
             }
-            Msg::Copy => cx.copy(&self.copy_text()),
+            Msg::Copy => cx.copy(&self.vm.shown_copy_text()),
             Msg::Paste => {
                 if let Some(text) = cx.paste() {
-                    self.paste(&text);
+                    self.paste(&text, cx.language_separator);
                 }
             }
             Msg::Swap => self.vm.swap_units(),
@@ -367,8 +367,8 @@ impl ConvPage {
         self.vm.copy_text().to_string()
     }
 
-    pub fn paste(&mut self, text: &str) {
-        appcore::converter::paste(&mut self.vm, text);
+    pub fn paste(&mut self, text: &str, language_separator: char) {
+        appcore::converter::paste(&mut self.vm, text, language_separator);
     }
 
     pub fn field(&mut self, fid: ui::Id) -> Option<&mut TextEdit> {
@@ -423,12 +423,12 @@ impl ConvPage {
         } else {
             // The keypad gives up height (down to a minimum) before the
             // values do; anything still left over scrolls.
-            let needed = if self.vm.is_currency_current_category() {
-                mc::NEEDED_CURRENCY
+            let below = if self.vm.is_currency_current_category() {
+                mc::currency_h(!self.vm.currency_status().text().is_empty())
             } else {
-                mc::NEEDED
+                mc::ABOUT_H
             };
-            let pad_h = (area.h - needed)
+            let pad_h = (area.h - mc::needed(below))
                 .min(area.h * mc::PAD_SHARE)
                 .clamp(mc::PAD_MIN_H, mc::PAD_MAX_H);
             let (p, v) = area.take_bottom(pad_h);
@@ -550,15 +550,8 @@ impl ConvPage {
             let spoken = unit.map(|u| u.accessible_name.clone()).unwrap_or_default();
             if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
                 n.label = spoken;
-                n.description = Some((
-                    if which == 1 {
-                        "Input unit"
-                    } else {
-                        "Output unit"
-                    }
-                    .into(),
-                    None,
-                ));
+                let active = self.vm.value1_active() == (which == 1);
+                n.description = Some((appcore::converter::unit_role(active).into(), None));
             }
             y += mc::UNIT_STEP;
             if which == 1 {
@@ -645,40 +638,48 @@ impl ConvPage {
                 spoken(f, "status", &text, line, true);
                 y += mc::STATUS_STEP;
             }
-        }
-        let results = self.vm.supplementary_results();
-        if self.vm.supplementary_visible() && !results.is_empty() {
-            f.label(
-                Rect::new(r.x, y, r.w, mc::CAPTION_H),
-                "About equal to",
-                CAPTION,
-                t.fg_dim,
-                Align::Start,
-            );
-            y += mc::CAPTION_STEP;
-            let mut x = r.x;
-            for (i, s) in results.iter().enumerate() {
-                let label = format!("{} {}", s.value, s.unit.abbreviation);
-                let w = f.text.width(&label, SMALL) + mc::CHIP_PAD_X * 2.0;
-                if x + w > r.right() {
-                    x = r.x;
-                    y += mc::CHIP_ROW_STEP;
-                }
-                let chip = Rect::new(x, y, w, mc::CHIP_H);
-                f.cv.rounded(chip, shape::CHIP_RADIUS, t.surface2);
-                f.label(chip, &label, SMALL, t.fg, Align::Center);
-                if let Some(n) = f.node(
-                    id(("supp", i)),
-                    accesskit::Role::Label,
-                    &s.localized_automation_name(),
-                    chip,
-                ) {
-                    n.focusable = false;
-                }
-                x += w + mc::CHIP_GAP;
-            }
+        } else {
+            let room = r.bottom() - mc::BOTTOM_PAD - y;
+            self.about(f, Rect::new(r.x, y, r.w, room.max(mc::ABOUT_H)));
+            y += mc::ABOUT_H;
         }
         f.scroll_end(sid, r, y + mc::BOTTOM_PAD + off - r.y);
+    }
+
+    /// "About equal to" and the values in as many rows as `r` has room for,
+    /// those that `converter::place` shows. While there is no value the room
+    /// is kept: nothing moves as the first is typed.
+    fn about(&self, f: &mut Frame, r: Rect) {
+        let results = self.vm.supplementary_results();
+        if results.is_empty() {
+            return;
+        }
+        let (caption, r) = r.take_top(mc::CAPTION_STEP);
+        let caption = Rect::new(caption.x, caption.y, caption.w, mc::CAPTION_H);
+        f.label(caption, "About equal to", CAPTION, f.t.fg_dim, Align::Start);
+        let labels: Vec<String> = results
+            .iter()
+            .map(|s| format!("{} {}", s.value, s.unit.abbreviation))
+            .collect();
+        // In whole pixels, as GTK sets GMNB's: both apps show the same ones.
+        let widths: Vec<f32> = labels
+            .iter()
+            .map(|l| f.text.width(l, SMALL).ceil() + mc::CHIP_PAD_X * 2.0)
+            .collect();
+        let rows = converter::rows(r.h, mc::CHIP_H, mc::CHIP_ROW_STEP - mc::CHIP_H);
+        let whimsical = results.last().is_some_and(|s| s.is_whimsical());
+        let places = converter::place(&widths, whimsical, r.w, mc::CHIP_GAP, rows);
+        for (i, place) in places.into_iter().enumerate() {
+            let Some((row, x)) = place else { continue };
+            let y = r.y + row as f32 * mc::CHIP_ROW_STEP;
+            let chip = Rect::new(r.x + x, y, widths[i], mc::CHIP_H);
+            f.cv.rounded(chip, shape::CHIP_RADIUS, f.t.surface2);
+            f.label(chip, &labels[i], SMALL, f.t.fg, Align::Center);
+            let name = results[i].localized_automation_name();
+            if let Some(n) = f.node(id(("supp", i)), accesskit::Role::Label, &name, chip) {
+                n.focusable = false;
+            }
+        }
     }
 
     fn keypad(&mut self, f: &mut Frame, r: Rect) {
@@ -839,6 +840,7 @@ impl ConvPage {
 mod tests {
     use super::*;
     use crate::ui::{Frame, Icons, Input};
+    use unitconv::CurrencyStatus;
 
     /// The page on Weight, whose units come in no other order.
     fn weights() -> ConvPage {
@@ -1043,5 +1045,93 @@ mod tests {
         let end = page.deadline().expect("lit");
         assert!(page.tick(end));
         assert_eq!(page.deadline(), None);
+    }
+
+    /// The page in a window of `w` by `h`: how much of its values is
+    /// scrolled out of view, the keypad's top, and the places of the values
+    /// shown under "About equal to", those read to assistive technology.
+    fn seen(page: &mut ConvPage, w: u32, h: u32) -> (f32, f32, Vec<Rect>) {
+        let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
+        let (mut text, mut icons, input) =
+            (crate::text::Text::new(), Icons::default(), Input::default());
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            true,
+        );
+        page.view(&mut f, Rect::new(0.0, 46.0, w as f32, h as f32 - 46.0));
+        let nodes = f.nodes.take().unwrap();
+        let of = |id| nodes.iter().find(|n| n.id == id).map(|n| n.rect);
+        let values = (0..99usize).filter_map(|i| of(id(("supp", i)))).collect();
+        let pad = of(id("conv-pad")).unwrap().y;
+        (scrolls[&id("conv-values")].max(), pad, values)
+    }
+
+    /// Currency's values fit a new window, 360x600, and one of 380x640,
+    /// with the line under the time and without it: no scroll bar.
+    #[test]
+    fn currencys_values_fit_a_narrow_window() {
+        let mut page = ConvPage::new(None);
+        page.vm.set_current_mode(ConverterMode::Currency);
+        for (available, status) in [
+            (true, CurrencyStatus::Normal),
+            (false, CurrencyStatus::Offline),
+        ] {
+            page.network(Some((available, false)), false);
+            assert_eq!(page.vm.currency_status(), status);
+            for (w, h) in [(360, 600), (380, 640)] {
+                assert_eq!(seen(&mut page, w, h).0, 0.0, "{w}x{h}, {status:?}");
+            }
+        }
+    }
+
+    /// The values are as wide as GMNB's, whose text takes whole pixels: the
+    /// two apps show the same ones, "0.01 L" from a window 402 wide.
+    #[test]
+    fn as_many_values_are_shown_as_in_gmnb() {
+        let mut page = ConvPage::new(None);
+        page.vm.set_current_mode(ConverterMode::Volume);
+        converter::paste(&mut page.vm, "12.5", '.');
+        let shown = [401, 402].map(|w| seen(&mut page, w, 600).2.len());
+        assert_eq!(shown, [3, 4]);
+    }
+
+    /// Those windows show one row of values under "About equal to", whole
+    /// and above the keypad, which stays where it is as the first digit is
+    /// typed. A tall window shows them all, in more rows.
+    #[test]
+    fn the_values_about_equal_are_in_view() {
+        let mut page = ConvPage::new(None);
+        for mode in [
+            ConverterMode::Length,
+            ConverterMode::Volume,
+            ConverterMode::Data,
+        ] {
+            for number in ["12.5", "123456789"] {
+                let sizes = [(360, 600), (380, 640), (360, 1200)];
+                page.vm.set_current_mode(mode);
+                let before = sizes.map(|(w, h)| seen(&mut page, w, h).1);
+                converter::paste(&mut page.vm, number, '.');
+                for ((w, h), pad) in sizes.into_iter().zip(before) {
+                    let on = format!("{number} in {mode:?} at {w}x{h}");
+                    let (hidden, now, values) = seen(&mut page, w, h);
+                    assert_eq!((hidden, now), (0.0, pad), "{on}");
+                    let whole = |v: &Rect| v.right() <= w as f32 - mc::MARGIN_X && v.bottom() < pad;
+                    assert!(values.iter().all(whole), "{on}: {values:?}");
+                    let rows = values.chunk_by(|a, b| a.y == b.y).count();
+                    if h == 1200 {
+                        assert_eq!(values.len(), page.vm.supplementary_results().len(), "{on}");
+                        assert!(rows > 1, "{on}");
+                    } else {
+                        assert_eq!(rows, 1, "{on}");
+                    }
+                }
+            }
+        }
     }
 }

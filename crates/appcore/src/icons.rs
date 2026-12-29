@@ -46,11 +46,25 @@ pub const ZOOM_OUT: &str =
     "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.3 15.3L20 20M7.8 10.5h5.4";
 pub const ZOOM_FIT: &str = "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M9 12h6M12 9v6";
 pub const TRACE: &str = "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z";
+pub const VERIFY: &str = "M12 2L20 5V11C20 16 16 20 12 22C8 20 4 16 4 11V5zM8 12l3 3 5-6";
+pub const CHECK_GRAPHS: &str = "Check graphs";
+pub const VERIFICATION_HELP: &str =
+    "When off, graphs move more smoothly but are only approximate: fine detail can be missing.";
+
+pub fn verification_tip(on: bool) -> &'static str {
+    if on {
+        "Stop checking graphs"
+    } else {
+        CHECK_GRAPHS
+    }
+}
+
 pub const FUNCTION: &str =
     "M15.5 4.5c-2.5-.8-4 .3-4.5 2.5l-2.5 11c-.5 2.2-2 3.3-4.5 2.5M7 10h8M14 13l5 6M19 13l-5 6";
 pub const COPY: &str = "M8.5 8.5h10a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 7 19v-9a1.5 1.5 0 0 1 1.5-1.5zM16 8.5V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H7";
 pub const CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
 pub const CHEVRON_LEFT: &str = "M15 6l-6 6 6 6";
+pub const CHEVRON_RIGHT: &str = "M9 6l6 6-6 6";
 pub const SLIDERS: &str = "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5";
 pub const KEYBOARD: &str = "M3.5 6h17a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM7 10h.01M11 10h.01M15 10h.01M18 10h.01M7 14h10";
 pub const BITS: &str = "M5 5h3v5H5zM5 14h3v5H5zM12 5v5M16 5h3v5h-3zM12 14v5M16 14v5";

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use graphing::equation::LineStyle;
 use graphing::trace;
 use graphing::variable::Variable;
-use graphing::{Plot, Polyline, Viewport};
+use graphing::{Plot, Polyline, TrigUnit, Viewport};
 use serde::{Deserialize, Serialize};
 
 use crate::input::{Key, KeyPress, Named};
@@ -121,7 +121,7 @@ pub fn next_color(saved: &[SavedEquation]) -> usize {
 pub fn on_step(v: &Variable, x: f64) -> f64 {
     let (min, max, step) = (v.min(), v.max(), v.step());
     let x = x.clamp(min, max);
-    if step <= 0.0 {
+    if step <= 0.0 || x == min || x == max {
         return x;
     }
     let grid = |n: f64| {
@@ -328,6 +328,36 @@ pub fn striped(plot: &Plot) -> &[Polyline] {
         &plot.unknown
     } else {
         &plot.guess.unclear
+    }
+}
+
+/// Polygons to paint together. Without verification the dense part of a
+/// curve gets its full colour, also where samples miss it
+/// ([`graphing::plot::Guess::missed`]). In an inequality it meets the ordinary
+/// fill, so use one translucent path to avoid seams along shared edges.
+pub struct Areas<'a> {
+    pub fill: [&'a [Polyline]; 3],
+    pub guess: &'a [Polyline],
+    pub dense: [&'a [Polyline]; 2],
+}
+
+impl<'a> Areas<'a> {
+    pub fn of(quick: bool, p: &'a graphing::graph::EquationPlot) -> Self {
+        let plot = &p.plot;
+        let dense = striped(plot);
+        if quick && p.is_inequality {
+            Self {
+                fill: [&plot.fill, &plot.guess.fill, dense],
+                guess: &[],
+                dense: [&[], &[]],
+            }
+        } else {
+            Self {
+                fill: [&plot.fill, &[], &[]],
+                guess: &plot.guess.fill,
+                dense: [dense, &plot.guess.missed],
+            }
+        }
     }
 }
 
@@ -538,6 +568,49 @@ impl From<NumberPrecision> for Option<u8> {
     }
 }
 
+/// Graphing's angle unit, as the settings keep it: a name that isn't one of
+/// these loads as the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AngleUnit {
+    #[default]
+    Radians,
+    Degrees,
+    Gradians,
+}
+
+impl AngleUnit {
+    pub const ALL: [AngleUnit; 3] = [Self::Radians, Self::Degrees, Self::Gradians];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Radians => "Radians",
+            Self::Degrees => "Degrees",
+            Self::Gradians => "Gradians",
+        }
+    }
+}
+
+impl From<TrigUnit> for AngleUnit {
+    fn from(unit: TrigUnit) -> Self {
+        match unit {
+            TrigUnit::Radians => Self::Radians,
+            TrigUnit::Degrees => Self::Degrees,
+            TrigUnit::Grads => Self::Gradians,
+        }
+    }
+}
+
+impl From<AngleUnit> for TrigUnit {
+    fn from(unit: AngleUnit) -> Self {
+        match unit {
+            AngleUnit::Radians => Self::Radians,
+            AngleUnit::Degrees => Self::Degrees,
+            AngleUnit::Gradians => Self::Grads,
+        }
+    }
+}
+
 /// What the number precision setting does, said alike by both twins.
 pub const NUMBER_PRECISION_HELP: &str = "Each number typed in an equation is rounded to this \
      many significant digits, as a graphing calculator does. Off keeps it exactly as typed.";
@@ -556,7 +629,33 @@ mod tests {
     #[serde(default)]
     struct Saved {
         literal_digits: NumberPrecision,
+        angle_unit: AngleUnit,
         mode: String,
+    }
+
+    /// Each angle unit is read back as it was saved; no unit, or an unknown
+    /// one, is radians, and the other settings stay.
+    #[test]
+    fn the_angle_unit_loads_and_saves() {
+        for unit in AngleUnit::ALL {
+            let saved = Saved {
+                angle_unit: unit,
+                ..Default::default()
+            };
+            let text = serde_json::to_string(&saved).unwrap();
+            assert_eq!(serde_json::from_str::<Saved>(&text).unwrap(), saved);
+            assert_eq!(AngleUnit::from(TrigUnit::from(unit)), unit);
+        }
+        for text in [
+            r#"{"mode": "graphing"}"#,
+            r#"{"angle_unit": "turns", "mode": "graphing"}"#,
+            r#"{"angle_unit": 2, "mode": "graphing"}"#,
+        ] {
+            let value = serde_json::from_str(text).unwrap();
+            let (s, _) = crate::settings::from_value_lenient::<Saved>(value);
+            assert_eq!(s.angle_unit, AngleUnit::Radians, "{text}");
+            assert_eq!(s.mode, "graphing", "{text}");
+        }
     }
 
     /// Old settings files (no field) load as 14; `null` is Off; anything
@@ -682,6 +781,9 @@ mod tests {
         for (x, want) in [(7.04, 7.04), (7.03, 7.04), (7.01, 7.0), (-0.25, -0.26)] {
             assert_eq!(on_step(&v, x), want, "{x}");
         }
+        // An end with more digits than the grid is written with.
+        v.set_max(5.1000000000000005);
+        assert_eq!(on_step(&v, v.max()), v.max());
     }
 
     /// An equation in error has no analysis or style; the empty last row

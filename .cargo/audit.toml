@@ -1,0 +1,10 @@
+# `cargo audit` fails on every known vulnerability but these.
+[advisories]
+ignore = [
+    # zbus 5 stops reading from the bus at a message with a header field it
+    # doesn't know. Only DGMNB has it, for its connection to screen readers
+    # (accesskit_unix, atspi). It is repaired from zbus 6.9 on, which these
+    # can't use yet. Goes away as soon as the screen reader library uses
+    # zbus 6.9 or newer.
+    "RUSTSEC-2026-0724",
+]

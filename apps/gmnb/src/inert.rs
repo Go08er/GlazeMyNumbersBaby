@@ -56,7 +56,7 @@
 //! `SetSelection`, `SetCaretOffset`), which GTK does without any check
 //! (GtkText through two different interfaces) and which changes no value.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -307,6 +307,26 @@ impl Layers {
     }
 }
 
+/// Where a handler finds its own id, for [`unheard`]: once to set as it is
+/// connected, once to keep in it.
+pub fn own_handler() -> (Rc<OwnHandler>, Rc<OwnHandler>) {
+    let id = Rc::new(OwnHandler::new());
+    (id.clone(), id)
+}
+
+type OwnHandler = OnceCell<glib::SignalHandlerId>;
+
+/// Does `f`, which sets off on `object` the signal that the handler `own`
+/// is dealing with: without that handler, which would run within itself. (Not
+/// for a property's `notify` or an adjustment's `value-changed`: GLib lets the
+/// handler end, and then starts the signal again.)
+pub fn unheard(object: &impl IsA<glib::Object>, own: &OwnHandler, f: impl FnOnce()) {
+    let id = own.get().expect("a handler runs once it is connected");
+    object.block_signal(id);
+    f();
+    object.unblock_signal(id);
+}
+
 /// Whether the app made `w` insensitive itself.
 fn app_off(w: &gtk::Widget) -> bool {
     // SAFETY: only ever set, and read, as () (set_inert).
@@ -315,28 +335,32 @@ fn app_off(w: &gtk::Widget) -> bool {
 
 /// Under a covered layer, a text field is read-only, and what the app made
 /// insensitive itself (with all it holds) is marked [`OFF`]; elsewhere
-/// neither. `covered` and `off` say so of `w`'s ancestors.
-fn mark(w: &gtk::Widget, now: &[gtk::Widget], covered: bool, off: bool) {
-    let covered = covered || now.contains(w);
-    let off = off || app_off(w);
-    if w.is::<gtk::Text>() || w.is::<gtk::TextView>() {
-        set_read_only(w, covered);
-    }
-    if !covered && let Some(text) = w.downcast_ref::<gtk::Text>() {
-        // SAFETY: only ever set, and read, as (i32, i32) (keep_selections).
-        if let Some((start, end)) = unsafe { text.steal_data::<(i32, i32)>(SELECTION) } {
-            text.select_region(start, end);
+/// neither. `covered` and `off` say so of `root`'s ancestors.
+fn mark(root: &gtk::Widget, now: &[gtk::Widget], covered: bool, off: bool) {
+    // Each widget left, and what is so of its ancestors; the next one last.
+    let mut todo = vec![(root.clone(), covered, off)];
+    while let Some((w, covered, off)) = todo.pop() {
+        let covered = covered || now.contains(&w);
+        let off = off || app_off(&w);
+        if w.is::<gtk::Text>() || w.is::<gtk::TextView>() {
+            set_read_only(&w, covered);
         }
-    }
-    if covered && off {
-        w.add_css_class(OFF);
-    } else {
-        w.remove_css_class(OFF);
-    }
-    let mut child = w.first_child();
-    while let Some(c) = child {
-        mark(&c, now, covered, off);
-        child = c.next_sibling();
+        if !covered && let Some(text) = w.downcast_ref::<gtk::Text>() {
+            // SAFETY: only ever set, and read, as (i32, i32) (keep_selections).
+            if let Some((start, end)) = unsafe { text.steal_data::<(i32, i32)>(SELECTION) } {
+                text.select_region(start, end);
+            }
+        }
+        if covered && off {
+            w.add_css_class(OFF);
+        } else {
+            w.remove_css_class(OFF);
+        }
+        let mut child = w.last_child();
+        while let Some(c) = child {
+            child = c.prev_sibling();
+            todo.push((c, covered, off));
+        }
     }
 }
 
@@ -344,32 +368,29 @@ fn mark(w: &gtk::Widget, now: &[gtk::Widget], covered: bool, off: bool) {
 /// give back when it is uncovered ([`mark`]): GTK drops a text field's
 /// selection when it becomes insensitive (4.22 `gtk_text_state_flags_changed`).
 fn keep_selections(root: &gtk::Widget) {
-    if let Some(text) = root.downcast_ref::<gtk::Text>()
-        && let Some(bounds) = text.selection_bounds()
-    {
-        // SAFETY: only ever set, and read, as (i32, i32) (also in mark).
-        unsafe { text.set_data(SELECTION, bounds) };
-    }
-    let mut child = root.first_child();
-    while let Some(c) = child {
-        keep_selections(&c);
-        child = c.next_sibling();
+    for text in tree(root).filter_map(|w| w.downcast::<gtk::Text>().ok()) {
+        if let Some(bounds) = text.selection_bounds() {
+            // SAFETY: only ever set, and read, as (i32, i32) (also in mark).
+            unsafe { text.set_data(SELECTION, bounds) };
+        }
     }
 }
 
-/// The first `T` in `root`'s tree (popovers too), `root` included.
+/// `root` and every widget below it (popovers too), each before what it
+/// holds.
+pub fn tree(root: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
+    let root = root.clone();
+    std::iter::successors(Some(root.clone()), move |w| {
+        let up = std::iter::successors(Some(w.clone()), |w| w.parent());
+        let mut within = up.take_while(|w| *w != root);
+        w.first_child()
+            .or_else(|| within.find_map(|w| w.next_sibling()))
+    })
+}
+
+/// The first `T` in `root`'s tree, `root` included.
 fn descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
-    if let Some(t) = root.downcast_ref::<T>() {
-        return Some(t.clone());
-    }
-    let mut child = root.first_child();
-    while let Some(c) = child {
-        if let Some(t) = descendant::<T>(&c) {
-            return Some(t);
-        }
-        child = c.next_sibling();
-    }
-    None
+    tree(root).find_map(|w| w.downcast().ok())
 }
 
 /// The windows in GTK's list of toplevels (a list of widgets).
@@ -527,30 +548,32 @@ pub fn refuse_insensitive_values() {
         // SAFETY: the class's own vfunc, for its own instance.
         own.map_or(glib::ffi::GTRUE, |f| unsafe { f(range, value) })
     }
+    /// `ty`'s class, and every class derived from it.
     fn patch(ty: glib::Type) {
         let iface = gtk::AccessibleRange::static_type().into_glib();
-        // SAFETY: an initialized class's interface vtable is a
-        // GtkAccessibleRangeInterface while the class implements it, and
-        // stays put; this runs on the main thread, where GTK calls it.
-        unsafe {
-            let class = glib::gobject_ffi::g_type_class_peek(ty.into_glib());
-            if class.is_null() {
-                return;
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            // SAFETY: an initialized class's interface vtable is a
+            // GtkAccessibleRangeInterface while the class implements it, and
+            // stays put; this runs on the main thread, where GTK calls it.
+            unsafe {
+                let class = glib::gobject_ffi::g_type_class_peek(ty.into_glib());
+                if class.is_null() {
+                    continue;
+                }
+                let vtable = glib::gobject_ffi::g_type_interface_peek(class, iface)
+                    .cast::<gtk::ffi::GtkAccessibleRangeInterface>();
+                if vtable.is_null() {
+                    continue;
+                }
+                if let Some(f) = (*vtable).set_current_value
+                    && f as usize != set_value as SetValue as usize
+                {
+                    SET_VALUE.with(|own| own.borrow_mut().insert(ty, f));
+                    (*vtable).set_current_value = Some(set_value);
+                }
             }
-            let vtable = glib::gobject_ffi::g_type_interface_peek(class, iface)
-                .cast::<gtk::ffi::GtkAccessibleRangeInterface>();
-            if vtable.is_null() {
-                return;
-            }
-            if let Some(f) = (*vtable).set_current_value
-                && f as usize != set_value as SetValue as usize
-            {
-                SET_VALUE.with(|own| own.borrow_mut().insert(ty, f));
-                (*vtable).set_current_value = Some(set_value);
-            }
-        }
-        for child in ty.children().iter() {
-            patch(*child);
+            todo.extend(ty.children().iter());
         }
     }
     for ty in [

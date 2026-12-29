@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use appcore::access::{AccessKeys, Step, Target};
-use appcore::graph::NumberPrecision;
+use appcore::graph::{AngleUnit, NumberPrecision};
 use appcore::history;
 use appcore::input::{self, Focus, FocusKey, WindowAction};
 use appcore::metrics::{
@@ -72,6 +72,9 @@ pub struct Settings {
     /// Graphing: significant digits each typed number keeps ("Number
     /// precision"); older files load the default, 14.
     pub literal_digits: NumberPrecision,
+    /// Graphing: the unit of angles.
+    pub angle_unit: AngleUnit,
+    pub verify_graph: bool,
     pub mode: String,
     pub width: i32,
     pub height: i32,
@@ -84,6 +87,8 @@ impl Default for Settings {
             theme: "system".into(),
             system_accent: true,
             literal_digits: NumberPrecision::DEFAULT,
+            angle_unit: AngleUnit::default(),
+            verify_graph: true,
             mode: "standard".into(),
             width: wm::DEFAULT_WIDTH,
             height: wm::DEFAULT_HEIGHT,
@@ -342,8 +347,16 @@ struct Dev {
     /// `DGMNB_KEYS`: a key script (`input::parse_key_script`), typed once
     /// the clicks are done.
     keys: Option<String>,
+    /// `DGMNB_PREEDIT`: a text the input method has under way as they are
+    /// typed.
+    preedit: Option<String>,
+    /// `DGMNB_COMMIT`: a text it gives straight after them.
+    commit: Option<String>,
     /// `DGMNB_CLICKS="x,y;x,y"`: pointer clicks (logical px), one per frame.
     clicks: std::collections::VecDeque<(f32, f32)>,
+    /// `DGMNB_RESIZE=WxH`: the size the window is made once the keys are
+    /// typed and drawn.
+    resize: Option<(f64, f64)>,
     frames: u64,
     clicked_at: u64,
     deadline: Option<Instant>,
@@ -419,6 +432,8 @@ impl App {
             toasts: Vec::new(),
             dev: Dev {
                 keys: env("KEYS").map(|k| k.replace("\\n", "\n")),
+                preedit: env("PREEDIT"),
+                commit: env("COMMIT"),
                 clicks: env("CLICKS")
                     .map(|c| {
                         c.split(';')
@@ -429,6 +444,10 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default(),
+                resize: env("RESIZE").and_then(|s| {
+                    let (w, h) = s.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                }),
                 ..Dev::default()
             },
         };
@@ -566,10 +585,13 @@ impl App {
                     }
                 };
                 let proxy = self.proxy.clone();
-                let precision = store.data.borrow().literal_digits;
+                let settings = store.data.borrow();
+                let separator = self.language_separator;
                 self.graph.get_or_insert_with(|| {
-                    let mut page = GraphPage::new(eqs, proxy);
-                    page.set_number_precision(precision);
+                    let mut page = GraphPage::new(eqs, proxy, separator);
+                    page.set_number_precision(settings.literal_digits);
+                    page.set_angle_unit(settings.angle_unit);
+                    page.set_verification(settings.verify_graph);
                     page
                 });
             }
@@ -583,6 +605,7 @@ impl App {
         if self.compact == on {
             return;
         }
+        self.note_size();
         self.compact = on;
         self.land();
         if let Some(g) = &self.gfx {
@@ -608,7 +631,17 @@ impl App {
         if let Some(p) = &self.graph {
             self.store
                 .set_page_state(appcore::settings::GRAPHING_PAGE, p.save());
+            let mut settings = self.store.data.borrow_mut();
+            settings.angle_unit = p.angle_unit();
+            settings.verify_graph = p.verify_graph();
         }
+        self.note_size();
+        persist(&self.store);
+    }
+
+    /// Notes the window's size, the one it has again after keep on top and
+    /// at the next start: not keep on top's own, nor a maximized one.
+    fn note_size(&self) {
         if let Some(g) = &self.gfx
             && !self.compact
             && !g.window.is_maximized()
@@ -621,7 +654,6 @@ impl App {
             d.width = s.width.round() as i32;
             d.height = s.height.round() as i32;
         }
-        persist(&self.store);
     }
 
     fn redraw(&self) {
@@ -936,6 +968,7 @@ impl App {
         // (CalcPage::set_docked): the focus then goes back as when any
         // popup closes, unless what it goes to isn't drawn.
         let (popup_was, focus_was) = (self.page_popup_open(), self.input.focus);
+        let seen_was = self.focus_in_view();
         let drawn = (|| {
             let w = NonZeroU32::new(size.width)?;
             let h = NonZeroU32::new(size.height)?;
@@ -1034,6 +1067,14 @@ impl App {
                     again = true;
                 }
             }
+            // The layout moved it out of view: a smaller window, variables
+            // an assistive technology's text brought.
+            if seen_was.is_some()
+                && seen_was == self.input.focus
+                && self.focus_in_view() != seen_was
+            {
+                self.shown_focus = None;
+            }
             again |= self.show_focus();
             self.dev.frames += 1;
             if let Some(nodes) = nodes {
@@ -1114,6 +1155,21 @@ impl App {
             .then_some(f)
     }
 
+    /// Whether the focus is on what isn't drawn yet: Enter gave it to a new
+    /// equation.
+    fn focus_undrawn(&self) -> bool {
+        let drawn = |f| self.hits.iter().any(|h| h.id == f);
+        self.hits_stale.get() && !self.input.focus.is_none_or(drawn)
+    }
+
+    /// Draws what has the focus, if it isn't yet: what is typed now goes
+    /// there.
+    fn draw_focus(&mut self) {
+        if self.focus_undrawn() {
+            self.render();
+        }
+    }
+
     /// Brings what has the focus into view, once it is drawn, whatever gave
     /// it the focus but a press of the pointer: a key, the page, a popup
     /// that closed, an assistive technology. What is typed next is seen
@@ -1127,6 +1183,17 @@ impl App {
         }
         self.shown_focus = focus;
         focus.is_some_and(|f| self.reveal(f))
+    }
+
+    /// What has the focus, if it is in a scroll area, whole in view there as
+    /// last drawn, and the area hasn't been scrolled since.
+    fn focus_in_view(&self) -> Option<ui::Id> {
+        let focus = self.input.focus?;
+        let hit = self.hits.iter().rev().find(|h| h.id == focus)?;
+        let (sid, view) = hit.scroll?;
+        let still = self.scrolls.get(&sid).is_some_and(|s| s.offset == s.drawn);
+        let whole = view.y <= hit.full.y && hit.full.bottom() <= view.bottom();
+        (still && whole).then_some(focus)
     }
 
     /// Scrolls `id` into view within its scroll area, as little as will do.
@@ -1306,8 +1373,12 @@ impl App {
                         .is_some_and(|g| g.is_value_field(hit.id)) => {}
             Sense::Text => {
                 let shift = self.mods.shift_key();
-                if let Some(e) = self.field(hit.id) {
-                    let _ = (e, shift);
+                // Without the focus a number stood from its start.
+                if let Some(e) = self.field(hit.id)
+                    && before != Some(hit.id)
+                    && e.number
+                {
+                    e.home(shift);
                 }
                 self.click_field(hit.id, x, hit.rect, shift, double);
                 self.drag = Some((hit.id, x, y));
@@ -1452,9 +1523,10 @@ impl App {
             return;
         };
         let line = self.text.layout(&text, BODY);
-        let inner_x = rect.x + 10.0;
+        let pad = ui::field_pad_x(rect.w);
+        let inner_x = rect.x + pad;
         let cursor = self.field(id).map_or(0, |e| e.cursor);
-        let scroll = (line.caret_x(cursor) - (rect.w - 20.0) + 2.0).max(0.0);
+        let scroll = (line.caret_x(cursor) - (rect.w - 2.0 * pad) + ctl::CARET_MARGIN).max(0.0);
         let off = line.offset_at(x - inner_x + scroll);
         if let Some(e) = self.field(id) {
             if double {
@@ -1475,9 +1547,13 @@ impl App {
     }
 
     /// Enable the input method while a text field has focus (only telling
-    /// the compositor when something changed). The focus may have moved.
+    /// the compositor when something changed). The focus may have moved; to
+    /// what isn't drawn yet, the input method stays as it is until then.
     fn sync_ime(&mut self) {
         self.follow_focus();
+        if self.focus_undrawn() {
+            return;
+        }
         let focus = self.live_focus();
         let field = focus.and_then(|f| {
             ui::active_layer(&self.hits)
@@ -1497,6 +1573,32 @@ impl App {
                 LogicalSize::new(r.w as f64, r.h as f64),
             );
         }
+    }
+
+    /// What the input method writes goes to the focused text field; what it
+    /// began in another one is that one's to its end, and nobody's once that
+    /// field is gone.
+    fn ime_event(&mut self, ime: Ime) {
+        self.draw_focus();
+        // An empty text is the end of what was under way: only the commit
+        // straight after it still belongs to it.
+        let commit = matches!(ime, Ime::Commit(_));
+        let begun = self.input.composing.take();
+        let begun = begun.filter(|c| commit || !c.text.is_empty());
+        let field = begun.map(|c| c.field).or_else(|| self.live_focus());
+        match (ime, field) {
+            (Ime::Preedit(text, _), Some(field)) => {
+                self.input.composing = Some(ui::Composition { field, text });
+            }
+            (Ime::Commit(text), Some(field)) => {
+                if let Some(e) = self.field(field) {
+                    e.insert(&text);
+                    self.field_changed(field);
+                }
+            }
+            _ => {}
+        }
+        self.redraw();
     }
 
     /// Editing keys for the focused text field; true if consumed.
@@ -1601,6 +1703,11 @@ impl App {
     // ------------------------------------------------------------ keys
 
     fn key_press(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
+        if let Some(graph) = self.graph.as_mut()
+            && graph.hide_tip(self.input.hover)
+        {
+            self.redraw();
+        }
         self.by_keys(|app| app.route_key(el, kp, text));
     }
 
@@ -1764,6 +1871,7 @@ impl App {
     }
 
     fn route_key(&mut self, el: &ActiveEventLoop, kp: KeyPress, text: Option<String>) {
+        self.draw_focus();
         if self.access_key(el, &kp) {
             return;
         }
@@ -2086,7 +2194,7 @@ impl App {
             }
             PageKind::Converter => {
                 if let Some(p) = conv {
-                    p.paste(&text);
+                    p.paste(&text, cx.language_separator);
                 }
             }
             // The graph's go into its fields alone (App::edit_key).
@@ -2464,16 +2572,32 @@ impl ApplicationHandler<UserEvent> for App {
             self.pointer_released(el);
             self.redraw();
         }
+        if self.dev.started
+            && !self.hits_stale.get()
+            && let Some((w, h)) = self.dev.resize.take()
+            && let Some(g) = &self.gfx
+        {
+            let _ = g.window.request_inner_size(LogicalSize::new(w, h));
+            self.redraw();
+        }
         // Keys go in once the clicks are done and their result is drawn.
         if !self.dev.started && self.dev.clicks.is_empty() && self.dev.frames > self.dev.clicked_at
         {
             self.dev.started = true;
+            if let Some(text) = self.dev.preedit.take() {
+                self.ime_event(Ime::Preedit(text, None));
+            }
             if let Some(keys) = self.dev.keys.take() {
                 for kp in input::parse_key_script(&keys) {
                     let text = kp.text().map(String::from);
                     self.key_press(el, kp, text);
                     self.key_release(&kp);
                 }
+            }
+            if let Some(text) = self.dev.commit.take() {
+                // As winit gives it.
+                self.ime_event(Ime::Preedit(String::new(), None));
+                self.ime_event(Ime::Commit(text));
             }
         }
         // Sleep until the next timer (toast expiry, dev hooks) or event.
@@ -2568,6 +2692,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let Some(g) = self.gfx.as_mut() {
             g.adapter.process_event(&g.window, &event);
+        }
+        if !matches!(event, WindowEvent::Ime(_)) {
+            // A composition that ended had no text.
+            self.input.composing.take_if(|c| c.text.is_empty());
         }
         let scale = self.gfx.as_ref().map_or(1.0, |g| g.window.scale_factor()) as f32;
         match event {
@@ -2712,21 +2840,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let text = event.text.as_ref().map(|t| t.to_string());
                 self.key_press(el, kp, text);
             }
-            WindowEvent::Ime(ime) => {
-                let Some(id) = self.live_focus() else { return };
-                if let Some(e) = self.field(id) {
-                    match ime {
-                        Ime::Preedit(s, _) => e.preedit = s,
-                        Ime::Commit(s) => {
-                            e.preedit.clear();
-                            e.insert(&s);
-                            self.field_changed(id);
-                        }
-                        _ => {}
-                    }
-                    self.redraw();
-                }
-            }
+            WindowEvent::Ime(ime) => self.ime_event(ime),
             _ => {}
         }
     }
@@ -2799,10 +2913,10 @@ pub(crate) fn draw_header(
             f.icon_button(id(("hdr", name)), b, d, name, msg, true, on);
             *rx -= wm::HEADER_BUTTON_GAP;
         };
-    // The window controls aren't focused by a click (GTK's can't take the
-    // focus): Enter after maximizing mustn't restore.
+    // The window controls can't take the focus, as Windows' own can't: Tab
+    // then Enter mustn't close the window.
     rbtn(f, &mut rx, appcore::icons::CLOSE, "Close", Msg::Close, None);
-    f.no_focus_on_click(id(("hdr", "Close")));
+    f.no_tab_stop(id(("hdr", "Close")));
     if !compact {
         let max = if maximized { "Restore" } else { "Maximize" };
         rbtn(
@@ -2817,9 +2931,9 @@ pub(crate) fn draw_header(
             Msg::Maximize,
             None,
         );
-        f.no_focus_on_click(id(("hdr", max)));
+        f.no_tab_stop(id(("hdr", max)));
         rbtn(f, &mut rx, glyph::MINIMIZE, "Minimize", Msg::Minimize, None);
-        f.no_focus_on_click(id(("hdr", "Minimize")));
+        f.no_tab_stop(id(("hdr", "Minimize")));
         rx -= wm::HEADER_CONTROLS_GAP;
     }
     if !settings && !compact {
@@ -3993,6 +4107,17 @@ mod tests {
             None
         );
         assert_eq!(converter_shortcut(&comma, '.'), None);
+    }
+
+    #[test]
+    fn graph_verification_defaults_to_on_and_saves_off() {
+        let mut settings: Settings = serde_json::from_str(r#"{"mode":"graphing"}"#).unwrap();
+        assert!(settings.verify_graph);
+        settings.verify_graph = false;
+        let saved = serde_json::to_value(settings).unwrap();
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert!(!restored.verify_graph);
+        assert_eq!(restored.mode, "graphing");
     }
 
     /// Older settings files load the default number precision; the slider

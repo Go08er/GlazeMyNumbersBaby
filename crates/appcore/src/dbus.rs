@@ -15,7 +15,9 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Largest message accepted (header fields + body). Desktop settings and
@@ -51,9 +53,17 @@ pub enum Bus {
     System,
 }
 
-/// A decoded D-Bus value.
+/// A decoded D-Bus value: what it is made of, in the order it came over the
+/// bus. A container comes right before what it holds, which is one deeper
+/// than it is.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Value {
+pub struct Value(Vec<(Depth, Item)>);
+
+/// How many containers something is inside of.
+type Depth = usize;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
     Byte(u8),
     Bool(bool),
     I16(i16),
@@ -65,10 +75,11 @@ pub enum Value {
     F64(f64),
     /// Strings, object paths and signatures.
     Str(String),
-    Variant(Box<Value>),
-    Struct(Vec<Value>),
+    /// Holds one value.
+    Variant,
+    Struct,
     /// Arrays; dictionaries are arrays of two-element structs.
-    Array(Vec<Value>),
+    Array,
     /// `ay`, kept compact.
     Bytes(Vec<u8>),
     /// A unix fd index (fds themselves aren't received).
@@ -76,31 +87,29 @@ pub enum Value {
 }
 
 impl Value {
-    /// Look through any number of variant wrappers.
-    pub fn unwrap_variant(&self) -> &Value {
-        match self {
-            Value::Variant(v) => v.unwrap_variant(),
-            v => v,
-        }
+    /// The value without the variant wrappers around it, any number of them.
+    fn unwrapped(&self) -> &[(Depth, Item)] {
+        let wrappers = self.0.iter().take_while(|(_, i)| *i == Item::Variant);
+        &self.0[wrappers.count()..]
     }
 
     pub fn as_str(&self) -> Option<&str> {
-        match self.unwrap_variant() {
-            Value::Str(s) => Some(s),
+        match self.unwrapped() {
+            [(_, Item::Str(s)), ..] => Some(s),
             _ => None,
         }
     }
 
     pub fn as_u32(&self) -> Option<u32> {
-        match self.unwrap_variant() {
-            Value::U32(v) => Some(*v),
+        match self.unwrapped() {
+            [(_, Item::U32(v)), ..] => Some(*v),
             _ => None,
         }
     }
 
     pub fn as_bool(&self) -> Option<bool> {
-        match self.unwrap_variant() {
-            Value::Bool(v) => Some(*v),
+        match self.unwrapped() {
+            [(_, Item::Bool(v)), ..] => Some(*v),
             _ => None,
         }
     }
@@ -543,39 +552,52 @@ fn is_basic(c: u8) -> bool {
 }
 
 /// Parse one complete type at `sig[i..]`; returns the index after it.
-fn complete_type(sig: &[u8], i: usize, arrays: usize, structs: usize) -> Option<usize> {
-    match *sig.get(i)? {
-        c if is_basic(c) || c == b'v' => Some(i + 1),
-        b'a' => {
-            if arrays >= MAX_DEPTH {
-                return None;
-            }
-            if sig.get(i + 1) == Some(&b'{') {
-                // Dict entry: a basic key and one value, only inside an array.
-                if structs >= MAX_DEPTH || !is_basic(*sig.get(i + 2)?) {
-                    return None;
-                }
-                let j = complete_type(sig, i + 3, arrays + 1, structs + 1)?;
-                (sig.get(j) == Some(&b'}')).then_some(j + 1)
-            } else {
-                complete_type(sig, i + 1, arrays + 1, structs)
-            }
-        }
-        b'(' => {
-            if structs >= MAX_DEPTH {
-                return None;
-            }
-            let mut j = i + 1;
-            let mut fields = 0;
-            while *sig.get(j)? != b')' {
-                j = complete_type(sig, j, arrays, structs + 1)?;
-                fields += 1;
-            }
-            // Empty structs are not allowed.
-            (fields > 0).then_some(j + 1)
-        }
-        _ => None,
+fn complete_type(sig: &[u8], mut i: usize) -> Option<usize> {
+    enum Next {
+        Type,
+        /// The `}` after a dict entry's value.
+        EntryEnd,
+        /// Another field of a struct, or its `)`.
+        FieldOrEnd,
     }
+    // What has to come, the next one last, each with the arrays and structs
+    // it is inside of.
+    let mut todo = vec![(Next::Type, 0, 0)];
+    while let Some((next, arrays, structs)) = todo.pop() {
+        let c = *sig.get(i)?;
+        match next {
+            Next::EntryEnd if c == b'}' => i += 1,
+            Next::EntryEnd => return None,
+            Next::FieldOrEnd if c == b')' => i += 1,
+            Next::FieldOrEnd => {
+                todo.push((Next::FieldOrEnd, arrays, structs));
+                todo.push((Next::Type, arrays, structs));
+            }
+            Next::Type if is_basic(c) || c == b'v' => i += 1,
+            Next::Type if c == b'a' && arrays < MAX_DEPTH => {
+                i += 1;
+                if sig.get(i) == Some(&b'{') {
+                    // Dict entry: a basic key and one value, only inside an array.
+                    if structs >= MAX_DEPTH || !is_basic(*sig.get(i + 1)?) {
+                        return None;
+                    }
+                    i += 2;
+                    todo.push((Next::EntryEnd, arrays, structs));
+                    todo.push((Next::Type, arrays + 1, structs + 1));
+                } else {
+                    todo.push((Next::Type, arrays + 1, structs));
+                }
+            }
+            Next::Type if c == b'(' && structs < MAX_DEPTH => {
+                i += 1;
+                // Empty structs are not allowed: a field has to come.
+                todo.push((Next::FieldOrEnd, arrays, structs + 1));
+                todo.push((Next::Type, arrays, structs + 1));
+            }
+            Next::Type => return None,
+        }
+    }
+    Some(i)
 }
 
 /// A valid signature: ASCII, at most 255 bytes, a sequence of complete types.
@@ -586,7 +608,7 @@ pub fn valid_signature(sig: &str) -> bool {
     }
     let mut i = 0;
     while i < b.len() {
-        match complete_type(b, i, 0, 0) {
+        match complete_type(b, i) {
             Some(j) => i = j,
             None => return false,
         }
@@ -594,11 +616,70 @@ pub fn valid_signature(sig: &str) -> bool {
     true
 }
 
-/// Exactly one complete type (variant contents).
-fn single_type(sig: &str) -> bool {
-    valid_signature(sig)
-        && !sig.is_empty()
-        && complete_type(sig.as_bytes(), 0, 0, 0) == Some(sig.len())
+/// A valid signature or a part of it, with where each type in it ends: an
+/// array's type is read again for each element, but measured only once.
+#[derive(Clone)]
+struct Types<'s> {
+    sig: &'s [u8],
+    /// The index after the type that starts at each index of `sig`.
+    ends: Rc<[usize]>,
+    /// The part this is.
+    part: Range<usize>,
+}
+
+impl<'s> Types<'s> {
+    /// All of `sig`, a valid signature.
+    fn of(sig: &'s str) -> Self {
+        let sig = sig.as_bytes();
+        let mut ends: Vec<usize> = (1..=sig.len()).collect();
+        // Backwards, with the ends of the structs and dict entries whose
+        // start is still to come.
+        let mut open = Vec::new();
+        for i in (0..sig.len()).rev() {
+            match sig[i] {
+                b')' | b'}' => open.push(i + 1),
+                b'(' | b'{' => ends[i] = open.pop().unwrap_or(sig.len()),
+                b'a' => ends[i] = ends.get(i + 1).copied().unwrap_or(sig.len()),
+                _ => {}
+            }
+        }
+        let part = 0..sig.len();
+        let ends = ends.into();
+        Types { sig, ends, part }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.part.is_empty()
+    }
+
+    /// The first letter of the first type.
+    fn letter(&self) -> u8 {
+        self.sig[self.part.start]
+    }
+
+    /// Exactly one complete type (variant contents).
+    fn is_single(&self) -> bool {
+        !self.is_empty() && self.ends[self.part.start] == self.part.end
+    }
+
+    /// The first type, and what comes after it.
+    fn split_first(&self) -> (Self, Self) {
+        let Range { start, end } = self.part;
+        let middle = self.ends[start];
+        (self.part(start..middle), self.part(middle..end))
+    }
+
+    /// The types in the array, struct or dict entry this is.
+    fn inside(&self) -> Self {
+        let Range { start, end } = self.part;
+        let closing = usize::from(self.letter() != b'a');
+        self.part(start + 1..end - closing)
+    }
+
+    fn part(&self, part: Range<usize>) -> Self {
+        let (sig, ends) = (self.sig, self.ends.clone());
+        Types { sig, ends, part }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -706,6 +787,22 @@ fn encode_call(
     w.0
 }
 
+/// What [`Reader::value`] has still to read.
+enum Todo<'s> {
+    /// Values of these types, one after the other.
+    Values(Types<'s>, Depth),
+    /// An array's elements, as many as there are up to `end`. (The
+    /// reading always comes to it: every type takes a byte at least, and
+    /// `take` and `align` stop at the array's end.)
+    Elements {
+        ty: Types<'s>,
+        depth: Depth,
+        end: usize,
+        /// The end of what the array is in.
+        outer_end: usize,
+    },
+}
+
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -758,128 +855,134 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_le_bytes(self.fixed()?))
     }
-    fn text(bytes: &[u8]) -> io::Result<String> {
+    fn text(bytes: &'a [u8]) -> io::Result<&'a str> {
         let (body, nul) = bytes.split_at(bytes.len() - 1);
         if nul != [0] || body.contains(&0) {
             return Err(err("bad string terminator"));
         }
-        String::from_utf8(body.to_vec()).map_err(|_| err("invalid UTF-8"))
+        std::str::from_utf8(body).map_err(|_| err("invalid UTF-8"))
     }
     fn string(&mut self) -> io::Result<String> {
         let n = self.u32()? as usize;
         let s = self.take(n.checked_add(1).ok_or_else(|| err("overflow"))?)?;
-        Self::text(s)
+        Self::text(s).map(str::to_string)
     }
-    fn signature(&mut self) -> io::Result<String> {
+    fn signature(&mut self) -> io::Result<&'a str> {
         let n = self.take(1)?[0] as usize;
         let s = Self::text(self.take(n + 1)?)?;
-        if !valid_signature(&s) {
+        if !valid_signature(s) {
             return Err(err("invalid signature"));
         }
         Ok(s)
     }
 
-    /// Read one value of the complete type at the start of `sig` (already
-    /// validated); returns it and the rest of the signature.
-    fn value<'s>(&mut self, sig: &'s str, depth: usize) -> io::Result<(Value, &'s str)> {
-        if depth > 2 * MAX_DEPTH {
-            return Err(err("message nested too deeply"));
+    /// Read one value of the type `ty`, itself `depth` containers deep.
+    fn value<'s>(&mut self, ty: Types<'s>, depth: Depth) -> io::Result<Value>
+    where
+        'a: 's,
+    {
+        let mut items = Vec::new();
+        // The next one to read last.
+        let mut todo = vec![Todo::Values(ty, depth)];
+        while let Some(next) = todo.pop() {
+            let (ty, depth) = match next {
+                Todo::Values(types, depth) => {
+                    let (ty, rest) = types.split_first();
+                    if !rest.is_empty() {
+                        todo.push(Todo::Values(rest, depth));
+                    }
+                    (ty, depth)
+                }
+                Todo::Elements { end, outer_end, .. } if self.pos == end => {
+                    self.end = outer_end;
+                    continue;
+                }
+                Todo::Elements { ref ty, depth, .. } => {
+                    let ty = ty.clone();
+                    todo.push(next);
+                    (ty, depth)
+                }
+            };
+            if depth > 2 * MAX_DEPTH {
+                return Err(err("message nested too deeply"));
+            }
+            self.values += 1;
+            if self.values > MAX_VALUES {
+                return Err(err("message too complex"));
+            }
+            let item = match ty.letter() {
+                b'v' => {
+                    let inner = Types::of(self.signature()?);
+                    if !inner.is_single() {
+                        return Err(err("variant must hold exactly one type"));
+                    }
+                    todo.push(Todo::Values(inner, depth + 1));
+                    Item::Variant
+                }
+                b'(' | b'{' => {
+                    self.align(8)?;
+                    todo.push(Todo::Values(ty.inside(), depth + 1));
+                    Item::Struct
+                }
+                b'a' => {
+                    let ty = ty.inside();
+                    let len = self.u32()? as usize;
+                    self.align(alignment(ty.letter()))?;
+                    let end = self.pos.checked_add(len).ok_or_else(|| err("overflow"))?;
+                    if end > self.end {
+                        return Err(err("array overruns its container"));
+                    }
+                    if ty.letter() == b'y' {
+                        Item::Bytes(self.take(len)?.to_vec())
+                    } else {
+                        // Decode strictly within the array's byte range.
+                        let outer_end = std::mem::replace(&mut self.end, end);
+                        todo.push(Todo::Elements {
+                            ty,
+                            depth: depth + 1,
+                            end,
+                            outer_end,
+                        });
+                        Item::Array
+                    }
+                }
+                c => self.basic(c)?,
+            };
+            items.push((depth, item));
         }
-        self.values += 1;
-        if self.values > MAX_VALUES {
-            return Err(err("message too complex"));
-        }
-        let c = *sig
-            .as_bytes()
-            .first()
-            .ok_or_else(|| err("empty signature"))?;
-        if !c.is_ascii() {
-            return Err(err("invalid signature"));
-        }
-        let rest = &sig[1..];
-        let v = match c {
-            b'y' => Value::Byte(self.take(1)?[0]),
+        Ok(Value(items))
+    }
+
+    /// Read one value of a type that holds no other.
+    fn basic(&mut self, ty: u8) -> io::Result<Item> {
+        Ok(match ty {
+            b'y' => Item::Byte(self.take(1)?[0]),
             b'b' => match self.u32()? {
-                0 => Value::Bool(false),
-                1 => Value::Bool(true),
+                0 => Item::Bool(false),
+                1 => Item::Bool(true),
                 _ => return Err(err("invalid boolean")),
             },
-            b'n' => Value::I16(i16::from_le_bytes(self.fixed()?)),
-            b'q' => Value::U16(u16::from_le_bytes(self.fixed()?)),
-            b'i' => Value::I32(i32::from_le_bytes(self.fixed()?)),
-            b'u' => Value::U32(self.u32()?),
-            b'h' => Value::Fd(self.u32()?),
-            b'x' => Value::I64(i64::from_le_bytes(self.fixed()?)),
-            b't' => Value::U64(u64::from_le_bytes(self.fixed()?)),
-            b'd' => Value::F64(f64::from_le_bytes(self.fixed()?)),
-            b's' | b'o' => Value::Str(self.string()?),
-            b'g' => Value::Str(self.signature()?),
-            b'v' => {
-                let inner = self.signature()?;
-                if !single_type(&inner) {
-                    return Err(err("variant must hold exactly one type"));
-                }
-                let (v, _) = self.value(&inner, depth + 1)?;
-                Value::Variant(Box::new(v))
-            }
-            b'(' | b'{' => {
-                self.align(8)?;
-                let close = if c == b'(' { ')' } else { '}' };
-                let mut items = Vec::new();
-                let mut s = rest;
-                while !s.starts_with(close) {
-                    let (v, tail) = self.value(s, depth + 1)?;
-                    items.push(v);
-                    s = tail;
-                }
-                return Ok((Value::Struct(items), &s[1..]));
-            }
-            b'a' => {
-                let len = self.u32()? as usize;
-                // Measure the whole `a…` type (handles `a{…}` dict entries).
-                let elem_len = complete_type(sig.as_bytes(), 0, 0, 0)
-                    .ok_or_else(|| err("bad array type"))?
-                    - 1;
-                let elem = &rest[..elem_len];
-                let align = alignment(elem);
-                self.align(align)?;
-                let start = self.pos;
-                let end = start.checked_add(len).ok_or_else(|| err("overflow"))?;
-                if end > self.end {
-                    return Err(err("array overruns its container"));
-                }
-                let v = if elem == "y" {
-                    Value::Bytes(self.take(len)?.to_vec())
-                } else {
-                    // Decode strictly within the array's byte range.
-                    let outer = std::mem::replace(&mut self.end, end);
-                    let mut items = Vec::new();
-                    while self.pos < end {
-                        let before = self.pos;
-                        items.push(self.value(elem, depth + 1)?.0);
-                        if self.pos == before {
-                            return Err(err("array element made no progress"));
-                        }
-                    }
-                    self.end = outer;
-                    if self.pos != end {
-                        return Err(err("array length mismatch"));
-                    }
-                    Value::Array(items)
-                };
-                return Ok((v, &rest[elem_len..]));
-            }
+            b'n' => Item::I16(i16::from_le_bytes(self.fixed()?)),
+            b'q' => Item::U16(u16::from_le_bytes(self.fixed()?)),
+            b'i' => Item::I32(i32::from_le_bytes(self.fixed()?)),
+            b'u' => Item::U32(self.u32()?),
+            b'h' => Item::Fd(self.u32()?),
+            b'x' => Item::I64(i64::from_le_bytes(self.fixed()?)),
+            b't' => Item::U64(u64::from_le_bytes(self.fixed()?)),
+            b'd' => Item::F64(f64::from_le_bytes(self.fixed()?)),
+            b's' | b'o' => Item::Str(self.string()?),
+            b'g' => Item::Str(self.signature()?.to_string()),
             _ => return Err(err("unsupported type")),
-        };
-        Ok((v, rest))
+        })
     }
 }
 
-fn alignment(sig: &str) -> usize {
-    match sig.as_bytes().first() {
-        Some(b'n' | b'q') => 2,
-        Some(b'b' | b'i' | b'u' | b'h' | b's' | b'o' | b'a') => 4,
-        Some(b'x' | b't' | b'd' | b'(' | b'{') => 8,
+/// Of a value whose type begins with `letter`.
+fn alignment(letter: u8) -> usize {
+    match letter {
+        b'n' | b'q' => 2,
+        b'b' | b'i' | b'u' | b'h' | b's' | b'o' | b'a' => 4,
+        b'x' | b't' | b'd' | b'(' | b'{' => 8,
         _ => 1,
     }
 }
@@ -940,7 +1043,8 @@ fn decode(data: &[u8]) -> io::Result<Message> {
         r.align(8)?;
         let code = r.take(1)?[0];
         let sig = r.signature()?;
-        if !single_type(&sig) {
+        let ty = Types::of(sig);
+        if !ty.is_single() {
             return Err(err("bad header field"));
         }
         // Known fields must have their specified wire type and appear once.
@@ -959,15 +1063,15 @@ fn decode(data: &[u8]) -> io::Result<Message> {
                 return Err(err("duplicate header field"));
             }
         }
-        let (v, _) = r.value(&sig, 1)?;
-        match (code, v) {
-            (1, Value::Str(s)) => msg.path = Some(s),
-            (2, Value::Str(s)) => msg.interface = Some(s),
-            (3, Value::Str(s)) => msg.member = Some(s),
-            (4, Value::Str(s)) => msg.error_name = Some(s),
-            (5, Value::U32(n)) => msg.reply_serial = Some(n),
-            (7, Value::Str(s)) => msg.sender = Some(s),
-            (8, Value::Str(s)) => body_sig = s,
+        let v = r.value(ty, 1)?;
+        match (code, v.0.into_iter().next().map(|(_, item)| item)) {
+            (1, Some(Item::Str(s))) => msg.path = Some(s),
+            (2, Some(Item::Str(s))) => msg.interface = Some(s),
+            (3, Some(Item::Str(s))) => msg.member = Some(s),
+            (4, Some(Item::Str(s))) => msg.error_name = Some(s),
+            (5, Some(Item::U32(n))) => msg.reply_serial = Some(n),
+            (7, Some(Item::Str(s))) => msg.sender = Some(s),
+            (8, Some(Item::Str(s))) => body_sig = s,
             _ => {}
         }
     }
@@ -979,11 +1083,11 @@ fn decode(data: &[u8]) -> io::Result<Message> {
     if !valid_signature(&body_sig) {
         return Err(err("invalid body signature"));
     }
-    let mut sig = body_sig.as_str();
-    while !sig.is_empty() {
-        let (v, tail) = br.value(sig, 0)?;
-        msg.body.push(v);
-        sig = tail;
+    let mut types = Types::of(&body_sig);
+    while !types.is_empty() {
+        let (ty, rest) = types.split_first();
+        msg.body.push(br.value(ty, 0)?);
+        types = rest;
     }
     if br.pos != body.len() {
         return Err(err("trailing bytes in body"));
@@ -996,7 +1100,10 @@ fn decode(data: &[u8]) -> io::Result<Message> {
 // ---------------------------------------------------------------------------
 
 /// One setting from the XDG Settings portal (`org.freedesktop.appearance`
-/// keys like `color-scheme` and `accent-color`), variant wrapper removed.
+/// keys like `color-scheme` and `accent-color`), maybe in variant wrappers.
+/// Read it through `as_…`, [`prefers_dark`] or [`accent_color`]: `==` with a
+/// value from [`watch_portal_settings`], or from another version of the
+/// portal, would count the wrappers.
 pub fn portal_setting(conn: &mut Connection, namespace: &str, key: &str) -> Option<Value> {
     let call = |conn: &mut Connection, method| {
         conn.call(
@@ -1008,20 +1115,20 @@ pub fn portal_setting(conn: &mut Connection, namespace: &str, key: &str) -> Opti
         )
     };
     // ReadOne (portal v2) returns the value; old portals only have Read,
-    // which wraps it in an extra variant. unwrap_variant handles both.
+    // which wraps it in an extra variant. What reads a value looks through both.
     let body = call(conn, "ReadOne").or_else(|_| call(conn, "Read")).ok()?;
-    body.into_iter().next().map(|v| v.unwrap_variant().clone())
+    body.into_iter().next()
 }
 
 /// `accent-color`: `(ddd)` in 0..1 (out of range means "none set").
 pub fn accent_color(v: &Value) -> Option<[f32; 3]> {
-    let Value::Struct(items) = v.unwrap_variant() else {
+    let [(depth, Item::Struct), inside @ ..] = v.unwrapped() else {
         return None;
     };
-    let rgb: Vec<f64> = items
+    let rgb: Vec<f64> = inside
         .iter()
-        .filter_map(|i| match i {
-            Value::F64(f) => Some(*f),
+        .filter_map(|(d, i)| match i {
+            Item::F64(f) if *d == depth + 1 => Some(*f),
             _ => None,
         })
         .collect();
@@ -1262,7 +1369,7 @@ fn watch_settings_on(
         if let [ns, key, value] = msg.body.as_slice()
             && let (Some(ns), Some(key)) = (ns.as_str(), key.as_str())
         {
-            f(ns, key, value.unwrap_variant());
+            f(ns, key, value);
         }
     }
 }
@@ -1307,6 +1414,15 @@ mod tests {
         reply("v", body.0)
     }
 
+    /// The value that comes after the string `key` in `dict`.
+    fn value_after(dict: &Value, key: &str) -> Option<Value> {
+        let key = Item::Str(key.into());
+        let at = dict.0.iter().position(|(_, i)| *i == key)? + 1;
+        let depth = dict.0.get(at)?.0;
+        let inside = dict.0[at + 1..].iter().take_while(|(d, _)| *d > depth);
+        Some(Value(dict.0[at..=at + inside.count()].to_vec()))
+    }
+
     #[test]
     fn method_calls_round_trip_through_the_decoder() {
         let bytes = encode_call(
@@ -1324,7 +1440,10 @@ mod tests {
         assert_eq!(msg.member.as_deref(), Some("Do"));
         assert_eq!(
             msg.body,
-            vec![Value::Str("x".into()), Value::Str("yz".into())]
+            vec![
+                Value(vec![(0, Item::Str("x".into()))]),
+                Value(vec![(0, Item::Str("yz".into()))])
+            ]
         );
     }
 
@@ -1332,7 +1451,13 @@ mod tests {
     fn empty_dict_arguments_encode_per_spec() {
         let bytes = encode_call(1, "d", "/", "i", "m", &[Arg::Str("a"), Arg::EmptyDict]);
         let msg = decode(&bytes).unwrap();
-        assert_eq!(msg.body, vec![Value::Str("a".into()), Value::Array(vec![])]);
+        assert_eq!(
+            msg.body,
+            vec![
+                Value(vec![(0, Item::Str("a".into()))]),
+                Value(vec![(0, Item::Array)])
+            ]
+        );
     }
 
     #[test]
@@ -1442,22 +1567,10 @@ mod tests {
         });
         let msg = decode(&Be::reply("a{sa{sv}}", body)).unwrap();
         assert_eq!(msg.reply_serial, Some(3));
-        let Value::Array(namespaces) = &msg.body[0] else {
-            panic!("{:?}", msg.body)
-        };
-        let Value::Struct(ns) = &namespaces[0] else {
-            panic!()
-        };
-        assert_eq!(ns[0].as_str(), Some("org.freedesktop.appearance"));
-        let Value::Array(settings) = &ns[1] else {
-            panic!()
-        };
-        let value = |key: &str| {
-            settings.iter().find_map(|e| match e {
-                Value::Struct(kv) if kv[0].as_str() == Some(key) => Some(kv[1].clone()),
-                _ => None,
-            })
-        };
+        let value = |key: &str| value_after(&msg.body[0], key);
+        // (The namespace's settings are an array.)
+        let settings = value("org.freedesktop.appearance").unwrap();
+        assert_eq!(settings.0[0], (2, Item::Array));
         assert_eq!(prefers_dark(&value("color-scheme").unwrap()), Some(true));
         assert_eq!(
             accent_color(&value("accent-color").unwrap()),
@@ -1509,12 +1622,13 @@ mod tests {
         let len = (body.0.len() - start) as u32;
         body.0[len_at..len_at + 4].copy_from_slice(&len.to_le_bytes());
         let msg = decode(&reply("a{su}", body.0)).unwrap();
-        let Value::Array(items) = &msg.body[0] else {
-            panic!()
+        let entry = |k: &str, v| {
+            let (k, v) = (Item::Str(k.into()), Item::U32(v));
+            [(1, Item::Struct), (2, k), (2, v)]
         };
         assert_eq!(
-            items[1],
-            Value::Struct(vec![Value::Str("bb".into()), Value::U32(2)])
+            msg.body[0].0,
+            [&[(0, Item::Array)], &entry("a", 1)[..], &entry("bb", 2)].concat()
         );
 
         let mut body = Writer(Vec::new());
@@ -1522,7 +1636,7 @@ mod tests {
         body.0.extend_from_slice(&[1, 2, 3]);
         assert_eq!(
             decode(&reply("ay", body.0)).unwrap().body[0],
-            Value::Bytes(vec![1, 2, 3])
+            Value(vec![(0, Item::Bytes(vec![1, 2, 3]))])
         );
     }
 
@@ -1553,6 +1667,23 @@ mod tests {
         body.u32(1);
         body.u32(42);
         assert!(decode(&reply("au", body.0)).is_err());
+
+        // One that ends in the middle of an element, a whole one before it
+        // and enough bytes after it: an integer, a text, a struct's second
+        // field, an array's own element.
+        let ends_inside = |sig: &str, len: u32, words: &[u32]| {
+            let mut body = Writer(Vec::new());
+            body.u32(len);
+            body.align(alignment(sig.as_bytes()[1]));
+            words.iter().for_each(|word| body.u32(*word));
+            let whole = decode(&reply(sig, body.0.clone()));
+            assert!(whole.is_err(), "{sig} of {len} bytes: {whole:?}");
+        };
+        let a = u32::from_le_bytes([b'a', 0, 0, 0]);
+        ends_inside("au", 6, &[1, 2, 3]);
+        ends_inside("as", 13, &[1, a, 1, a]);
+        ends_inside("a(uu)", 12, &[1, 2, 3, 4]);
+        ends_inside("aau", 14, &[4, 1, 4, 2]);
     }
 
     #[test]
@@ -1562,7 +1693,7 @@ mod tests {
         body.u32(512 * 1024);
         body.0.extend(std::iter::repeat_n(7u8, 512 * 1024));
         let msg = decode(&reply("ay", body.0)).unwrap();
-        assert!(matches!(&msg.body[0], Value::Bytes(b) if b.len() == 512 * 1024));
+        assert!(matches!(&msg.body[0].0[..], [(_, Item::Bytes(b))] if b.len() == 512 * 1024));
         // …but a huge `au` exceeds the value budget instead of fanning out.
         let n = MAX_VALUES + 10;
         let mut body = Writer(Vec::new());
@@ -1585,7 +1716,7 @@ mod tests {
         }
         assert!(!valid_signature(&"(".repeat(40)));
         assert!(!valid_signature(&("a".repeat(40) + "y")));
-        assert!(!single_type("ss"));
+        assert!(!Types::of("ss").is_single());
     }
 
     #[test]
@@ -1804,22 +1935,13 @@ mod tests {
             call.interface.as_deref(),
             Some("org.freedesktop.portal.OpenURI")
         );
-        let [Value::Str(parent), Value::Str(got), Value::Array(options)] = &call.body[..] else {
+        let [parent, got, options] = &call.body[..] else {
             panic!("OpenURI(s, s, a{{sv}}) expected, got {:?}", call.body);
         };
-        assert_eq!((parent.as_str(), got.as_str()), ("", uri));
-        let token = options
-            .iter()
-            .find_map(|e| match e {
-                Value::Struct(kv) => match &kv[..] {
-                    [Value::Str(k), Value::Variant(v)] if k == "handle_token" => {
-                        v.as_str().map(str::to_string)
-                    }
-                    _ => None,
-                },
-                _ => None,
-            })
-            .expect("a handle_token option");
+        assert_eq!((parent.as_str(), got.as_str()), (Some(""), Some(uri)));
+        assert_eq!(options.0[0], (0, Item::Array));
+        let token = value_after(options, "handle_token").expect("a handle_token option");
+        let token = token.as_str().unwrap();
         let sender = call.sender.clone().unwrap();
         let path = format!(
             "{PORTAL_PATH}/request/{}/{token}",
@@ -2096,16 +2218,18 @@ mod tests {
             &[Arg::StrDict(&[("handle_token", "t1"), ("k", "v")])],
         );
         let msg = decode(&bytes).unwrap();
-        let Value::Array(items) = &msg.body[0] else {
-            panic!()
+        let entry = |k: &str, v: &str| {
+            let [k, v] = [k, v].map(|s| Item::Str(s.into()));
+            [(1, Item::Struct), (2, k), (2, Item::Variant), (3, v)]
         };
-        assert_eq!(items.len(), 2);
         assert_eq!(
-            items[0],
-            Value::Struct(vec![
-                Value::Str("handle_token".into()),
-                Value::Variant(Box::new(Value::Str("t1".into())))
-            ])
+            msg.body[0].0,
+            [
+                &[(0, Item::Array)],
+                &entry("handle_token", "t1")[..],
+                &entry("k", "v")
+            ]
+            .concat()
         );
     }
 

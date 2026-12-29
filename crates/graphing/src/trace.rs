@@ -571,6 +571,17 @@ pub fn nearest_point(
     py: f64,
     radius_px: f64,
 ) -> Option<TracePoint> {
+    nearest_point_in_plot(vp, curves, px, py, radius_px, false)
+}
+
+pub(crate) fn nearest_point_in_plot(
+    vp: &Viewport,
+    curves: &[(&CompiledEquation, &Plot)],
+    px: f64,
+    py: f64,
+    radius_px: f64,
+    quick: bool,
+) -> Option<TracePoint> {
     let precision = vp.precision();
     let n0 = if precision > 0.0 && precision.is_finite() {
         exponent_of(precision)
@@ -607,11 +618,22 @@ pub fn nearest_point(
     };
     let mut relations = Vec::new();
     for (index, (eq, plot)) in curves.iter().enumerate() {
-        // (A guessed line is traced like a proven one: the point says itself
-        // what is proven of it.)
         let drawn = [&plot.curves, &plot.guess.curves];
-        let near = (drawn.into_iter())
-            .filter_map(|lines| nearest_on_polylines(vp, lines, px, py))
+        let [known, guess] = drawn.map(|lines| nearest_on_polylines(vp, lines, px, py));
+        // A quick plot has no separate shade for a guess. Follow the
+        // stroke there and mark both coordinates as approximate.
+        if quick
+            && let Some((d, p)) = guess
+            && known.is_none_or(|(other, _)| d < other)
+        {
+            let step = (precision, precision);
+            let c = ((p.x, p.y), step, Axis::X, TraceValue::Approximate);
+            offer(index, c, 0.0, &mut nearest);
+            continue;
+        }
+        let near = [known, guess]
+            .into_iter()
+            .flatten()
             .min_by(|a, b| a.0.total_cmp(&b.0));
         match &eq.form {
             CompiledForm::Explicit { axis, f, iv }

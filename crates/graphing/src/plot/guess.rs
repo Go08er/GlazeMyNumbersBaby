@@ -28,6 +28,11 @@ pub struct Guess {
     /// make of it would be a pattern of their own; or the area itself is, and
     /// a curve may run along it (`y² = x!`); or samples find nothing in it.
     pub unclear: Vec<Polyline>,
+    /// Closed polygons that a curve passes through and `curves` don't show:
+    /// it is finer there than samples are apart, but covers too little for it
+    /// to be `unclear` (the tips of `y² = 25sin(4/x)`). Only looked for with
+    /// [`PlotOptions::find_missed`].
+    pub missed: Vec<Polyline>,
     /// The work it took, in the units of [`PlotOptions::max_work`]: the
     /// proof's budget doesn't pay for it.
     pub work: usize,
@@ -35,7 +40,8 @@ pub struct Guess {
 
 impl Guess {
     pub fn is_empty(&self) -> bool {
-        self.curves.is_empty() && self.fill.is_empty() && self.unclear.is_empty()
+        let areas = [&self.fill, &self.unclear, &self.missed];
+        self.curves.is_empty() && areas.iter().all(|list| list.is_empty())
     }
 }
 
@@ -44,8 +50,9 @@ impl Guess {
 /// ([`Plot::leaves_out`]). If it is cancelled on the way, there is none.
 ///
 /// Its work is told to `cancel` and to [`Guess::work`], but isn't part of
-/// [`PlotOptions::relation_max_work`]: what bounds it is
-/// [`PlotOptions::implicit_max_refined`].
+/// [`PlotOptions::relation_max_work`]. [`PlotOptions::implicit_max_refined`]
+/// bounds its cells, but not what [`PlotOptions::find_missed`] asks in each:
+/// only `cancel` stops that.
 pub(crate) fn with_guess(
     mut plot: Plot,
     eq: &CompiledEquation,
@@ -74,9 +81,10 @@ pub(crate) fn with_guess(
         CompiledForm::Explicit { .. } => Guess::default(),
     };
     let has_lines = matches!(eq.form, CompiledForm::Inequality { strict: false, .. });
-    let silent = silent(&plot.unknown, &guess, has_lines, &within, vp, cancel);
-    guess.unclear.extend(silent);
     let proven = within.along(&plot.curves, size.0, cancel);
+    let lines = has_lines.then_some(&proven);
+    let silent = silent(&plot.unknown, &guess, lines, &within, vp, cancel);
+    guess.unclear.extend(silent);
     guess.curves = without(&proven, &guess.curves, size, cancel);
     guess.curves.retain(|line| is_seen(line, size));
     if !cancel.is_set() {
@@ -133,6 +141,7 @@ fn of_lines(
         out.curves.extend(found.curves);
         out.fill.extend(found.fill);
         out.unclear.extend(found.unclear);
+        out.missed.extend(found.missed);
     }
     out
 }
@@ -183,13 +192,14 @@ fn without(
 /// at all. That nothing is there isn't proven, and nothing else would say so.
 /// `within`: all that is unknown.
 ///
-/// A line may belong to a weak inequality by itself (`has_lines`): x = 0 to
-/// √x·y ≥ √x. Samples don't see it beside the fill that they do, so there an
-/// area is also silent in which they [leave out](leaves_out_a_line) a part.
+/// A line may belong to a weak inequality by itself: x = 0 to √x·y ≥ √x.
+/// Samples don't see it beside the fill that they do, so there (`proven`: along
+/// the lines that are) an area is also silent in which they [leave
+/// out](leaves_out_a_line) a part.
 fn silent(
     unknown: &[Polyline],
     guess: &Guess,
-    has_lines: bool,
+    proven: Option<&Area>,
     within: &Area,
     vp: &Viewport,
     cancel: &Cancel<'_>,
@@ -226,11 +236,11 @@ fn silent(
         }
         row.sort_unstable_by(f64::total_cmp);
     }
-    let drawn = has_lines.then(|| {
+    let drawn = proven.map(|proven| {
         let fills = guess.fill.iter().filter(|p| signed_area(p) != 0.0);
         let fills: Vec<_> = fills.chain(&guess.unclear).cloned().collect();
         let lines = within.along(&guess.curves, 0.5 * vp.x_per_px(), cancel);
-        [Area::new(&fills, within.height, cancel), lines]
+        (Area::new(&fills, within.height, cancel), lines, proven)
     });
     let is_silent = |area: &&Polyline| {
         let (w, h) = across(area);
@@ -247,7 +257,10 @@ fn silent(
                 shown.get(next).is_some_and(|x| *x <= to)
             })
         });
-        !is_shown || (drawn.iter()).any(|drawn| leaves_out_a_line(ends, &area, drawn, vp))
+        let leaves_out = |(fills, lines, proven): &(Area, Area, &Area)| {
+            leaves_out_a_line(ends, &area, [fills, lines, proven], vp)
+        };
+        !is_shown || drawn.as_ref().is_some_and(leaves_out)
     };
     let (areas, holes): (Vec<_>, Vec<_>) = unknown.iter().partition(|a| signed_area(a) > 0.0);
     let mut silent: Vec<Polyline> = areas.into_iter().filter(is_silent).cloned().collect();
@@ -262,13 +275,18 @@ fn silent(
 /// How wide a strip is at most (pixels).
 const STRIP_PX: f64 = 2.0;
 
-/// Whether nothing is `drawn` in a strip for as long as can be seen, or for
-/// half its height in a wider `area`, which goes from end to end.
-fn leaves_out_a_line(ends: [(f64, f64); 2], area: &Area, drawn: &[Area; 2], vp: &Viewport) -> bool {
+/// Whether nothing is drawn in a strip, or for half its height in a wider
+/// `area`, which goes from end to end, for as long as can be seen in the view.
+/// `drawn`: guessed areas, guessed lines and proven ones. (Of those last a
+/// wider area may have one and lack others.)
+fn leaves_out_a_line(ends: [(f64, f64); 2], area: &Area, drawn: [&Area; 3], vp: &Viewport) -> bool {
     let size = [vp.x_per_px(), vp.y_per_px()];
     let [w, h] = [0, 1].map(|k| (ends[k].1 - ends[k].0) / size[k]);
+    let is_strip = w.min(h) <= STRIP_PX;
+    let drawn = &drawn[..if is_strip { 3 } else { 2 }];
     // Whether it goes along x or y, and from where to where something is.
     let along = usize::from(h > STRIP_PX);
+    let view = [(vp.x_min, vp.x_max), (vp.y_min, vp.y_max)][along];
     let (mut last, end) = ends[along];
     let mut at = vec![(end, end)];
     for (k, runs) in (area.first..).zip(&area.rows) {
@@ -279,12 +297,13 @@ fn leaves_out_a_line(ends: [(f64, f64); 2], area: &Area, drawn: &[Area; 2], vp: 
         }
     }
     at.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut longest = 0.0_f64;
+    let (mut longest, mut seen) = (0.0_f64, 0.0_f64);
     for (from, to) in at {
         longest = longest.max((from - last) / size[along]);
+        seen = seen.max((from.min(view.1) - last.max(view.0)) / size[along]);
         last = last.max(to);
     }
-    longest > UNNOTICED_PX && (w.min(h) <= STRIP_PX || 2.0 * longest >= h)
+    seen > UNNOTICED_PX && (is_strip || 2.0 * longest >= h)
 }
 
 /// Whether an unknown area is long enough to be seen, but thinner than the
@@ -336,6 +355,7 @@ impl From<ContourResult> for Guess {
             curves: found.curves,
             fill: found.fill,
             unclear: found.unclear,
+            missed: found.missed,
             work: 0,
         }
     }
@@ -799,7 +819,7 @@ mod tests {
         let unknown = [strip(3.0, (-10.4, 5.0))];
         let is_silent = |unknown: &[Polyline], guess: &Guess| {
             let within = Area::new(unknown, view().y_per_px(), &Cancel(None));
-            !silent(unknown, guess, false, &within, &view(), &Cancel(None)).is_empty()
+            !silent(unknown, guess, None, &within, &view(), &Cancel(None)).is_empty()
         };
         let line = |points: &[(f64, f64)]| Guess {
             curves: vec![points.iter().map(|&(x, y)| at(x, y)).collect()],
@@ -830,6 +850,38 @@ mod tests {
         }
         // Nor can an area be seen that is out of view itself.
         assert!(!is_silent(&[strip(10.1, (-5.0, 5.0))], &Guess::default()));
+    }
+
+    /// A strip lacks a line only where that would be seen: in the view, and not
+    /// where one is proven. A wider area may lack others beside that one.
+    #[test]
+    fn a_line_is_left_out_only_where_it_would_be_seen() {
+        let whole = (-10.5, 10.5);
+        let area = |x: (f64, f64), y: (f64, f64)| {
+            vec![at(x.0, y.0), at(x.1, y.0), at(x.1, y.1), at(x.0, y.1)]
+        };
+        // (The view ends at −10 and 10, and a pixel is 0.05.)
+        let (strip, wide) = ((3.0, 3.0625), (3.0, 5.0));
+        for (x, filled, has_line, is_marked) in [
+            (strip, (-10.0, 10.0), false, false),
+            (strip, (-9.5, 10.5), false, true),
+            (strip, (-9.5, 10.5), true, false),
+            (wide, (0.0, 10.5), false, true),
+            (wide, (0.0, 10.5), true, true),
+        ] {
+            let unknown = [area(x, whole)];
+            let guess = Guess {
+                fill: vec![area(x, filled)],
+                ..Guess::default()
+            };
+            let within = Area::new(&unknown, 0.0625, &Cancel(None));
+            let line = vec![at(3.03125, whole.0), at(3.03125, whole.1)];
+            let lines = if has_line { vec![line] } else { Vec::new() };
+            let proven = within.along(&lines, 0.03125, &Cancel(None));
+            let cancel = Cancel(None);
+            let silent = silent(&unknown, &guess, Some(&proven), &within, &view(), &cancel);
+            assert_eq!(!silent.is_empty(), is_marked, "{x:?} {filled:?} {has_line}");
+        }
     }
 
     /// Where the field is finer than the samples, there is no guess but that
@@ -1051,6 +1103,45 @@ mod tests {
         ] {
             let guess = guess_in(text, &[whole()], &opts());
             assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");
+        }
+    }
+
+    /// Where a curve is finer than samples but covers little, they show scraps
+    /// of it. If asked, the guess has the cells they miss it in. That adds
+    /// nothing to a curve they do show, nor to a region, nor where the field
+    /// only jumps or has a pole, and changes nothing else.
+    #[test]
+    fn a_guess_has_what_samples_miss_of_a_curve_if_asked() {
+        let ask = PlotOptions {
+            find_missed: true,
+            ..opts()
+        };
+        for (text, least, most) in [
+            // (A quarter of the cells have the curve between their corners,
+            // and in three tenths the points asked for miss it as well.)
+            ("sin(997x+1013y)=0.95", 0.4, 0.5),
+            ("x^2+y^2=9", 0.0, 0.0),
+            ("(y-x)*(y+x)=0", 0.0, 0.0),
+            ("sin(997x+1013y)<-0.95", 0.0, 0.0),
+            // (Far larger at every node than at the jump, or the pole.)
+            (
+                "floor(cos(32*pi*x)+0.9)+e^(10*cos(32*pi*x))=y^2/400-0.5",
+                0.0,
+                0.0,
+            ),
+            (
+                "csch(cos(32*pi*x)+0.9)+e^(10*cos(32*pi*x))=y^2/400",
+                0.0,
+                0.0,
+            ),
+        ] {
+            let plain = guess_in(text, &[whole()], &opts());
+            let asked = guess_in(text, &[whole()], &ask);
+            let share = crate::plot::total_area(&asked.missed) / 256.0;
+            assert!((least..=most).contains(&share), "{text}: {share}");
+            assert!(plain.missed.is_empty(), "{text}");
+            let rest = |guess: Guess| (guess.curves, guess.fill, guess.unclear);
+            assert_eq!(rest(plain), rest(asked), "{text}");
         }
     }
 

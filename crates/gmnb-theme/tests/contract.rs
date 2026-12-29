@@ -4,8 +4,8 @@
 //! doesn't load; a `theme.wasm` importing what the host doesn't offer is
 //! refused, and a module of a theme's importing anything is left out; what
 //! a module's trap ends; what `frame.settled` is; which of the base look's
-//! plates a theme's keys leave, and what 0.4 drew that stays on a theme's own
-//! colours; the globals a theme's Luau has; and the upgrade
+//! plates a theme's keys leave, what 0.4 drew that stays on a theme's own
+//! colours, and the operators in a theme's own accent; the globals a theme's Luau has; and the upgrade
 //! from 0.4 of a built-in theme's folder, one with a file that can't be read
 //! for the moment, one made read-only, and one in a themes folder made
 //! read-only, for which GMNB's own copy is served meanwhile; a theme GMNB
@@ -16,11 +16,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use appcore::color;
 use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::install::{self, Record};
 use gmnb_theme::layer::{Failure, Frame, LayerKind};
 use gmnb_theme::theme::{self, BUILT_IN, BuiltIn, Source, Theme};
-use gmnb_theme::{Ctx, Engine, Op, OptionValue, ThemeError, ThemeValue};
+use gmnb_theme::{Ctx, Engine, Given, Op, OptionValue, ThemeError, Tokens};
 
 /// A folder of the test's own, gone when dropped.
 struct Dir(PathBuf);
@@ -368,6 +369,79 @@ fn a_function_key_keeps_its_tile_where_a_theme_relies_on_it() {
     }
 }
 
+/// A theme that gives the accent alone has the operators' signs in it, and
+/// they read on their rail, whatever the desktop's accent is; one that names
+/// `accent_text` has that.
+#[test]
+fn the_operators_are_in_a_themes_own_accent() {
+    for (dark, more, own) in [
+        (false, "", None),
+        (true, "", None),
+        (false, ", accent_text = '#7a1f3d'", Some(0x7a1f3d)),
+    ] {
+        let dir = Dir::new("accent-alone");
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = 'T', style = function() return {{ \
+                 colors = {{ accent = '#2f9e4f'{more} }} }} end }}"
+            ),
+        );
+        let ctx = Ctx {
+            dark,
+            accent: Some(color::hex(0x3b6fd8)),
+            ..Ctx::default()
+        };
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&ctx).unwrap();
+        assert!(resolved.notes.is_empty(), "{:#?}", resolved.notes);
+        let [r, g, b, _] = resolved.style.control("keys.operator").unwrap().color;
+        let sign = [r, g, b];
+        if let Some(own) = own {
+            assert_eq!(sign, color::hex(own));
+            continue;
+        }
+        let hue = |c| color::to_hsl(c).0;
+        let off = hue(sign) - hue(color::hex(0x2f9e4f));
+        assert!(off.abs() < 2.0, "dark={dark}: {sign:?}");
+        let c = &resolved.style.tokens.colors;
+        let [r, g, b, _] = appcore::palette::rail(dark, c.bg, c.accent);
+        assert!(color::contrast(sign, [r, g, b]) >= 4.99, "dark={dark}");
+    }
+}
+
+/// A theme with backgrounds of its own has signs in the desktop's accent that
+/// read there, whether it gives that accent or none, or the `accent_text` it
+/// names; on the base look's, they are the base look's.
+#[test]
+fn the_operators_read_on_a_themes_own_background() {
+    let ctx = Ctx::default();
+    let accent = "accent = ctx.base.colors.accent";
+    let dark = "bg = '#333333', surface = '#333333'";
+    for own in [accent, dark, &format!("{accent}, {dark}")] {
+        let dir = Dir::new("accent-as-it-was");
+        dir.put(
+            "theme.luau",
+            format!(
+                "return {{ api = 1, name = 'T', style = function(ctx) return {{ \
+                 colors = {{ {own} }} }} end }}"
+            ),
+        );
+        let mut theme = Theme::load_ready(dir.source()).unwrap();
+        let resolved = theme.style(&ctx).unwrap();
+        assert!(resolved.notes.is_empty(), "{:#?}", resolved.notes);
+        let c = &resolved.style.tokens.colors;
+        if own == accent {
+            assert_eq!(c.accent_text, Tokens::base(&ctx).colors.accent_text);
+        }
+        let solid = |[r, g, b, _]: [f32; 4]| [r, g, b];
+        let sign = solid(resolved.style.control("keys.operator").unwrap().color);
+        let rail = solid(appcore::palette::rail(ctx.dark, c.bg, c.accent));
+        let contrast = color::contrast(sign, rail);
+        assert!(contrast >= 4.99, "{own}: {contrast}");
+    }
+}
+
 /// Nothing but its fill tells which of History and Memory is open. A theme
 /// of 0.4 could colour the panel and rely on the accent to show it.
 #[test]
@@ -444,13 +518,12 @@ fn the_globals_left() {
         )
         .unwrap();
     assert_eq!(
-        names,
-        ThemeValue::String(
+        names.as_str(),
+        Some(
             "_G _VERSION assert bit32 buffer collectgarbage coroutine error gcinfo \
              getmetatable ipairs math next os pairs pcall print rawequal rawget rawlen \
              rawset select setmetatable string table tonumber tostring type typeof \
              unpack utf8 vector xpcall"
-                .into()
         )
     );
     let os = e
@@ -462,11 +535,9 @@ fn the_globals_left() {
              return table.concat(out, ' ')",
         )
         .unwrap();
-    assert_eq!(os, ThemeValue::String("clock date difftime time".into()));
-    assert!(matches!(
-        e.load("=gc", "return collectgarbage('count')"),
-        Ok(ThemeValue::Number(_))
-    ));
+    assert_eq!(os.as_str(), Some("clock date difftime time"));
+    let count = e.load("=gc", "return collectgarbage('count')").unwrap();
+    assert!(matches!(count.given(), Given::Number(_)));
     for opt in ["collect", "stop", "step", "restart"] {
         assert!(
             e.load("=gc", format!("collectgarbage('{opt}')")).is_err(),

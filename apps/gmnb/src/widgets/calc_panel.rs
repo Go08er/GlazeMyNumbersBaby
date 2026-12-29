@@ -528,6 +528,7 @@ impl CalcPanel {
                 appcore::metrics::text::PANEL_EXPRESSION_MIN_SIZE,
             );
             expr.set_margin_end(mp::EXPRESSION_TRIM as i32);
+            expr.set_cut_start(true);
             let res = line_label(
                 &item.result,
                 "wc-hist-result",
@@ -658,6 +659,7 @@ impl CalcPanel {
                 "panel.result",
                 appcore::metrics::text::PANEL_RESULT_MIN_SIZE,
             );
+            label.set_number(true);
             // DGMNB's three cells, to the fraction of a pixel.
             let actions = super::width_bin::Cells::new(mp::MEMORY_BUTTONS_GAP);
             actions.set_halign(gtk::Align::End);

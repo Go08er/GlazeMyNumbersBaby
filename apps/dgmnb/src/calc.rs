@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use appcore::KeyPress;
+use appcore::cut;
 use appcore::input::{self, Action};
 use appcore::keys::{self, KEY_HYP, KEY_SECOND, KEY_TRIG_SECOND, Key, KeyKind};
 use appcore::metrics::calc::Docked;
@@ -720,7 +721,7 @@ impl CalcPage {
             }
             Msg::HistoryCopy(i) => {
                 if let Some(h) = self.vm.history().get(i) {
-                    cx.copy(&h.result);
+                    cx.copy(&appcore::locale::copied(&h.result, cx.language_separator));
                 }
             }
             Msg::HistoryRemove(i) => self.vm.history_remove(i),
@@ -789,7 +790,7 @@ impl CalcPage {
             Msg::Copy => cx.copy(&self.vm.copy_text()),
             Msg::Paste => {
                 if let Some(t) = cx.paste() {
-                    self.paste(&t);
+                    self.paste(&t, cx.language_separator);
                 }
             }
         }
@@ -804,16 +805,17 @@ impl CalcPage {
         }
     }
 
-    pub fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str, language_separator: char) {
         // The view model shows upstream's "Invalid input" itself on rejection.
-        self.vm.paste(text);
+        self.vm
+            .paste(&appcore::locale::pasted(text, language_separator));
         self.after_press();
     }
 
     /// Ctrl+V's text; one that is no number is an error, as any other.
     pub fn pasted(&mut self, text: &str, cx: &mut Cx) {
         let before = self.before(*cx.focus);
-        self.paste(text);
+        self.paste(text, cx.language_separator);
         self.follow(before, cx);
     }
 
@@ -1066,14 +1068,7 @@ impl CalcPage {
             mc::EXPRESSION_H
         });
         let e = self.vm.expression();
-        f.label_fit(
-            expr,
-            &e,
-            SMALL,
-            txt::EXPRESSION_MIN_SIZE,
-            t.fg_dim,
-            Align::End,
-        );
+        f.expression_fit(expr, &e, SMALL, txt::EXPRESSION_MIN_SIZE, t.fg_dim);
         let max = if compact {
             txt::DISPLAY_VALUE_COMPACT.size
         } else {
@@ -1081,7 +1076,7 @@ impl CalcPage {
         };
         let shown = self.vm.display_value();
         let st = Style::new(max, txt::DISPLAY_VALUE.weight).tabular();
-        let line = f.layout_fit(&shown, st, txt::DISPLAY_MIN_SIZE, value.w);
+        let mut line = f.layout_fit(&shown, st, txt::DISPLAY_MIN_SIZE, value.w);
         self.shown_width = (value.w, line.width);
         if self.shown != shown {
             // One too long shows its end as it is typed, its start as an
@@ -1097,6 +1092,27 @@ impl CalcPage {
         let hidden = line.width - value.w;
         if hidden > 0.0 {
             let x = value.x - self.scrolled.min(hidden);
+            let min = txt::DISPLAY_MIN_SIZE;
+            let size = line.glyphs.first().map_or(min, |g| g.size);
+            // Optical sizing can leave a fitted line a little wide.
+            if size == min
+                || f.text.width(&shown, Style { size: min, ..st }) > value.w + cut::ROUNDING
+            {
+                let mark = f.layout("…", Style { size, ..st });
+                if let Some(&dots) = mark.glyphs.first()
+                    && let Some(show) =
+                        cut::glyphs(self.scrolled, value.w, hidden, mark.width, dots)
+                {
+                    let glyphs = std::mem::take(&mut line.glyphs);
+                    for (i, g) in glyphs.iter().enumerate() {
+                        let end = glyphs.get(i + 1).map_or(line.width, |next| next.x);
+                        if let Some((mut glyph, at)) = show(*g, g.x, end) {
+                            glyph.x = at;
+                            line.glyphs.push(glyph);
+                        }
+                    }
+                }
+            }
             f.push_clip(value);
             f.draw_line(&line, Rect { x, ..value }, Align::Start, t.fg);
             f.pop_clip();
@@ -1184,8 +1200,13 @@ impl CalcPage {
                 (r.into(), rt.into())
             };
         }
-        if b == B::Clear && mode != CalcMode::Standard && self.vm.shows_clear_entry() {
-            return ("CE".into(), "Clear entry (Delete)".into());
+        if b == B::Clear && mode != CalcMode::Standard {
+            let (label, tip) = keys::clear_key(self.vm.shows_clear_entry());
+            return (label.into(), tip.into());
+        }
+        if b == B::OpenParenthesis {
+            let label = keys::open_parenthesis_label(self.vm.open_parens());
+            return (label, k.accessible_name());
         }
         (k.label.clone(), k.accessible_name())
     }
@@ -1325,7 +1346,7 @@ impl CalcPage {
                 },
                 Align::Start,
             );
-            f.label_fit(
+            f.number_fit(
                 val,
                 &value,
                 ui::style(txt::RADIX_VALUE).tabular(),
@@ -1551,13 +1572,12 @@ impl CalcPage {
                         );
                         let inner = row.inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y);
                         let (e, v) = inner.take_top(mp::EXPRESSION_H);
-                        f.label_fit(
+                        f.expression_fit(
                             e.take_left(e.w - mp::EXPRESSION_TRIM).0,
                             &h.expression,
                             SMALL,
                             txt::PANEL_EXPRESSION_MIN_SIZE,
                             t.fg_dim,
-                            Align::End,
                         );
                         f.label_fit(
                             v,
@@ -1632,7 +1652,7 @@ impl CalcPage {
                         let (v, ops) = row
                             .inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y)
                             .take_top(mp::MEMORY_VALUE_H);
-                        f.label_fit(
+                        f.number_fit(
                             v,
                             m,
                             ui::style(txt::PANEL_RESULT).tabular(),
@@ -2519,6 +2539,30 @@ mod tests {
         assert_eq!(p.vm.radix_copy_text(Radix::Dec), "123456");
     }
 
+    /// "(" shows how many are open, small after it, and stays named what it
+    /// is; "C" is "CE", with its tip, while a number is being entered.
+    #[test]
+    fn two_keys_show_what_is_open_and_what_they_clear() {
+        for (mode, layout) in [
+            (CalcMode::Scientific, keys::scientific()),
+            (CalcMode::Programmer, keys::programmer()),
+        ] {
+            let mut p = CalcPage::new(None);
+            p.set_mode(mode);
+            let says = |p: &CalcPage, b: B| {
+                let key = layout.iter().find(|(k, ..)| k.id == b.id()).unwrap();
+                p.key_label(&key.0)
+            };
+            let key = |label: &str, name: &str| (label.to_string(), name.to_string());
+            let open = "Left parenthesis";
+            assert_eq!(says(&p, B::OpenParenthesis), key("(", open));
+            assert_eq!(says(&p, B::Clear), key("C", "Clear (Esc)"));
+            assert!(type_keys(&mut p, "((5", true));
+            assert_eq!(says(&p, B::OpenParenthesis), key("(<sub>2</sub>", open));
+            assert_eq!(says(&p, B::Clear), key("CE", "Clear entry (Delete)"));
+        }
+    }
+
     /// The History and Memory tabs are one Tab stop, the one that shows,
     /// and the arrows go from one to the other. The chosen one takes Tab.
     #[test]
@@ -2653,6 +2697,28 @@ mod tests {
             assert_eq!(p.vm.display_value(), shown, "{language}");
             let mut c = crate::conv::ConvPage::new(None);
             assert_eq!(c.key(&KeyPress::char(','), language), conv, "{language}");
+        }
+    }
+
+    /// A pasted number is read in the language, in the calculator and in a
+    /// converter.
+    #[test]
+    fn a_pasted_comma_is_read_in_the_language() {
+        for (language, shown) in [(',', "1.5"), ('.', "15")] {
+            let (mut toasts, mut focus) = (Vec::new(), None);
+            let mut cx = Cx {
+                toasts: &mut toasts,
+                clipboard: None,
+                wide: true,
+                focus: &mut focus,
+                language_separator: language,
+            };
+            let mut p = CalcPage::new(None);
+            p.pasted("1,5", &mut cx);
+            assert_eq!(p.vm.display_value(), shown, "{language}");
+            let mut c = crate::conv::ConvPage::new(None);
+            c.paste("1,5", language);
+            assert_eq!(c.copy_text(), shown, "{language}");
         }
     }
 

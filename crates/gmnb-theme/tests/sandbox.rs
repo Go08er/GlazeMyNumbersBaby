@@ -27,7 +27,7 @@ use gmnb_theme::encoded::{NUMBER, STRING, TABLE};
 use gmnb_theme::layer::{Drawn, Frame, LayerKind};
 use gmnb_theme::mlua;
 use gmnb_theme::theme::{self, Source, Theme};
-use gmnb_theme::{Ctx, Engine, FunctionHandle, Op, ThemeError, ThemeValue};
+use gmnb_theme::{Ctx, Engine, FunctionHandle, Given, Op, ThemeError, ThemeValue};
 
 // ---- A theme's folder, and what lies outside it ----------------------------
 
@@ -116,19 +116,20 @@ fn load(e: &Engine, src: &str) -> Result<ThemeValue, ThemeError> {
 
 /// The function a chunk returns.
 fn hook(e: &Engine, src: &str) -> FunctionHandle {
-    match load(e, src) {
-        Ok(ThemeValue::Function(ref f)) => f.clone(),
-        other => panic!("not a function: {other:?}"),
+    let given = load(e, src).unwrap();
+    match given.as_function() {
+        Some(f) => f.clone(),
+        None => panic!("not a function: {given:?}"),
     }
 }
 
 fn assert_usable(e: &Engine) {
-    assert_eq!(load(e, "return 1 + 1"), Ok(ThemeValue::Int(2)));
+    assert_eq!(load(e, "return 1 + 1").unwrap().given(), Given::Int(2));
     let f = hook(
         e,
         "return function(n) local t = table.create(1000, n) return #t end",
     );
-    assert_eq!(e.call(&f, 7), Ok(ThemeValue::Int(1000)));
+    assert_eq!(e.call(&f, 7).unwrap().given(), Given::Int(1000));
 }
 
 /// (From engine.rs.)
@@ -147,8 +148,8 @@ fn require_and_loadstring_are_gone() {
         "dofile",
     ] {
         assert_eq!(
-            load(&e, &format!("return type({name})")),
-            Ok(ThemeValue::String("nil".into())),
+            load(&e, &format!("return type({name})")).unwrap().as_str(),
+            Some("nil"),
             "{name}"
         );
     }

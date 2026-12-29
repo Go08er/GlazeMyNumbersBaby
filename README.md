@@ -14,11 +14,14 @@ Windows Calculator, ported to Rust for Linux, twice:
 </p>
 
 Both have every mode of the original: Standard, Scientific, Programmer,
-Graphing, Date calculation and thirteen converters, live currency rates
-among them, with history, memory, keep-on-top, copy and paste, and Windows
-Calculator's keyboard shortcuts. The arithmetic is the original's: its
-arbitrary-precision engine (`Ratpack` and `CalcManager`) was ported
-function for function and is checked against the real C++ engine.
+Graphing, Date calculation and thirteen converters (including live
+currency rates), with history, memory, keep-on-top, copy and paste, and
+Windows Calculator's keyboard shortcuts. The arithmetic is the
+original's: its arbitrary-precision engine (`Ratpack` and `CalcManager`)
+was ported function for function and is checked against the real C++
+engine. Graphing draws what interval arithmetic proves as certain and
+marks the rest as a guess, apart from a few exceptions
+([differences.md](docs/differences.md)).
 
 > Not affiliated with or endorsed by Microsoft. Based on
 > [microsoft/calculator](https://github.com/microsoft/calculator) (MIT).
@@ -142,9 +145,11 @@ A folder holds one of the two files, not both.
   <img src="docs/screenshots/dgmnb-programmer.png" width="24%" alt="DGMNB Programmer, dark">
 </p>
 
-DGMNB has no themes. It is light or dark, following your desktop, in your
-desktop's accent colour if it shares one (kept readable). It uses no
-graphics card, has no animations and takes no processor time while idle.
+DGMNB has no themes. It has the plain look the two apps share: the digits
+on one plate, the operators on another, the function keys on the window.
+It is light or dark, following your desktop, in your desktop's accent
+colour if it shares one (kept readable). It uses no graphics card, has no
+animations and takes no processor time while idle.
 
 - Each start of DGMNB opens a window of its own, with its own history and
   settings; the last one closed saves them.
@@ -189,7 +194,7 @@ use the graphics card, so they don't concern it.
 - **What you see:** after a pause of a couple of seconds, the key you
   press, or another part of the window, is black until it is drawn again.
 - **When:** only with NVIDIA's own driver, and only where GTK draws with
-  OpenGL. GMNB uses Vulkan by default, which isn't affected. GTK takes
+  OpenGL. GMNB uses Vulkan by default, which isn't affected. GTK uses
   OpenGL when Vulkan doesn't work, or when `GSK_RENDERER=gl` (or `ngl`) is
   set.
 - **Why it is the driver:** a small OpenGL program without GMNB or GTK
@@ -218,29 +223,30 @@ use the graphics card, so they don't concern it.
 | *KCalc 26.08.1, for reference (Qt 6)* | *79 MiB* | *36 MiB* | |
 
 Measured with [`tools/bench/mem.sh`](tools/bench) in a headless weston
-session, on NixOS with an RTX 3070. Idle CPU is of one processor thread.
-The theme rows are Aurora, Dapple and Glaze, and Sprinkles and Swirls,
-which GMNB came with up to 0.4.1, one at a time. They aren't 0% because a
-theme's picture keeps moving for as long as its window can be seen, and
-GMNB's own look doesn't move. Of the processor time, Swirls is the top of
-each range; the other four use at most 8% with Vulkan and 11% in software.
-A theme's motion switch brings it back to 0% (Dapple's Breeze, for one).
-RSS counts shared libraries in full; PSS splits them between the processes
-using them. Numbers differ with other GPUs, drivers and fonts, the Vulkan
-rows most of all: they are mostly the driver's own memory, and the same
-program has taken between 205 and 329 MiB RSS there at different times.
+session on NixOS with an RTX 3070. Idle CPU is a percentage of one
+processor thread. RSS counts shared libraries in full; PSS splits them
+between the processes using them. Numbers vary with GPU, driver and
+fonts, especially the Vulkan rows, which are mostly driver memory (the
+same program has taken between 205 and 329 MiB RSS there at different
+times).
+
+The theme rows cover Aurora, Dapple and Glaze, plus Sprinkles and Swirls
+(shipped up to 0.4.1), measured one at a time. Their idle CPU isn't 0%
+because a theme's picture keeps moving while its window can be seen,
+whereas GMNB's own look doesn't move. Swirls is the top of each CPU
+range; the other four use at most 8% with Vulkan and 11% in software. A
+theme's motion switch (such as Dapple's *Breeze*) brings it back to 0%.
 
 To use less memory in GMNB, turn off **Settings → Window → Vulkan
 acceleration** (software rendering, plainer motion), or run
-`GSK_RENDERER=cairo gmnb`. With OpenGL or Vulkan, GMNB has GTK free the
-shapes it keeps on the graphics card once no frame has used them for 1
-second, where GTK's own default is 15; `GSK_CACHE_TIMEOUT` set in the
-environment wins.
+`GSK_RENDERER=cairo gmnb`. With OpenGL or Vulkan, GMNB has GTK free
+unused shapes on the graphics card after 1 second instead of GTK's
+default 15; `GSK_CACHE_TIMEOUT` in the environment overrides this.
 
-GMNB tells NVIDIA's driver to sleep while it waits for the graphics card,
-for GMNB alone (`__GL_YIELD=USLEEP`), unless you've set `__GL_YIELD`
+GMNB tells NVIDIA's driver to sleep while waiting for the graphics card
+(`__GL_YIELD=USLEEP`, for GMNB alone), unless you have set `__GL_YIELD`
 yourself. Otherwise the driver
-[asks in a loop](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html)
+[keeps checking in a loop](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/openglenvvariables.html)
 whether it can go on.
 
 ## Building from source
@@ -278,7 +284,7 @@ Flatpak manifests and the desktop and metainfo files.
 crates/ratpack, calcmanager    The original engine, ported (arbitrary precision)
 crates/calcvm, unitconv,       The view models: calculator, converter (and
   datecalc, copypaste            currency), date, paste validation
-crates/graphing                Parser, sampler, certified analysis
+crates/graphing                Parser, proven plotters, certified analysis
 crates/crmath                  CORE-MATH's correctly rounded functions (vendored C)
 crates/appcore                 What the twins share that isn't drawing
 crates/gmnb-theme, gmnb-media, GMNB's themes: Luau sandbox, theme API, WebAssembly

@@ -33,6 +33,9 @@ pub(crate) struct ContourResult {
     /// one node to the next, so that what the nodes show isn't there; and of
     /// a line, where the field is 0 all over by rounding alone.
     pub unclear: Vec<Polyline>,
+    /// Cells of a line within an area that it passes through, but not at the
+    /// nodes ([`PlotOptions::find_missed`]).
+    pub missed: Vec<Polyline>,
     pub missing: bool,
 }
 
@@ -78,6 +81,18 @@ type Segment = (EdgeKey, EdgeKey, Point, Point);
 
 /// Points of a block at which [`Lattice::wrong`] asks for the field.
 const PROBES: usize = 8;
+
+/// At more than this part of the points the nodes are too far apart to show
+/// the field.
+const UNCLEAR: f64 = 0.25;
+
+/// At more than this part they show it, but may miss some of a line. Each cell
+/// is looked at then ([`Lattice::missed`]): this only saves that where they
+/// show it well.
+const DOUBTFUL: f64 = 1.0 / 16.0;
+
+/// Points of a cell at which [`Lattice::missed`] asks for the field.
+const CELL_PROBES: usize = 16;
 
 /// From one of them to the next, in blocks: 1/ρ and 1/ρ² with ρ³ = ρ + 1,
 /// which spreads any number of them evenly.
@@ -277,12 +292,11 @@ impl<'a> Lattice<'a> {
         wrong.count()
     }
 
-    /// The `marked` blocks whose nodes are too far apart to show the field: at
-    /// more than a quarter of the points of a block and those around it they
-    /// are wrong ([`Lattice::wrong`]). A block by itself has too few points:
-    /// one here and there would pass, and show a scrap of a pattern that isn't
-    /// there.
-    fn unclear(&self, marked: &[bool], cancel: &Cancel<'_>) -> Vec<bool> {
+    /// At which part of the points of each of the `marked` blocks, and those
+    /// around it, the nodes are wrong ([`Lattice::wrong`]). A block by itself
+    /// has too few points: one here and there would pass, and show a scrap of a
+    /// pattern that isn't there.
+    fn doubt(&self, marked: &[bool], cancel: &Cancel<'_>) -> Vec<f64> {
         let (w, h) = (self.w, self.h);
         let mut wrong = vec![None; w * h];
         for k in (0..w * h).filter(|&k| marked[k]) {
@@ -300,12 +314,62 @@ impl<'a> Lattice<'a> {
                 (bx.saturating_sub(1)..(bx + 2).min(w)).map(move |bx| by * w + bx)
             })
         };
-        let is_unclear = |k: usize| {
+        let doubt = |k: usize| {
             let asked = around(k).filter_map(|k| wrong[k]);
             let (blocks, wrong) = asked.fold((0, 0), |(n, sum), w| (n + 1, sum + w));
-            marked[k] && 4 * wrong > blocks * PROBES
+            if marked[k] && blocks > 0 {
+                wrong as f64 / (blocks * PROBES) as f64
+            } else {
+                0.0
+            }
         };
-        (0..w * h).map(is_unclear).collect()
+        (0..w * h).map(doubt).collect()
+    }
+
+    /// Whether a line passes through the cell from node (i, j) on, whose
+    /// corners all have one sign: that of `from`, one of them, and the field
+    /// there.
+    fn missed(&self, i: i64, j: i64, (from, sign): ((f64, f64), f64)) -> bool {
+        let (x, y) = (self.x(i), self.y(j));
+        let mut xs = [0.0; CELL_PROBES];
+        let mut ys = [0.0; CELL_PROBES];
+        for (k, (px, py)) in xs.iter_mut().zip(&mut ys).enumerate() {
+            let along = |step: f64| ((k + 1) as f64 * step).fract();
+            (*px, *py) = (x + along(STEP.0) * self.hx, y + along(STEP.1) * self.hy);
+        }
+        let mut is = [0.0; CELL_PROBES];
+        self.values(Input::Slice(&xs), Input::Slice(&ys), &mut is);
+        let beyond = is
+            .iter()
+            .position(|v| v.is_finite() && v * sign.signum() < 0.0);
+        beyond.is_some_and(|k| self.vanishes(from, sign, (xs[k], ys[k]), is[k]))
+    }
+
+    /// Whether the field is 0 between two points where it has either sign, and
+    /// doesn't only jump there or have a pole. [`Lattice::crossing`] looks
+    /// often enough for a line that the nodes show; this goes on until the
+    /// waves of one much finer than they are apart are left behind. From both
+    /// sides: by a very large value alone, a jump far smaller than that would
+    /// pass for a zero.
+    fn vanishes(&self, p: (f64, f64), vp: f64, q: (f64, f64), vq: f64) -> bool {
+        let small = 1e-3 * vp.abs().min(vq.abs());
+        let (mut a, mut fa, mut b, mut fb) = (p, vp, q, vq);
+        for _ in 0..HALVINGS {
+            if fa.abs().max(fb.abs()) <= small {
+                return true;
+            }
+            let m = between(a, b, 0.5);
+            let fm = self.value(m.x, m.y);
+            if !fm.is_finite() {
+                return false;
+            }
+            if (fm < 0.0) == (fa < 0.0) {
+                (a, fa) = ((m.x, m.y), fm);
+            } else {
+                (b, fb) = ((m.x, m.y), fm);
+            }
+        }
+        false
     }
 
     /// How far rounding may take a line's field from 0 in the block from node
@@ -556,31 +620,25 @@ pub(crate) fn contour_within(
     let Some((lat, marked)) = lattice_within(f, look, area, vp, opts, cancel) else {
         return ContourResult::missing();
     };
-    let unclear = lat.unclear(&marked, cancel);
+    let doubt = lat.doubt(&marked, cancel);
     let mut drawing = Drawing::new(&lat, Some(area));
     for k in (0..marked.len()).filter(|&k| marked[k]) {
         if cancel.is_set() {
             break;
         }
         let (i, j) = lat.node(k);
-        let rounding = if unclear[k] {
+        let rounding = if doubt[k] > UNCLEAR {
             lat.rounding(i, j, cancel)
         } else {
             Some(0.0)
         };
         if let Some(rounding) = rounding {
             drawing.block(k, rounding);
-        } else {
-            // (Side by side they are one: an area has thousands of blocks.)
-            for part in area.parts(lat.square(i, j, lat.b)) {
-                let part = part.outline();
-                match drawing.unclear.last_mut() {
-                    Some(last) if last[1..3] == [part[0], part[3]] => {
-                        last[1..3].copy_from_slice(&part[1..3]);
-                    }
-                    _ => drawing.unclear.push(part),
-                }
+            if opts.find_missed && look == Look::Line && doubt[k] > DOUBTFUL {
+                drawing.missed(k, area);
             }
+        } else {
+            add_parts(&mut drawing.unclear, &area.parts(lat.square(i, j, lat.b)));
         }
         lat.tell(cancel);
         cancel.spend(std::mem::take(&mut drawing.work));
@@ -673,6 +731,7 @@ struct Drawing<'a> {
     row: usize,
     fill: Vec<Polyline>,
     unclear: Vec<Polyline>,
+    missed: Vec<Polyline>,
     /// What cells cost to cut, and areas to ask about, since the last block was
     /// told of.
     work: usize,
@@ -694,6 +753,7 @@ impl<'a> Drawing<'a> {
             row: 0,
             fill: Vec::new(),
             unclear: Vec::new(),
+            missed: Vec::new(),
             work: 0,
         }
     }
@@ -758,6 +818,28 @@ impl<'a> Drawing<'a> {
                     if !full {
                         self.partial(&cell);
                     }
+                }
+            }
+        }
+    }
+
+    /// Adds the cells of the `k`th block, just drawn, that a line passes
+    /// through with nothing to show for it at the corners.
+    fn missed(&mut self, k: usize, area: &Area) {
+        let (lat, n) = (self.lat, self.n);
+        let (i, j) = lat.node(k);
+        for row in 0..n - 1 {
+            for column in 0..n - 1 {
+                let k = row * n + column;
+                // (One where the field isn't defined says nothing: 1/x at 0.)
+                let corners = [k, k + 1, k + n + 1, k + n];
+                let mut known = corners.into_iter().filter(|&k| self.vals[k].is_finite());
+                let Some(first) = known.next() else { continue };
+                let from = ((self.xs[first], self.ys[first]), self.vals[first]);
+                let alike = |k: usize| self.vals[k] * from.1.signum() > 0.0;
+                let (i, j) = (i + column as i64, j + row as i64);
+                if alike(first) && known.all(alike) && lat.missed(i, j, from) {
+                    add_parts(&mut self.missed, &area.parts(lat.square(i, j, 1)));
                 }
             }
         }
@@ -1001,13 +1083,19 @@ impl<'a> Drawing<'a> {
             curves: join_segments(self.segments, rows, cancel),
             fill: self.fill,
             unclear: self.unclear,
+            missed: self.missed,
             missing: false,
         };
         if cancel.is_set() {
             return ContourResult::missing();
         }
         out.curves.iter_mut().for_each(Vec::shrink_to_fit);
-        for list in [&mut out.curves, &mut out.fill, &mut out.unclear] {
+        for list in [
+            &mut out.curves,
+            &mut out.fill,
+            &mut out.unclear,
+            &mut out.missed,
+        ] {
             list.shrink_to_fit();
         }
         out
@@ -1019,6 +1107,20 @@ impl ContourResult {
         ContourResult {
             missing: true,
             ..ContourResult::default()
+        }
+    }
+}
+
+/// Adds the outlines of `parts`. Side by side they are one: an area has
+/// thousands of blocks.
+fn add_parts(outlines: &mut Vec<Polyline>, parts: &[Part]) {
+    for part in parts {
+        let part = part.outline();
+        match outlines.last_mut() {
+            Some(last) if last[1..3] == [part[0], part[3]] => {
+                last[1..3].copy_from_slice(&part[1..3]);
+            }
+            _ => outlines.push(part),
         }
     }
 }

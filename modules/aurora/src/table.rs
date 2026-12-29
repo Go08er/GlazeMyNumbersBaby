@@ -863,6 +863,8 @@ pub fn theme(e: &mut Encoder) {
         .number(PULSE_LIFE)
         .key("option")
         .number(PULSE_LIFE)
+        .key("mode")
+        .number(PULSE_LIFE)
         .end()
         .end();
     e.key("keypad")

@@ -499,7 +499,10 @@ impl Default for Keypad {
 
 impl Keypad {
     pub fn new() -> Self {
-        Self::default()
+        let pad = Self::default();
+        // Its keys stand from the left in every language: Tab follows them.
+        pad.set_direction(gtk::TextDirection::Ltr);
+        pad
     }
 
     /// The gap its keys would be laid out with if it weren't short.
@@ -739,6 +742,9 @@ impl Keypad {
                 // Drawn only: the key is named below.
                 let label = FitLabel::drawn();
                 label.set_markup(&key.label);
+                // Its signs are in one order, and its brackets open one
+                // way, in every language, as the keys are.
+                label.set_direction(gtk::TextDirection::Ltr);
                 label.set_align(Align::Center);
                 label.set_loose(true);
                 let inset = (appcore::metrics::controls::KEY_LABEL_MARGIN / 2.0) as i32;

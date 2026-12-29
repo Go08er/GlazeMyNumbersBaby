@@ -7,17 +7,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use appcore::KeyPress;
-use appcore::graph::{self as session, SavedEquation};
+use appcore::graph::{self as session, AngleUnit, SavedEquation};
 use appcore::input::{self, GraphAction};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
-use appcore::metrics::{graph as mg, shape, text as txt};
+use appcore::metrics::{controls as ctl, graph as mg, shape, text as txt};
 use appcore::plots::{LeftOut, Pass, Plan, PlotJobs};
+use appcore::variable;
 use graphing::analysis::KeyGraphFeatures;
 use graphing::equation::LineStyle;
 use graphing::graph::EquationPlot;
 use graphing::grid::Grid;
 use graphing::trace::TracePoint;
-use graphing::{EquationId, Graph, TrigUnit, Viewport};
+use graphing::{EquationId, Graph, Viewport};
 use tiny_skia::PathBuilder;
 use winit::event_loop::EventLoopProxy;
 
@@ -25,7 +26,7 @@ use crate::app::{Cx, Msg as AppMsg, UserEvent};
 use crate::edit::TextEdit;
 use crate::gfx::{Canvas, Color, Rect};
 use crate::menu::Item;
-use crate::ui::{self, Align, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
+use crate::ui::{self, Align, AtRest, BODY, CAPTION, Frame, Hit, SMALL, STRONG, Sense, id, style};
 
 pub const WIDE: f32 = mg::WIDE;
 const SIDE_W: f32 = mg::SIDE_W;
@@ -46,7 +47,7 @@ pub enum Msg {
     Line(EquationId, LineStyle),
     SettingsPopup(bool),
     ApplyRanges,
-    Units(TrigUnit),
+    Units(AngleUnit),
     Thickness(usize),
     ZoomIn,
     ZoomOut,
@@ -55,6 +56,7 @@ pub enum Msg {
     /// The automatic view, from the settings.
     Reset,
     Trace(bool),
+    Verify(bool),
     CopyImage,
     ShowGraph(bool),
     Pad(&'static str),
@@ -125,6 +127,8 @@ pub struct GraphPage {
     /// What had the focus when the page was last told ([`Self::focus_moved`]).
     focus: Option<ui::Id>,
     show_graph: bool,
+    /// A key dismisses the shield's tooltip until the pointer moves.
+    tip_hidden: bool,
     side: Side,
     popup: Option<Popup>,
     ranges: [TextEdit; 4],
@@ -132,6 +136,9 @@ pub struct GraphPage {
     line_width: f64,
     canvas: Rect,
     vars: BTreeMap<String, TextEdit>,
+    /// The language's decimal separator, which `vars` are read and shown
+    /// with.
+    language_separator: char,
     /// The equation field the keypad types into.
     last_field: Option<ui::Id>,
     /// Delivers worker results; always set in the app (tests plot inline).
@@ -143,6 +150,8 @@ pub struct GraphPage {
 struct PlotPicture {
     pixels: tiny_skia::Pixmap,
     scale: f32,
+    /// Where the canvas begins in its first device pixel.
+    begins: (f32, f32),
     bgra: bool,
     surface: Color,
     series: [Color; 6],
@@ -152,12 +161,72 @@ fn msg(m: Msg) -> AppMsg {
     AppMsg::Graph(m)
 }
 
+/// A bound's or a variable's text, not filled yet ([`TextEdit::max_chars`]).
+fn number_edit(max_chars: usize) -> TextEdit {
+    let mut e = TextEdit::new("", max_chars);
+    e.number = true;
+    e
+}
+
 fn eq_field(eq: EquationId) -> ui::Id {
     id(("eq", eq))
 }
 
 fn range_field(i: usize) -> ui::Id {
     id(("range", i))
+}
+
+/// What a bound's field shows at rest, where `fits` tells what it has room
+/// for. Too long as it was typed, a number is written the usual way, and then
+/// digits after its point give way (`-10.93…`). Where its size wouldn't show
+/// so, or it was typed with an exponent, it has one (`1.23…e9`): the sign, the
+/// digit before the point and the exponent always stay. Text that is no number
+/// loses its end.
+fn bound_at_rest(text: &str, point: char, mut fits: impl FnMut(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_string();
+    }
+    let Some(value) = variable::parse_bound(text, point) else {
+        let start = |kept| text.chars().take(kept).chain(['…']).collect::<String>();
+        let starts = (0..text.chars().count()).map(start);
+        return starts.take_while(|s| fits(s)).last().unwrap_or_default();
+    };
+    if !text.contains(['e', 'E']) {
+        let plain = variable::bound_shown(&value.to_string(), point);
+        let shorter = with_fewer_decimals(&plain, "", point, &mut fits);
+        // `0.000…` doesn't tell its size.
+        let tells = |s: &String| value == 0.0 || s.contains(|c| matches!(c, '1'..='9'));
+        if let Some(shorter) = shorter.filter(tells) {
+            return shorter;
+        }
+    }
+    let usual = variable::bound_shown(&format!("{value:e}"), point);
+    let (number, exponent) = usual.split_at(usual.find('e').unwrap_or(usual.len()));
+    with_fewer_decimals(number, exponent, point, fits).unwrap_or_else(|| {
+        match number.split_once(point) {
+            Some((whole, _)) => format!("{whole}…{exponent}"),
+            None => usual.clone(),
+        }
+    })
+}
+
+/// `number` and its `exponent` with as many decimals as fit, one at the least,
+/// and an "…" for the others.
+fn with_fewer_decimals(
+    number: &str,
+    exponent: &str,
+    point: char,
+    mut fits: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    let all = format!("{number}{exponent}");
+    if fits(&all) {
+        return Some(all);
+    }
+    let (whole, decimals) = number.split_once(point)?;
+    (1..decimals.len())
+        .map(|kept| format!("{whole}{point}{}…{exponent}", &decimals[..kept]))
+        .take_while(|shorter| fits(shorter))
+        .last()
 }
 
 fn var_field(name: &str) -> ui::Id {
@@ -215,6 +284,7 @@ fn canvas_id() -> ui::Id {
 
 /// The toolbar's trace button, the fourth.
 const TRACE_TOOL: usize = 3;
+const VERIFY_TOOL: usize = 4;
 
 /// What an equation's menu offers, and its buttons; and the graph's.
 const ANALYZE: &str = "Analyze function";
@@ -240,6 +310,31 @@ impl GraphPage {
         self.equations_reread();
     }
 
+    pub fn angle_unit(&self) -> AngleUnit {
+        self.graph.trig_unit().into()
+    }
+
+    pub fn set_angle_unit(&mut self, unit: AngleUnit) {
+        self.graph_mut().set_trig_unit(unit.into());
+        self.equations_reread();
+    }
+
+    pub fn verify_graph(&self) -> bool {
+        !self.graph.quick_plot()
+    }
+
+    pub fn set_verification(&mut self, on: bool) {
+        if self.verify_graph() == on {
+            return;
+        }
+        self.noted = match self.vp {
+            Some(vp) if !on => (self.jobs.left_out(&vp), true),
+            _ => Default::default(),
+        };
+        self.jobs.set_verification(&mut self.graph, on);
+        self.discard_drawing();
+    }
+
     /// The graph read every equation afresh (Number precision, the trig
     /// unit): the variables, the plot and the analysis follow, as after an
     /// edit (R14-M-01; errors are drawn from the graph each frame). An
@@ -256,8 +351,12 @@ impl GraphPage {
     /// The equations, a slider or a setting changed: the graph is plotted
     /// again ([`PlotJobs::graph_changed`]).
     fn graph_changed(&mut self) {
-        self.dirty = true;
         self.jobs.graph_changed();
+        self.discard_drawing();
+    }
+
+    fn discard_drawing(&mut self) {
+        self.dirty = true;
         self.picture = None;
         self.trace = None;
     }
@@ -271,16 +370,26 @@ impl GraphPage {
         }
     }
 
-    pub fn new(saved: Vec<SavedEquation>, proxy: EventLoopProxy<UserEvent>) -> GraphPage {
-        Self::build(saved, Some(proxy))
+    /// `language_separator`: the language's decimal separator
+    /// ([`crate::app::Cx::language_separator`]).
+    pub fn new(
+        saved: Vec<SavedEquation>,
+        proxy: EventLoopProxy<UserEvent>,
+        language_separator: char,
+    ) -> GraphPage {
+        Self::build(saved, Some(proxy), language_separator)
     }
 
     #[cfg(test)]
     pub fn for_test(saved: Vec<SavedEquation>) -> GraphPage {
-        Self::build(saved, None)
+        Self::build(saved, None, '.')
     }
 
-    fn build(saved: Vec<SavedEquation>, proxy: Option<EventLoopProxy<UserEvent>>) -> GraphPage {
+    fn build(
+        saved: Vec<SavedEquation>,
+        proxy: Option<EventLoopProxy<UserEvent>>,
+        language_separator: char,
+    ) -> GraphPage {
         let mut page = GraphPage {
             graph: Graph::new(),
             rows: Vec::new(),
@@ -302,13 +411,15 @@ impl GraphPage {
             trace: None,
             focus: None,
             show_graph: false,
+            tip_hidden: false,
             side: Side::Equations,
             popup: None,
-            ranges: std::array::from_fn(|_| TextEdit::new("", 24)),
+            ranges: std::array::from_fn(|_| number_edit(24)),
             range_error: false,
             line_width: graphing::graph::DEFAULT_LINE_WIDTH,
             canvas: Rect::default(),
             vars: BTreeMap::new(),
+            language_separator,
             last_field: None,
             proxy,
             picture: None,
@@ -367,12 +478,13 @@ impl GraphPage {
 
     fn sync_vars(&mut self) {
         let vars = self.graph.variables().clone();
+        let separator = self.language_separator;
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
-            let e = e.or_insert_with(|| TextEdit::new("", 24));
-            if value_in(e) != Some(v.value()) {
-                e.show(v.value(), &format_value(v.value()));
+            let e = e.or_insert_with(|| number_edit(0));
+            if variable::committed(&e.text, separator) != Some(v.value()) {
+                e.set_text(&variable::shown(v.value(), separator));
             }
         }
     }
@@ -522,20 +634,20 @@ impl GraphPage {
         &mut self.graph
     }
 
-    /// Takes what a variable's field has as its value ([`value_in`]), as
-    /// Enter does and leaving the field: its slider is widened to it, and a
-    /// text that is no number becomes the value again. The value it shows
-    /// already changes nothing. False if `fid` is no such field.
+    /// Takes what a variable's field has as its value
+    /// ([`variable::committed`]), as Enter does and leaving the field: its
+    /// slider is widened to it, and the field shows it as any value; a text
+    /// that is no number becomes the value again. False if `fid` is no such
+    /// field.
     fn take_value(&mut self, fid: ui::Id) -> bool {
         let var = self.vars.iter_mut().find(|(k, _)| var_field(k) == fid);
         let Some((name, e)) = var else { return false };
+        let separator = self.language_separator;
         let Some(v) = self.graph.variable(name).map(|v| v.value()) else {
             return true;
         };
-        let Some(x) = value_in(e) else {
-            e.show(v, &format_value(v));
-            return true;
-        };
+        let x = variable::committed(&e.text, separator).unwrap_or(v);
+        e.write_back(&variable::shown(x, separator));
         if x == v {
             return true;
         }
@@ -571,6 +683,10 @@ impl GraphPage {
             return;
         }
         if self.take_value(fid) {
+            // What is typed on is another edit, as in GMNB's field.
+            if let Some(e) = self.field(fid) {
+                e.end_run();
+            }
             return;
         }
         let Some(at) = self.rows.iter().position(|r| eq_field(r.id) == fid) else {
@@ -611,7 +727,7 @@ impl GraphPage {
     }
 
     fn apply_ranges(&mut self) {
-        let p = |e: &TextEdit| e.text.replace('−', "-").trim().parse::<f64>().ok();
+        let p = |e: &TextEdit| variable::parse_bound(&e.text, self.language_separator);
         let ok = match (
             p(&self.ranges[0]),
             p(&self.ranges[1]),
@@ -645,7 +761,10 @@ impl GraphPage {
                 (vp.y_min, ys),
                 (vp.y_max, ys),
             ]) {
-                e.set_text(&graphing::viewport::range_text(v, span));
+                let text = graphing::viewport::range_text(v, span);
+                e.set_text(&variable::bound_shown(&text, self.language_separator));
+                // Shown from its start: a long one lost its minus.
+                e.home(false);
             }
         }
         self.range_error = false;
@@ -718,10 +837,7 @@ impl GraphPage {
                 }
             }
             Msg::ApplyRanges => self.apply_ranges(),
-            Msg::Units(u) => {
-                self.graph_mut().set_trig_unit(u);
-                self.equations_reread();
-            }
+            Msg::Units(u) => self.set_angle_unit(u),
             Msg::Thickness(i) => {
                 self.picture = None;
                 self.line_width = graphing::graph::LINE_WIDTHS[i.min(3)];
@@ -741,6 +857,7 @@ impl GraphPage {
                 *cx.focus = Some(canvas_id());
             }
             Msg::Trace(false) => self.end_trace(),
+            Msg::Verify(on) => self.set_verification(on),
             // The app's, which owns the fonts; its menu closes.
             Msg::CopyImage => self.popup = None,
             Msg::ShowGraph(on) => {
@@ -909,7 +1026,7 @@ impl GraphPage {
         let value = session::on_step(&v, to);
         self.graph.set_variable(&name, value);
         if let Some(e) = self.vars.get_mut(&name) {
-            e.show(value, &format_value(value));
+            e.set_text(&variable::shown(value, self.language_separator));
         }
         self.graph_changed();
         self.analysis_inputs_changed();
@@ -988,12 +1105,21 @@ impl GraphPage {
         true
     }
 
+    pub fn hide_tip(&mut self, hover: Option<ui::Id>) -> bool {
+        if hover != Some(tool(VERIFY_TOOL)) || self.tip_hidden {
+            return false;
+        }
+        self.tip_hidden = true;
+        true
+    }
+
     /// Pointer moved: on the graph it is the trace cursor. True if the
-    /// trace changed.
+    /// trace or tooltip changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
+        let tip = std::mem::take(&mut self.tip_hidden);
         let c = self.canvas;
         if !self.trace_on || !c.contains(x, y) {
-            return false;
+            return tip;
         }
         self.trace_at = Some((f64::from(x - c.x), f64::from(y - c.y)));
         let before = self
@@ -1001,7 +1127,7 @@ impl GraphPage {
             .as_ref()
             .map(|t| (t.0, t.1.screen_x, t.1.screen_y));
         self.update_trace();
-        before
+        tip || before
             != self
                 .trace
                 .as_ref()
@@ -1138,14 +1264,14 @@ impl GraphPage {
 
     fn replot(&mut self) {
         let Some(vp) = self.vp else { return };
-        if !std::mem::take(&mut self.dirty) {
-            return;
+        // (Again if a worker's plot was made here and isn't the last.)
+        while std::mem::take(&mut self.dirty) {
+            match self.jobs.request(&self.graph, &vp) {
+                Plan::Shown | Plan::Wait => {}
+                Plan::Worker(seq, cancel, pass) => self.start_worker(seq, vp, cancel, pass),
+            }
+            self.update_trace();
         }
-        match self.jobs.request(&self.graph, &vp) {
-            Plan::Shown | Plan::Wait => {}
-            Plan::Worker(seq, cancel, pass) => self.start_worker(seq, vp, cancel, pass),
-        }
-        self.update_trace();
     }
 
     /// Heavy graph: plot on a worker and keep drawing the last result
@@ -1181,11 +1307,7 @@ impl GraphPage {
             // would hold the window up for seconds: there is none.)
             self.picture = None;
             let plots = first.then(|| self.graph.plot(&vp));
-            if self.jobs.finish(seq, plots) {
-                self.dirty = true;
-                self.replot();
-            }
-            self.update_trace();
+            self.dirty = self.jobs.finish(seq, plots);
         }
     }
 
@@ -1391,7 +1513,7 @@ impl GraphPage {
                     slider,
                     frac,
                     &format!("Variable {name}"),
-                    &format_value(v.value()),
+                    &variable::shown(v.value(), self.language_separator),
                     [v.value(), v.min(), v.max(), var_step(&v)],
                 );
                 if let Some(e) = self.vars.get(&name) {
@@ -1591,6 +1713,8 @@ impl GraphPage {
     fn keypad(&mut self, f: &mut Frame, r: Rect) {
         let rows = GRAPH_PAD.len();
         let cols = GRAPH_PAD[0].len();
+        // Its keys type into an equation, and an analysis shows none.
+        let on = matches!(self.side, Side::Equations);
         f.group(id("graph-pad"), accesskit::Role::Group, "Keypad", r);
         f.plates(r, (rows, cols), mg::PAD_GAP, &GRAPH_PAD_PLATES);
         for (ri, row) in GRAPH_PAD.iter().enumerate() {
@@ -1611,7 +1735,7 @@ impl GraphPage {
                     look,
                     appcore::keys::graph_pad_name(label),
                     msg(Msg::Pad(insert)),
-                    true,
+                    on,
                 );
                 // Upstream's GraphingNumPad keys are CalculatorButtons,
                 // which ignore Enter (graphing has none of its own here)
@@ -1641,20 +1765,30 @@ impl GraphPage {
             return false;
         };
         let (surface, series) = (f.t.surface, f.t.series);
+        // The picture goes on whole device pixels; the canvas can begin
+        // within one (at a scale of 1.25), and so does the graph in it.
+        let first = ((r.x * scale).floor(), (r.y * scale).floor());
+        let begins = (r.x * scale - first.0, r.y * scale - first.1);
         if self.picture.as_ref().is_none_or(|p| {
-            p.scale != scale || p.bgra != bgra || p.surface != surface || p.series != series
+            p.scale != scale
+                || p.begins != begins
+                || p.bgra != bgra
+                || p.surface != surface
+                || p.series != series
         }) {
             self.picture = None;
-            let size = |length: f32| (length * scale).ceil() as u32;
-            let Some(mut pixels) = tiny_skia::Pixmap::new(size(r.w), size(r.h)) else {
+            let size = |from: f32, length: f32| (from + length * scale).ceil() as u32;
+            let (w, h) = (size(begins.0, r.w), size(begins.1, r.h));
+            let Some(mut pixels) = tiny_skia::Pixmap::new(w, h) else {
                 return false;
             };
             let mut cv = Canvas::new(pixels.as_mut(), scale, bgra);
-            let bounds = Rect::new(0.0, 0.0, r.w, r.h);
+            let bounds = Rect::new(begins.0 / scale, begins.1 / scale, r.w, r.h);
             self.draw_plots(&mut cv, f.text, f.t, bounds, &from, colors);
             self.picture = Some(PlotPicture {
                 pixels,
                 scale,
+                begins,
                 bgra,
                 surface,
                 series,
@@ -1665,8 +1799,7 @@ impl GraphPage {
         if dx.abs() >= f64::from(picture.width()) || dy.abs() >= f64::from(picture.height()) {
             return true;
         }
-        let x = f64::from((r.x * scale).round()) + dx;
-        let y = f64::from((r.y * scale).round()) + dy;
+        let (x, y) = (f64::from(first.0) + dx, f64::from(first.1) + dy);
         f.cv.draw_pixmap(picture, x as i32, y as i32);
         true
     }
@@ -1686,9 +1819,9 @@ impl GraphPage {
                 .find(|c| c.0 == ep.id)
                 .map(|c| c.1)
                 .unwrap_or(t.series[i % t.series.len()]);
-            let path = |lines: &[graphing::Polyline], close: bool| {
+            let path = |groups: &[&[graphing::Polyline]], close: bool| {
                 let mut pb = PathBuilder::new();
-                for line in lines {
+                for line in groups.iter().copied().flatten() {
                     for (k, p) in line.iter().enumerate() {
                         let (sx, sy) = vp.to_screen(p.x, p.y);
                         let (sx, sy) = (r.x + sx as f32, r.y + sy as f32);
@@ -1705,23 +1838,36 @@ impl GraphPage {
                 pb.finish()
             };
             let guess = &ep.plot.guess;
-            if let Some(p) = path(&ep.plot.fill, true) {
+            let areas = session::Areas::of(self.graph.quick_plot(), ep);
+            if let Some(p) = path(&areas.fill, true) {
                 cv.fill_path(&p, color.alpha(mg::FILL_OPACITY));
             }
-            if let Some(p) = path(&guess.fill, true) {
-                let opacity = mg::FILL_OPACITY * mg::GUESS_FILL;
-                cv.fill_path(&p, guess_color(color, t.surface).alpha(opacity));
+            let width = self.line_width as f32;
+            let (tint, alpha, stroke) = if self.graph.quick_plot() {
+                (color, mg::FILL_OPACITY, width)
+            } else {
+                (
+                    guess_color(color, t.surface),
+                    mg::FILL_OPACITY * mg::GUESS_FILL,
+                    session::guess_width(width),
+                )
+            };
+            if let Some(p) = path(&[areas.guess], true) {
+                cv.fill_path(&p, tint.alpha(alpha));
             }
-            if let Some(p) = path(session::striped(&ep.plot), true) {
-                let stripes = session::Stripes::of(i, vp);
-                cv.fill_striped(&p, color, &stripes, (r.x, r.y));
+            if let Some(p) = path(&areas.dense, true) {
+                if self.graph.quick_plot() {
+                    cv.fill_path(&p, color);
+                } else {
+                    let stripes = session::Stripes::of(i, vp);
+                    cv.fill_striped(&p, color, &stripes, (r.x, r.y));
+                }
             }
             let dash = dashes(&ep.plot, self.graph.line_style(ep.id));
-            if let Some(p) = path(&guess.curves, false) {
-                let width = session::guess_width(self.line_width as f32);
-                cv.stroke_path(&p, guess_color(color, t.surface), width, Some(dash));
+            if let Some(p) = path(&[&guess.curves], false) {
+                cv.stroke_path(&p, tint, stroke, Some(dash));
             }
-            if let Some(p) = path(&ep.plot.curves, false) {
+            if let Some(p) = path(&[&ep.plot.curves], false) {
                 cv.stroke_path(&p, color, self.line_width as f32, Some(dash));
                 // Dev hook (DGMNB_TEXT_BOXES): the curve's box, clipped to the plot.
                 let b = p.bounds();
@@ -1874,7 +2020,14 @@ impl GraphPage {
         if !controls || !self.draw_picture(f, r, &vp, &colors) {
             self.draw_plots(&mut f.cv, f.text, t, r, &vp, &colors);
         }
-        self.key_to_plots(f, r, &vp, &colors);
+        // The screen's key can wait for the second picture. A copy has the key
+        // to the plots it shows: nothing puts it right later.
+        let left_out = if controls {
+            self.noted_now(&vp)
+        } else {
+            self.jobs.left_out(&vp)
+        };
+        self.key_to_plots(f, r, &left_out, &colors);
         // Trace.
         if let Some((eid, tp)) = &self.trace {
             let color = colors
@@ -1947,7 +2100,7 @@ impl GraphPage {
             shape::TOOLBAR_RADIUS,
             t.surface2.alpha(mg::TOOLBAR_FILL_ALPHA),
         );
-        let items: [(&'static str, &str, Msg, Option<bool>); 6] = [
+        let items: [(&'static str, &str, Msg, Option<bool>); 7] = [
             (
                 appcore::icons::ZOOM_IN,
                 "Zoom in (Ctrl+Plus)",
@@ -1972,6 +2125,12 @@ impl GraphPage {
                 Msg::Trace(!self.trace_on),
                 Some(self.trace_on),
             ),
+            (
+                appcore::icons::VERIFY,
+                appcore::icons::CHECK_GRAPHS,
+                Msg::Verify(!self.verify_graph()),
+                Some(self.verify_graph()),
+            ),
             (appcore::icons::COPY, COPY_IMAGE, Msg::CopyImage, None),
             (
                 appcore::icons::SLIDERS,
@@ -1988,6 +2147,20 @@ impl GraphPage {
                 mg::TOOLBAR_BUTTON,
             );
             f.icon_button(tool(k), b, icon, name, msg(m), true, on);
+            if k == VERIFY_TOOL {
+                if let Some(n) = f.nodes.as_mut().and_then(|nodes| nodes.last_mut()) {
+                    n.description = Some((appcore::icons::VERIFICATION_HELP.into(), None));
+                }
+                if f.hovered(tool(k)) && !self.tip_hidden {
+                    let tip = appcore::icons::verification_tip(self.verify_graph());
+                    let line = f.layout(tip, CAPTION);
+                    let w = line.width + mg::BUBBLE_PAD;
+                    let h = mg::BUBBLE_H;
+                    let tip = Rect::new(tb.x - w - mg::BUBBLE_EDGE, b.cy() - h / 2.0, w, h);
+                    f.surface(tip, shape::ROW_RADIUS);
+                    f.draw_line(&line, tip, Align::Center, t.fg);
+                }
+            }
             // A press on it leaves the focus on the graph: losing it would
             // end the trace, and the click then start it again.
             if k == TRACE_TOOL {
@@ -1996,24 +2169,48 @@ impl GraphPage {
         }
     }
 
-    /// The key in the corner of the canvas `r`, while not all it shows is
-    /// certain.
-    fn key_to_plots(
-        &mut self,
-        f: &mut Frame,
-        r: Rect,
-        vp: &Viewport,
-        colors: &[(EquationId, Color)],
-    ) {
+    /// What the key on the screen says now, and whether that is news.
+    fn noted_now(&mut self, vp: &Viewport) -> LeftOut {
         if let Some(left_out) = self.jobs.key_update(vp, &self.noted.0) {
-            let news = left_out.is_news(&self.noted.0);
+            let news = if self.graph.quick_plot() {
+                self.noted.0.is_empty() && !left_out.is_empty()
+            } else {
+                left_out.is_news(&self.noted.0)
+            };
             self.noted = (left_out, news);
         }
-        let left_out = self.noted.0.clone();
+        self.noted.0.clone()
+    }
+
+    /// The key to `left_out` in the corner of the canvas `r`, while not all it
+    /// shows is certain.
+    fn key_to_plots(
+        &self,
+        f: &mut Frame,
+        r: Rect,
+        left_out: &LeftOut,
+        colors: &[(EquationId, Color)],
+    ) {
         if left_out.is_empty() {
             return;
         }
         let t = f.t;
+        if self.graph.quick_plot() {
+            let note = left_out.quick_note();
+            let text = f.layout(note, SMALL);
+            let mut area = r;
+            if let Some(key) = session::KeyLayout::new(1, 0, text.width, (r.w, r.h)) {
+                let [x, y, w, h] = key.bubble;
+                area = Rect::new(r.x + x, r.y + y, w, h);
+                f.surface(area, shape::BUBBLE_RADIUS);
+                f.draw_line(&text, area, Align::Center, t.fg);
+            }
+            if let Some(n) = f.node(id("graph-key"), accesskit::Role::Status, note, area) {
+                n.live = self.noted.1;
+                n.value = Some(note.into());
+            }
+            return;
+        }
         let rows: Vec<_> = left_out
             .key()
             .into_iter()
@@ -2175,7 +2372,7 @@ impl GraphPage {
                 let anchor = f
                     .hits
                     .iter()
-                    .find(|h| h.id == tool(5))
+                    .find(|h| h.id == tool(6))
                     .map(|h| h.rect)
                     .unwrap_or(area);
                 let (w, h) = mg::OPTIONS_POPUP;
@@ -2201,14 +2398,17 @@ impl GraphPage {
                     );
                     let (l, e) = c.take_left(48.0);
                     f.label(l, label, SMALL, t.fg, Align::Start);
-                    f.text_field(
-                        range_field(i),
-                        e,
-                        &self.ranges[i],
-                        "",
-                        self.range_error,
-                        label,
-                    );
+                    let edit = &self.ranges[i];
+                    let room = e.w - 2.0 * ctl::FIELD_PAD_X;
+                    let short = bound_at_rest(&edit.text, self.language_separator, |text| {
+                        f.text.width(text, BODY) <= room
+                    });
+                    let rest = AtRest {
+                        text: &short,
+                        placeholder: "",
+                        min_size: Some(txt::BOUND_MIN_SIZE),
+                    };
+                    f.text_field_at_rest(range_field(i), e, edit, rest, self.range_error, label);
                 }
                 f.button(
                     id("ranges-apply"),
@@ -2228,19 +2428,12 @@ impl GraphPage {
                     Align::Start,
                 );
                 let seg = Rect::new(inner.x, inner.y + 158.0, inner.w, 30.0);
-                let unit = self.graph.trig_unit();
-                for (i, (u, label)) in [
-                    (TrigUnit::Radians, "Radians"),
-                    (TrigUnit::Degrees, "Degrees"),
-                    (TrigUnit::Grads, "Gradians"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let unit = self.angle_unit();
+                for (i, u) in AngleUnit::ALL.into_iter().enumerate() {
                     f.button(
                         id(("gunit", i)),
                         seg.cell(1, 3, 0, i, 4.0),
-                        label,
+                        u.label(),
                         SMALL,
                         msg(Msg::Units(u)),
                         true,
@@ -2297,34 +2490,23 @@ fn release_free_memory() {
     }
 }
 
-/// The value a variable's field has: the one it shows, to its last decimal,
-/// or the number the user typed; none if that is no number.
-fn value_in(e: &TextEdit) -> Option<f64> {
-    let typed = || e.text.replace('−', "-").trim().parse().ok();
-    e.shows().or_else(typed).filter(|x: &f64| x.is_finite())
-}
-
-fn format_value(v: f64) -> String {
-    // To 3 decimals, as the field shows; past 10¹⁵ (where v·1000 can
-    // overflow and every double is whole anyway) in e-notation.
-    if !v.is_finite() || v.abs() >= 1e15 {
-        return format!("{v:e}");
-    }
-    let r = (v * 1000.0).round() / 1000.0;
-    if r == 0.0 { "0".into() } else { format!("{r}") }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::Ink;
 
-    /// A variable's value as its field shows it, however big.
+    /// The bounds' fields and the variables' hold numbers, an equation's
+    /// doesn't.
     #[test]
-    fn variable_values_format_at_any_size() {
-        assert_eq!(format_value(1.23456), "1.235");
-        assert_eq!(format_value(-0.0001), "0");
-        assert_eq!(format_value(1e306), "1e306");
-        assert_eq!(format_value(-2.5e20), "-2.5e20");
+    fn bounds_and_variables_are_numbers() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        g.popup = Some(Popup::Settings);
+        let equation = eq_field(g.rows[0].id);
+        assert!(!g.field(equation).unwrap().number);
+        for i in 0..4 {
+            assert!(g.field(range_field(i)).unwrap().number);
+        }
+        assert!(g.field(var_field("a")).unwrap().number);
     }
 
     /// Pre-review: a variable's slider works from the keyboard (and says
@@ -2610,60 +2792,142 @@ mod tests {
         }
     }
 
-    /// A value typed is taken whatever the field showed before: 1 over
-    /// 1.0004, which shows as 1 too (the graph kept 1.0004). One not
-    /// edited, or edited and undone, stays as it is, to its last decimal.
+    /// A value typed is the one the field shows once it is taken, to three
+    /// decimals, as in GMNB; undo takes both back, and redo brings back
+    /// the one shown. What is no number leaves the value and its text.
     #[test]
-    fn a_value_typed_is_told_from_one_only_shown() {
+    fn a_value_typed_is_the_one_shown() {
         let mut g = GraphPage::for_test(session::from_list("x+10000*(a-1)"));
         let a = var_field("a");
-        let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
         let enter = |g: &mut GraphPage| {
             with_cx(g, &mut Some(a), |g, cx| g.field_activate(a, cx));
         };
+        let has = |g: &GraphPage, text: &str, value: f64| {
+            assert_eq!(g.vars["a"].text, text);
+            assert_eq!(g.graph.variable("a").unwrap().value(), value);
+        };
         g.focus_moved(Some(a));
-        type_value(&mut g, "1.0004");
+        type_value(&mut g, "5.0004");
         enter(&mut g);
-        assert_eq!(value(&g), 1.0004);
+        has(&g, "5", 5.0);
         g.field(a).unwrap().select_all();
-        type_value(&mut g, "1");
-        enter(&mut g);
-        assert_eq!(value(&g), 1.0);
+        type_value(&mut g, "2.4142");
+        g.focus_moved(None);
+        has(&g, "2.414", 2.414);
 
-        g.graph.set_variable("a", 1.0004);
-        g.sync_vars();
-        g.focus_moved(None);
         g.focus_moved(Some(a));
-        assert_eq!(g.vars["a"].text, "1");
+        assert!(g.field(a).unwrap().undo());
         enter(&mut g);
-        g.focus_moved(None);
-        assert_eq!(value(&g), 1.0004);
-        g.focus_moved(Some(a));
-        type_value(&mut g, "35");
-        assert!(g.field(a).unwrap().undo());
-        g.focus_moved(None);
-        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0004));
-        g.focus_moved(Some(a));
-        type_value(&mut g, "1");
-        g.focus_moved(None);
-        assert_eq!(value(&g), 1.0);
-
-        // Typed, taken back and made again is typed: the field had it, the
-        // graph didn't.
-        g.graph.set_variable("a", 1.0004);
-        g.sync_vars();
-        g.focus_moved(Some(a));
-        g.field(a).unwrap().select_all();
-        type_value(&mut g, "1");
-        assert!(g.field(a).unwrap().undo());
+        has(&g, "5", 5.0);
         assert!(g.field(a).unwrap().redo());
         enter(&mut g);
-        assert_eq!(value(&g), 1.0);
-        // Cleared as a whole by an assistive technology: no number, so the
-        // field shows the value again.
+        has(&g, "2.414", 2.414);
+
+        // Cleared as a whole by an assistive technology.
         g.field(a).unwrap().replace("");
         enter(&mut g);
-        assert_eq!((g.vars["a"].text.as_str(), value(&g)), ("1", 1.0));
+        has(&g, "2.414", 2.414);
+        assert!(g.field(a).unwrap().undo());
+        enter(&mut g);
+        has(&g, "2.414", 2.414);
+    }
+
+    /// The slider never gives a value the field doesn't show whole: it
+    /// goes by tenths, and its ends are values typed.
+    #[test]
+    fn a_sliders_value_is_the_one_shown() {
+        let mut g = GraphPage::for_test(session::from_list("a*x"));
+        let a = var_field("a");
+        for (min, max) in [("-7.0614", "9.2596"), ("-1e9", "999999999.9996")] {
+            for end in [min, max] {
+                g.focus_moved(Some(a));
+                type_value(&mut g, end);
+                g.focus_moved(None);
+            }
+            for i in 0..=1000 {
+                let at = Adjust::Fraction(f64::from(i) / 1000.0);
+                assert!(g.adjust_slider(var_slider("a"), at));
+                let value = g.graph.variable("a").unwrap().value();
+                assert_eq!(variable::committed(&g.vars["a"].text, '.'), Some(value));
+            }
+        }
+    }
+
+    /// The value field reads the language's decimal separator, and `.` too,
+    /// and shows its value with it; what is past a billion leaves the value
+    /// as it was ([`appcore::variable`]).
+    #[test]
+    fn a_value_is_read_and_shown_in_the_language() {
+        let mut g = GraphPage::build(session::from_list("y=a*x"), None, ',');
+        let a = var_field("a");
+        for (typed, value, text) in [
+            ("1,5", 1.5, "1,5"),
+            ("2.5", 2.5, "2,5"),
+            ("2e9", 2.5, "2,5"),
+            ("1.234,5", 2.5, "2,5"),
+            // Read to its end, however long it is.
+            ("00000000000000000000003,5", 3.5, "3,5"),
+            ("7.0000000000000000000000e9", 3.5, "3,5"),
+        ] {
+            g.focus_moved(Some(a));
+            type_value(&mut g, typed);
+            g.focus_moved(None);
+            assert_eq!(g.graph.variable("a").unwrap().value(), value, "{typed}");
+            assert_eq!(g.vars["a"].text, text, "{typed}");
+        }
+        assert!(g.adjust_slider(var_slider("a"), Adjust::To(0.5)));
+        assert_eq!(g.vars["a"].text, "0,5");
+    }
+
+    /// So do the bounds in the graph's options.
+    #[test]
+    fn a_bound_is_read_and_shown_in_the_language() {
+        let mut g = GraphPage::build(session::from_list("x"), None, ',');
+        g.vp = Some(graphing::Viewport::default_for_size(640.0, 480.0));
+        for (typed, bound, text) in [("2,5", 2.5, "2,5"), ("3.5", 3.5, "3,5")] {
+            g.fill_ranges();
+            g.ranges[1].set_text(typed);
+            g.apply_ranges();
+            assert!(!g.range_error, "{typed}");
+            assert_eq!(g.vp.unwrap().x_max, bound, "{typed}");
+            g.fill_ranges();
+            assert_eq!(g.ranges[1].text, text);
+        }
+    }
+
+    /// Enter ends a run of typing: undone after typing on, the field has
+    /// the value Enter took.
+    #[test]
+    fn enter_ends_the_run_of_typing() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        let a = var_field("a");
+        g.focus_moved(Some(a));
+        type_value(&mut g, "3");
+        with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+        type_value(&mut g, "5");
+        assert_eq!(g.vars["a"].text, "35");
+        assert!(g.field(a).unwrap().undo());
+        assert_eq!(g.vars["a"].text, "3");
+    }
+
+    /// A number too large leaves the field's value and the steps before it:
+    /// undo takes back the refused one, and then the one Enter took.
+    #[test]
+    fn a_refused_number_keeps_the_steps_before_it() {
+        let mut g = GraphPage::for_test(session::from_list("y=a*x"));
+        let a = var_field("a");
+        g.focus_moved(Some(a));
+        for typed in ["3", "2e9"] {
+            g.field(a).unwrap().select_all();
+            type_value(&mut g, typed);
+            with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+            assert_eq!(g.vars["a"].text, "3");
+        }
+        for before in ["3", "1"] {
+            assert!(g.field(a).unwrap().undo());
+            with_cx(&mut g, &mut Some(a), |g, cx| g.field_activate(a, cx));
+            assert_eq!(g.vars["a"].text, before);
+        }
     }
 
     /// What can be done to `a`'s value in [`play_value`].
@@ -2688,20 +2952,27 @@ mod tests {
         let a = var_field("a");
         let mut g = GraphPage::for_test(session::from_list("a*x"));
         let value = |g: &GraphPage| g.graph.variable("a").unwrap().value();
+        let as_shown = |x: f64| variable::shown(x, '.');
         let first = value(&g);
-        let (mut texts, mut at) = (vec![(format_value(first), first)], 0);
+        let (mut texts, mut at) = (vec![(as_shown(first), first)], 0);
         for (n, &act) in acts.iter().enumerate() {
-            let on_field = matches!(act, Act::Type(_) | Act::Undo | Act::Redo | Act::Enter);
-            if on_field {
+            let editing = matches!(act, Act::Type(_) | Act::Undo | Act::Redo);
+            if editing || matches!(act, Act::Enter) {
                 g.focus_moved(Some(a));
             }
-            let mut shown = None;
+            if !editing {
+                // It takes the text's value first, and the text is that.
+                texts[at].0 = as_shown(texts[at].1);
+            }
+            let mut set = None;
             match act {
                 Act::Type(x) => {
+                    let text = x.to_string();
                     g.field(a).unwrap().select_all();
-                    type_value(&mut g, &x.to_string());
+                    type_value(&mut g, &text);
+                    let value = variable::committed(&text, '.').unwrap();
                     texts.truncate(at + 1);
-                    texts.push((x.to_string(), x));
+                    texts.push((text, value));
                     at += 1;
                 }
                 Act::Undo => at -= usize::from(g.field(a).unwrap().undo()),
@@ -2710,23 +2981,17 @@ mod tests {
                 Act::Leave => _ = g.focus_moved(None),
                 Act::Slide(end) => {
                     assert!(g.adjust_slider(var_slider("a"), end));
-                    shown = Some(value(&g));
+                    set = Some(value(&g));
                 }
                 Act::Set(x) => {
                     g.graph_mut().set_variable("a", x);
                     g.sync_vars();
-                    // The field keeps a text that has the value.
-                    shown = (texts[at].1 != x).then_some(x);
+                    set = Some(x);
                 }
             }
-            // A value the page shows: the text is its own then, and the
-            // history goes if that is another one.
-            if let Some(x) = shown {
-                let text = format_value(x);
-                if texts[at].0 != text {
-                    (texts, at) = (vec![(text.clone(), x)], 0);
-                }
-                texts[at] = (text, x);
+            // Another value the page writes ends the history.
+            if let Some(x) = set.filter(|x| *x != texts[at].1) {
+                (texts, at) = (vec![(as_shown(x), x)], 0);
             }
             let (text, want) = &texts[at];
             let done = &acts[..=n];
@@ -2738,10 +3003,9 @@ mod tests {
     }
 
     /// The value is what its field has, in any order of typing, Enter, undo,
-    /// redo, leaving, the slider, and values set from outside that show
-    /// alike: undone, the one shown then, to its last decimal; redone, the
-    /// one typed. (The graph kept 5.0004 under a 5 typed, entered, undone
-    /// and redone, the slider moved in between.)
+    /// redo, leaving, the slider, and values set from outside. (The graph
+    /// kept 5.0004 under a 5 typed, entered, undone and redone, the slider
+    /// moved in between.)
     #[test]
     fn a_value_is_what_its_field_has_in_any_order() {
         use Act::*;
@@ -2770,21 +3034,18 @@ mod tests {
         };
         for _ in 0..1_000 {
             let acts: Vec<Act> = (0..20)
-                .map(|_| {
-                    let x = [5.0, 5.0004, 4.9996, 4.0][next(4)];
-                    match next(12) {
-                        0 | 1 => Type(x),
-                        2 | 3 => Undo,
-                        4 | 5 => Redo,
-                        6 | 7 => Enter,
-                        8 | 9 => Leave,
-                        10 => Slide(if next(4) == 0 {
-                            Adjust::Min
-                        } else {
-                            Adjust::Max
-                        }),
-                        _ => Set(x),
-                    }
+                .map(|_| match next(12) {
+                    0 | 1 => Type([5.0, 5.0004, 5.0016, 4.0][next(4)]),
+                    2 | 3 => Undo,
+                    4 | 5 => Redo,
+                    6 | 7 => Enter,
+                    8 | 9 => Leave,
+                    10 => Slide(if next(4) == 0 {
+                        Adjust::Min
+                    } else {
+                        Adjust::Max
+                    }),
+                    _ => Set([5.0, 5.002, 4.0][next(3)]),
                 })
                 .collect();
             play_value(&acts);
@@ -2817,7 +3078,7 @@ mod tests {
                 g.update(Msg::Line(first(g), LineStyle::Dot), cx)
             }),
             ("the unit", |g, cx| {
-                g.update(Msg::Units(TrigUnit::Degrees), cx)
+                g.update(Msg::Units(AngleUnit::Degrees), cx)
             }),
             ("the precision", |g, _| {
                 g.set_number_precision(session::NumberPrecision::at_position(3.0))
@@ -3074,8 +3335,23 @@ mod tests {
         draw_into(g, &mut tiny_skia::Pixmap::new(760, 700).unwrap())
     }
 
+    /// What would be accessible of a copied picture.
+    fn copy_nodes(g: &mut GraphPage) -> Vec<ui::Node> {
+        let r = g.canvas_rect();
+        let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
+        let at = Rect::new(0.0, 0.0, r.w, r.h);
+        let nodes = drawn(&mut pm, |f| g.draw_canvas(f, at, false));
+        g.restore_canvas_rect(r);
+        nodes
+    }
+
     /// The page drawn into `pm`, 760x700, and its accessible nodes.
     fn draw_into(g: &mut GraphPage, pm: &mut tiny_skia::Pixmap) -> Vec<ui::Node> {
+        drawn(pm, |f| g.view(f, Rect::new(0.0, 46.0, 760.0, 654.0)))
+    }
+
+    /// What `draw` draws into `pm`, and its accessible nodes.
+    fn drawn(pm: &mut tiny_skia::Pixmap, draw: impl FnOnce(&mut Frame)) -> Vec<ui::Node> {
         let (mut text, mut icons, input) = (
             crate::text::Text::new(),
             ui::Icons::default(),
@@ -3091,7 +3367,7 @@ mod tests {
             &mut scrolls,
             true,
         );
-        g.view(&mut f, Rect::new(0.0, 46.0, 760.0, 654.0));
+        draw(&mut f);
         f.nodes.take().unwrap()
     }
 
@@ -3383,6 +3659,11 @@ mod tests {
             .unwrap();
         assert!(node.focusable && node.scrollable);
 
+        // The keypad has no equation to type into.
+        let mut nodes = f.nodes.as_ref().unwrap().iter();
+        let key = nodes.find(|n| n.id == id(("gpad", 0usize, 0usize)));
+        assert!(key.expect("keypad drawn").disabled);
+
         // R8-M-05: the results reach Linux assistive technology, as labels
         // inside each card, monotonicity rows included.
         let out = crate::a11y::exported(f.nodes.as_ref().unwrap());
@@ -3452,6 +3733,59 @@ mod tests {
         g.plot_done(next.seq, Some(next.graph.plot(&next.vp)), &mut cx);
         assert!(g.picture.is_none());
         assert!(fresh.data() != draw(&mut g).data());
+    }
+
+    /// At a scale of 1.25, where the canvas begins in the middle of a device
+    /// pixel, a heavy graph's picture is what drawing the graph there gives.
+    #[test]
+    fn the_picture_lies_where_the_graph_does_at_any_scale() {
+        let (mut g, _) = heavy_page();
+        let (mut toasts, mut focus) = (Vec::new(), None);
+        let mut cx = Cx {
+            toasts: &mut toasts,
+            clipboard: None,
+            wide: true,
+            focus: &mut focus,
+            language_separator: '.',
+        };
+        frame_nodes(&mut g);
+        let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        g.plot_done(job.seq, Some(job.graph.plot(&job.vp)), &mut cx);
+        let (r, vp) = (g.canvas, g.vp.unwrap());
+        assert_eq!((r.y * 1.25).fract(), 0.5);
+        let mut drawn = |picture: bool| {
+            let mut pm = tiny_skia::Pixmap::new(950, 875).unwrap();
+            let (mut text, mut icons, input) = (
+                crate::text::Text::new(),
+                ui::Icons::default(),
+                ui::Input::default(),
+            );
+            let mut scrolls = std::collections::HashMap::new();
+            let mut f = Frame::new(
+                crate::gfx::Canvas::new(pm.as_mut(), 1.25, false),
+                &mut text,
+                &mut icons,
+                crate::theme::Theme::new(false, None),
+                &input,
+                &mut scrolls,
+                false,
+            );
+            f.cv.fill(f.t.surface);
+            f.push_clip(r);
+            if picture {
+                assert!(g.draw_picture(&mut f, r, &vp, &[]));
+            } else {
+                g.draw_plots(&mut f.cv, f.text, f.t, r, &vp, &[]);
+            }
+            drop(f);
+            pm
+        };
+        let (picture, graph) = (drawn(true), drawn(false));
+        // (A line's edge can round otherwise in a pixel here and there.)
+        let pairs = picture.data().chunks(4).zip(graph.data().chunks(4));
+        let far = |(a, b): &(&[u8], &[u8])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8);
+        let apart = pairs.filter(far).count();
+        assert!(apart < 200, "{apart} pixels");
     }
 
     /// R12-M-06: a heavy plot goes to a worker; a quick edit while it runs
@@ -3658,6 +3992,42 @@ mod tests {
         assert_eq!(live(&f.take_nodes().unwrap()).len(), 1);
     }
 
+    /// A switch during analysis changes the note at once, even while the
+    /// replacement picture waits for a worker. It leaves the analysis alone.
+    #[test]
+    fn verification_changes_the_note_and_button_together() {
+        let mut g = GraphPage::for_test(session::from_list("y=x;sin(x^2+y^2)=cos(x*y)"));
+        g.held_jobs = Some(Vec::new());
+        let mut focus = None;
+        let eq = g.rows[0].id;
+        with_cx(&mut g, &mut focus, |g, cx| g.update(Msg::Analyze(eq), cx));
+        let seq = g.analysis_seq;
+        frame_nodes(&mut g);
+        let job = g.held_jobs.as_mut().unwrap().pop().unwrap();
+        let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
+        with_cx(&mut g, &mut focus, |g, cx| g.plot_done(job.seq, plots, cx));
+        assert!(!g.jobs.left_out(&job.vp).is_empty());
+        for on in [false, true] {
+            with_cx(&mut g, &mut focus, |g, cx| g.update(Msg::Verify(on), cx));
+            let nodes = frame_nodes(&mut g);
+            let button = nodes.iter().find(|n| n.id == tool(VERIFY_TOOL)).unwrap();
+            assert_eq!(button.label, appcore::icons::CHECK_GRAPHS);
+            assert_eq!(button.toggled, Some(on));
+            assert!(button.focusable && button.clickable);
+            assert_eq!(
+                button.description.as_ref().unwrap().0,
+                appcore::icons::VERIFICATION_HELP
+            );
+            let key = nodes.iter().find(|n| n.id == id("graph-key"));
+            assert_eq!(
+                key.map(|n| n.label.as_str()),
+                (!on).then_some("Approximate")
+            );
+            assert!(g.jobs.plots.is_empty());
+            assert!(matches!(g.side, Side::Analysis { id, seq: s, .. } if id == eq && s == seq));
+        }
+    }
+
     /// A relation too dense for the work of a first picture is partly a
     /// guess, until the second replaces it and leaves none. The key, which a
     /// screen reader reads out, says nothing of what goes again.
@@ -3689,6 +4059,53 @@ mod tests {
         }
         assert_eq!(seen, [(true, true, false), (false, false, false)]);
         assert!(g.held_jobs.as_ref().unwrap().is_empty(), "no third");
+    }
+
+    /// The key waits for the second picture on the screen. A copy of the first
+    /// has its own, and takes nothing from what the screen says later.
+    #[test]
+    fn a_copied_first_picture_has_its_own_key() {
+        for (text, verify, lasts) in [
+            ("sin(x^2+y^2)=cos(x*y)", true, false),
+            ("sin(1000(x+y)) < 0", false, true),
+        ] {
+            let mut g = GraphPage::for_test(session::from_list(text));
+            g.set_verification(verify);
+            g.held_jobs = Some(Vec::new());
+            let mut focus = None;
+            let key = |nodes: Vec<ui::Node>| {
+                let key = nodes.into_iter().find(|n| n.id == id("graph-key"));
+                key.map(|n| (n.label, n.live))
+            };
+            // The words on a copy, then the key on the screen.
+            let mut seen = Vec::new();
+            frame_nodes(&mut g);
+            for _ in 0..2 {
+                let job = g.held_jobs.as_mut().unwrap().pop().expect("a picture");
+                let plots = job.pass.plot(&job.graph, &job.vp, &job.cancel);
+                with_cx(&mut g, &mut focus, |g, cx| g.plot_done(job.seq, plots, cx));
+                let copied = key(copy_nodes(&mut g)).map(|key| key.0);
+                seen.push((copied, key(frame_nodes(&mut g))));
+            }
+            let words = if verify { text } else { "Approximate" };
+            let first = seen[0].0.as_ref();
+            assert!(first.is_some_and(|key| key.contains(words)), "{seen:?}");
+            assert_eq!(seen[0].1, None, "{text}");
+            let last = lasts.then(|| words.to_string());
+            assert_eq!(seen[1], (last.clone(), last.map(|key| (key, true))));
+        }
+    }
+
+    /// With no thread to plot on, a page plots by itself: the first picture is
+    /// shown and the second, which would hold the window up, is given up, all
+    /// within the one frame.
+    #[test]
+    fn a_page_without_threads_settles_at_once() {
+        let mut g = GraphPage::for_test(session::from_list("sin(x^2+y^2)=cos(x*y)"));
+        frame_nodes(&mut g);
+        assert_eq!(g.jobs.plots.len(), 1);
+        assert!(!g.dirty, "nothing is left to plot");
+        assert!(g.jobs.is_settled());
     }
 
     /// Waiting to announce the second picture must not leave the first
@@ -3729,5 +4146,162 @@ mod tests {
             "the stripes and their equation are gone"
         );
         assert!(key.contains(new), "the first picture has its own key");
+    }
+
+    /// The graph's options in a window of 900x700, after `then` is done to them:
+    /// each bound's field, with what is drawn in it.
+    fn bounds_drawn(
+        g: &mut GraphPage,
+        then: impl FnOnce(&mut GraphPage),
+    ) -> Vec<(Rect, String, Ink)> {
+        let mut pm = tiny_skia::Pixmap::new(900, 700).unwrap();
+        let (mut text, mut icons, input) = (
+            crate::text::Text::new(),
+            ui::Icons::default(),
+            ui::Input::default(),
+        );
+        let mut scrolls = std::collections::HashMap::new();
+        let mut f = Frame::new(
+            crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            crate::theme::Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            true,
+        );
+        let page = Rect::new(0.0, 46.0, 900.0, 654.0);
+        g.view(&mut f, page);
+        g.popup = Some(Popup::Settings);
+        g.fill_ranges();
+        then(g);
+        f.text.record_boxes(true);
+        g.overlay(&mut f, page);
+        let drawn = f.text.take_boxes();
+        let bounds = g.ranges.iter().enumerate().map(|(i, e)| {
+            let field = f.hits.iter().find(|h| h.id == range_field(i)).unwrap().rect;
+            let (x, y) = (field.x as i32, field.y as i32);
+            let within = |b: &&Ink| {
+                (x..x + field.w as i32).contains(&b.x) && (y..y + field.h as i32).contains(&b.y)
+            };
+            let text = drawn.iter().find(within).unwrap();
+            (field, e.text.clone(), text.clone())
+        });
+        bounds.collect()
+    }
+
+    /// The graph's options show each bound from its start, the minus of
+    /// one too long for its field included.
+    #[test]
+    fn a_long_bound_shows_its_minus() {
+        let mut g = GraphPage::for_test(session::from_list("x"));
+        for (field, bound, drawn) in bounds_drawn(&mut g, |_| {}) {
+            let start = drawn.text.trim_end_matches('…');
+            assert!(bound.starts_with(start), "{bound}: {}", drawn.text);
+            assert_eq!(start == bound, !drawn.text.ends_with('…'));
+            let (from, to) = (field.x + ctl::FIELD_PAD_X, field.right() - ctl::FIELD_PAD_X);
+            assert!(drawn.x as f32 >= from, "{bound}");
+            assert!((drawn.x + drawn.w) as f32 <= to + 1.0, "{bound}");
+        }
+    }
+
+    /// One with an exponent shows that too, its number cut at the end and
+    /// marked: -1.2345678e-8 looked like -1.23456.
+    #[test]
+    fn a_long_bound_shows_its_exponent() {
+        let mut g = GraphPage::for_test(session::from_list("x"));
+        let bounds = bounds_drawn(&mut g, |g| {
+            let (least, most) = (-1.2345678e-8, 1.2345678e-8);
+            let vp = g.vp.as_mut().unwrap();
+            vp.set_display_ranges(least, most, least, most).unwrap();
+            g.fill_ranges();
+        });
+        for (field, bound, drawn) in bounds {
+            assert!(bound.ends_with("1.2345678e-8"), "{bound}");
+            assert!(drawn.text.ends_with("…e-8"), "{}", drawn.text);
+            let start = drawn.text.split('…').next().unwrap();
+            assert!(bound.starts_with(start) && start.len() > 3, "{start}");
+            let end = field.right() - ctl::FIELD_PAD_X;
+            assert!((drawn.x + drawn.w) as f32 <= end + 1.0, "{}", drawn.text);
+        }
+    }
+
+    /// Only digits after the point give way, however the bound was typed, and
+    /// a number whose whole part is too long, or whose size wouldn't show, has
+    /// an exponent.
+    #[test]
+    fn a_long_bound_keeps_its_size_in_sight() {
+        for (typed, shown) in [
+            ("1.5E-7", "1.5E-7"),
+            ("-1.2345678e-108", "-1…e-108"),
+            ("-123456789e-8", "-1.234…e0"),
+            ("-12.3456789e-8", "-1.23…e-7"),
+            ("-1.2345678e-0000000008", "-1.23…e-8"),
+            ("-0.000000000001234e13", "-1.234e1"),
+            ("\u{2212}1.2345678e8", "-1.234…e8"),
+            ("-9.411764705", "-9.41176…"),
+            ("-10.93284", "-10.93284"),
+            ("-1234567.25", "-1.234…e6"),
+            ("1234567890", "1.2345…e9"),
+            ("-100000000", "-1e8"),
+            ("0.0000000000", "0"),
+            ("-0.0000000012", "-1.2e-9"),
+            ("-00000000012", "-12"),
+            ("-1.2.3456789e-8", "-1.2.345…"),
+            ("1234567890e400", "12345678…"),
+        ] {
+            let nine = |text: &str| text.chars().count() <= 9;
+            assert_eq!(bound_at_rest(typed, '.', nine), shown, "{typed}");
+            let (typed, shown) = (typed.replace('.', ","), shown.replace('.', ","));
+            assert_eq!(bound_at_rest(&typed, ',', nine), shown, "{typed}");
+        }
+    }
+
+    /// Typed and applied, and once the options are opened again, a bound too
+    /// long for its field says so; the graph has the whole number.
+    #[test]
+    fn a_long_bound_applied_shows_that_it_is_cut() {
+        let typed = ["-1234567,25", "1234567890", "-100000000", "10,93284756"];
+        let shown = ["-1,23…e6", "1,23…e9", "-1e8", "10,932…"];
+        let mut g = GraphPage::build(session::from_list("x"), None, ',');
+        let apply = |g: &mut GraphPage| {
+            for (i, typed) in typed.into_iter().enumerate() {
+                let field = g.field(range_field(i)).unwrap();
+                field.select_all();
+                typed.chars().for_each(|c| field.type_in(&c.to_string()));
+            }
+            g.apply_ranges();
+        };
+        let applied = bounds_drawn(&mut g, apply);
+        let opened = bounds_drawn(&mut g, |_| {});
+        for fields in [applied, opened] {
+            let (whole, drawn): (Vec<_>, Vec<_>) =
+                fields.into_iter().map(|(_, e, ink)| (e, ink.text)).unzip();
+            assert_eq!(whole, typed);
+            assert_eq!(drawn, shown);
+        }
+        let vp = g.vp.unwrap();
+        let bounds = [vp.x_min, vp.x_max, vp.y_min, vp.y_max];
+        assert_eq!(bounds, [-1234567.25, 1234567890.0, -1e8, 10.93284756]);
+    }
+
+    /// As it was left after typing, the caret at its end, it is drawn whole
+    /// within its field; the text itself stays.
+    #[test]
+    fn a_long_bound_typed_is_drawn_within_its_field() {
+        for (typed, shown) in [
+            ("-1,2345678e-108", "-1…e-108"),
+            ("-9,87654321e-300", "-9…e-300"),
+            ("-4e-0000000000300", "-4e-300"),
+            ("-1,2345678e-0000000008", "-1,2…e-8"),
+        ] {
+            let mut g = GraphPage::build(session::from_list("x"), None, ',');
+            let bounds = bounds_drawn(&mut g, |g| g.ranges[0].set_text(typed));
+            let (field, bound, drawn) = &bounds[0];
+            assert_eq!((bound.as_str(), drawn.text.as_str()), (typed, shown));
+            let (from, to) = (field.x + ctl::FIELD_PAD_X, field.right() - ctl::FIELD_PAD_X);
+            assert!(drawn.x as f32 >= from - 1.0, "{typed}: {drawn:?}");
+            assert!((drawn.x + drawn.w) as f32 <= to + 1.0, "{typed}: {drawn:?}");
+        }
     }
 }

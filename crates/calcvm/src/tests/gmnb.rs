@@ -111,6 +111,32 @@ fn word_size_truncates_through_the_engine() {
     assert_eq!(vm.radix_value(Radix::Dec), "-1");
 }
 
+/// The base already chosen, chosen again, leaves the number being typed and
+/// an error alone, as Windows' radio button does; another base ends both.
+#[test]
+fn choosing_the_current_base_does_nothing() {
+    for (radix, button) in [(Radix::Dec, B::DecButton), (Radix::Hex, B::HexButton)] {
+        let mut vm = programmer();
+        vm.set_radix(radix);
+        vm.press(B::One);
+        vm.set_radix(radix);
+        vm.press(B::Two);
+        vm.press(button);
+        vm.press(B::Three);
+        assert_eq!(vm.display_value(), "123");
+        vm.set_radix(Radix::Oct);
+        vm.press(B::Four);
+        assert_eq!(vm.display_value(), "4");
+
+        press_all(&mut vm, &[B::Divide, B::Zero, B::Equals]);
+        assert!(vm.is_error());
+        vm.set_radix(Radix::Oct);
+        assert!(vm.is_error());
+        vm.set_radix(radix);
+        assert!(!vm.is_error());
+    }
+}
+
 #[test]
 fn binary_display_is_padded_to_nibbles() {
     let mut vm = programmer();

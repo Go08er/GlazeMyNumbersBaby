@@ -4331,6 +4331,12 @@ window.gmnb.own-field spinbutton.wc-spin > text {
   min-height: 0;
   outline: none;
 }
+/* Three digits in a narrow window (appcore's OFFSET_NARROW_PAD_X). */
+window.gmnb .wc-narrow-offsets spinbutton.wc-spin > text,
+window.gmnb.own-field .wc-narrow-offsets spinbutton.wc-spin > text {
+  padding-left: 4px;
+  padding-right: 4px;
+}
 
 /* control icon_button spinbutton.wc-spin>button scope=window.gmnb */
 window.gmnb spinbutton.wc-spin>button {
@@ -5558,6 +5564,9 @@ window.gmnb.own-button .wc-inert dialog button:not(.flat):not(.circular):not(.im
   background-size: var(--gmnb-converter-marker-width) var(--gmnb-converter-marker-height);
   background-repeat: no-repeat;
 }
+.wc-conv-field.wc-active > .wc-conv-marker:dir(rtl) {
+  background-position: right bottom;
+}
 
 /* The values (widgets/display.rs draws them at the style's font, or the
    theme's display layer does). */
@@ -6190,12 +6199,6 @@ box.wc-chip.wc-chip-whimsy:disabled pathicon {
   color: var(--gmnb-converter-chip-checked-icon-color);
 }
 /* end control */
-
-.wc-supp > flowboxchild {
-  padding: 0;
-  margin: 0;
-  background: none;
-}
 
 /* -------------------------------------------------------- graphing */
 

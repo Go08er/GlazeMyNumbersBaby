@@ -12,9 +12,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use appcore::metrics::{controls as ctl, converter as mc, text as txt};
 use gmnb_theme::Style;
-use gmnb_theme::types::{Font, Spacing, Value};
+use gmnb_theme::types::{Control, Font, Spacing, Value};
 use gtk::{gio, glib};
-use unitconv::{ConverterMode, NetworkAccessBehavior, UnitConverterViewModel};
+use unitconv::{ConverterMode, NetworkAccessBehavior, SupplementaryResult, UnitConverterViewModel};
 
 use super::{Ctx, Page};
 use crate::menu;
@@ -22,10 +22,15 @@ use crate::widgets::display::{Change, Display};
 use crate::widgets::fit::{self, Align, FitLabel, Prefix, SizeBin, Texts, pango_font};
 use crate::widgets::icon::{PathIcon, paths};
 use crate::widgets::keypad::{self, Keypad};
+use crate::widgets::value_rows::ValueRows;
+use crate::widgets::width_bin::FixedBin;
 use appcore::KeyPress;
 use appcore::input::{self, ClosedList};
 use appcore::keys::{self, conv};
 use appcore::modes::ViewMode;
+
+/// Over the values in other units.
+const ABOUT: &str = "About equal to";
 
 struct Field {
     /// The value's 58 px strip (`converter.field`; `checked` while it is
@@ -46,7 +51,7 @@ pub struct ConverterPage {
     column: gtk::Box,
     f1: Field,
     f2: Field,
-    supp: gtk::FlowBox,
+    supp: ValueRows,
     supp_header: FitLabel,
     /// The page's lines of text, set in the style's fonts.
     texts: Texts,
@@ -59,6 +64,8 @@ pub struct ConverterPage {
     refresh: gtk::Button,
     spinner: adw::Spinner,
     keypad: Keypad,
+    /// The keypad's room, however much it would like (a theme's digits).
+    keypad_bin: FixedBin,
     /// The style the page was last laid out for.
     style: RefCell<Option<Rc<Style>>>,
     syncing: Cell<bool>,
@@ -74,14 +81,17 @@ pub struct ConverterPage {
     showing: Cell<bool>,
 }
 
-fn field(label: &str) -> Field {
+fn field() -> Field {
     // A control too: picked (pointer or assistive technology), it is the
     // field typed into.
     let value = Display::line_button();
     value.add_css_class("wc-conv-value");
     value.set_hexpand(true);
-    // The marker: a bar at the bottom left, drawn as a sized background
-    // of the strip's inner box while the field is the one typed into.
+    // Above its unit, which is on the right in a language read that way.
+    value.set_align_end(value.direction() == gtk::TextDirection::Rtl);
+    // The marker: a bar at the bottom, on the value's side, drawn as a
+    // sized background of the strip's inner box while the field is the one
+    // typed into.
     let marker = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     marker.add_css_class("wc-conv-marker");
     let inner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -106,13 +116,14 @@ fn field(label: &str) -> Field {
     dropdown.set_size_request(-1, mc::UNIT_H as i32);
     // GTK names the drop-down after the unit it shows (a labelled-by
     // relation, which outranks a label), as upstream's reads; which field
-    // it is goes in its description.
-    dropdown.update_property(&[gtk::accessible::Property::Description(label)]);
+    // it is goes in its description (`ConverterPage::sync`).
     unit_button(&dropdown);
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.add_css_class("wc-conv-field");
     frame.set_size_request(-1, mc::FIELD_H as i32);
     marker.set_vexpand(true);
+    // No higher than that: the page's spare height is the last rows'.
+    frame.set_vexpand(false);
     frame.append(&marker);
     Field {
         frame,
@@ -291,6 +302,56 @@ fn combo_keys(dropdown: &gtk::DropDown, opened: impl Fn(bool) + 'static) {
     list.add_controller(keys);
 }
 
+/// A value under "About equal to", read as `name` alone.
+fn value_box(text: &str, name: &str) -> gtk::Box {
+    let label = gtk::Label::builder()
+        .label(text)
+        .tooltip_text(name)
+        .hexpand(true)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    let chip = gtk::Box::builder()
+        .accessible_role(gtk::AccessibleRole::Label)
+        .spacing(6)
+        .height_request(mc::CHIP_H as i32)
+        .css_classes(["wc-chip"])
+        .build();
+    chip.append(&label);
+    chip.update_property(&[gtk::accessible::Property::Label(name)]);
+    chip
+}
+
+/// How wide `text` is in `font`.
+fn text_width(widget: &impl IsA<gtk::Widget>, text: &str, font: &Font) -> f32 {
+    let (fd, attrs) = pango_font(font, font.size);
+    let layout = widget.create_pango_layout(Some(text));
+    layout.set_font_description(Some(&fd));
+    layout.set_attributes(Some(&attrs));
+    let (_, logical) = layout.extents();
+    logical.width() as f32 / gtk::pango::SCALE as f32
+}
+
+/// The width the text of a value under "About equal to" keeps, if the
+/// theme's `chip` has another weight under the pointer: the widest one's.
+/// Growing there, a value could take the room of the one before it, and so
+/// slip from under the pointer and shrink again.
+fn kept_width(value: &gtk::Box, text: &str, whimsical: bool, chip: &Control) -> Option<i32> {
+    let own = chip.checked.font_weight.filter(|_| whimsical);
+    let rest = own.unwrap_or(chip.font.weight);
+    let pointed = [&chip.hover, &chip.active].map(|s| s.font_weight.unwrap_or(rest));
+    if pointed == [rest; 2] {
+        return None;
+    }
+    let width = |weight| {
+        let font = Font {
+            weight,
+            ..chip.font.clone()
+        };
+        text_width(value, text, &font).ceil() as i32
+    };
+    pointed.into_iter().chain([rest]).map(width).max()
+}
+
 /// Map GIO's view of connectivity onto the loader's behaviour enum.
 fn network_behavior(m: &gio::NetworkMonitor) -> NetworkAccessBehavior {
     appcore::converter::network_behavior(m.is_network_available(), m.is_network_metered())
@@ -300,8 +361,8 @@ impl ConverterPage {
     pub fn new(ctx: Rc<Ctx>) -> Rc<Self> {
         let vm = appcore::converter::view_model(crate::DATA_DIR, ctx.store.page_state("converter"));
 
-        let f1 = field("Input unit");
-        let f2 = field("Output unit");
+        let f1 = field();
+        let f2 = field();
         let swap_icon = PathIcon::new(paths::SWAP, ctl::ICON_BUTTON_ICON as i32);
         let swap = gtk::Button::builder()
             .child(&swap_icon)
@@ -322,23 +383,18 @@ impl ConverterPage {
 
         let texts = Texts::default();
         let supp_header = FitLabel::new();
-        supp_header.set_text("About equal to");
         supp_header.add_css_class("wc-conv-caption");
+        supp_header.align_as_read();
         supp_header.set_size_request(-1, mc::CAPTION_H as i32);
         texts.add(&supp_header, "converter.caption", 1.0);
         supp_header.set_margin_bottom((mc::CAPTION_STEP - mc::CAPTION_H) as i32);
-        let supp = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(64)
-            .row_spacing((mc::CHIP_ROW_STEP - mc::CHIP_H) as u32)
-            .column_spacing(mc::CHIP_GAP as u32)
-            .halign(gtk::Align::Start)
-            .css_classes(["wc-supp"])
-            .build();
+        let supp = ValueRows::new(&value_box("", ""));
+        supp.set_vexpand(true);
 
         let line = |class: &str, height: f32, path: &'static str, min: f32| {
             let l = FitLabel::new();
             l.add_css_class(class);
+            l.align_as_read();
             l.set_size_request(-1, height as i32);
             texts.add(&l, path, min);
             l
@@ -354,7 +410,8 @@ impl ConverterPage {
         status.set_hexpand(true);
         status.set_margin_bottom((mc::STATUS_STEP - mc::STATUS_H) as i32);
         // "Update rates", set as DGMNB sets it: centred in its button,
-        // which starts the gap after the time's text (to the fraction).
+        // which starts the gap after the time's text (to the fraction), on
+        // its other side in a language read from right to left.
         let refresh_text = FitLabel::drawn();
         refresh_text.set_text("Update rates");
         refresh_text.set_align(Align::Center);
@@ -370,12 +427,20 @@ impl ConverterPage {
                 let Some(after) = after.upgrade() else {
                     return (0.0, 0.0);
                 };
-                let end = gtk::graphene::Point::new(after.text_width(), 0.0);
-                let Some(end) = after.compute_point(l, &end) else {
+                let away = mc::REFRESH_GAP + mc::REFRESH_W / 2.0;
+                // No wider than its room: a time too long is drawn smaller.
+                let room = after.width() as f32;
+                let time = after.text_width().min(room);
+                let middle = if l.direction() == gtk::TextDirection::Rtl {
+                    room - time - away
+                } else {
+                    time + away
+                };
+                let middle = gtk::graphene::Point::new(middle, 0.0);
+                let Some(middle) = after.compute_point(l, &middle) else {
                     return (0.0, 0.0);
                 };
-                let middle = end.x() + mc::REFRESH_GAP + mc::REFRESH_W / 2.0;
-                (middle - l.width() as f32 / 2.0, 0.0)
+                (middle.x() - l.width() as f32 / 2.0, 0.0)
             });
         }
         let refresh = gtk::Button::builder()
@@ -408,7 +473,6 @@ impl ConverterPage {
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.add_css_class("wc-plain");
-        column.set_valign(gtk::Align::Start);
         column.append(&f1.frame);
         column.append(&f1.dropdown);
         column.append(&swap);
@@ -430,7 +494,8 @@ impl ConverterPage {
 
         let layout = gtk::Box::new(gtk::Orientation::Vertical, 0);
         layout.append(&values);
-        layout.append(&keypad);
+        let keypad_bin = FixedBin::new(&keypad);
+        layout.append(&keypad_bin);
         let root = SizeBin::new(&layout);
 
         let page = Rc::new(ConverterPage {
@@ -452,6 +517,7 @@ impl ConverterPage {
             refresh: refresh.clone(),
             spinner,
             keypad: keypad.clone(),
+            keypad_bin,
             style: RefCell::new(None),
             syncing: Cell::new(false),
             told: RefCell::new(None),
@@ -562,7 +628,8 @@ impl ConverterPage {
                 let (weak, v) = (weak.clone(), value.downgrade());
                 let copy = move || {
                     if let Some(p) = weak.upgrade() {
-                        p.copy_value();
+                        let text = p.vm.borrow().shown_copy_text();
+                        p.ctx.copy_to_clipboard(&text);
                     }
                 };
                 // Through the window, as Ctrl+V.
@@ -675,11 +742,8 @@ impl ConverterPage {
         // page's margin (and of the gap before the keypad) is inside the
         // view instead, where the ring isn't cut, the values and the
         // keypad staying put.
-        let ring = match style.get("converter.value") {
-            Some(Value::Record(r)) => match r.get("focus") {
-                Some(Value::FocusRing(f)) => (f.width + f.offset).max(0.0),
-                _ => 0.0,
-            },
+        let ring = match style.part("converter.value", "focus") {
+            Some(Value::FocusRing(f)) => (f.width + f.offset).max(0.0),
             _ => 0.0,
         };
         let wide = w as f32 >= mc::WIDE;
@@ -699,36 +763,33 @@ impl ConverterPage {
         self.layout.set_margin_bottom(m.bottom.round() as i32);
         self.layout.set_margin_start(m.left.round() as i32 - side);
         if wide {
-            self.keypad.set_margin_top(top);
-            self.keypad.set_margin_start(0);
-            self.keypad.set_margin_end(0);
+            self.keypad_bin.set_margin_top(top);
+            self.keypad_bin.set_margin_start(0);
+            self.keypad_bin.set_margin_end(0);
         } else {
-            self.keypad.set_margin_top(0);
-            self.keypad.set_margin_start(side);
-            self.keypad.set_margin_end(end);
+            self.keypad_bin.set_margin_top(0);
+            self.keypad_bin.set_margin_start(side);
+            self.keypad_bin.set_margin_end(end);
         }
         self.wide.set(wide);
         if wide {
             self.layout.set_orientation(gtk::Orientation::Horizontal);
             self.layout.set_spacing(gap_wide.round() as i32 - end);
             let pad_w = style.number("layout.converter.keypad_width").round() as i32;
-            self.keypad.set_size_request(pad_w, -1);
-            self.keypad.set_vexpand(true);
+            self.keypad_bin.set_width(pad_w);
+            self.keypad_bin.set_vexpand(true);
         } else {
             self.layout.set_orientation(gtk::Orientation::Vertical);
-            self.layout
-                .set_spacing(style.number("layout.converter.gap").round() as i32);
-            let area = h as f32 - m.top - m.bottom;
-            let needed = if self.vm.borrow().is_currency_current_category() {
-                mc::NEEDED_CURRENCY
-            } else {
-                mc::NEEDED
-            };
-            let pad_h = (area - needed)
+            let gap = style.number("layout.converter.gap").round() as i32;
+            self.layout.set_spacing(gap);
+            // Less the margins in whole pixels, as the page has them.
+            let area = h as f32 - m.top.round() - m.bottom.round();
+            let (values, ..) = self.column.measure(gtk::Orientation::Vertical, -1);
+            let pad_h = (area - (values - top + gap) as f32)
                 .min(area * mc::PAD_SHARE)
                 .clamp(mc::PAD_MIN_H, mc::PAD_MAX_H);
-            self.keypad.set_size_request(-1, pad_h.round() as i32);
-            self.keypad.set_vexpand(false);
+            self.keypad_bin.set_height(pad_h.round() as i32);
+            self.keypad_bin.set_vexpand(false);
         }
     }
 
@@ -787,6 +848,27 @@ impl ConverterPage {
         self.syncing.set(false);
     }
 
+    /// One of the values under "About equal to".
+    fn about_value(&self, r: &SupplementaryResult) -> gtk::Box {
+        let name = r.localized_automation_name();
+        let text = format!("{} {}", r.value, r.unit.abbreviation);
+        let chip = value_box(&text, &name);
+        let style = self.style.borrow();
+        let look = style.as_ref().and_then(|s| s.control("converter.chip"));
+        if let Some(width) = look.and_then(|c| kept_width(&chip, &text, r.is_whimsical(), c))
+            && let Some(label) = chip.first_child()
+        {
+            label.set_width_request(width);
+        }
+        if r.is_whimsical() {
+            chip.add_css_class("wc-chip-whimsy");
+            if self.whimsy_icon.get() {
+                chip.prepend(&PathIcon::new(paths::SPARKLE, 14));
+            }
+        }
+        chip
+    }
+
     /// Push VM state into widgets. `active` and `other`: how the value
     /// typed into and the one converted to have changed, for a theme's
     /// `display` layer (and its `result` event).
@@ -838,12 +920,7 @@ impl ConverterPage {
             }
             // DGMNB's unit button: the unit's width and room for the arrow.
             if let (Some(u), Some(font)) = (unit, &unit_font) {
-                let (fd, attrs) = pango_font(font, font.size);
-                let layout = f.dropdown.create_pango_layout(Some(&u.name));
-                layout.set_font_description(Some(&fd));
-                layout.set_attributes(Some(&attrs));
-                let (_, logical) = layout.extents();
-                let text = logical.width() as f32 / gtk::pango::SCALE as f32;
+                let text = text_width(&f.dropdown, &u.name, font);
                 f.dropdown
                     .set_size_request((text + mc::UNIT_ARROW).ceil() as i32, mc::UNIT_H as i32);
             }
@@ -860,6 +937,9 @@ impl ConverterPage {
                 .update_property(&[gtk::accessible::Property::Label(&name)]);
             f.value
                 .update_state(&[gtk::accessible::State::Selected(Some(is_active))]);
+            let role = appcore::converter::unit_role(is_active);
+            f.dropdown
+                .update_property(&[gtk::accessible::Property::Description(role)]);
             // The second value is told when what it says changes, as
             // upstream's is a polite live region (Value2,
             // UnitConverter.xaml:595-599; the first is not) and DGMNB's
@@ -891,43 +971,36 @@ impl ConverterPage {
 
         let currency = vm.is_currency_current_category();
         self.currency_box.set_visible(currency);
+        // Its lines are as high as they are; the other values' rows fill
+        // the page.
+        self.column.set_valign(if currency {
+            gtk::Align::Start
+        } else {
+            gtk::Align::Fill
+        });
+        // Their room is kept while there is no value.
+        self.supp_header.set_visible(!currency);
+        self.supp.set_visible(!currency);
         if currency {
             self.ratio.set_text(vm.currency_ratio_equality());
             self.timestamp.set_text(vm.currency_timestamp());
             let status = vm.currency_status();
             let text = status.text();
-            self.status.set_visible(!text.is_empty());
             self.status.set_text(&text);
+            if self.status.get_visible() == text.is_empty() {
+                self.status.set_visible(!text.is_empty());
+                self.lay_out();
+            }
             self.refresh
                 .set_visible(status.refresh_visible() || !vm.is_currency_fetch_in_flight());
         }
 
-        while let Some(c) = self.supp.first_child() {
-            self.supp.remove(&c);
-        }
         let results = vm.supplementary_results();
-        let show = vm.supplementary_visible() && !results.is_empty();
-        self.supp_header.set_visible(show);
-        self.supp.set_visible(show);
-        for r in results {
-            let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            chip.add_css_class("wc-chip");
-            chip.set_size_request(-1, mc::CHIP_H as i32);
-            if r.is_whimsical() {
-                chip.add_css_class("wc-chip-whimsy");
-                if self.whimsy_icon.get() {
-                    chip.append(&PathIcon::new(paths::SPARKLE, 14));
-                }
-            }
-            let l = gtk::Label::new(Some(&format!("{} {}", r.value, r.unit.abbreviation)));
-            l.set_hexpand(true);
-            l.set_tooltip_text(Some(&r.localized_automation_name()));
-            chip.append(&l);
-            chip.update_property(&[gtk::accessible::Property::Label(
-                &r.localized_automation_name(),
-            )]);
-            self.supp.append(&chip);
-        }
+        let caption = if results.is_empty() { "" } else { ABOUT };
+        self.supp_header.set_text(caption);
+        let values = results.iter().map(|r| self.about_value(r));
+        let whimsical = results.last().is_some_and(|r| r.is_whimsical());
+        self.supp.set_values(values, whimsical);
 
         let negate = vm.current_category().is_some_and(|c| c.negate_visible());
         self.keypad.set_key_sensitive(conv::NEGATE, negate);
@@ -1007,7 +1080,8 @@ impl Page for ConverterHandle {
     }
 
     fn paste(&self, text: &str) {
-        appcore::converter::paste(&mut self.0.vm.borrow_mut(), text);
+        let separator = self.0.ctx.language_separator;
+        appcore::converter::paste(&mut self.0.vm.borrow_mut(), text, separator);
         self.0.sync(Change::Replace, Change::Result);
     }
 
@@ -1021,9 +1095,7 @@ impl Page for ConverterHandle {
 /// The values' font at their largest, and its weight in the field typed
 /// into (`converter.value`).
 fn value_font(style: &Style) -> Option<(Font, f32)> {
-    let Some(Value::Record(r)) = style.get("converter.value") else {
-        return None;
-    };
+    let r = style.parts("converter.value")?;
     let (Some(Value::Number(size)), Some(Value::Font(font)), Some(Value::Number(weight))) =
         (r.get("size"), r.get("font"), r.get("checked_weight"))
     else {

@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::schema::{Kind, ROWS};
+use crate::schema::{Holds, Kind, ROWS, Table};
 use crate::states::{COMBOS, FIELD_COMBOS, Finished};
 use crate::style::Style;
 use crate::types::*;
@@ -328,8 +328,20 @@ pub fn transform(scale: f32, rotate: f32) -> String {
 pub fn properties(style: &Style) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for row in ROWS {
-        if let Some(value) = style.get(row.path) {
-            emit(row.path, &row.kind, value, &mut out);
+        match &row.holds {
+            Holds::Todo(_) => {}
+            Holds::Value(kind, _) => {
+                if let Some(value) = style.get(row.path) {
+                    emit(row.path, kind, value, &mut out);
+                }
+            }
+            // One cleared with `false` (the converter's marker): its parts as
+            // nothing (transparent, zero), so the stylesheet can still name
+            // them.
+            Holds::Table(table) => match style.parts(row.path) {
+                Some(parts) => emit_parts(row.path, table, parts, &mut out),
+                None => emit_parts(row.path, table, &table.neutral(), &mut out),
+            },
         }
     }
     out
@@ -474,21 +486,17 @@ fn emit_field(out: &mut BTreeMap<String, String>, path: &str, f: &Field) {
 /// only Rust reads (booleans, words, standalone states, icons, paints)
 /// write nothing.
 pub fn emit(path: &str, kind: &Kind, value: &Value, out: &mut BTreeMap<String, String>) {
+    let kind = match kind {
+        Kind::Opt(optional) => &optional.kind(),
+        kind => kind,
+    };
     match (kind, value) {
         (Kind::Px(..), Value::Number(n)) => put(out, path, "", px(*n as f32)),
         (Kind::Num(..), Value::Number(n)) => put(out, path, "", num(*n as f32)),
         (Kind::Ms, Value::Number(n)) => put(out, path, "", format!("{}ms", num(*n as f32))),
         (_, Value::Color(c)) => put(out, path, "", color(*c)),
-        (Kind::Opt(inner), Value::Absent) => match inner {
-            Kind::Color => put(out, path, "", "transparent".into()),
-            Kind::Border => put(out, path, "", "none".into()),
-            // A table cleared with `false` (the converter's marker): its
-            // parts as nothing (transparent, zero), so the stylesheet can
-            // still name them.
-            Kind::Record(_) => emit(path, inner, &crate::schema::neutral(inner), out),
-            _ => {}
-        },
-        (Kind::Opt(inner), present) => emit(path, inner, present, out),
+        (Kind::Color, Value::Absent) => put(out, path, "", "transparent".into()),
+        (Kind::Border, Value::Absent) => put(out, path, "", "none".into()),
         (_, Value::Fill(f)) => emit_fill(out, path, "", f),
         (Kind::TextShadows, Value::Shadows(s)) => put(out, path, "", text_shadow(s)),
         (_, Value::Shadows(s)) => put(out, path, "", box_shadow(None, s)),
@@ -540,14 +548,13 @@ pub fn emit(path: &str, kind: &Kind, value: &Value, out: &mut BTreeMap<String, S
             let shadow = st.shadow.clone().unwrap_or_default();
             put(out, path, "shadow", box_shadow(border.as_ref(), &shadow));
         }
-        (Kind::Record(parts), Value::Record(fields)) => {
-            for (name, k) in *parts {
-                if let Some(v) = fields.get(name) {
-                    emit(&format!("{path}.{name}"), k, v, out);
-                }
-            }
-        }
         _ => {}
+    }
+}
+
+fn emit_parts(path: &str, table: &Table, parts: &Parts, out: &mut BTreeMap<String, String>) {
+    for (name, kind) in table.parts {
+        emit(&format!("{path}.{name}"), kind, &parts[name], out);
     }
 }
 

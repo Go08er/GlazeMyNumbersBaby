@@ -13,6 +13,7 @@ use mlua::{Function, Lua, LuaString, RegistryKey, Table, Value};
 
 use crate::engine::Engine;
 use crate::error::classify;
+use crate::value::{At, Node};
 use crate::{FunctionHandle, ThemeError, ThemeValue};
 
 /// What a function met in a value becomes.
@@ -34,15 +35,20 @@ pub(crate) fn read(
     value: Value,
     functions: Functions<'_>,
 ) -> Result<ThemeValue, ThemeError> {
+    // (What a hook that returns nothing gives, each frame: no list is made.)
+    if value.is_nil() {
+        return Ok(ThemeValue::default());
+    }
     let mut r = Reader {
         lua,
         functions,
+        made: ThemeValue::default(),
         handles: HashMap::new(),
         open: Vec::new(),
         inside: HashSet::new(),
     };
     match r.walk(value) {
-        Ok(v) => Ok(v),
+        Ok(top) => Ok(r.made.finished(top)),
         Err(fail) => {
             let path: Vec<&Seg> = r.open.iter().filter_map(|o| o.at.as_ref()).collect();
             Err(fail.located(&path))
@@ -53,6 +59,8 @@ pub(crate) fn read(
 struct Reader<'a> {
     lua: &'a Lua,
     functions: Functions<'a>,
+    /// What is read, what a table holds before the table.
+    made: ThemeValue,
     /// Functions already given a handle in this conversion.
     handles: HashMap<*const c_void, FunctionHandle>,
     /// The tables being read, outermost first.
@@ -73,24 +81,25 @@ struct Open {
 
 enum Children {
     /// A list of `n`, read from 1.
-    List { n: usize, out: Vec<ThemeValue> },
+    List { n: usize, out: Vec<At> },
     /// A table's keys, in order, and what was read of them.
     Table {
         keys: std::vec::IntoIter<String>,
-        out: BTreeMap<String, ThemeValue>,
+        out: BTreeMap<String, At>,
     },
 }
 
 impl Reader<'_> {
-    fn walk(&mut self, root: Value) -> Result<ThemeValue, Fail> {
+    /// Reads `root`: where it is in what was made.
+    fn walk(&mut self, root: Value) -> Result<At, Fail> {
         let mut next = Some(root);
         loop {
-            let mut done = None;
-            match next.take() {
-                Some(Value::Table(t)) => done = self.open(t)?,
-                Some(other) => done = Some(self.leaf(other)?),
-                None => {}
-            }
+            let node = match next.take() {
+                Some(Value::Table(t)) => self.open(t)?,
+                Some(other) => Some(self.leaf(other)?),
+                None => None,
+            };
+            let mut done = node.map(|node| self.made.add(node));
             // Hand what is done to the table it is in, and find the next
             // child: the walk is over when no table is open.
             loop {
@@ -126,14 +135,14 @@ impl Reader<'_> {
                     }
                     None => {
                         let Some(closed) = self.open.pop() else {
-                            return Ok(ThemeValue::Nil);
+                            return Ok(At::default());
                         };
                         self.inside.remove(&closed.address);
                         let _ = self.lua.remove_registry_value(closed.table);
-                        done = Some(match closed.children {
-                            Children::List { out, .. } => ThemeValue::Array(out),
-                            Children::Table { out, .. } => ThemeValue::Map(out),
-                        });
+                        done = Some(self.made.add(match closed.children {
+                            Children::List { out, .. } => Node::Array(out),
+                            Children::Table { out, .. } => Node::Map(out),
+                        }));
                     }
                 }
             }
@@ -142,7 +151,7 @@ impl Reader<'_> {
 
     /// Starts reading table `t`: its keys are read and checked, and it is
     /// opened. `Some`: the empty table, done at once.
-    fn open(&mut self, t: Table) -> Result<Option<ThemeValue>, Fail> {
+    fn open(&mut self, t: Table) -> Result<Option<Node>, Fail> {
         let address = t.to_pointer();
         if self.inside.contains(&address) {
             return Err(Fail::unsupported("a table inside itself (a cycle)".into()));
@@ -176,7 +185,7 @@ impl Reader<'_> {
             return Err(fail);
         }
         if count == 0 {
-            return Ok(Some(ThemeValue::Map(BTreeMap::new())));
+            return Ok(Some(Node::Map(BTreeMap::new())));
         }
         let children = if names.is_empty() {
             // (Keys are unique: all of 1 to n, and n of them, are each.)
@@ -221,19 +230,19 @@ impl Reader<'_> {
         Ok(None)
     }
 
-    fn leaf(&mut self, v: Value) -> Result<ThemeValue, Fail> {
+    fn leaf(&mut self, v: Value) -> Result<Node, Fail> {
         Ok(match v {
-            Value::Nil => ThemeValue::Nil,
-            Value::Boolean(b) => ThemeValue::Bool(b),
-            Value::Integer(i) => ThemeValue::Int(i),
-            Value::Number(n) if n.is_finite() => ThemeValue::Number(n),
+            Value::Nil => Node::Nil,
+            Value::Boolean(b) => Node::Bool(b),
+            Value::Integer(i) => Node::Int(i),
+            Value::Number(n) if n.is_finite() => Node::Number(n),
             Value::Number(n) => {
                 return Err(Fail::unsupported(format!(
                     "the number {n} (only finite numbers are taken)"
                 )));
             }
-            Value::String(s) => ThemeValue::String(string(&s)?),
-            Value::Function(f) => ThemeValue::Function(self.function(f)?),
+            Value::String(s) => Node::String(string(&s)?),
+            Value::Function(f) => Node::Function(self.function(f)?),
             other => return Err(Fail::unsupported(format!("a {} value", other.type_name()))),
         })
     }
@@ -308,7 +317,7 @@ fn is_plain(k: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Engine, ThemeError, ThemeValue};
+    use crate::{Engine, Given, ThemeError, ThemeValue};
 
     fn load(source: &str) -> Result<ThemeValue, ThemeError> {
         Engine::new().unwrap().load("=t", source)
@@ -326,26 +335,24 @@ mod tests {
         ))
         .unwrap();
         let mut depth = 0;
-        let mut at = &v;
-        while let ThemeValue::Array(list) = at {
+        let mut at = v.given();
+        while let Given::Array(list) = at {
             depth += 1;
-            at = &list[0];
+            [at] = list.exactly().unwrap();
         }
         assert_eq!(depth, DEEP);
-        assert_eq!(at.get("k").and_then(ThemeValue::as_str), Some("end"));
+        assert_eq!(at.get("k").and_then(Given::as_str), Some("end"));
         let wide = load(
             "local t = {} for i = 1, 20000 do t[i] = { name = 'n' .. i, tag = tostring(i) } end \
              return t",
         )
         .unwrap();
-        let ThemeValue::Array(list) = &wide else {
+        let Given::Array(list) = wide.given() else {
             panic!("{:?}", wide.type_name())
         };
         assert_eq!(list.len(), 20_000);
-        assert_eq!(
-            list[19_999].get("name").and_then(ThemeValue::as_str),
-            Some("n20000")
-        );
+        let last = list.iter().last().unwrap();
+        assert_eq!(last.get("name").and_then(Given::as_str), Some("n20000"));
     }
 
     /// A table inside itself, however deep, is refused, saying where; the

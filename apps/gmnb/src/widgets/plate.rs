@@ -157,10 +157,7 @@ pub fn widget(plate: &Plate, graph: bool) -> gtk::Widget {
     if let Some(hub) = Hub::current() {
         hub.subscribe_style(&obj, move |obj, style| {
             obj.set_visible(!style.fill(fill).0.is_empty());
-            let radius = if graph
-                && let Some(Value::Record(pad)) = style.get("keys.pad")
-                && let Some(Value::Radius(r)) = pad.get("radius")
-            {
+            let radius = if graph && let Some(Value::Radius(r)) = style.part("keys.pad", "radius") {
                 *r
             } else {
                 style.radius("keys.radius")

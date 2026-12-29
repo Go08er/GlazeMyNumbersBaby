@@ -20,7 +20,7 @@
 //!   the module starts afresh at its next call), in Luau's words where Luau
 //!   has the same check.
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -32,9 +32,10 @@ use super::{
 };
 use crate::draw::{self, BlendMode, Op, PictureDraw, Shared, Stroke};
 use crate::picture::{ImageId, PictureKind};
+use crate::sound::{declare_file, declare_synth};
 use crate::tokens::{Colors, Tokens};
 use crate::types::Rgba;
-use crate::{Ctx, ThemeValue};
+use crate::{Ctx, Given, List, ThemeValue};
 
 /// Every name this file adds to [`super::IMPORTS`].
 pub(super) const IMPORTS: &[&str] = &[
@@ -247,14 +248,18 @@ fn ctx_base(c: &mut Caller<'_, Data>) -> Result<(Rc<Tokens>, f32)> {
 
 /// Declares a sound through the theme's engine (`gmnb.synth`, `gmnb.sound`):
 /// its id, 0 for none.
-fn declare(c: &mut Caller<'_, Data>, what: &str, entry: ThemeValue) -> Result<i32> {
+fn declare(
+    c: &mut Caller<'_, Data>,
+    what: &str,
+    sound: impl FnOnce(&mlua::Lua) -> mlua::Result<Option<i64>>,
+) -> Result<i32> {
     let lua = host(c)?
         .setup
         .lua
         .as_ref()
         .and_then(mlua::WeakLua::try_upgrade)
         .ok_or_else(|| fail(format!("{what}: the theme has no engine to make sounds in")))?;
-    let id = crate::sound::declare_one(&lua, &entry).map_err(|e| fail(format!("{what}: {e}")))?;
+    let id = sound(&lua).map_err(|e| fail(format!("{what}: {e}")))?;
     Ok(id.and_then(|id| i32::try_from(id).ok()).unwrap_or(0))
 }
 
@@ -542,7 +547,8 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
             let radius = draw::radius_of(what, [tl, tr, br, bl]).map_err(mlua_error)?;
             let tree = value(&mut c, what, shadow)?;
             let mut rec = s.recorder.borrow_mut();
-            let shadow = draw::shadow_tree(what, &tree.unwrap_or_default()).map_err(mlua_error)?;
+            let shadow =
+                draw::shadow_tree(what, tree.unwrap_or_default().given()).map_err(mlua_error)?;
             rec.push(
                 what,
                 Op::Shadow {
@@ -561,18 +567,18 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, list: i32| -> Result<()> {
             let what = "push_shadow";
             let s = shared(&mut c)?;
-            let mut tree = value(&mut c, what, list)?;
-            let entries = match tree.as_mut() {
-                Some(ThemeValue::Array(entries)) => std::mem::take(entries),
+            let tree = value(&mut c, what, list)?.unwrap_or_default();
+            let entries = match tree.given() {
+                Given::Array(entries) => entries,
                 // A table that isn't a list holds none.
-                Some(ThemeValue::Map(_)) => Vec::new(),
+                Given::Map(_) => List::EMPTY,
                 _ => return Err(fail("draw:push_shadow: expected a list of shadows")),
             };
             draw::shadow_count(what, entries.len()).map_err(mlua_error)?;
             let mut rec = s.recorder.borrow_mut();
             rec.ready(what).map_err(mlua_error)?;
             let mut shadows = Vec::with_capacity(entries.len());
-            for entry in &entries {
+            for entry in entries.iter() {
                 shadows.push(draw::shadow_tree(what, entry).map_err(mlua_error)?);
             }
             draw::push_shadows(&mut rec, shadows).map_err(mlua_error)
@@ -839,9 +845,8 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         "sound_synth",
         |mut c: Caller<'_, Data>, recipe: i32| -> Result<i32> {
             let what = "sound_synth";
-            let recipe = value(&mut c, what, recipe)?.unwrap_or(ThemeValue::Nil);
-            let entry = ThemeValue::Map(BTreeMap::from([("synth".to_string(), recipe)]));
-            declare(&mut c, what, entry)
+            let recipe = value(&mut c, what, recipe)?.unwrap_or_default();
+            declare(&mut c, what, |lua| declare_synth(lua, recipe.given()))
         },
     )?;
     // `gmnb.sound(file, { gain })`: `gain` NaN for none.
@@ -851,11 +856,10 @@ pub(super) fn add(l: &mut Linker<Data>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Data>, at: i32, len: i32, gain: f64| -> Result<i32> {
             let what = "sound_file";
             let file = utf8(&mut c, what, at, len)?;
-            let mut entry = BTreeMap::from([("file".to_string(), ThemeValue::String(file))]);
-            if !gain.is_nan() {
-                entry.insert("gain".into(), ThemeValue::Number(gain));
-            }
-            declare(&mut c, what, ThemeValue::Map(entry))
+            let gain = (!gain.is_nan()).then_some(Given::Number(gain));
+            declare(&mut c, what, |lua| {
+                declare_file(lua, Given::String(&file), gain)
+            })
         },
     )?;
     Ok(())

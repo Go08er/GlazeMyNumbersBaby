@@ -25,8 +25,8 @@
 //! # As Luau's converter reads a Luau value
 //!
 //! - A number (3) must be finite. A whole one in `i64`'s range is an
-//!   [`ThemeValue::Int`] (mlua's rule: the same bits as the integer, so
-//!   `-0.0` stays a number), any other a [`ThemeValue::Number`]. An integer
+//!   [`Given::Int`](crate::Given::Int) (mlua's rule: the same bits as the integer, so
+//!   `-0.0` stays a number), any other a [`Given::Number`](crate::Given::Number). An integer
 //!   (7) is an `Int`.
 //! - An empty list or table is an empty map, as Luau's empty table is.
 //! - Nil only stands alone (a hook that returns nothing): a Luau table
@@ -48,6 +48,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::value::{At, Node};
 use crate::{ThemeError, ThemeValue};
 
 pub const NIL: u8 = 0;
@@ -98,10 +99,11 @@ pub fn decode(frame: &[u8]) -> Result<ThemeValue, ThemeError> {
     let mut d = Decoder {
         bytes: body,
         at: 0,
+        made: ThemeValue::default(),
         open: Vec::new(),
     };
-    let value = match d.value() {
-        Ok(v) => v,
+    let top = match d.value() {
+        Ok(top) => top,
         Err(m) => {
             let path: Vec<&Seg> = d.open.iter().filter_map(|o| o.at.as_ref()).collect();
             return Err(located(m, &path));
@@ -113,12 +115,14 @@ pub fn decode(frame: &[u8]) -> Result<ThemeValue, ThemeError> {
             body.len() - d.at
         )));
     }
-    Ok(value)
+    Ok(d.made.finished(top))
 }
 
 struct Decoder<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// What is read, what a list or a table holds before it.
+    made: ThemeValue,
     /// The lists and tables being read, outermost first.
     open: Vec<Open>,
 }
@@ -133,8 +137,8 @@ struct Open {
 }
 
 enum Made {
-    List(Vec<ThemeValue>),
-    Table(BTreeMap<String, ThemeValue>),
+    List(Vec<At>),
+    Table(BTreeMap<String, At>),
 }
 
 impl Decoder<'_> {
@@ -172,22 +176,22 @@ impl Decoder<'_> {
     }
 
     /// The value at the start, its lists and tables read from a stack of
-    /// their own.
-    fn value(&mut self) -> Result<ThemeValue, String> {
+    /// their own: where it is in what was made.
+    fn value(&mut self) -> Result<At, String> {
         loop {
             // One value's start: a scalar is done; a list or table opens
             // (an empty one is done too).
             let alone = self.open.is_empty();
             let [tag] = self.array()?;
-            let mut done = match tag {
-                NIL if alone => Some(ThemeValue::Nil),
+            let node = match tag {
+                NIL if alone => Some(Node::Nil),
                 // (A Luau table can't hold one.)
                 NIL => return Err("nil inside a list or table".into()),
-                FALSE => Some(ThemeValue::Bool(false)),
-                TRUE => Some(ThemeValue::Bool(true)),
+                FALSE => Some(Node::Bool(false)),
+                TRUE => Some(Node::Bool(true)),
                 NUMBER => Some(number(f64::from_le_bytes(self.array()?))?),
-                INTEGER => Some(ThemeValue::Int(i64::from_le_bytes(self.array()?))),
-                STRING => Some(ThemeValue::String(self.string()?)),
+                INTEGER => Some(Node::Int(i64::from_le_bytes(self.array()?))),
+                STRING => Some(Node::String(self.string()?)),
                 LIST | TABLE => {
                     let n = self.count()?;
                     // Every entry takes a byte at least: a count past what is
@@ -196,7 +200,7 @@ impl Decoder<'_> {
                         return Err("it ends inside a value".into());
                     }
                     if n == 0 {
-                        Some(ThemeValue::Map(BTreeMap::new()))
+                        Some(Node::Map(BTreeMap::new()))
                     } else {
                         let made = if tag == TABLE {
                             Made::Table(BTreeMap::new())
@@ -213,6 +217,7 @@ impl Decoder<'_> {
                 }
                 other => return Err(format!("an unknown tag {other}")),
             };
+            let mut done = node.map(|node| self.made.add(node));
             // Hand what is done to the list or table it is in, and start
             // its next entry: the value is read when none is open.
             loop {
@@ -232,9 +237,11 @@ impl Decoder<'_> {
                     }
                 }
                 if top.left == 0 {
-                    done = self.open.pop().map(|o| match o.made {
-                        Made::List(out) => ThemeValue::Array(out),
-                        Made::Table(out) => ThemeValue::Map(out),
+                    done = self.open.pop().map(|o| {
+                        self.made.add(match o.made {
+                            Made::List(out) => Node::Array(out),
+                            Made::Table(out) => Node::Map(out),
+                        })
                     });
                     continue;
                 }
@@ -258,7 +265,7 @@ impl Decoder<'_> {
 
 /// A number as the converter takes a Luau number (mlua's rule for an
 /// integer: a whole number in `i64`'s range with the same bits as it).
-fn number(n: f64) -> Result<ThemeValue, String> {
+fn number(n: f64) -> Result<Node, String> {
     if !n.is_finite() {
         return Err(format!("the number {n} (only finite numbers are taken)"));
     }
@@ -267,10 +274,10 @@ fn number(n: f64) -> Result<ThemeValue, String> {
     if (-EDGE..EDGE).contains(&n) {
         let i = n as i64;
         if (i as f64).to_bits() == n.to_bits() {
-            return Ok(ThemeValue::Int(i));
+            return Ok(Node::Int(i));
         }
     }
-    Ok(ThemeValue::Number(n))
+    Ok(Node::Number(n))
 }
 
 enum Seg {
@@ -305,6 +312,7 @@ fn is_plain(k: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Given;
 
     /// A frame of `body`.
     fn framed(body: &[u8]) -> Vec<u8> {
@@ -356,45 +364,39 @@ mod tests {
 
     #[test]
     fn values_come_out_as_the_converter_makes_them() {
-        assert_eq!(ok(&[NIL]), ThemeValue::Nil);
-        assert_eq!(ok(&[TRUE]), ThemeValue::Bool(true));
-        assert_eq!(ok(&[FALSE]), ThemeValue::Bool(false));
+        assert_eq!(ok(&[NIL]).given(), Given::Nil);
+        assert_eq!(ok(&[TRUE]).given(), Given::Bool(true));
+        assert_eq!(ok(&[FALSE]).given(), Given::Bool(false));
         // Whole numbers are integers, as mlua reads a Luau number; -0.0,
         // fractions and 2^63 aren't.
-        assert_eq!(ok(&number(2.0)), ThemeValue::Int(2));
-        assert_eq!(ok(&number(-3.0)), ThemeValue::Int(-3));
+        assert_eq!(ok(&number(2.0)).given(), Given::Int(2));
+        assert_eq!(ok(&number(-3.0)).given(), Given::Int(-3));
         assert!(
-            matches!(ok(&number(-0.0)), ThemeValue::Number(n) if n.to_bits() == (-0.0f64).to_bits())
+            matches!(ok(&number(-0.0)).given(), Given::Number(n) if n.to_bits() == (-0.0f64).to_bits())
         );
-        assert_eq!(ok(&number(0.5)), ThemeValue::Number(0.5));
+        assert_eq!(ok(&number(0.5)).given(), Given::Number(0.5));
         assert_eq!(
-            ok(&number(-9.223372036854776e18)),
-            ThemeValue::Int(i64::MIN)
+            ok(&number(-9.223372036854776e18)).given(),
+            Given::Int(i64::MIN)
         );
         assert_eq!(
-            ok(&number(9.223372036854776e18)),
-            ThemeValue::Number(9.223372036854776e18)
+            ok(&number(9.223372036854776e18)).given(),
+            Given::Number(9.223372036854776e18)
         );
         let mut int = vec![INTEGER];
         int.extend_from_slice(&7i64.to_le_bytes());
-        assert_eq!(ok(&int), ThemeValue::Int(7));
-        assert_eq!(ok(&string("é")), ThemeValue::String("é".into()));
+        assert_eq!(ok(&int).given(), Given::Int(7));
+        assert_eq!(ok(&string("é")).given(), Given::String("é"));
         // The empty list and table are the empty map.
-        assert_eq!(ok(&list(&[])), ThemeValue::Map(BTreeMap::new()));
-        assert_eq!(ok(&table(&[])), ThemeValue::Map(BTreeMap::new()));
+        assert_eq!(ok(&list(&[])).given(), Given::EMPTY);
+        assert_eq!(ok(&table(&[])).given(), Given::EMPTY);
         let v = ok(&table(&[
             ("b", list(&[number(1.0), string("x")])),
             ("a", vec![TRUE]),
         ]));
         assert_eq!(
-            v,
-            ThemeValue::Map(BTreeMap::from([
-                ("a".into(), ThemeValue::Bool(true)),
-                (
-                    "b".into(),
-                    ThemeValue::Array(vec![ThemeValue::Int(1), ThemeValue::String("x".into())])
-                ),
-            ]))
+            format!("{v:?}"),
+            r#"Map({"a": Bool(true), "b": Array([Int(1), String("x")])})"#
         );
     }
 
@@ -480,13 +482,13 @@ mod tests {
         body.extend_from_slice(&table(&[("k", vec![TRUE])]));
         let v = ok(&body);
         let mut depth = 0;
-        let mut at = &v;
-        while let ThemeValue::Array(list) = at {
+        let mut at = v.given();
+        while let Given::Array(list) = at {
             depth += 1;
-            at = &list[0];
+            [at] = list.exactly().unwrap();
         }
         assert_eq!(depth, DEEP);
-        assert_eq!(at.get("k"), Some(&ThemeValue::Bool(true)));
+        assert_eq!(at.get("k"), Some(Given::Bool(true)));
         let copy = v.clone();
         assert!(copy == v);
         assert!(format!("{copy:?}").starts_with("Array([Array(["));

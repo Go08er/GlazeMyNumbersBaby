@@ -190,7 +190,10 @@ pub fn tree(nodes: &[Node], title: &str, focus: Option<Id>, scale: f64) -> TreeU
 /// Text interface offers, if the node supports it.
 #[cfg(test)]
 pub fn exported(nodes: &[Node]) -> Vec<(Role, String, Option<String>)> {
-    fn walk(n: accesskit_consumer::NodeRef, out: &mut Vec<(Role, String, Option<String>)>) {
+    let tree = accesskit_consumer::Tree::new(tree(nodes, "test", None, 1.0), false);
+    let mut out = Vec::new();
+    let mut todo = vec![tree.state().root()];
+    while let Some(n) = todo.pop() {
         let name = if n.label_comes_from_value() {
             n.value()
         } else {
@@ -198,13 +201,9 @@ pub fn exported(nodes: &[Node]) -> Vec<(Role, String, Option<String>)> {
         };
         let text = n.supports_text_ranges().then(|| n.document_range().text());
         out.push((n.role(), name.unwrap_or_default(), text));
-        for c in n.children() {
-            walk(c, out);
-        }
+        // The first of them next.
+        todo.extend(n.children().rev());
     }
-    let tree = accesskit_consumer::Tree::new(tree(nodes, "test", None, 1.0), false);
-    let mut out = Vec::new();
-    walk(tree.state().root(), &mut out);
     out
 }
 
@@ -1610,7 +1609,7 @@ mod tests {
             assert_eq!(said(&mut p, "{escape}"), [count(0)]);
             // A paste that opens and closes one: both changes, in the
             // order they came, the display's between them.
-            p.paste("(1)");
+            p.paste("(1)", '.');
             assert_eq!(
                 hear(&mut p).1,
                 [count(1), "Display is 1".to_string(), count(0)],
@@ -1834,12 +1833,12 @@ mod tests {
         }
     }
 
-    /// The header's window controls aren't focused by a click, as GTK's
-    /// (which can't take the focus at all): with the focus where it was,
-    /// Enter after maximizing doesn't restore, and is "=" after clicking a
-    /// key. Every other control in the header is, as GMNB's header bar
-    /// buttons. Each layout the header has: normal, maximized, compact,
-    /// Settings; each page's own buttons.
+    /// The header's window controls can't take the focus, by Tab or by a
+    /// click, as GMNB's: with the focus where it was, Enter after maximizing
+    /// doesn't restore, and is "=" after clicking a key. Every other control
+    /// in the header takes it by both, as GMNB's header bar buttons do. Each
+    /// layout the header has: normal, maximized, compact, Settings; each
+    /// page's own buttons.
     #[test]
     fn window_controls_leave_the_focus_where_it_is() {
         use crate::ui::id;
@@ -1876,12 +1875,12 @@ mod tests {
                         Some(&graph),
                     )
                 });
-                for h in hits.iter().filter(|h| h.focusable) {
-                    let control = window_controls.contains(&h.id);
-                    assert_eq!(h.focus_on_click, !control, "{mode:?}: {:?}", h.msg);
-                    if control {
+                for h in &hits {
+                    if window_controls.contains(&h.id) {
+                        assert!(!h.focusable, "{mode:?}: {:?}", h.msg);
                         seen.push(h.id);
-                    } else {
+                    } else if h.focusable {
+                        assert!(h.focus_on_click, "{mode:?}: {:?}", h.msg);
                         others += 1;
                     }
                 }

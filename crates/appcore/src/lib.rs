@@ -1,7 +1,8 @@
 //! Everything GMNB and DGMNB share that isn't drawing: navigation modes,
 //! key layouts, the keyboard map and the access keys, a text field's undo
 //! history, the date pickers' calendar, settings storage, colour maths,
-//! graph session persistence and a little desktop integration (D-Bus, time
+//! graph session persistence, the rules of Graphing's variable field and a
+//! little desktop integration (D-Bus, time
 //! zone, the language's decimal separator).
 //!
 //! The calculator engines themselves live in their own crates (`calcvm`,
@@ -12,6 +13,7 @@ pub mod access;
 pub mod calendar;
 pub mod color;
 pub mod converter;
+pub mod cut;
 pub mod dbus;
 pub mod dirs;
 pub mod graph;
@@ -26,6 +28,7 @@ pub mod palette;
 pub mod plots;
 pub mod settings;
 pub mod tz;
+pub mod variable;
 
 pub use input::{Key, KeyPress, Named};
 pub use modes::{Group, PageKind, ViewMode};

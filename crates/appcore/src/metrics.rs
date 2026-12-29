@@ -66,6 +66,20 @@ pub mod text {
         (x * 4.0 - TIE).round() / 4.0
     }
 
+    /// The two lines a binary number is set in where it is too long for one
+    /// at its least size, the lower 32 bits in the second: 64 digits need a
+    /// row of 410 px at 9 px, and the narrowest window has 216. Windows breaks
+    /// them where the line ends (CalculatorProgrammerOperators.xaml:185,
+    /// MemoryListItem.xaml:53-63). None for a number that is never as long.
+    pub fn halves(number: &str) -> Option<(&str, &str)> {
+        const GROUPS: usize = 8;
+        let (at, _) = number.rmatch_indices(' ').nth(GROUPS - 1)?;
+        Some((&number[..at], &number[at + 1..]))
+    }
+
+    /// The largest size of [`halves`]'s two lines, times their row's height.
+    pub const HALVES_SIZE: f32 = 1.0 / 2.6;
+
     /// The calculator display's value: largest size and weight.
     pub const DISPLAY_VALUE: TextStyle = TextStyle::new(60.0, 300.0);
     /// The compact (keep on top) display's value.
@@ -108,6 +122,8 @@ pub mod text {
     pub const UNIT_ROW_MIN_SIZE: f32 = 10.0;
     /// An equation's error line's shrink floor.
     pub const GRAPH_ERROR_MIN_SIZE: f32 = 9.0;
+    /// Where a bound with an exponent stops shrinking, in the graph's options.
+    pub const BOUND_MIN_SIZE: f32 = 12.0;
     /// A graph variable's name.
     pub const GRAPH_VARIABLE: TextStyle = TextStyle::new(15.0, 600.0);
     /// The function analysis title.
@@ -591,6 +607,27 @@ pub mod date {
     pub const OFFSET_STEP_W: f32 = 30.0;
     pub const OFFSET_STEP_INSET: f32 = 1.0;
     pub const OFFSET_FIELD_INSET: f32 = 2.0;
+    /// A box's padding in a row too narrow for `controls::FIELD_PAD_X`, and
+    /// the room three digits and the caret need between the paddings.
+    pub const OFFSET_NARROW_PAD_X: f32 = 4.0;
+    pub const OFFSET_NUMBER_W: f32 = 30.0;
+
+    /// The width of each box in a row `row` wide.
+    pub fn offset_field_w(row: f32) -> f32 {
+        (row - 2.0 * OFFSETS_GAP) / 3.0 - 2.0 * (OFFSET_STEP_W + OFFSET_FIELD_INSET)
+    }
+
+    /// The left and right padding of a box `field` wide: "365" cut to "65"
+    /// would read as another number.
+    pub fn offset_pad_x(field: f32) -> f32 {
+        let usual = super::controls::FIELD_PAD_X;
+        if field - 2.0 * usual < OFFSET_NUMBER_W {
+            OFFSET_NARROW_PAD_X
+        } else {
+            usual
+        }
+    }
+
     /// The calendar popover: size, distance from its button, padding.
     pub const CALENDAR: (f32, f32) = (300.0, 316.0);
     pub const CALENDAR_GAP: f32 = 4.0;
@@ -618,11 +655,8 @@ pub mod converter {
     pub const KEYPAD_W: f32 = 300.0;
     /// The wide window's space between the values and the keypad.
     pub const WIDE_GAP: f32 = 20.0;
-    /// The narrow keypad: the least height the page keeps for the
-    /// values, with and without the currency lines, the keypad's share
-    /// at most, and its least and greatest heights.
-    pub const NEEDED_CURRENCY: f32 = 320.0;
-    pub const NEEDED: f32 = 250.0;
+    /// The narrow keypad: its share of the page at most, what [`needed`]
+    /// leaves it, and its least and greatest heights.
     pub const PAD_SHARE: f32 = 0.5;
     pub const PAD_MIN_H: f32 = 168.0;
     pub const PAD_MAX_H: f32 = 330.0;
@@ -659,6 +693,17 @@ pub mod converter {
     pub const TIMESTAMP_STEP: f32 = 28.0;
     pub const STATUS_H: f32 = 20.0;
     pub const STATUS_STEP: f32 = 22.0;
+    /// The least height the page keeps above the narrow keypad, so that
+    /// none of it scrolls: the two values, and `below` them the currency
+    /// lines, or [`ABOUT_H`].
+    pub const fn needed(below: f32) -> f32 {
+        let units = 2.0 * (FIELD_STEP + UNIT_STEP) + SWAP_STEP;
+        units + SECTION_GAP + below + BOTTOM_PAD + NARROW_GAP
+    }
+    /// The currency lines' height, with the `status` line or without it.
+    pub const fn currency_h(status: bool) -> f32 {
+        RATIO_H + TIMESTAMP_STEP + if status { STATUS_STEP } else { 0.0 }
+    }
     /// The "Updating…" line's gap from the timestamp and its width; the
     /// refresh button's gap and width.
     pub const UPDATING_GAP: f32 = 10.0;
@@ -673,8 +718,10 @@ pub mod converter {
     pub const CHIP_PAD_X: f32 = 10.0;
     pub const CHIP_GAP: f32 = 6.0;
     pub const CHIP_ROW_STEP: f32 = 32.0;
+    /// "About equal to" and one row of values: there is always room for it.
+    pub const ABOUT_H: f32 = CAPTION_STEP + CHIP_H;
     /// The room left under the last thing.
-    pub const BOTTOM_PAD: f32 = 32.0;
+    pub const BOTTOM_PAD: f32 = 6.0;
     /// The unit list popup: width at most, least height below it, height
     /// at most, its gap from the button and edge, and its padding.
     pub const LIST_MAX_W: f32 = 340.0;
@@ -843,7 +890,7 @@ pub mod graph {
     pub const TOOLBAR_PAD_Y: f32 = 4.0;
     pub const TOOLBAR_BUTTON: f32 = 34.0;
     pub const TOOLBAR_STEP: f32 = 36.0;
-    pub const TOOLBAR_BUTTONS: f32 = 6.0;
+    pub const TOOLBAR_BUTTONS: f32 = 7.0;
     pub const TOOLBAR_FILL_ALPHA: f32 = 0.94;
     /// The style popup: size, and its padding.
     pub const STYLE_POPUP: (f32, f32) = (264.0, 150.0);
@@ -856,6 +903,17 @@ pub mod graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 360, the default width, a box of "Add or subtract days" has room
+    /// for three digits; from 394 on its padding is every field's.
+    #[test]
+    fn an_offset_has_room_for_three_digits() {
+        for (window, pad) in [(360.0, 4.0), (393.0, 4.0), (394.0, 10.0), (900.0, 10.0)] {
+            let field = date::offset_field_w(window - 2.0 * date::MARGIN_X);
+            assert_eq!(date::offset_pad_x(field), pad, "{window}");
+            assert!(field - 2.0 * pad >= date::OFFSET_NUMBER_W, "{window}");
+        }
+    }
 
     /// Calculator.xaml:489-523's sizes, with our own least width.
     #[test]
@@ -871,6 +929,26 @@ mod tests {
             (1024.0, 767.0, Some(Docked::Wide)),
         ] {
             assert_eq!(docked(w, h), want, "{w} x {h}");
+        }
+    }
+
+    /// Only a binary number of more than 32 bits has two lines, 32 digits in
+    /// the second; none is left out.
+    #[test]
+    fn a_long_binary_number_has_two_lines() {
+        let nibbles = |n: usize| vec!["1011"; n].join(" ");
+        let (first, second) = (nibbles(8), nibbles(8));
+        let whole = nibbles(16);
+        assert_eq!(text::halves(&whole), Some((&*first, &*second)));
+        assert_eq!(text::halves(&nibbles(9)), Some(("1011", &*second)));
+        for one_line in [
+            &*nibbles(8),
+            "1 777 777 777 777 777 777 773",
+            "FFFF FFFF FFFF FFFB",
+            "-9,223,372,036,854,775,808",
+            "0",
+        ] {
+            assert_eq!(text::halves(one_line), None, "{one_line}");
         }
     }
 

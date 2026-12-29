@@ -147,13 +147,13 @@ static STATE: Global<State> = Global(UnsafeCell::new(State {
         Grain {
             picture: None,
             color: WHITE,
-            opacity: 0.05,
+            opacity: scheme::DARK_GRAIN,
             filled: false,
         },
         Grain {
             picture: None,
             color: BLACK,
-            opacity: 0.04,
+            opacity: scheme::LIGHT_GRAIN,
             filled: false,
         },
     ],
@@ -400,11 +400,17 @@ fn background_frame(s: &mut State) -> f64 {
     };
     let window = (w, h);
     let events = frame::events();
+    let mut page = None;
     for i in (0..events).rev() {
         let e = Event(i as i32);
         let age = e.age();
         if age >= FLARE_LIFE {
             continue;
+        }
+        // A change in Settings can play over any page. Keep the last
+        // page we know of, including a switch while a key is still lit.
+        if page.is_none() {
+            page = e.page().filter(|p| *p != Page::Settings);
         }
         match e.kind() {
             Some(Kind::Press) => {
@@ -466,10 +472,9 @@ fn background_frame(s: &mut State) -> f64 {
     }
     let t = s.shown;
     let night = scheme::night(sch, opacity);
-    let spark = if sch.dark {
-        sch.accent
-    } else {
-        color::mix(sch.lights[1], sch.accent, 0.35)
+    let spark = match page {
+        Some(Page::Graphing) | None => sch.graph_spark,
+        _ => sch.spark,
     };
     show_light(
         s,

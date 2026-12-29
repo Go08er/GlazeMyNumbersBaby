@@ -39,23 +39,23 @@
   <screenshots>
     <screenshot type="default">
       <caption>Standard mode with history, in the Aurora theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/standard.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/standard.png</image>
     </screenshot>
     <screenshot>
       <caption>Graphing in the Glaze theme: four equations, a variable slider and an inequality</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/graphing.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/graphing.png</image>
     </screenshot>
     <screenshot>
       <caption>Programmer mode in the default look</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/programmer.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/programmer.png</image>
     </screenshot>
     <screenshot>
       <caption>Live currency conversion in the Dapple theme</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/currency.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/currency.png</image>
     </screenshot>
     <screenshot>
       <caption>Settings: the built-in themes and their options</caption>
-      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.4.2/docs/screenshots/themes.png</image>
+      <image>https://raw.githubusercontent.com/Go08er/GlazeMyNumbersBaby/v0.5.0/docs/screenshots/themes.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -72,6 +72,22 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.5.0" date="2026-12-29">
+      <description>
+        <p>Proven graphs of equations in x and y, a new plain look, and themes that keep moving.</p>
+        <ul>
+          <li>Graphing: equations and inequalities that can't be written as "y = …" or "x = …" now use a new plotter that proves where the line runs. 0.4.2 sampled a grid, which could miss fine rings and leave crossing curves open.</li>
+          <li>What can't be proven with the work it is given is drawn as a best guess: a thinner, less vivid line or a fainter fill, and stripes where not even samples can tell. A small key in the graph's corner says which is which, and a more thorough second picture follows in the background.</li>
+          <li>While you drag a graph that takes time to draw, its last picture moves with the pointer until a new one is ready.</li>
+          <li>A theme that moves now keeps moving for as long as its window can be seen (not just for 45 seconds after the last key), using the processor all that time; its motion switch stops it. Dapple always has a gentle breeze.</li>
+          <li>A new plain look: digits on one plate, operators on another, function keys straight on the window, larger digits and rounder corners.</li>
+          <li>A theme that leaves the function keys alone keeps their 0.4.2 tiles if it colours the window, popovers or tiles itself.</li>
+          <li>The Vulkan acceleration setting now says that Off turns on software rendering, and, where NVIDIA's driver draws with OpenGL, that keys can turn black there.</li>
+          <li>GMNB 0.2's saved palette is no longer carried over; a 0.2 settings file is kept as settings.json.0.2.</li>
+        </ul>
+        <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-23">
       <description>
         <p>Two new themes, and a keyboard that works as in Windows Calculator nearly everywhere.</p>

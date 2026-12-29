@@ -28,7 +28,8 @@ impl Drop for Profile {
     }
 }
 
-/// Graphing with `equations` in a window of `size`, after `keys`: the top
+/// Graphing with `equations` in a window of `size`, after `keys`, with
+/// `more` in its environment: the top
 /// and the bottom of the equation that then reads `text`, and those of the
 /// room its list has, from under the header down to the keypad.
 fn drawn(
@@ -37,6 +38,7 @@ fn drawn(
     equations: &str,
     keys: &str,
     text: &str,
+    more: &[(&str, &str)],
 ) -> ([f64; 2], [f64; 2]) {
     let named = format!("dgmnb-view-{}-{text}", std::process::id());
     let profile = Profile(std::env::temp_dir().join(named));
@@ -72,6 +74,7 @@ fn drawn(
         .env("DGMNB_TEXT_BOXES", dir("boxes.json"))
         .env("DGMNB_SCREENSHOT", dir("shot.png"))
         .env("DGMNB_SCREENSHOT_DELAY_MS", "1500")
+        .envs(more.iter().copied())
         .stdin(Stdio::null())
         .output()
         .expect("dgmnb runs");
@@ -109,12 +112,69 @@ fn an_equation_given_the_focus_is_in_view() {
         .iter()
         .filter_map(|(keys, text)| {
             let ([top, bottom], [from, to]) =
-                drawn(&display, "810x480", "x;1;2;3;4;5;6;7", keys, text);
+                drawn(&display, "810x480", "x;1;2;3;4;5;6;7", keys, text, &[]);
             let seen = from <= top && bottom <= to;
             (!seen).then(|| format!("{keys}: {text} at {top}..{bottom}, the list {from}..{to}"))
         })
         .collect();
     assert!(hidden.is_empty(), "out of view: {hidden:#?}");
+}
+
+/// A letter typed straight after Enter in the last equation, before the new
+/// one is drawn, goes into the new one, as `DGMNB_KEYS` types them all at
+/// once and a busy machine hands them over; so does what an input method
+/// gives then.
+#[test]
+fn a_letter_straight_after_enter_goes_into_the_new_equation() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    drawn(&display, "810x480", "x", "{enter}7z", "7z", &[]);
+    let commit = [("DGMNB_COMMIT", "é")];
+    drawn(&display, "810x480", "x", "{enter}", "é", &commit);
+}
+
+/// What an input method has under way belongs to the equation it was begun
+/// in: another one that gets the focus doesn't show it, nor does it get its
+/// end, which the first one gets, or nobody once that is removed.
+#[test]
+fn a_composition_stays_with_its_equation() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let begun = ("DGMNB_PREEDIT", "e");
+    let ended = [begun, ("DGMNB_COMMIT", "é")];
+    let draws = |keys, text, more: &[_]| drawn(&display, "810x480", "x+1", keys, text, more);
+    draws("", "x+1e", &[begun]);
+    draws("", "x+1é", &ended);
+    draws("{enter}", "x+1", &[begun]);
+    draws("{enter}", "x+1é", &ended);
+    draws("{shift+f10}{end}{enter}", "Enter an expression", &ended);
+}
+
+/// A window made smaller keeps the row in use above the keypad: the last
+/// equation, in view before.
+#[test]
+fn the_row_in_use_stays_in_view_as_the_window_gets_smaller() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let (equations, keys) = ("x;1;2;3;4;5;6;7", format!("{}9", "{enter}".repeat(7)));
+    let ([top, bottom], [from, to]) = drawn(
+        &display,
+        "810x720",
+        equations,
+        &keys,
+        "79",
+        &[("DGMNB_RESIZE", "810x480")],
+    );
+    assert!(
+        from <= top && bottom <= to,
+        "the last row at {top}..{bottom}, the list {from}..{to}"
+    );
 }
 
 /// The list ends sooner in the draw that brings the focus into view: from
@@ -134,7 +194,7 @@ fn an_equation_is_in_view_as_its_variables_go() {
     let end = "{pagedown}{pagedown}{pagedown}";
     let keys = format!("{end}{to_last}{{end}}{to_value}3{to_plus}{{space}}");
     let text = "a*x+b+c+";
-    let ([top, bottom], [from, to]) = drawn(&display, "810x400", "x;1;2;a*x+b+c", &keys, text);
+    let ([top, bottom], [from, to]) = drawn(&display, "810x400", "x;1;2;a*x+b+c", &keys, text, &[]);
     assert!(
         from <= top && bottom <= to,
         "{text} at {top}..{bottom}, the list {from}..{to}"

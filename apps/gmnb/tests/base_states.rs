@@ -11,10 +11,13 @@
 //!   a segmented control (R4-C-2);
 //! - an equation's Analyze button is off while the equation is empty or
 //!   has an error, as DGMNB's (R4-C-3);
+//! - Currency's values fit a new window, 360x600, and one of 380x640,
+//!   without a scroll bar;
 //! - Graphing's variable field reads what is typed and pasted into it in
 //!   the language, as Windows' variable box does, `.` too where the
 //!   language's separator is a comma, and keeps its value where it can't
-//!   read the text; Tab and Enter on the field's own text change nothing.
+//!   read the text; Tab and Enter on the field's own text change nothing;
+//! - the equation Enter adds has the keys typed straight after it.
 //!
 //! It needs a display: `GMNB_TEST_WAYLAND_DISPLAY` (or
 //! `DGMNB_TEST_WAYLAND_DISPLAY`, which the workspace's tests are run
@@ -79,6 +82,60 @@ fn pictured(
     size: &str,
     more: &[(&str, &str)],
 ) -> Pixbuf {
+    pictured_and_said(display, name, mode, keys, size, more).0
+}
+
+/// [`pictured`] at 900x640, of a window that gives each of `answers` to its
+/// `GMNB_STEPS` (after a step that found nothing, two pictures can still be
+/// the same) and shows something in each of `areas`. On a busy machine the
+/// picture can be due before that, and an analysis is worked out beside the
+/// window: it is taken again then, later.
+fn pictured_saying(
+    display: &Path,
+    name: &str,
+    mode: &str,
+    keys: &str,
+    more: &[(&str, &str)],
+    answers: &[&str],
+    areas: &[(i32, i32, i32, i32)],
+) -> Pixbuf {
+    let mut lacking = String::new();
+    for delay in ["1800", "6000", "20000"] {
+        let more = [more, &[("GMNB_SCREENSHOT_DELAY_MS", delay)]].concat();
+        let (picture, said) = pictured_and_said(display, name, mode, keys, "900x640", &more);
+        let done = answers.iter().all(|answer| answered(&said, answer));
+        let empty = areas.iter().find(|area| shape(&picture, **area).is_empty());
+        if done && empty.is_none() {
+            return picture;
+        }
+        lacking = format!("{answers:?} given: {done}, empty: {empty:?}: {said}");
+        eprintln!("{mode}, after {delay} ms: {lacking}");
+    }
+    panic!("{mode}: {lacking}")
+}
+
+/// Whether a window that said `said` has given `answer` yet. Another answer
+/// fails at once: the steps are done one after the other in the window's own
+/// thread, so on a slow machine it is late, not wrong.
+fn answered(said: &str, answer: &str) -> bool {
+    let asked = answer.split_inclusive(' ').next().unwrap_or(answer);
+    let mut lines = said.lines().filter(|l| l.starts_with("GMNB_STEPS: "));
+    let line = lines.find(|l| l.contains(asked));
+    if let Some(line) = line {
+        assert!(line.contains(answer), "{line:?} said, not {answer:?}");
+    }
+    line.is_some()
+}
+
+/// The window's picture, and what it said (its stderr).
+fn pictured_and_said(
+    display: &Path,
+    name: &str,
+    mode: &str,
+    keys: &str,
+    size: &str,
+    more: &[(&str, &str)],
+) -> (Pixbuf, String) {
     let profile = Profile::new(name);
     let shot = profile.path("shot.png");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gmnb"));
@@ -114,16 +171,27 @@ fn pictured(
         .env("GMNB_THEME", "base")
         .env("GMNB_MODE", mode)
         .env("GMNB_KEYS", keys)
+        .env("GMNB_SCREENSHOT_DELAY_MS", "1800")
         .envs(more.iter().copied())
-        .env("GMNB_SCREENSHOT", &shot)
-        .env("GMNB_SCREENSHOT_DELAY_MS", "1800");
+        .env("GMNB_SCREENSHOT", &shot);
     let out = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
         .expect("GMNB ran");
     let err = String::from_utf8_lossy(&out.stderr);
-    Pixbuf::from_file(&shot).unwrap_or_else(|e| panic!("no picture ({e}): {err}"))
+    let p = Pixbuf::from_file(&shot).unwrap_or_else(|e| panic!("no picture ({e}): {err}"));
+    // Over its bytes, which `pixel` then reads without a copy of them all.
+    let p = Pixbuf::from_bytes(
+        &p.read_pixel_bytes(),
+        p.colorspace(),
+        p.has_alpha(),
+        p.bits_per_sample(),
+        p.width(),
+        p.height(),
+        p.rowstride(),
+    );
+    (p, err.into_owned())
 }
 
 fn pixel(p: &Pixbuf, x: i32, y: i32) -> [u8; 3] {
@@ -152,6 +220,703 @@ fn ink(p: &Pixbuf, bg: [u8; 3], (x0, y0, x1, y1): (i32, i32, i32, i32)) -> (i32,
     found
 }
 
+/// Currency's values, the line under the time included, have no scroll bar
+/// beside them where the keypad can give them the room, a theme's own gap
+/// and margins counted, however large its digits.
+#[test]
+fn currencys_values_fit_a_narrow_window() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let [spaced, halves] = ["8", "8.5"].map(|margin| {
+        format!(
+            "return {{ api = 1, name = 'Spaced', style = function()
+                return {{ keys = {{ number = {{ font = {{ size = 34 }} }} }},
+                    layout = {{ converter = {{ gap = 14, margin = {{ {margin}, 12 }} }} }} }}
+                end }}"
+        )
+    });
+    for (size, w, theme) in [
+        ("360x600", 360, None),
+        ("380x640", 380, None),
+        ("360x600", 360, Some(&spaced)),
+        ("360x600", 360, Some(&halves)),
+    ] {
+        let p = match theme {
+            Some(source) => themed(&display, "currency", source, "currency", "", size),
+            None => pictured(&display, "currency", "currency", "", size, &[]),
+        };
+        // Right of the first value, from the view's top on, where the
+        // thumb of a view not scrolled is.
+        let bg = pixel(&p, w - 40, 70);
+        let bar = (60..80).any(|y| (w - 20..w).any(|x| pixel(&p, x, y) != bg));
+        assert!(!bar, "a scroll bar at {size}, {theme:?}");
+    }
+}
+
+/// The values under "About equal to" are whole in a new window, one row of
+/// them above the keypad, without a scroll bar; the keypad is where it was
+/// before the first digit. A window with more room has all of them.
+#[test]
+fn the_values_about_equal_are_in_view() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    // How far down from 321 the page differs from its background at x: the
+    // rows of values, then the keypad.
+    let bands = |p: &Pixbuf, x: i32| {
+        let bg = pixel(p, 4, 321);
+        let inked: Vec<i32> = (321..p.height())
+            .filter(|&y| pixel(p, x, y) != bg)
+            .collect();
+        let mut bands: Vec<(i32, i32)> = Vec::new();
+        for y in inked {
+            match bands.last_mut() {
+                Some((_, end)) if *end + 1 == y => *end = y,
+                _ => bands.push((y, y)),
+            }
+        }
+        bands
+    };
+    let picture = |keys, size| pictured(&display, "about", "volume", keys, size, &[]);
+    let [before, after] = ["", "12.5"].map(|keys| picture(keys, "360x600"));
+    // Through the first value's left end.
+    let [empty, shown] = [&before, &after].map(|p| bands(p, 22));
+    let is_value = |(top, end): &&(i32, i32)| end - top == 27;
+    assert!(is_value(&&shown[0]), "{shown:?}");
+    assert_eq!(empty[..], shown[1..], "the keypad moved");
+    let bg = pixel(&after, 320, 70);
+    let bar = (60..80).any(|y| (340..360).any(|x| pixel(&after, x, y) != bg));
+    assert!(!bar, "a scroll bar");
+    let wide = bands(&picture("12.5", "760x600"), 22);
+    assert_eq!(wide.iter().filter(is_value).count(), 5, "{wide:?}");
+}
+
+/// A theme's heavier text under the pointer moves no value under "About
+/// equal to": each has the room it needs there from the start, the playful
+/// one too. Growing into it, one drove another away, slipped from under the
+/// pointer, shrank and came back, without end.
+#[test]
+fn the_values_have_their_room_before_the_pointer_is_on_them() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    // Where the values begin and end, along the top of their row.
+    let chips = |weights: &str| {
+        let theme = format!(
+            "return {{ api = 1, name = 'Heavier', style = function()
+                return {{ converter = {{ chip = {{ background = '#ff0000', {weights} }} }} }}
+                end }}"
+        );
+        let p = themed(&display, "heavier", &theme, "volume", "12.5", "402x600");
+        let red = |x| pixel(&p, x, 326) == [255, 0, 0];
+        (1..402)
+            .filter(|&x| red(x) != red(x - 1))
+            .collect::<Vec<i32>>()
+    };
+    let [light, heavy] = ["", "font = { weight = 900 }"].map(chips);
+    assert_ne!(light, heavy);
+    assert_eq!(chips("hover = { font = { weight = 900 } }"), heavy);
+}
+
+/// In a language read from right to left the converter's values and the
+/// marker under the active one are at the right, above their units, as in
+/// Windows Calculator, as far from the edge there as from the left one
+/// otherwise; a currency's symbol stays left of its number.
+#[test]
+fn the_values_are_at_the_right_in_a_language_read_that_way() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let arabic = [("LC_ALL", "ar_EG.UTF-8")];
+    // The first value's line and the marker under it (narrow; the values'
+    // half of a wide window ends at 568).
+    for (mode, size, end) in [
+        ("volume", "360x600", 360),
+        ("currency", "360x600", 360),
+        ("volume", "900x640", 580),
+    ] {
+        let [left, right] =
+            [&[][..], &arabic].map(|more| pictured(&display, "rtl", mode, "12.5", size, more));
+        let inks = |p: &Pixbuf, from: i32| {
+            let bg = pixel(p, from + end / 2, 60);
+            [(60, 100), (106, 110)].map(|(top, bottom)| {
+                let (l, _, r, _) = ink(p, bg, (from, top, from + end, bottom));
+                (l - from, r - from)
+            })
+        };
+        let ([value, marker], from) = (inks(&left, 0), right.width() - end);
+        let [now, now_marker] = inks(&right, from);
+        let case = format!("{mode} {size}: {value:?} {marker:?}, then {now:?} {now_marker:?}");
+        assert!((now.1 - now.0 - (value.1 - value.0)).abs() <= 1, "{case}");
+        assert!((end - 1 - now.1 - value.0).abs() <= 3, "{case}");
+        assert_eq!(
+            (end - 1 - marker.1, end - 1 - marker.0),
+            now_marker,
+            "{case}"
+        );
+    }
+}
+
+/// So are the lines under them there: "About equal to", the rate, and the
+/// time with "Update rates" on its other side. The keys' labels alone are as
+/// they are otherwise: "+/−" read "−/+".
+#[test]
+fn the_lines_under_the_values_are_at_the_right_in_a_language_read_that_way() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let arabic = [("LC_ALL", "ar_EG.UTF-8")];
+    let picture = |mode, more| pictured(&display, "rtl-lines", mode, "12.5", "360x600", more);
+    let (first, second) = ((300, 316), (324, 340));
+    for (mode, lines) in [("volume", &[first][..]), ("currency", &[first, second])] {
+        let [left, right] = [&[][..], &arabic].map(|more| picture(mode, more));
+        for &(top, bottom) in lines {
+            let [was, now] = [&left, &right].map(|p| {
+                let (l, _, r, _) = ink(p, pixel(p, 4, 321), (0, top, 360, bottom));
+                (l, r)
+            });
+            let case = format!("{mode}, the line at {top}: {was:?}, then {now:?}");
+            assert!((359 - now.1 - was.0).abs() <= 2, "{case}");
+            assert!((359 - now.0 - was.1).abs() <= 2, "{case}");
+        }
+        let key = |p| -> Vec<[u8; 3]> {
+            let across = |y| (20..115).map(move |x| pixel(p, x, y));
+            (555..590).flat_map(across).collect()
+        };
+        assert!(key(&left) == key(&right), "{mode}: +/− is another");
+    }
+}
+
+/// "Update rates" stands on its button beside a time too long for a narrow
+/// window too, which is drawn smaller to end before the button.
+#[test]
+fn update_rates_is_on_its_button_beside_a_long_time() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let folder = Profile::new("long-time");
+    let theme = "return { api = 1, name = 'Large time', style = function()
+        return { converter = { timestamp = { font = { size = 17 } } } }
+    end }";
+    std::fs::write(folder.0.join("theme.luau"), theme).unwrap();
+    let dir = folder.0.to_string_lossy().to_string();
+    // The button is 116 wide, 12 from the window's edge.
+    for (language, beside, middle) in [("C.UTF-8", (170, 300), 230), ("ar_EG.UTF-8", (0, 130), 70)]
+    {
+        let more = [
+            ("LC_ALL", language),
+            ("GMNB_THEME", "dev"),
+            ("GMNB_THEME_DIR", dir.as_str()),
+        ];
+        let p = pictured(&display, "long-time", "currency", "", "300x600", &more);
+        let (l, _, r, _) = ink(&p, pixel(&p, 4, 321), (beside.0, 324, beside.1, 340));
+        assert!(((l + r) / 2 - middle).abs() <= 2, "{language}: {l} to {r}");
+    }
+}
+
+/// Whether two shapes are the same, but for the fraction of a pixel each
+/// begins at, which can make one a pixel wider. An empty one is like none.
+fn alike(a: &[Vec<bool>], b: &[Vec<bool>]) -> bool {
+    let wide = |shape: &[Vec<bool>]| shape.first().map_or(0, Vec::len);
+    let (a, b) = if wide(a) <= wide(b) { (a, b) } else { (b, a) };
+    let more = wide(b) - wide(a);
+    let inked = a.iter().flatten().filter(|on| **on).count();
+    let differing = |from: usize| {
+        let pixels = |(a, b): (&Vec<bool>, &Vec<bool>)| {
+            let pairs = a.iter().zip(&b[from..]);
+            pairs.filter(|(a, b)| a != b).count()
+        };
+        a.iter().zip(b).map(pixels).sum::<usize>()
+    };
+    let same = |from: usize| differing(from) * 3 < inked;
+    a.len() == b.len() && more <= 1 && (0..=more).any(same)
+}
+
+/// The shape of what stands on the plain ground of `area`, wherever in it
+/// that is.
+fn shape(p: &Pixbuf, area: (i32, i32, i32, i32)) -> Vec<Vec<bool>> {
+    let ground = pixel(p, area.0, area.1);
+    let (x0, y0, x1, y1) = ink(p, ground, area);
+    let inked = |x, y| {
+        let c = pixel(p, x, y);
+        (0..3).any(|i| c[i].abs_diff(ground[i]) > 60)
+    };
+    (y0..=y1)
+        .map(|y| (x0..=x1).map(|x| inked(x, y)).collect())
+        .collect()
+}
+
+/// A number and a calculation read from left to right in every language, as
+/// in Windows Calculator (`FlowDirection="LeftToRight"`): -12 isn't "12-",
+/// 0001 0010 1100 not 1100 0010 0001. The window is still laid out from
+/// right to left.
+#[test]
+fn numbers_read_from_left_to_right_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let memory = ("GMNB_STEPS", "landed;showtab:memory;paneltab");
+    let typed = (
+        "GMNB_STEPS",
+        "landed;focus:wc-eq-entry;focuskeys:-12;fieldtext",
+    );
+    // Each place: what it is, from where to where across the window left to
+    // right and right to left, and from where to where down it.
+    type Place = (&'static str, [(i32, i32); 2], (i32, i32));
+    let standard: &[Place] = &[
+        ("the expression", [(310, 596), (610, 896)], (56, 76)),
+        ("the display", [(310, 596), (610, 896)], (90, 150)),
+        ("history's expression", [(700, 860), (60, 290)], (100, 117)),
+        ("history's result", [(700, 884), (60, 290)], (122, 146)),
+    ];
+    let memorized: &[Place] = &[("the memory", [(700, 884), (60, 290)], (104, 126))];
+    let value = [(60, 590), (360, 890)];
+    let programmer: &[Place] = &[
+        ("the display", [(60, 596), (360, 896)], (80, 136)),
+        ("HEX", value, (139, 155)),
+        ("DEC", value, (165, 181)),
+        ("OCT", value, (191, 207)),
+        ("BIN", value, (217, 233)),
+    ];
+    let converter: &[Place] = &[("the value", [(8, 300), (600, 892)], (60, 104))];
+    let graph: &[Place] = &[
+        ("the axis across", [(470, 510), (122, 162)], (345, 358)),
+        ("the axis up", [(627, 660), (279, 312)], (470, 485)),
+    ];
+    let equation: &[Place] = &[("the equation", [(48, 240), (658, 850)], (65, 84))];
+    let hint = ("GMNB_STEPS", "landed;focus:wc-eq-entry;fieldtext");
+    // As wide as the hint: it stood whole at the field's other end.
+    let hinted: &[Place] = &[("the hint", [(48, 196), (658, 806)], (65, 84))];
+    let constant = ("GMNB_EQUATIONS", "2 - 5");
+    let analyzed = ("GMNB_STEPS", "landed;clicktip:Analyze function;state");
+    let analysis: &[Place] = &[
+        ("the equation analyzed", [(8, 340), (560, 892)], (97, 118)),
+        ("a value found", [(16, 340), (560, 884)], (343, 360)),
+    ];
+    // What is typed and done, what the window answers, and the places.
+    for (mode, keys, more, answers, places) in [
+        ("standard", "5-17=", &[][..], &[][..], standard),
+        (
+            "standard",
+            "5-17={ctrl+m}",
+            &[memory],
+            &["paneltab memory"],
+            memorized,
+        ),
+        ("programmer", "305419896{f5}", &[], &[], programmer),
+        ("programmer", "300{f8}", &[], &[], &programmer[..1]),
+        ("programmer", "305419896{f9}", &[], &[], programmer),
+        ("temperature", "12{f9}", &[], &[], converter),
+        ("graphing", "", &[], &[], graph),
+        ("graphing", "", &[typed], &["fieldtext -12 |"], equation),
+        ("graphing", "", &[hint], &["fieldtext  |"], hinted),
+        (
+            "graphing",
+            "",
+            &[constant, analyzed],
+            &["equations 0"],
+            analysis,
+        ),
+    ] {
+        let [left, right] = [("C.UTF-8", 0), ("ar_EG.UTF-8", 1)].map(|(language, side)| {
+            let areas: Vec<_> = places
+                .iter()
+                .map(|(_, across, down)| (across[side].0, down.0, across[side].1, down.1))
+                .collect();
+            let more = [
+                more,
+                &[
+                    ("LC_ALL", language),
+                    ("GMNB_STEPS_AFTER_MS", "300"),
+                    ("GMNB_STEPS_GAP_MS", "100"),
+                ],
+            ]
+            .concat();
+            pictured_saying(&display, "numbers", mode, keys, &more, answers, &areas)
+        });
+        for (place, [there, here], (top, bottom)) in places {
+            assert!(
+                alike(
+                    &shape(&left, (there.0, *top, there.1, *bottom)),
+                    &shape(&right, (here.0, *top, here.1, *bottom)),
+                ),
+                "{mode}: {place} isn't what it is left to right"
+            );
+        }
+    }
+}
+
+/// Programmer's four values stand beside their names in every language, as in
+/// Windows Calculator: right to left they were at the other end of the row.
+#[test]
+fn the_four_values_stand_beside_their_names_in_every_language() {
+    keys_stay(
+        "programmer",
+        "305419896",
+        ("", &[]),
+        (8, 308),
+        584,
+        (134, 238),
+    );
+}
+
+/// Date calculation begins at the side reading begins at, its captions and
+/// results too, as in Windows Calculator: each line is as far from the right
+/// edge right to left as it is from the left one otherwise.
+#[test]
+fn the_date_page_begins_where_reading_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // The first caption, its button, the last caption, the result.
+    let difference = [(108, 126), (130, 168), (258, 278), (285, 325)];
+    let added = [(108, 126), (130, 168), (312, 330), (338, 376)];
+    for (more, lines) in [(None, difference), (Some(("GMNB_DATE_ADD", "1")), added)] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more: Vec<_> = more.into_iter().chain([("LC_ALL", language)]).collect();
+            pictured(&display, "date-side", "date", "", "900x640", &more)
+        });
+        for (top, bottom) in lines {
+            let [was, now] =
+                [&left, &right].map(|p| ink(p, pixel(p, 4, 600), (0, top, 900, bottom)));
+            let case = format!("{more:?}, the line at {top}: {was:?}, then {now:?}");
+            assert!((899 - now.2 - was.0).abs() <= 2, "{case}");
+        }
+    }
+}
+
+/// Each number of "Add or subtract days" stands in its own field right to left
+/// too, with the focus and without: those of Years and Days were drawn outside
+/// theirs, which looked empty.
+#[test]
+fn every_offset_shows_its_number_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // Where each field begins, left to right and right to left.
+    let fields = [
+        ("Years", [48, 762]),
+        ("Months", [211, 599]),
+        ("Days", [374, 436]),
+    ];
+    let area = |x| (x + 4, 256, x + 84, 284);
+    // 12 in Years, with the focus there and nowhere; the others are 0.
+    let typed = "landed;focus:wc-spin;focuskeys:12;fieldtext";
+    let left = format!("{typed};unfocus;focused");
+    for (steps, answers) in [
+        (typed, &["fieldtext 12 |"][..]),
+        (&left, &["fieldtext 12 |", "focus none"]),
+    ] {
+        let [left, right] = [("C.UTF-8", 0), ("ar_EG.UTF-8", 1)].map(|(language, side)| {
+            let areas = fields.map(|(_, begins)| area(begins[side]));
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS", steps),
+                ("GMNB_STEPS_AFTER_MS", "300"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            pictured_saying(&display, "offsets", "date", "", &more, answers, &areas)
+        });
+        // The numbers stand a fraction of a pixel apart in their fields.
+        for (name, [there, here]) in fields {
+            let [was, now] = [(&left, there), (&right, here)].map(|(p, x)| {
+                let (l, _, r, _) = ink(p, pixel(p, area(x).0, area(x).1), area(x));
+                assert!(l <= r, "{name}, {steps}: looks empty at {x}");
+                (l - x, r - x)
+            });
+            let case = format!("{name}, {steps}: {was:?}, then {now:?}");
+            assert!(
+                (now.0 - was.0).abs() <= 2 && (now.1 - was.1).abs() <= 2,
+                "{case}"
+            );
+        }
+    }
+}
+
+/// At GMNB's default size each field of "Add or subtract days" has its whole
+/// plus button beside it, and three digits are readable in it, with the focus
+/// and without: Days' button stood past the window's edge, and "65" isn't 365.
+#[test]
+fn every_offset_fits_the_default_window() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    // Where the three cells begin. A cell is a button, the field and a
+    // button; Years, which gets the number, is the first in reading order.
+    let cells = [16, 129, 241];
+    let typed = "landed;focus:wc-spin;focuskeys:365;fieldtext";
+    let left = format!("{typed};unfocus;focused");
+    for (steps, answers) in [
+        (typed, &["fieldtext 365 |"][..]),
+        (&left, &["fieldtext 365 |", "focus none"]),
+    ] {
+        for (language, years, plus) in [("C.UTF-8", 16, 76), ("ar_EG.UTF-8", 241, 4)] {
+            let number = (years + 35, 256, years + 68, 284);
+            let pluses = cells.map(|x| (x + plus, 258, x + plus + 23, 282));
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_SIZE", "360x600"),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS", steps),
+                ("GMNB_STEPS_AFTER_MS", "300"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            let areas = [&[number][..], &pluses].concat();
+            let p = pictured_saying(
+                &display,
+                "narrow-offsets",
+                "date",
+                "",
+                &more,
+                answers,
+                &areas,
+            );
+            let size = |area: (i32, i32, i32, i32)| {
+                let (l, t, r, b) = ink(&p, pixel(&p, area.0, area.1), area);
+                (r - l + 1, b - t + 1)
+            };
+            let case = format!("{language}, {steps}");
+            // Two digits are 19 px wide at most; the caret stands 1 px past
+            // the last one.
+            let wide = size(number).0;
+            assert!(
+                (24..=31).contains(&wide),
+                "{case}: the number is {wide} wide"
+            );
+            for (x, area) in cells.into_iter().zip(pluses) {
+                let (w, h) = size(area);
+                assert!(w >= 8 && (w - h).abs() <= 1, "{case}: + at {x} is {w}x{h}");
+            }
+        }
+    }
+}
+
+/// Right to left, function analysis is the other way round: the arrow back
+/// points to the right, and each line of a long equation ends there.
+#[test]
+fn function_analysis_begins_where_reading_does() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let long = "1000000 - 2000000 - 3000000 - 4000000 - 5000000";
+    // The arrow, and the equation's first two lines, right to left.
+    let arrow = [(10, 62, 32, 86), (868, 62, 890, 86)];
+    let lines = [(560, 97, 892, 116), (560, 118, 892, 137)];
+    let [left, right] = [("C.UTF-8", 0), ("ar_EG.UTF-8", 1)].map(|(language, side)| {
+        let more = [
+            ("LC_ALL", language),
+            ("GMNB_EQUATIONS", long),
+            ("GMNB_STEPS", "landed;clicktip:Analyze function;state"),
+            ("GMNB_STEPS_AFTER_MS", "300"),
+            ("GMNB_STEPS_GAP_MS", "100"),
+        ];
+        let areas = [&arrow[side..=side], &lines[..2 * side]].concat();
+        pictured_saying(
+            &display,
+            "analysis",
+            "graphing",
+            "",
+            &more,
+            &["equations 0"],
+            &areas,
+        )
+    });
+    let mut mirrored = shape(&left, arrow[0]);
+    for row in &mut mirrored {
+        row.reverse();
+    }
+    assert!(alike(&mirrored, &shape(&right, arrow[1])), "the arrow back");
+    let [first, last] = lines.map(|area| ink(&right, pixel(&right, area.0, area.1), area));
+    assert!(last.0 > first.0 + 20, "one line: {first:?}, {last:?}");
+    assert!((last.2 - first.2).abs() <= 3, "{first:?}, {last:?}");
+}
+
+/// The keys from `from.0` across the window left to right and `from.1` right
+/// to left, `wide` and from `rows.0` to `rows.1` down it, are the same ones in
+/// the same places, as every keypad of Windows Calculator is.
+fn keys_stay(
+    mode: &str,
+    keys: &str,
+    (steps, answers): (&str, &[&str]),
+    from: (i32, i32),
+    wide: i32,
+    rows: (i32, i32),
+) {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let picture = |language, from| {
+        let keypad = (from, rows.0, from + wide, rows.1);
+        let more = [
+            ("LC_ALL", language),
+            ("GMNB_STEPS", steps),
+            ("GMNB_STEPS_AFTER_MS", "500"),
+            ("GMNB_STEPS_GAP_MS", "100"),
+        ];
+        pictured_saying(&display, "keys", mode, keys, &more, answers, &[keypad])
+    };
+    let left = picture("C.UTF-8", from.0);
+    let right = picture("ar_EG.UTF-8", from.1);
+    for y in rows.0..rows.1 {
+        for x in 0..wide {
+            let there = pixel(&left, from.0 + x, y);
+            assert_eq!(pixel(&right, from.1 + x, y), there, "{x} across, {y} down");
+        }
+    }
+}
+
+/// The labels of Programmer's keys are the same in every language: the key
+/// for ( showed ), the one for ≪ showed ≫, and +/− read −/+.
+#[test]
+fn programmers_keys_show_what_they_do_in_every_language() {
+    keys_stay("programmer", "", ("", &[]), (8, 308), 584, (282, 632));
+}
+
+/// Graphing's keys do what they show right to left too: a click on the 8
+/// typed "<=", as the keys stood from the right and their labels from the
+/// left, and backspace lay on the 7.
+#[test]
+fn graphings_keys_stay_in_their_places_in_every_language() {
+    keys_stay("graphing", "", ("", &[]), (8, 552), 340, (424, 632));
+}
+
+/// So does Programmer's bit panel: 63 stands under bit 63, not bit 60.
+#[test]
+fn the_bits_stay_in_their_places_in_every_language() {
+    let panel = "landed;clicktip:Bit toggling keypad;bits";
+    let keys = "305419896";
+    keys_stay(
+        "programmer",
+        keys,
+        (panel, &["bits bits"]),
+        (8, 308),
+        584,
+        (290, 632),
+    );
+}
+
+/// What is copied there is the number, and pasted back it is the same one.
+#[test]
+fn a_negative_number_is_copied_and_pasted_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let steps = "keys:5-17={ctrl+c}{esc};value;keys:{ctrl+v};PASTED;value;keys:+2=;value";
+    let more = [("LC_ALL", "ar_EG.UTF-8"), ("GMNB_MODE", "standard")];
+    shown_after_pastes(&display, "copied", steps, &more, &["0", "-12", "-10"]);
+}
+
+/// The first readout's values (`value`) in `steps` are `want`. A paste is
+/// read from the clipboard beside the window, late on a busy machine:
+/// `PASTED` waits for it, longer when the first value that isn't right is
+/// still 0.
+fn shown_after_pastes(
+    display: &Path,
+    name: &str,
+    steps: &str,
+    more: &[(&str, &str)],
+    want: &[&str],
+) {
+    for wait in ["wait:500", "wait:2500", "wait:10000"] {
+        let said = stepped(display, name, &steps.replace("PASTED", wait), more);
+        let values: Vec<&str> = said
+            .lines()
+            .filter_map(|l| l.strip_prefix("GMNB_STEPS: value "))
+            // Not a converter's second value, nor how far a readout is scrolled.
+            .filter_map(|l| l.split(" | ").next()?.split(" from ").next())
+            .collect();
+        if values == want {
+            return;
+        }
+        let wrong = values.iter().zip(want).find(|(value, want)| value != want);
+        let late = wrong.is_some_and(|(value, _)| *value == "0");
+        assert!(late, "{values:?}, not {want:?}: {said}");
+        eprintln!("{name}, {wait}: {values:?}");
+    }
+    panic!("not pasted, {want:?}")
+}
+
+/// A pasted number is read in the language, in the calculator and in a
+/// converter: `1,5`, copied from an equation's field, is 1.5 in German. And
+/// History's Copy of 1,234 is that number again there.
+#[test]
+fn a_pasted_number_is_read_in_the_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    let field = "landed;rightclick:wc-eq-entry;menuline:Select all;rightclick:wc-eq-entry;\
+                 menuline:Copy;goto:standard;keys:{ctrl+v};PASTED;value;goto:length;\
+                 keys:{ctrl+v};PASTED;value";
+    let history = "keys:1234=;PASTED;rightclick:wc-panel-row;menuline:Copy;\
+                   keys:{esc}{ctrl+v};PASTED;value";
+    for (language, want) in [("de_DE.UTF-8", "1.5"), ("C.UTF-8", "15")] {
+        let more = [("LC_ALL", language), ("GMNB_EQUATIONS", "1,5")];
+        shown_after_pastes(&display, "pasted", field, &more, &[want, want]);
+        let more = [("LC_ALL", language), ("GMNB_MODE", "standard")];
+        shown_after_pastes(&display, "history-copy", history, &more, &["1,234"]);
+    }
+}
+
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,
 /// is far wider than the History row. DGMNB sets it at 8 px high (ink);
 /// at its full 22 px (17 high) it could only be shown cut at its start.
@@ -174,26 +939,23 @@ fn a_long_history_result_is_shrunk_to_its_row() {
     assert!(l <= 482, "the result starts at {l}: it is cut at its start");
 }
 
-/// Programmer, 64 binary digits: DGMNB sets the list's last row at 7 px
-/// high (ink), to the row's end and past it; at 14 px (11 high) it was cut to
-/// "… 1010 1010 …", ending at 442.
+/// Programmer, 64 binary digits at GMNB's narrowest usual size: the list's
+/// last row shows them all, in two lines. One line at 9 px was 410 px wide,
+/// and the window's edge cut the last 19 digits.
 #[test]
-fn a_long_radix_value_is_shrunk_to_its_row() {
+fn a_long_binary_value_has_two_lines_in_its_row() {
     let Some(display) = display() else {
         eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
         return;
     };
     let keys = format!("{{f8}}{}", "10".repeat(32));
-    let p = pictured(&display, "radix", "programmer", &keys, "760x640", &[]);
-    let bg = pixel(&p, 468, 213);
-    let (l, t, r, b) = ink(&p, bg, (68, 212, 470, 238));
-    assert!(r > l, "no text in the BIN row");
-    assert!(
-        b - t < 8,
-        "the BIN value is {} px high ({l},{t} to {r},{b}): not shrunk to its row",
-        b - t + 1
-    );
-    assert!(r >= 450, "the BIN value ends at {r}: it is cut short");
+    let p = pictured(&display, "radix", "programmer", &keys, "360x640", &[]);
+    let bg = pixel(&p, 66, 213);
+    let [first, second] = [(212, 225), (225, 238)].map(|(t, b)| ink(&p, bg, (66, t, 360, b)));
+    assert_eq!((first.0, first.2), (second.0, second.2), "not two halves");
+    let (l, t, r, b) = first;
+    assert!(l < r && r <= 344, "from {l} to {r}: not in its row");
+    assert!((6..=9).contains(&(b - t)), "{t} to {b}: not a line");
 }
 
 /// The darkest of `p` within the box, as its red, green and blue.
@@ -448,6 +1210,37 @@ fn the_variable_field_reads_in_the_language() {
     });
 }
 
+/// The bounds in Graph options are read in the language too, and shown in it:
+/// X-Min typed with either point, then read again.
+#[test]
+fn the_range_fields_read_in_the_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"de_DE.UTF-8") {
+        eprintln!("skipped: no de_DE.UTF-8 locale on this machine");
+        return;
+    }
+    let typed = |text: &str| {
+        format!(
+            "focus:wc-range-entry;focuskeys:{text}{{enter}};wait:200;focus:wc-range-entry;fieldtext"
+        )
+    };
+    let steps = format!(
+        "landed;clicktip:Graph options;wait:400;{};{}",
+        typed("-2.5"),
+        typed("-3,25")
+    );
+    let german = [("LANG", "de_DE.UTF-8")];
+    let said = stepped(&display, "range", &steps, &german);
+    let shown: Vec<&str> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: fieldtext "))
+        .collect();
+    assert_eq!(shown, ["-2,5 | -2,5", "-3,25 | -3,25"], "{said}");
+}
+
 /// Graphing's variable field takes as its value what it shows, three
 /// decimals at most in the language, trailing zeros left out, so that
 /// reading that again (GTK does on Enter and as focus leaves, the text
@@ -555,6 +1348,45 @@ fn states(said: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Tab goes the same way in a language read from right to left: across a
+/// keypad, Programmer's bar and its bits from the left, where they stand in
+/// every language, and from Years to Days, which stand from the right there.
+#[test]
+fn tab_goes_the_same_way_in_every_language() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    if !has_locale(c"ar_EG.UTF-8") {
+        eprintln!("skipped: no ar_EG.UTF-8");
+        return;
+    }
+    let keys = "landed;focus:wc-key;state;tab;state;tab;state;tab;state";
+    let bits = "landed;clicktip:Bit toggling keypad;focus:wc-mem;state;tab;state;tab;state;\
+                focus:wc-bit;state;tab;state;tab;state";
+    let offsets = "landed;focus:wc-spin;focuskeys:1;tab;focuskeys:2;tab;focuskeys:3;state;\
+                   backtab;state;backtab;state";
+    for (mode, steps, third) in [
+        ("standard", keys, "focus Clear (Esc)"),
+        ("programmer", bits, ""),
+        ("date", offsets, "focus 1"),
+    ] {
+        let [left, right] = ["C.UTF-8", "ar_EG.UTF-8"].map(|language| {
+            let more = [
+                ("LC_ALL", language),
+                ("GMNB_MODE", mode),
+                ("GMNB_DATE_ADD", "1"),
+                ("GMNB_STEPS_GAP_MS", "100"),
+            ];
+            let said = stepped(&display, "tab", steps, &more);
+            let focus = |s: Vec<String>| s.into_iter().next().unwrap_or_default();
+            states(&said).into_iter().map(focus).collect::<Vec<_>>()
+        });
+        assert!(left[2].contains(third), "{mode}: {left:?}");
+        assert_eq!(left, right, "{mode}");
+    }
+}
+
 /// Graphing's keys as Windows Calculator's: Enter goes to the next
 /// equation, or to a new one after the last; the empty last one can't be
 /// removed, and after a removal the next has the focus, as an equation does
@@ -641,12 +1473,15 @@ fn graphings_keys_are_windows_calculators() {
         ["equations 2", "equations 3", "equations 3", "equations 2"]
     );
     let (started, moved, ended) = (&got[6], &got[7], &got[8]);
-    assert_eq!(started[..2], ["focus GmnbGraphView", "on Trace"]);
+    assert_eq!(
+        started[..2],
+        ["focus GmnbGraphView", "on Trace, Stop checking graphs"]
+    );
     assert_ne!(started[3], "traced nothing");
     assert_ne!(moved[3], started[3]);
-    assert_eq!(ended[..2], ["focus Trace", "on "]);
+    assert_eq!(ended[..2], ["focus Trace", "on Stop checking graphs"]);
     assert_eq!(ended[3], "traced nothing");
-    assert_eq!(got[9][1], "on Manual view (Ctrl+0)");
+    assert_eq!(got[9][1], "on Manual view (Ctrl+0), Stop checking graphs");
     assert_eq!(got[11][3], "traced nothing", "its menu open");
     assert_eq!(got[12][0], "focus GtkButton", "Settings closed");
     // The least x, as the graph's options open and after a zoom.
@@ -656,7 +1491,15 @@ fn graphings_keys_are_windows_calculators() {
     };
     let (opened, zoomed) = (least(&got[13]), least(&got[14]));
     assert!(zoomed.is_some() && zoomed < opened, "{opened:?} {zoomed:?}");
-    assert_eq!(got[10][1], "on ");
+    assert_eq!(got[10][1], "on Stop checking graphs");
+
+    // The point traced follows the cursor as the window's size changes.
+    let resized = "landed;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state;\
+                   size:1200x720;wait:300;state";
+    let said = stepped(&display, "traced", resized, &[("GMNB_EQUATIONS", "x")]);
+    let (before, after) = (&states(&said)[0][3], &states(&said)[1][3]);
+    assert_ne!(after, "traced nothing");
+    assert_ne!(before, after);
 
     // Another equation removed by a click, the focus in the field.
     let typed = "landed;varfocus;vartype:3;clicktip:Remove equation;var";
@@ -702,6 +1545,45 @@ fn a_fields_letter_keys_work_on_a_layout_of_another_script() {
         "725 | ",
     ];
     assert_eq!(fields, want, "{said}");
+}
+
+/// The equation Enter adds has the keys typed straight after it, all before
+/// the next frame, whether its row slides open (a theme's
+/// `motion.equation_row`) or not: Enter goes on to one more equation, and
+/// undo takes back all that was typed. The field keeps the focus after.
+#[test]
+fn keys_straight_after_enter_go_into_the_new_equation() {
+    let Some(display) = display() else { return };
+    let profile = Profile::new("after-enter-theme");
+    let sliding = r#"return { api = 1, name = "Sliding", style = function()
+        return { motion = { equation_row = 260 } }
+    end }"#;
+    std::fs::write(profile.path("theme.luau"), sliding).unwrap();
+    let folder = profile.path("").to_string_lossy().to_string();
+    let slides = [("GMNB_THEME", "dev"), ("GMNB_THEME_DIR", folder.as_str())];
+    for (keys, equations, text) in [
+        ("a{enter}b{enter}c", 4, "c"),
+        ("ab{backspace}c", 2, "ac"),
+        ("ab{left}c", 2, "acb"),
+        ("abc{ctrl+z}", 2, ""),
+    ] {
+        for more in [&slides[..], &[]] {
+            let steps = format!(
+                "motion:on;landed;focus:wc-eq-entry;focuskeys:{{enter}}{keys};state;fieldtext;\
+                 wait:500;focuskeys:z;fieldtext"
+            );
+            let said = stepped(&display, "after-enter", &steps, more);
+            let has = |line: &str| assert!(said.contains(line), "{keys} {more:?}: {said}");
+            has(&format!("; equations {equations};"));
+            has(&format!("GMNB_STEPS: fieldtext {text} | \n"));
+            let then = if keys.contains("left") {
+                "aczb".into()
+            } else {
+                format!("{text}z")
+            };
+            has(&format!("GMNB_STEPS: fieldtext {then} | \n"));
+        }
+    }
 }
 
 /// An equation has the focus back as Settings closes with nothing of it
@@ -754,7 +1636,7 @@ fn nothing_announced_crashes_without_an_accessibility_service() {
         (
             "graphing",
             "a11yon;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state",
-            "on Trace; equations 1; traced (",
+            "on Trace, Stop checking graphs; equations 1; traced (",
         ),
     ];
     for (mode, steps, there) in places {
@@ -762,6 +1644,41 @@ fn nothing_announced_crashes_without_an_accessibility_service() {
         let said = stepped(&display, "announced", steps, &more);
         assert!(said.contains(there), "{mode}: {steps}: {said}");
     }
+}
+
+/// The shield stays between Trace and Copy during analysis. Its setting
+/// belongs to the graph, including after quitting and opening it again.
+#[test]
+fn graph_verification_survives_a_restart() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no private compositor");
+        return;
+    };
+    let profile = Profile::new("verify");
+    let config = profile.path("config");
+    let more = [
+        ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+        ("GMNB_EQUATIONS", "y=x;y^2=25*sin(4/x)"),
+    ];
+    let steps = "landed;clicktip:Analyze function;wait:300;focus:wc-graph-verify;backtab;state;\
+                 tab;state;clicktip:Stop checking graphs;state;tab;state;guess:on;guess:rest";
+    let said = stepped(&display, "verify-off", steps, &more);
+    let got = states(&said);
+    assert_eq!(got[0][0], "focus Trace");
+    assert_eq!(
+        got[1][..2],
+        ["focus Stop checking graphs", "on Stop checking graphs"]
+    );
+    assert_eq!(got[2][..2], ["focus Check graphs", "on "]);
+    assert_eq!(got[3][0], "focus Copy graph image");
+    assert!(said.contains("; key Approximate"), "{said}");
+    let steps = "landed;state;guess:on;guess:rest;clicktip:Check graphs;state";
+    let said = stepped(&display, "verify-on", steps, &more);
+    let got = states(&said);
+    assert_eq!(got[0][1], "on ");
+    assert_eq!(got[0][2], "equations 2");
+    assert!(said.contains("; key Approximate"), "{said}");
+    assert_eq!(got[1][1], "on Stop checking graphs");
 }
 
 /// The same of the graph's key, news as it appears: a relation drawn whole
@@ -800,9 +1717,15 @@ fn the_switches_and_the_calendar_take_windows_keys() {
         &[("GMNB_SIZE", "420x640")],
     ));
     assert_eq!(got[0][..2], ["focus Equations", "on Equations"]);
-    assert_eq!(got[1][..2], ["focus Graph", "on Graph"]);
+    assert_eq!(
+        got[1][..2],
+        ["focus Graph", "on Graph, Stop checking graphs"]
+    );
     assert_ne!(got[2][0], "focus Equations");
-    assert_eq!(got[3][..2], ["focus Graph", "on Graph"]);
+    assert_eq!(
+        got[3][..2],
+        ["focus Graph", "on Graph, Stop checking graphs"]
+    );
 
     let steps = "focus:wc-toggle-group;focuskeys:{down};state;focuskeys:{ctrl+home};state;\
                  opencalendar;wait:500;focuskeys:{ctrl+up};state;\
@@ -847,12 +1770,12 @@ fn a_guess_goes_with_the_second_picture() {
     );
 }
 
-fn themed(display: &Path, name: &str, source: &str, mode: &str, size: &str) -> Pixbuf {
+fn themed(display: &Path, name: &str, source: &str, mode: &str, keys: &str, size: &str) -> Pixbuf {
     let folder = Profile::new(name);
     std::fs::write(folder.0.join("theme.luau"), source).unwrap();
     let dir = folder.0.to_string_lossy().to_string();
     let env = [("GMNB_THEME", "dev"), ("GMNB_THEME_DIR", dir.as_str())];
-    pictured(display, name, mode, "", size, &env)
+    pictured(display, name, mode, keys, size, &env)
 }
 
 /// A theme of 0.4's whose keys are pills (`keys.radius = 999`) and that
@@ -867,7 +1790,7 @@ fn the_corner_digits_of_a_theme_with_pill_keys_lie_on_their_plate() {
     };
     let pills = "return { api = 1, name = 'Pills', style = function()
         return { keys = { radius = 999 } } end }";
-    let p = themed(&display, "pills", pills, "standard", "360x600");
+    let p = themed(&display, "pills", pills, "standard", "", "360x600");
     // Above the label, in the middle of each key.
     let [seven, eight, nine] = [49, 136, 223].map(|x| pixel(&p, x, 350));
     assert_eq!([seven, nine], [eight, eight]);
@@ -889,7 +1812,7 @@ fn the_short_pad_fits_a_label_unless_the_theme_sets_its_size() {
     let plain = pictured(&display, "fit", "scientific", "", "300x400", &[]);
     let short = "return { api = 1, name = 'Short', style = function()
         return { keys = { short = { below = 60 } } } end }";
-    let own = themed(&display, "short", short, "scientific", "300x400");
+    let own = themed(&display, "short", short, "scientific", "", "300x400");
     let height = |p| {
         let (_, top, _, bottom) = ink(p, pixel(p, 132, 326), (132, 317, 169, 336));
         assert!(bottom > top, "the 8 is missing");
@@ -911,7 +1834,7 @@ fn a_function_key_reads_over_a_themes_own_background() {
         draw = function(draw, frame)
             draw:rect(0, 0, frame.width, frame.height, '#10131c')
         end } } }";
-    ce_is_read(&themed(&display, "night", night, "standard", "360x600"));
+    ce_is_read(&themed(&display, "night", night, "standard", "", "360x600"));
 }
 
 /// The least of CE that must be seen: something, on what it lies on.
@@ -934,7 +1857,7 @@ fn a_function_key_reads_with_the_tile_colour_a_theme_gives() {
     let tiles = "return { api = 1, name = 'Tiles', style = function()
         return { colors = { surface2 = '#24406e' }, keys = { func = { color = '#ffffff' } } }
         end }";
-    ce_is_read(&themed(&display, "tiles", tiles, "standard", "360x600"));
+    ce_is_read(&themed(&display, "tiles", tiles, "standard", "", "360x600"));
 }
 
 /// A theme whose `style` fails has the base look's keys and still its own
@@ -950,5 +1873,7 @@ fn a_function_key_reads_over_a_background_whose_style_failed() {
         layers = { background = { draw = function(draw, frame)
             draw:rect(0, 0, frame.width, frame.height, '#10131c')
         end } } }";
-    ce_is_read(&themed(&display, "failing", failing, "standard", "360x600"));
+    ce_is_read(&themed(
+        &display, "failing", failing, "standard", "", "360x600",
+    ));
 }

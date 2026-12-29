@@ -658,16 +658,30 @@ impl CalculatorManager {
         // To add negative of the number on display to the memory -x = x - 2x
         if self.memorized_numbers.is_empty() {
             self.memorize_number()?;
-            self.memorized_number_subtract(0)?;
-            self.memorized_number_subtract(0)?;
+            self.subtract_from_slot(0)?;
+            self.subtract_from_slot(0)?;
+            self.display_callback
+                .borrow_mut()
+                .memory_item_changed(index_of_memory);
+            Ok(())
         } else {
-            self.memorized_number_select(index_of_memory)?;
-            self.current_engine().process_command(IDC_MMINUS)?;
-
-            self.memorized_number_changed(index_of_memory)?;
-
-            self.set_memorized_numbers_string()?;
+            self.subtract_from_slot(index_of_memory)
         }
+    }
+
+    /// [`memorized_number_subtract`](Self::memorized_number_subtract) from a
+    /// memory there is.
+    fn subtract_from_slot(&mut self, index_of_memory: u32) -> CalcResult<()> {
+        if self.current_engine().f_in_error_state() {
+            return Ok(());
+        }
+
+        self.memorized_number_select(index_of_memory)?;
+        self.current_engine().process_command(IDC_MMINUS)?;
+
+        self.memorized_number_changed(index_of_memory)?;
+
+        self.set_memorized_numbers_string()?;
 
         self.display_callback
             .borrow_mut()

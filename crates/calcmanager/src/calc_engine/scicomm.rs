@@ -229,7 +229,14 @@ impl CalcEngine {
         }
     }
 
-    fn process_command_worker(&mut self, w_param: OpCode) -> CalcResult<()> {
+    /// The start of `CCalcEngine::ProcessCommandWorker`, for every command:
+    /// the command to go on with, `None` when an error on display ignores it.
+    ///
+    /// (Deviation: the C++ is one function, and calls itself where one
+    /// command stands for another before it. Here such a place calls the part
+    /// that does that command: `press_close_parenthesis`, `press_implied_multiply`,
+    /// `press_inverse`.)
+    fn begin_command(&mut self, w_param: OpCode) -> CalcResult<Option<OpCode>> {
         let mut w_param = w_param;
 
         // Save the last command.  Some commands are not saved in this manor, these
@@ -256,7 +263,7 @@ impl CalcEngine {
                 w_param = IDC_CLEAR;
             } else {
                 self.handle_error_command(w_param);
-                return Ok(());
+                return Ok(None);
             }
         }
 
@@ -291,6 +298,142 @@ impl CalcEngine {
                 self.check_and_add_last_bin_op_to_history(true)?;
             }
         }
+
+        Ok(Some(w_param))
+    }
+
+    /// The binary operators of `ProcessCommandWorker`.
+    fn binary_operator(&mut self, w_param: OpCode) -> CalcResult<()> {
+        // Change the operation if last input was operation.
+        if is_bin_op_code(self.n_last_com) {
+            let mut f_prec_inv_to_higher = false; // Is Precedence Inversion from lower to higher precedence happening ??
+
+            self.n_op_code = w_param;
+
+            // Check to see if by changing this binop, a Precedence inversion is happening.
+            // Eg. 1 * 2  + and + is getting changed to ^. The previous precedence rules would have already computed
+            // 1*2, so we will put additional brackets to cover for precedence inversion and it will become (1 * 2) ^
+            // Here * is m_nPrevOpCode, m_currentVal is 2  (by 1*2), m_nLastCom is +, m_nOpCode is ^
+            if self.f_precedence && 0 != self.n_prev_op_code {
+                let n_prev = n_precedence_of_op(self.n_prev_op_code);
+                let nx = n_precedence_of_op(self.n_last_com);
+                let ni = n_precedence_of_op(self.n_op_code);
+                if nx <= n_prev && ni > n_prev {
+                    // condition for Precedence Inversion
+                    f_prec_inv_to_higher = true;
+                    self.n_prev_op_code = 0; // Once the precedence inversion has put additional brackets, its no longer required
+                }
+            }
+            self.history_collector.change_last_bin_op(
+                self.n_op_code,
+                f_prec_inv_to_higher,
+                self.f_integer_mode,
+            )?;
+            self.display_announce_binary_operator();
+            return Ok(());
+        }
+
+        if !self.history_collector.f_opnd_added_to_history() {
+            // if the prev command was ) or unop then it is already in history as a opnd form (...)
+            self.history_collector.add_opnd_to_history(
+                &self.number_string,
+                &self.current_val,
+                false,
+            );
+        }
+
+        /* m_bChangeOp is true if there was an operation done and the   */
+        /* current m_currentVal is the result of that operation.  This is so */
+        /* entering 3+4+5= gives 7 after the first + and 12 after the */
+        /* the =.  The rest of this stuff attempts to do precedence in*/
+        /* Scientific mode.                                           */
+        if self.b_change_op {
+            // DoPrecedenceCheckAgain:
+            loop {
+                let mut nx = n_precedence_of_op(w_param);
+                let ni = n_precedence_of_op(self.n_op_code);
+
+                if (nx > ni) && self.f_precedence {
+                    if self.precedence_op_count < MAXPRECDEPTH {
+                        self.precedence_vals[self.precedence_op_count] = self.last_val.clone();
+
+                        self.n_prec_op[self.precedence_op_count] = self.n_op_code;
+                        self.history_collector.push_last_opnd_start(-1); // Eg. 1 + 2  *, Need to remember the start of 2 to do Precedence inversion if need to
+                    } else {
+                        self.precedence_op_count = MAXPRECDEPTH - 1;
+                        self.handle_error_command(w_param);
+                    }
+                    self.precedence_op_count += 1;
+                } else {
+                    /* do the last operation and then if the precedence array is not
+                     * empty or the top is not the '(' demarcator then pop the top
+                     * of the array and recheck precedence against the new operator
+                     */
+                    let (cur, last) = (self.current_val.clone(), self.last_val.clone());
+                    self.current_val = self.do_operation(self.n_op_code, &cur, &last);
+                    self.n_prev_op_code = self.n_op_code;
+
+                    if !self.b_error {
+                        self.display_num()?;
+                        if !self.f_precedence {
+                            let grouped_string =
+                                self.group_digits_per_radix(&self.number_string, self.radix);
+                            self.history_collector.complete_equation(&grouped_string);
+                            self.history_collector.add_opnd_to_history(
+                                &self.number_string,
+                                &self.current_val,
+                                false,
+                            );
+                        }
+                    }
+
+                    if (self.precedence_op_count != 0)
+                        && (self.n_prec_op[self.precedence_op_count - 1] != 0)
+                    {
+                        self.precedence_op_count -= 1;
+                        self.n_op_code = self.n_prec_op[self.precedence_op_count];
+
+                        self.last_val = self.precedence_vals[self.precedence_op_count].clone();
+
+                        nx = n_precedence_of_op(self.n_op_code);
+                        // Precedence Inversion Higher to lower can happen which needs explicit enclosure of brackets
+                        // Eg.  1 + 2 * Or 3 Or.  We would have pushed 1+ before, and now last + forces 2 Or 3 to be evaluated
+                        // because last Or is less or equal to first + (after 1). But we see that 1+ is in stack and we evaluated to 2 Or 3
+                        // This is precedence inversion happened because of operator changed in between. We put extra brackets like
+                        // 1 + (2 Or 3)
+                        if ni <= nx {
+                            self.history_collector.enclose_prec_inversion_brackets();
+                        }
+                        self.history_collector.pop_last_opnd_start();
+                        continue; // goto DoPrecedenceCheckAgain;
+                    }
+                }
+                break;
+            }
+        }
+
+        self.display_announce_binary_operator();
+        self.last_val = self.current_val.clone();
+        self.n_op_code = w_param;
+        self.history_collector
+            .add_bin_op_to_history(self.n_op_code, self.f_integer_mode, true);
+        self.b_no_prev_equ = true;
+        self.b_change_op = true;
+        Ok(())
+    }
+
+    /// × where it was left out before a "(".
+    fn press_implied_multiply(&mut self) -> CalcResult<()> {
+        match self.begin_command(IDC_MUL)? {
+            Some(w_param) => self.binary_operator(w_param),
+            None => Ok(()),
+        }
+    }
+
+    fn process_command_worker(&mut self, w_param: OpCode) -> CalcResult<()> {
+        let Some(w_param) = self.begin_command(w_param)? else {
+            return Ok(());
+        };
 
         // Interpret digit keys.
         if is_digit_op_code(w_param) {
@@ -327,122 +470,7 @@ impl CalcEngine {
 
         // BINARY OPERATORS:
         if is_bin_op_code(w_param) {
-            // Change the operation if last input was operation.
-            if is_bin_op_code(self.n_last_com) {
-                let mut f_prec_inv_to_higher = false; // Is Precedence Inversion from lower to higher precedence happening ??
-
-                self.n_op_code = w_param;
-
-                // Check to see if by changing this binop, a Precedence inversion is happening.
-                // Eg. 1 * 2  + and + is getting changed to ^. The previous precedence rules would have already computed
-                // 1*2, so we will put additional brackets to cover for precedence inversion and it will become (1 * 2) ^
-                // Here * is m_nPrevOpCode, m_currentVal is 2  (by 1*2), m_nLastCom is +, m_nOpCode is ^
-                if self.f_precedence && 0 != self.n_prev_op_code {
-                    let n_prev = n_precedence_of_op(self.n_prev_op_code);
-                    let nx = n_precedence_of_op(self.n_last_com);
-                    let ni = n_precedence_of_op(self.n_op_code);
-                    if nx <= n_prev && ni > n_prev {
-                        // condition for Precedence Inversion
-                        f_prec_inv_to_higher = true;
-                        self.n_prev_op_code = 0; // Once the precedence inversion has put additional brackets, its no longer required
-                    }
-                }
-                self.history_collector.change_last_bin_op(
-                    self.n_op_code,
-                    f_prec_inv_to_higher,
-                    self.f_integer_mode,
-                )?;
-                self.display_announce_binary_operator();
-                return Ok(());
-            }
-
-            if !self.history_collector.f_opnd_added_to_history() {
-                // if the prev command was ) or unop then it is already in history as a opnd form (...)
-                self.history_collector.add_opnd_to_history(
-                    &self.number_string,
-                    &self.current_val,
-                    false,
-                );
-            }
-
-            /* m_bChangeOp is true if there was an operation done and the   */
-            /* current m_currentVal is the result of that operation.  This is so */
-            /* entering 3+4+5= gives 7 after the first + and 12 after the */
-            /* the =.  The rest of this stuff attempts to do precedence in*/
-            /* Scientific mode.                                           */
-            if self.b_change_op {
-                // DoPrecedenceCheckAgain:
-                loop {
-                    let mut nx = n_precedence_of_op(w_param);
-                    let ni = n_precedence_of_op(self.n_op_code);
-
-                    if (nx > ni) && self.f_precedence {
-                        if self.precedence_op_count < MAXPRECDEPTH {
-                            self.precedence_vals[self.precedence_op_count] = self.last_val.clone();
-
-                            self.n_prec_op[self.precedence_op_count] = self.n_op_code;
-                            self.history_collector.push_last_opnd_start(-1); // Eg. 1 + 2  *, Need to remember the start of 2 to do Precedence inversion if need to
-                        } else {
-                            self.precedence_op_count = MAXPRECDEPTH - 1;
-                            self.handle_error_command(w_param);
-                        }
-                        self.precedence_op_count += 1;
-                    } else {
-                        /* do the last operation and then if the precedence array is not
-                         * empty or the top is not the '(' demarcator then pop the top
-                         * of the array and recheck precedence against the new operator
-                         */
-                        let (cur, last) = (self.current_val.clone(), self.last_val.clone());
-                        self.current_val = self.do_operation(self.n_op_code, &cur, &last);
-                        self.n_prev_op_code = self.n_op_code;
-
-                        if !self.b_error {
-                            self.display_num()?;
-                            if !self.f_precedence {
-                                let grouped_string =
-                                    self.group_digits_per_radix(&self.number_string, self.radix);
-                                self.history_collector.complete_equation(&grouped_string);
-                                self.history_collector.add_opnd_to_history(
-                                    &self.number_string,
-                                    &self.current_val,
-                                    false,
-                                );
-                            }
-                        }
-
-                        if (self.precedence_op_count != 0)
-                            && (self.n_prec_op[self.precedence_op_count - 1] != 0)
-                        {
-                            self.precedence_op_count -= 1;
-                            self.n_op_code = self.n_prec_op[self.precedence_op_count];
-
-                            self.last_val = self.precedence_vals[self.precedence_op_count].clone();
-
-                            nx = n_precedence_of_op(self.n_op_code);
-                            // Precedence Inversion Higher to lower can happen which needs explicit enclosure of brackets
-                            // Eg.  1 + 2 * Or 3 Or.  We would have pushed 1+ before, and now last + forces 2 Or 3 to be evaluated
-                            // because last Or is less or equal to first + (after 1). But we see that 1+ is in stack and we evaluated to 2 Or 3
-                            // This is precedence inversion happened because of operator changed in between. We put extra brackets like
-                            // 1 + (2 Or 3)
-                            if ni <= nx {
-                                self.history_collector.enclose_prec_inversion_brackets();
-                            }
-                            self.history_collector.pop_last_opnd_start();
-                            continue; // goto DoPrecedenceCheckAgain;
-                        }
-                    }
-                    break;
-                }
-            }
-
-            self.display_announce_binary_operator();
-            self.last_val = self.current_val.clone();
-            self.n_op_code = w_param;
-            self.history_collector
-                .add_bin_op_to_history(self.n_op_code, self.f_integer_mode, true);
-            self.b_no_prev_equ = true;
-            self.b_change_op = true;
-            return Ok(());
+            return self.binary_operator(w_param);
         }
 
         // UNARY OPERATORS:
@@ -619,7 +647,7 @@ impl CalcEngine {
                     let open_before = self.open_paren_count;
                     // automatic closing of all the parenthesis to get a meaningful result as well as ensure data integrity
                     self.n_temp_com = self.n_last_com; // Put back this last saved command to the prev state so ) can be handled properly
-                    self.process_command(IDC_CLOSEP)?;
+                    self.press_close_parenthesis()?;
                     self.n_last_com = self.n_temp_com; // Actually this is IDC_CLOSEP
                     self.n_temp_com = w_param; // put back in the state where last op seen was IDC_CLOSEP, and current op is IDC_EQU
                     if self.open_paren_count >= open_before {
@@ -681,134 +709,7 @@ impl CalcEngine {
                 self.b_change_op = false;
             }
 
-            IDC_OPENP | IDC_CLOSEP => {
-                // -IF- the Paren holding array is full and we try to add a paren
-                // -OR- the paren holding array is empty and we try to remove a
-                //      paren
-                // -OR- the precedence holding array is full
-                if (self.open_paren_count >= MAXPRECDEPTH && (w_param == IDC_OPENP))
-                    || (self.open_paren_count == 0 && (w_param != IDC_OPENP))
-                    || (self.precedence_op_count >= MAXPRECDEPTH
-                        && self.n_prec_op[self.precedence_op_count - 1] != 0)
-                {
-                    if self.open_paren_count == 0
-                        && (w_param != IDC_OPENP)
-                        && let Some(d) = &self.calc_display
-                    {
-                        d.borrow_mut().on_no_right_paren_added();
-                    }
-
-                    self.handle_error_command(w_param);
-                    return Ok(());
-                }
-
-                if w_param == IDC_OPENP {
-                    // if there's an omitted multiplication sign
-                    if is_digit_op_code(self.n_last_com)
-                        || is_unary_op_code(self.n_last_com)
-                        || self.n_last_com == IDC_PNT
-                        || self.n_last_com == IDC_CLOSEP
-                    {
-                        self.process_command(IDC_MUL)?;
-                    }
-
-                    self.check_and_add_last_bin_op_to_history(true)?;
-                    self.history_collector.add_open_brace_to_history();
-
-                    // Open level of parentheses, save number and operation.
-                    self.paren_vals[self.open_paren_count] = self.last_val.clone();
-
-                    self.n_op[self.open_paren_count] =
-                        if self.b_change_op { self.n_op_code } else { 0 };
-                    self.open_paren_count += 1;
-
-                    /* save a special marker on the precedence array */
-                    if self.precedence_op_count < self.n_prec_op.len() {
-                        self.n_prec_op[self.precedence_op_count] = 0;
-                        self.precedence_op_count += 1;
-                    }
-
-                    self.last_val = Rational::from(0);
-                    if is_bin_op_code(self.n_last_com) {
-                        // We want 1 + ( to start as 1 + (0. Any number you type replaces 0. But if it is 1 + 3 (, it is
-                        // treated as 1 + (3
-                        self.current_val = Rational::from(0);
-                    }
-                    self.n_temp_com = 0;
-                    self.n_op_code = 0;
-                    self.b_change_op = false; // a ( is like starting a fresh sub equation
-                } else {
-                    // Last thing keyed in was an operator. Lets do the op on a duplicate of the last entry.
-                    if is_bin_op_code(self.n_last_com) {
-                        self.current_val = self.last_val.clone();
-                    }
-
-                    if !self.history_collector.f_opnd_added_to_history() {
-                        self.history_collector.add_opnd_to_history(
-                            &self.number_string,
-                            &self.current_val,
-                            false,
-                        );
-                    }
-
-                    // Get the operation and number and return result.
-                    let (cur, last) = (self.current_val.clone(), self.last_val.clone());
-                    self.current_val = self.do_operation(self.n_op_code, &cur, &last);
-                    self.n_prev_op_code = self.n_op_code;
-
-                    // Now process the precedence stack till we get to an opcode which is zero.
-                    loop {
-                        // C++: m_nOpCode = m_nPrecOp[--m_precedenceOpCount]. When the
-                        // count is already 0 (the marker was wiped by an implicit
-                        // multiplication) C++ underflows a size_t (undefined
-                        // behaviour); treat it as having reached the marker.
-                        if self.precedence_op_count == 0 {
-                            self.n_op_code = 0;
-                            break;
-                        }
-                        self.precedence_op_count -= 1;
-                        self.n_op_code = self.n_prec_op[self.precedence_op_count];
-                        if self.n_op_code == 0 {
-                            break;
-                        }
-
-                        // Precedence Inversion check
-                        let ni = n_precedence_of_op(self.n_prev_op_code);
-                        let nx = n_precedence_of_op(self.n_op_code);
-                        if ni <= nx {
-                            self.history_collector.enclose_prec_inversion_brackets();
-                        }
-                        self.history_collector.pop_last_opnd_start();
-
-                        self.last_val = self.precedence_vals[self.precedence_op_count].clone();
-
-                        let (cur, last) = (self.current_val.clone(), self.last_val.clone());
-                        self.current_val = self.do_operation(self.n_op_code, &cur, &last);
-                        self.n_prev_op_code = self.n_op_code;
-                    }
-
-                    self.history_collector.add_close_brace_to_history();
-
-                    // Now get back the operation and opcode at the beginning of this parenthesis pair
-
-                    self.open_paren_count -= 1;
-                    self.last_val = self.paren_vals[self.open_paren_count].clone();
-                    self.n_op_code = self.n_op[self.open_paren_count];
-
-                    // m_bChangeOp should be true if m_nOpCode is valid
-                    self.b_change_op = self.n_op_code != 0;
-                }
-
-                // Set the "(=xx" indicator.
-                if let Some(d) = &self.calc_display {
-                    d.borrow_mut()
-                        .set_parenthesis_number(self.open_paren_count as u32);
-                }
-
-                if !self.b_error {
-                    self.display_num()?;
-                }
-            }
+            IDC_OPENP | IDC_CLOSEP => self.parenthesis(w_param)?,
 
             // BASE CHANGES:
             IDM_HEX | IDM_DEC | IDM_OCT | IDM_BIN => {
@@ -1000,6 +901,152 @@ impl CalcEngine {
             _ => {}
         }
 
+        Ok(())
+    }
+
+    /// The parentheses of `ProcessCommandWorker`.
+    fn parenthesis(&mut self, w_param: OpCode) -> CalcResult<()> {
+        // -IF- the Paren holding array is full and we try to add a paren
+        // -OR- the paren holding array is empty and we try to remove a
+        //      paren
+        // -OR- the precedence holding array is full
+        if (self.open_paren_count >= MAXPRECDEPTH && (w_param == IDC_OPENP))
+            || (self.open_paren_count == 0 && (w_param != IDC_OPENP))
+            || (self.precedence_op_count >= MAXPRECDEPTH
+                && self.n_prec_op[self.precedence_op_count - 1] != 0)
+        {
+            if self.open_paren_count == 0
+                && (w_param != IDC_OPENP)
+                && let Some(d) = &self.calc_display
+            {
+                d.borrow_mut().on_no_right_paren_added();
+            }
+
+            self.handle_error_command(w_param);
+            return Ok(());
+        }
+
+        if w_param == IDC_OPENP {
+            // if there's an omitted multiplication sign
+            if is_digit_op_code(self.n_last_com)
+                || is_unary_op_code(self.n_last_com)
+                || self.n_last_com == IDC_PNT
+                || self.n_last_com == IDC_CLOSEP
+            {
+                self.press_implied_multiply()?;
+            }
+
+            self.check_and_add_last_bin_op_to_history(true)?;
+            self.history_collector.add_open_brace_to_history();
+
+            // Open level of parentheses, save number and operation.
+            self.paren_vals[self.open_paren_count] = self.last_val.clone();
+
+            self.n_op[self.open_paren_count] = if self.b_change_op { self.n_op_code } else { 0 };
+            self.open_paren_count += 1;
+
+            /* save a special marker on the precedence array */
+            if self.precedence_op_count < self.n_prec_op.len() {
+                self.n_prec_op[self.precedence_op_count] = 0;
+                self.precedence_op_count += 1;
+            }
+
+            self.last_val = Rational::from(0);
+            if is_bin_op_code(self.n_last_com) {
+                // We want 1 + ( to start as 1 + (0. Any number you type replaces 0. But if it is 1 + 3 (, it is
+                // treated as 1 + (3
+                self.current_val = Rational::from(0);
+            }
+            self.n_temp_com = 0;
+            self.n_op_code = 0;
+            self.b_change_op = false; // a ( is like starting a fresh sub equation
+        } else {
+            // Last thing keyed in was an operator. Lets do the op on a duplicate of the last entry.
+            if is_bin_op_code(self.n_last_com) {
+                self.current_val = self.last_val.clone();
+            }
+
+            if !self.history_collector.f_opnd_added_to_history() {
+                self.history_collector.add_opnd_to_history(
+                    &self.number_string,
+                    &self.current_val,
+                    false,
+                );
+            }
+
+            // Get the operation and number and return result.
+            let (cur, last) = (self.current_val.clone(), self.last_val.clone());
+            self.current_val = self.do_operation(self.n_op_code, &cur, &last);
+            self.n_prev_op_code = self.n_op_code;
+
+            // Now process the precedence stack till we get to an opcode which is zero.
+            loop {
+                // C++: m_nOpCode = m_nPrecOp[--m_precedenceOpCount]. When the
+                // count is already 0 (the marker was wiped by an implicit
+                // multiplication) C++ underflows a size_t (undefined
+                // behaviour); treat it as having reached the marker.
+                if self.precedence_op_count == 0 {
+                    self.n_op_code = 0;
+                    break;
+                }
+                self.precedence_op_count -= 1;
+                self.n_op_code = self.n_prec_op[self.precedence_op_count];
+                if self.n_op_code == 0 {
+                    break;
+                }
+
+                // Precedence Inversion check
+                let ni = n_precedence_of_op(self.n_prev_op_code);
+                let nx = n_precedence_of_op(self.n_op_code);
+                if ni <= nx {
+                    self.history_collector.enclose_prec_inversion_brackets();
+                }
+                self.history_collector.pop_last_opnd_start();
+
+                self.last_val = self.precedence_vals[self.precedence_op_count].clone();
+
+                let (cur, last) = (self.current_val.clone(), self.last_val.clone());
+                self.current_val = self.do_operation(self.n_op_code, &cur, &last);
+                self.n_prev_op_code = self.n_op_code;
+            }
+
+            self.history_collector.add_close_brace_to_history();
+
+            // Now get back the operation and opcode at the beginning of this parenthesis pair
+
+            self.open_paren_count -= 1;
+            self.last_val = self.paren_vals[self.open_paren_count].clone();
+            self.n_op_code = self.n_op[self.open_paren_count];
+
+            // m_bChangeOp should be true if m_nOpCode is valid
+            self.b_change_op = self.n_op_code != 0;
+        }
+
+        // Set the "(=xx" indicator.
+        if let Some(d) = &self.calc_display {
+            d.borrow_mut()
+                .set_parenthesis_number(self.open_paren_count as u32);
+        }
+
+        if !self.b_error {
+            self.display_num()?;
+        }
+        Ok(())
+    }
+
+    /// The ")" that "=" stands for while a parenthesis is open.
+    fn press_close_parenthesis(&mut self) -> CalcResult<()> {
+        match self.begin_command(IDC_CLOSEP)? {
+            Some(w_param) => self.parenthesis(w_param),
+            None => Ok(()),
+        }
+    }
+
+    /// The Inv that →deg stands for before it is `IDC_DMS`.
+    pub(super) fn press_inverse(&mut self) -> CalcResult<()> {
+        if self.begin_command(IDC_INV)?.is_some() {
+            self.b_inv = !self.b_inv;
+        }
         Ok(())
     }
 

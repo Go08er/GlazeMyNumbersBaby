@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::ThemeValue;
 use crate::check::{Notes, join};
-use crate::schema::{self, Base, Node, ROWS, Scope};
+use crate::schema::{self, Holds, Place, ROWS, Scope, places};
 use crate::tokens::{Ctx, TOKEN_TABLES, Tokens};
 use crate::types::*;
+use crate::{Given, ThemeValue};
 
 /// A checked style: the tokens, and every element's value by its path.
 /// Widgets that draw themselves read it; the stylesheet's custom
@@ -20,6 +20,8 @@ pub struct Style {
     pub opacity: f32,
     pub tokens: Tokens,
     values: BTreeMap<&'static str, Value>,
+    /// The tables of named parts; those that are absent aren't in it.
+    tables: BTreeMap<&'static str, Parts>,
 }
 
 /// A style, and what its theme's author should know.
@@ -32,16 +34,17 @@ pub struct Resolved {
 impl Style {
     /// The base look for `ctx`: what a theme returning `{}` resolves to.
     pub fn base(ctx: &Ctx) -> Style {
-        resolve(ctx, &ThemeValue::Map(BTreeMap::new())).style
+        resolve_with_background(ctx, Given::EMPTY, false).style
     }
 
     /// The value at a path of the schema; `None` for a path that isn't
-    /// one, or whose row has no base value yet.
+    /// one, whose row has no base value yet, or that is a table of named
+    /// parts ([`Style::parts`]).
     pub fn get(&self, path: &str) -> Option<&Value> {
         self.values.get(path)
     }
 
-    /// Every resolved value, by path.
+    /// Every resolved value but the tables of parts, by path.
     pub fn values(&self) -> impl Iterator<Item = (&'static str, &Value)> {
         self.values.iter().map(|(k, v)| (*k, v))
     }
@@ -114,12 +117,15 @@ impl Style {
         }
     }
 
-    /// One part of a table of named parts (`display.sizes`, `standard`).
+    /// A table of named parts (`display.sizes`); `None` if the theme cleared
+    /// it, or the base look has none.
+    pub fn parts(&self, path: &str) -> Option<&Parts> {
+        self.tables.get(path)
+    }
+
+    /// One part of such a table (`display.sizes`, `standard`).
     pub fn part(&self, path: &str, name: &str) -> Option<&Value> {
-        match self.get(path) {
-            Some(Value::Record(parts)) => parts.get(name),
-            _ => None,
-        }
+        self.parts(path)?.get(name)
     }
 
     pub fn icon(&self, path: &str) -> Option<Icon> {
@@ -155,7 +161,7 @@ impl Style {
 }
 
 /// What a theme gave at `path`, if anything.
-pub(crate) fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeValue> {
+pub(crate) fn lookup<'a>(style: Given<'a>, path: &str) -> Option<Given<'a>> {
     let mut v = style;
     for part in path.split('.') {
         v = v.get(part)?;
@@ -167,14 +173,13 @@ pub(crate) fn lookup<'a>(style: &'a ThemeValue, path: &str) -> Option<&'a ThemeV
 /// Nothing a theme returns makes this fail: what is wrong is noted and
 /// its base value stays.
 pub fn resolve(ctx: &Ctx, theme: &ThemeValue) -> Resolved {
-    resolve_with_background(ctx, theme, false)
+    resolve_with_background(ctx, theme.given(), false)
 }
 
-pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool) -> Resolved {
+pub(crate) fn resolve_with_background(ctx: &Ctx, theme: Given<'_>, layer: bool) -> Resolved {
     let mut notes = Notes::default();
-    let empty = ThemeValue::Map(BTreeMap::new());
     let theme = match theme {
-        ThemeValue::Map(_) => theme,
+        Given::Map(_) => theme,
         other => {
             notes.push(
                 "style",
@@ -183,68 +188,105 @@ pub(crate) fn resolve_with_background(ctx: &Ctx, theme: &ThemeValue, layer: bool
                     other.type_name()
                 ),
             );
-            &empty
+            Given::EMPTY
         }
     };
     let tokens = Tokens::merged(ctx, theme, &mut notes);
     let mut values: BTreeMap<&'static str, Value> = BTreeMap::new();
+    let mut tables: BTreeMap<&'static str, Parts> = BTreeMap::new();
     for row in ROWS {
         let given = lookup(theme, row.path);
         let also = schema::child_names(row.path);
-        match row.base {
-            Base::Is(base) => {
-                let base = base(&Scope {
-                    t: &tokens,
-                    ctx,
-                    theme,
-                    layer,
-                    done: &values,
-                });
+        let scope = Scope {
+            t: &tokens,
+            ctx,
+            theme,
+            layer,
+            done: &values,
+        };
+        match &row.holds {
+            Holds::Value(kind, base) => {
+                let base = base(&scope);
                 let value = match given {
-                    Some(v) => schema::check(&row.kind, v, &base, row.path, &also, &mut notes),
+                    Some(v) => schema::check(kind, v, &base, row.path, &also, &mut notes),
                     None => base,
                 };
                 values.insert(row.path, value);
             }
+            Holds::Table(table) => {
+                let base = table.base.map(|base| base(&scope));
+                let parts = match given {
+                    Some(v) => table.check(v, base.as_ref(), row.path, &also, &mut notes),
+                    None => base,
+                };
+                tables.extend(parts.map(|parts| (row.path, parts)));
+            }
             // Accepted and checked, but not resolved yet.
-            Base::Todo => {
+            Holds::Todo(kind) => {
                 if let Some(v) = given {
-                    let onto = schema::neutral(&row.kind);
-                    schema::check(&row.kind, v, &onto, row.path, &also, &mut notes);
+                    let onto = schema::neutral(kind);
+                    schema::check(kind, v, &onto, row.path, &also, &mut notes);
                 }
             }
         }
     }
-    unknown(schema::tree(), theme, "", &mut notes);
+    unknown(theme, &mut notes);
     Resolved {
         style: Style {
             dark: ctx.dark,
             opacity: ctx.opacity(),
             tokens,
             values,
+            tables,
         },
         notes,
     }
 }
 
-/// Notes the keys no row accounts for, under the nodes that are only
-/// parents (a row's own check notes the keys of its value).
-fn unknown(node: &Node, given: &ThemeValue, path: &str, notes: &mut Notes) {
-    if node.children.is_empty() {
-        return;
-    }
-    let ThemeValue::Map(m) = given else {
-        if node.row.is_none() {
-            notes.push(path, format!("expected a table, got {}", given.type_name()));
+/// Notes the keys no row accounts for, in the tables that aren't a row's
+/// value (a row's own check notes the keys of its value), in the order the
+/// theme's tables have them.
+fn unknown(theme: Given<'_>, notes: &mut Notes) {
+    // The tables being read, outermost first: each one's path and place, and
+    // its entries still to come.
+    let mut open = Vec::new();
+    let root = &places()[""];
+    open.extend(entries(root, theme, "", notes).map(|rest| (String::new(), root, rest)));
+    while let Some((path, place, rest)) = open.last_mut() {
+        let place = *place;
+        let Some((key, value)) = rest.next() else {
+            open.pop();
+            continue;
+        };
+        let at = join(path, key);
+        // (By its name first: a key can have a dot in it.)
+        if place.children.contains(key) {
+            let child = &places()[at.as_str()];
+            if let Some(rest) = entries(child, value, &at, notes) {
+                open.push((at, child, rest));
+            }
+        } else if !place.is_row && !(path.is_empty() && TOKEN_TABLES.contains(&key)) {
+            notes.push(&at, "unknown key");
         }
-        return;
-    };
-    for (key, value) in m {
-        match node.children.get(key.as_str()) {
-            Some(child) => unknown(child, value, &join(path, key), notes),
-            None if node.row.is_some() => {}
-            None if path.is_empty() && TOKEN_TABLES.contains(&key.as_str()) => {}
-            None => notes.push(&join(path, key), "unknown key"),
+    }
+}
+
+/// The entries of `given`, a table for `place` at `path`, if names can
+/// follow it; one that should be a table and isn't is noted.
+fn entries<'a>(
+    place: &Place,
+    given: Given<'a>,
+    path: &str,
+    notes: &mut Notes,
+) -> Option<impl Iterator<Item = (&'a str, Given<'a>)> + use<'a>> {
+    match given {
+        _ if place.children.is_empty() => None,
+        Given::Map(m) => Some(m.iter()),
+        _ => {
+            if !place.is_row {
+                notes.push(path, format!("expected a table, got {}", given.type_name()));
+            }
+            None
         }
     }
 }

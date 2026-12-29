@@ -24,11 +24,11 @@ use std::rc::Rc;
 
 use mlua::{Function, Lua, LuaString, Table, Value};
 
-use crate::ThemeValue;
 use crate::check::{self, Notes, parse_hex};
 use crate::path::{self, Path};
 use crate::picture::{Canvas, ImageId, PictureKind, Pictures, Taker};
 use crate::types::*;
+use crate::{Given, ThemeValue};
 
 /// How long before its start an animation's frame is shown, if the
 /// layer happens to be drawn then: 2 ms. (No frame is shorter than
@@ -795,11 +795,11 @@ fn refused(what: &str, notes: &Notes, fallback: &str) -> mlua::Error {
 /// A Shadow table.
 fn shadow(lua: &Lua, what: &str, v: &Value) -> mlua::Result<Shadow> {
     let tree = plain(lua, what, v)?;
-    shadow_tree(what, &tree)
+    shadow_tree(what, tree.given())
 }
 
 /// A Shadow table, as a value tree, read as a style's is (`check::shadow`).
-pub(crate) fn shadow_tree(what: &str, tree: &ThemeValue) -> mlua::Result<Shadow> {
+pub(crate) fn shadow_tree(what: &str, tree: Given<'_>) -> mlua::Result<Shadow> {
     let mut notes = Notes::default();
     check::shadow(tree, "shadow", &mut notes)
         .ok_or_else(|| refused(what, &notes, "expected a shadow { x, y, blur, color }"))
@@ -1743,7 +1743,7 @@ pub(crate) fn text_and_font_of(
         None => rec.base_font.clone(),
         Some(tree) => {
             let mut notes = Notes::default();
-            let font = check::font(&tree, &rec.base_font, "font", &mut notes);
+            let font = check::font(tree.given(), &rec.base_font, "font", &mut notes);
             for note in notes.list {
                 rec.note(format!("draw:{what}: {note}"));
             }

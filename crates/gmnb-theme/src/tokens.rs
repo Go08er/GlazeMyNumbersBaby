@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use appcore::metrics;
 use appcore::palette::Palette;
 
-use crate::ThemeValue;
+use crate::Given;
 use crate::check::{self, Notes, join};
 use crate::types::*;
 
@@ -294,17 +294,17 @@ impl Tokens {
     }
 
     /// `T`: the theme's token tables merged over the base ones.
-    pub fn merged(ctx: &Ctx, style: &ThemeValue, notes: &mut Notes) -> Tokens {
+    pub fn merged(ctx: &Ctx, style: Given<'_>, notes: &mut Notes) -> Tokens {
         let mut t = Tokens::base(ctx);
         if let Some(v) = style.get("colors") {
-            merge_colors(&mut t.colors, v, notes);
+            merge_colors(&mut t.colors, ctx.dark, v, notes);
         }
         if let Some(v) = style.get("fonts") {
             match v {
-                ThemeValue::Map(m) => {
-                    for (key, value) in m {
+                Given::Map(m) => {
+                    for (key, value) in m.iter() {
                         let path = join("fonts", key);
-                        let slot = match key.as_str() {
+                        let slot = match key {
                             "ui" => &mut t.fonts.ui,
                             "display" => &mut t.fonts.display,
                             _ => {
@@ -331,10 +331,10 @@ impl Tokens {
         t.text = text_styles(&t.fonts.ui, style.get("text"), notes);
         if let Some(v) = style.get("shape") {
             match v {
-                ThemeValue::Map(m) => {
-                    for (key, value) in m {
+                Given::Map(m) => {
+                    for (key, value) in m.iter() {
                         let path = join("shape", key);
-                        let slot = match key.as_str() {
+                        let slot = match key {
                             "radius" => &mut t.shape.radius,
                             "row_radius" => &mut t.shape.row_radius,
                             "card_radius" => &mut t.shape.card_radius,
@@ -361,7 +361,7 @@ impl Tokens {
 
 /// The base text styles in `family`, with the theme's `text` table (if
 /// any) merged over them.
-fn text_styles(family: &[String], theme: Option<&ThemeValue>, notes: &mut Notes) -> TextStyles {
+fn text_styles(family: &[String], theme: Option<Given<'_>>, notes: &mut Notes) -> TextStyles {
     use metrics::text as m;
     let base = |s: metrics::TextStyle| Font::new(family, s.size, s.weight);
     let mut t = TextStyles {
@@ -374,10 +374,10 @@ fn text_styles(family: &[String], theme: Option<&ThemeValue>, notes: &mut Notes)
     };
     match theme {
         None => {}
-        Some(ThemeValue::Map(given)) => {
-            for (key, value) in given {
+        Some(Given::Map(given)) => {
+            for (key, value) in given.iter() {
                 let path = join("text", key);
-                let slot = match key.as_str() {
+                let slot = match key {
                     "body" => &mut t.body,
                     "strong" => &mut t.strong,
                     "small" => &mut t.small,
@@ -400,12 +400,13 @@ fn text_styles(family: &[String], theme: Option<&ThemeValue>, notes: &mut Notes)
     t
 }
 
-fn merge_colors(colors: &mut Colors, v: &ThemeValue, notes: &mut Notes) {
-    let ThemeValue::Map(m) = v else {
+fn merge_colors(colors: &mut Colors, dark: bool, v: Given<'_>, notes: &mut Notes) {
+    let Given::Map(m) = v else {
         notes.push("colors", format!("expected a table, got {}", v.type_name()));
         return;
     };
-    for (key, value) in m {
+    let base = [colors.accent, colors.bg, colors.surface];
+    for (key, value) in m.iter() {
         let path = join("colors", key);
         if key == "series" {
             let six = check::list(value).filter(|l| l.len() == 6);
@@ -434,5 +435,13 @@ fn merge_colors(colors: &mut Colors, v: &ThemeValue, notes: &mut Notes) {
             }
             None => notes.push(&path, "unknown key"),
         }
+    }
+    // Text in the accent reads on the theme's own backgrounds, unless it
+    // names another colour.
+    let changed = [colors.accent, colors.bg, colors.surface] != base;
+    if changed && !m.contains_key("accent_text") {
+        let rail = appcore::palette::rail(dark, colors.bg, colors.accent);
+        colors.accent_text =
+            appcore::palette::accent_text(colors.accent, colors.bg, colors.surface, rail);
     }
 }

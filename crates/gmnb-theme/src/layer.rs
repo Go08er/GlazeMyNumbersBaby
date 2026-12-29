@@ -582,13 +582,13 @@ pub(crate) fn preview_table(
 }
 
 /// What `place` returned for one cell.
-pub(crate) fn placement(v: &crate::ThemeValue) -> Option<Placement> {
-    let crate::ThemeValue::Map(m) = v else {
+pub(crate) fn placement(v: crate::Given<'_>) -> Option<Placement> {
+    let crate::Given::Map(m) = v else {
         return None;
     };
     let get = |key: &str, default: f32| {
         m.get(key)
-            .and_then(crate::ThemeValue::as_f64)
+            .and_then(crate::Given::as_f64)
             .map_or(default, |n| n as f32)
     };
     Some(Placement {

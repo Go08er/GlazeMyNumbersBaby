@@ -570,6 +570,14 @@ impl Layers {
             .then_some((p.x(), p.y()))
     }
 
+    /// Dev/test hook (`GMNB_STEPS`): `button` clicked by the pointer at
+    /// `x`, `y` in it (what the pointer's press records, then the click).
+    pub fn click_for_test(&self, button: &gtk::Button, (x, y): (f32, f32)) {
+        self.pointer_pressed(Some(button.clone().upcast()), x, y);
+        button.emit_clicked();
+        self.pointer_released();
+    }
+
     /// Follows the pointer's presses in a widget with `click` (all its
     /// buttons, the capture phase, never claimed), from going down to the
     /// gesture's end.
@@ -1393,6 +1401,10 @@ fn painted(
         return;
     };
     let pango = widget.pango_context();
+    // Lines kept from an earlier frame are set in this context too, and the
+    // toolkit gives it the window's direction again with another font or
+    // scale (`fit::line_layout`).
+    pango.set_base_dir(gtk::pango::Direction::Ltr);
     // The surface's own scale (fractional where the screen is).
     let scale = widget
         .native()

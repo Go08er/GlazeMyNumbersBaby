@@ -151,11 +151,9 @@ impl Look {
     fn of(style: &Style) -> Look {
         let t = &style.tokens;
         let value = metrics::text::DISPLAY_VALUE;
-        let glow = match style.get("display.value.glow") {
-            Some(Value::Record(parts)) => match (parts.get("color"), parts.get("blur")) {
-                (Some(Value::Color(c)), Some(Value::Number(blur))) => Some((*c, *blur as f32)),
-                _ => None,
-            },
+        let glow = |part: &str| style.part("display.value.glow", part);
+        let glow = match (glow("color"), glow("blur")) {
+            (Some(Value::Color(c)), Some(Value::Number(blur))) => Some((*c, *blur as f32)),
             _ => None,
         };
         let expression = style.text("display.expression");
@@ -204,11 +202,15 @@ struct Laid {
     /// The whole value as one layout, at its place: what the base
     /// painting draws.
     full: pango::Layout,
+    /// Draw the individual glyphs instead where they mark a cut.
+    marked: bool,
+    /// Two ellipses and the widest character, for Left and Right.
+    overlap: f32,
     /// Where its baseline goes.
     baseline: f32,
-    /// A line's prefix: its layout, its baseline and its colour. It
-    /// starts at the line's start.
-    prefix: Option<(pango::Layout, f32, gdk::RGBA)>,
+    /// A line's prefix: its layout, its left edge, its baseline and its
+    /// colour.
+    prefix: Option<(pango::Layout, f32, f32, gdk::RGBA)>,
     /// Each character as a layout of its own, at its place: what a
     /// theme's `draw:glyph` draws.
     glyphs: Vec<replay::Glyph>,
@@ -463,10 +465,19 @@ impl Display {
         imp.value.replace(String::new());
         imp.show_expression.set(false);
         imp.align_end.set(false);
+        // Too long for the readout, it shows its start.
+        imp.scrolled.set(0.0);
         self.set_hexpand(false);
         // No panel behind it (style.css).
         self.add_css_class("wc-line");
         self.update_property(&[gtk::accessible::Property::Label("")]);
+    }
+
+    /// Sets a line, with its prefix, against its right end instead of its
+    /// left (the line's own ends are the screen's).
+    pub fn set_align_end(&self, end: bool) {
+        self.imp().align_end.set(end);
+        self.relayout();
     }
 
     /// A line's font at its largest; it shrinks to fit down to
@@ -757,28 +768,29 @@ impl Display {
 
     /// How wide the value is and the room it has, if it is too long for
     /// the readout at its smallest size.
-    fn overflow(&self) -> Option<(f32, f32)> {
+    fn overflow(&self) -> Option<(f32, f32, f32)> {
         let imp = self.imp();
         let laid = imp.laid.borrow().clone();
         let laid = laid.unwrap_or_else(|| Rc::new(self.lay()));
         let room = self.width() as f32 - imp.look.borrow().pad_x * 2.0;
         let [_, _, content, _] = laid.told.rect;
-        (imp.line.borrow().is_none() && content > room).then_some((content, room))
+        (imp.line.borrow().is_none() && content > room).then_some((content, room, laid.overlap))
     }
 
     /// How far a value too long for the readout is scrolled from its start.
     pub fn scrolled(&self) -> Option<f32> {
-        let (content, room) = self.overflow()?;
+        let (content, room, _) = self.overflow()?;
         Some(self.imp().scrolled.get().min(content - room))
     }
 
     /// Scrolls a value too long for the readout to the left or the right
     /// ([`appcore::input::scrolled`]); false if all of it shows.
     pub fn scroll(&self, right: bool) -> bool {
-        let (Some((content, room)), Some(from)) = (self.overflow(), self.scrolled()) else {
+        let (Some((content, room, overlap)), Some(from)) = (self.overflow(), self.scrolled())
+        else {
             return false;
         };
-        let to = appcore::input::scrolled(from, room, content, right);
+        let to = appcore::input::scrolled_with_overlap(from, room, content, right, overlap);
         self.imp().scrolled.set(to);
         self.relayout();
         true
@@ -813,7 +825,7 @@ impl Display {
                     let layout = fit::line_layout(&context, &p.text, &p.font, p.font.size, false);
                     lead = px(layout.extents().1.width()) + p.gap;
                     let cap = fit::cap_height(&context, &p.font, p.font.size);
-                    prefix = Some((layout, h / 2.0 + cap / 2.0, rgba(p.color)));
+                    prefix = Some((layout, lead, h / 2.0 + cap / 2.0, rgba(p.color)));
                 }
                 let size =
                     fit::fitted_size(&context, &text, &line.font, w - lead, line.min_size, false);
@@ -843,24 +855,52 @@ impl Display {
         // its end is set against the readout's.
         let (_, logical) = full.extents();
         let (fw, fh) = (px(logical.width()), px(logical.height()));
-        let hidden = fw - (w - pad * 2.0);
+        let hidden = fw - (w - start - pad);
         let x = if imp.align_end.get() && hidden > 0.0 {
-            pad - imp.scrolled.get().min(hidden)
+            start - imp.scrolled.get().min(hidden)
         } else if imp.align_end.get() {
             w - pad - fw
         } else {
             start
         };
+        let prefix =
+            prefix.map(|(layout, lead, baseline, color)| (layout, x - lead, baseline, color));
         // The capitals centred on `middle`, the baseline on a whole
         // pixel: DGMNB's placing of a line of text.
         let baseline = (middle + fit::cap_height(&context, &font, size) / 2.0).round();
         let y = baseline - px(full.baseline());
+        // Above the minimum, a line shrunk to fit can run a little wide
+        // as the font's optical size changes.
+        let room = w - pad * 2.0;
+        let too_wide = || {
+            let min = fit::line_layout(&context, &text, &font, look.min_size, false);
+            px(min.extents().1.width()) > room + appcore::cut::ROUNDING
+        };
+        let mut mark = 0.0;
+        let visible =
+            if imp.line.borrow().is_none() && hidden > 0.0 && (size == look.min_size || too_wide())
+            {
+                mark = px(replay::layout(&context, "…", &font).extents().1.width());
+                appcore::cut::glyphs(imp.scrolled.get(), room, hidden, mark, "…")
+            } else {
+                None
+            };
         let mut glyphs = Vec::new();
         let mut boxes = Vec::new();
+        let mut widest = 0.0_f32;
         for (byte, ch) in text.char_indices() {
             let pos = full.index_to_pos(byte as i32);
-            let gx = x + px(pos.x());
-            let layout = replay::layout(&context, ch.encode_utf8(&mut [0; 4]), &font);
+            widest = widest.max(px(pos.width()));
+            // Keep the whole value and its indices for the theme. Each
+            // box follows what is drawn, including an ellipsis.
+            let start = px(pos.x());
+            let s = &text[byte..byte + ch.len_utf8()];
+            let (s, at) = match &visible {
+                Some(show) => show(s, start, start + px(pos.width())).unwrap_or(("", start)),
+                None => (s, start),
+            };
+            let gx = x + at;
+            let layout = replay::layout(&context, s, &font);
             let (cw, _) = layout.pixel_size();
             boxes.push(GlyphBox {
                 x: gx,
@@ -872,6 +912,8 @@ impl Display {
         }
         Laid {
             full,
+            marked: visible.is_some(),
+            overlap: 2.0 * mark + widest,
             baseline,
             prefix,
             glyphs,
@@ -922,7 +964,15 @@ impl Display {
         let imp = self.imp();
         let look = imp.look.borrow();
         let [x, _, _, _] = laid.told.rect;
-        let append = |color: &gdk::RGBA| fit::draw_line(s, &laid.full, x, laid.baseline, color);
+        let append = |color: &gdk::RGBA| {
+            if laid.marked {
+                for g in &laid.glyphs {
+                    fit::draw_line(s, &g.layout, g.x, laid.baseline, color);
+                }
+            } else {
+                fit::draw_line(s, &laid.full, x, laid.baseline, color);
+            }
+        };
         // A line: in the colour the stylesheet gives it.
         if imp.line.borrow().is_some() {
             append(&self.color());
@@ -1008,8 +1058,8 @@ impl Display {
         }
         self.draw_expression(s);
         // A line's prefix is the app's, whoever paints the value.
-        if let Some((layout, baseline, color)) = &laid.prefix {
-            fit::draw_line(s, layout, 0.0, *baseline, color);
+        if let Some((layout, x, baseline, color)) = &laid.prefix {
+            fit::draw_line(s, layout, *x, *baseline, color);
         }
         if !self.draw_layer(s, &laid) {
             // What is scrolled out of the readout isn't drawn beside it.

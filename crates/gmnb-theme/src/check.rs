@@ -1,4 +1,4 @@
-//! Checks: what a script returned ([`ThemeValue`]) into the typed values of
+//! Checks: what a script returned ([`Given`]) into the typed values of
 //! [`crate::types`].
 //!
 //! Nothing here fails. A value of the wrong type or an unknown key is a
@@ -9,10 +9,8 @@
 //! checked onto their base, field by field; lists, states and transitions
 //! are taken whole (docs/theming.md, "How a style is resolved").
 
-use std::collections::BTreeMap;
-
-use crate::ThemeValue;
 use crate::types::*;
+use crate::{Given, List, Table};
 
 /// Something a theme's author should know: where, and what.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,21 +60,21 @@ impl Notes {
         self.list.is_empty()
     }
 
-    fn wrong(&mut self, path: &str, want: &str, got: &ThemeValue) {
+    fn wrong(&mut self, path: &str, want: &str, got: Given<'_>) {
         self.push(path, format!("expected {want}, got {}", describe(got)));
     }
 }
 
-fn describe(v: &ThemeValue) -> String {
+fn describe(v: Given<'_>) -> String {
     match v {
-        ThemeValue::Nil => "nil".into(),
-        ThemeValue::Bool(b) => b.to_string(),
-        ThemeValue::Int(i) => i.to_string(),
-        ThemeValue::Number(n) => n.to_string(),
-        ThemeValue::String(s) => format!("{s:?}"),
-        ThemeValue::Array(_) => "a list".into(),
-        ThemeValue::Map(_) => "a table".into(),
-        ThemeValue::Function(_) => "a function".into(),
+        Given::Nil => "nil".into(),
+        Given::Bool(b) => b.to_string(),
+        Given::Int(i) => i.to_string(),
+        Given::Number(n) => n.to_string(),
+        Given::String(s) => format!("{s:?}"),
+        Given::Array(_) => "a list".into(),
+        Given::Map(_) => "a table".into(),
+        Given::Function(_) => "a function".into(),
     }
 }
 
@@ -93,22 +91,17 @@ fn index(path: &str, i: usize) -> String {
 }
 
 /// A list: an array, or the empty table (which converts to an empty map).
-pub fn list(v: &ThemeValue) -> Option<&[ThemeValue]> {
+pub fn list(v: Given<'_>) -> Option<List<'_>> {
     match v {
-        ThemeValue::Array(a) => Some(a),
-        ThemeValue::Map(m) if m.is_empty() => Some(&[]),
+        Given::Array(a) => Some(a),
+        Given::Map(m) if m.is_empty() => Some(List::EMPTY),
         _ => None,
     }
 }
 
-fn map<'a>(
-    v: &'a ThemeValue,
-    path: &str,
-    want: &str,
-    notes: &mut Notes,
-) -> Option<&'a BTreeMap<String, ThemeValue>> {
+fn map<'a>(v: Given<'a>, path: &str, want: &str, notes: &mut Notes) -> Option<Table<'a>> {
     match v {
-        ThemeValue::Map(m) => Some(m),
+        Given::Map(m) => Some(m),
         other => {
             notes.wrong(path, want, other);
             None
@@ -117,15 +110,9 @@ fn map<'a>(
 }
 
 /// Notes every key of `m` that is in neither list.
-fn unknown_keys(
-    m: &BTreeMap<String, ThemeValue>,
-    path: &str,
-    known: &[&str],
-    also: &[&str],
-    notes: &mut Notes,
-) {
+fn unknown_keys(m: Table<'_>, path: &str, known: &[&str], also: &[&str], notes: &mut Notes) {
     for key in m.keys() {
-        if !known.contains(&key.as_str()) && !also.contains(&key.as_str()) {
+        if !known.contains(&key) && !also.contains(&key) {
             notes.push(&join(path, key), "unknown key");
         }
     }
@@ -136,7 +123,7 @@ fn unknown_keys(
 /// A number, in what it means: `min..=max` (a part of a colour is 0 to 1,
 /// a size 0 or more: [`ANY`], [`EXTENT`]); one outside is brought into it,
 /// with a note.
-pub fn number(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<f64> {
+pub fn number(v: Given<'_>, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<f64> {
     let Some(n) = v.as_f64() else {
         notes.wrong(path, "a number", v);
         return None;
@@ -156,14 +143,14 @@ pub const EXTENT: (f64, f64) = (0.0, f64::INFINITY);
 
 /// [`number`] as a float (one past a float's range is the largest of its
 /// sign).
-fn num32(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<f32> {
+fn num32(v: Given<'_>, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<f32> {
     number(v, path, min, max, notes)
         .map(|n| n.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32)
 }
 
-pub fn boolean(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<bool> {
+pub fn boolean(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<bool> {
     match v {
-        ThemeValue::Bool(b) => Some(*b),
+        Given::Bool(b) => Some(b),
         other => {
             notes.wrong(path, "true or false", other);
             None
@@ -173,7 +160,7 @@ pub fn boolean(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<bool> {
 
 /// One of `words`.
 pub fn word(
-    v: &ThemeValue,
+    v: Given<'_>,
     path: &str,
     words: &'static [&'static str],
     notes: &mut Notes,
@@ -222,9 +209,9 @@ pub fn parse_hex(s: &str) -> Option<Rgba> {
 }
 
 /// A Color: a hex string, or `{ r, g, b, a }` with each part 0 to 1.
-pub fn color(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Rgba> {
+pub fn color(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Rgba> {
     match v {
-        ThemeValue::String(s) => {
+        Given::String(s) => {
             let c = parse_hex(s);
             if c.is_none() {
                 notes.wrong(
@@ -235,7 +222,7 @@ pub fn color(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Rgba> {
             }
             c
         }
-        ThemeValue::Map(m) if m.contains_key("r") => {
+        Given::Map(m) if m.contains_key("r") => {
             unknown_keys(m, path, &["r", "g", "b", "a"], &[], notes);
             let mut part = |key: &str, default: Option<f32>| match m.get(key) {
                 Some(v) => num32(v, &join(path, key), 0.0, 1.0, notes),
@@ -265,8 +252,8 @@ pub fn color(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Rgba> {
     }
 }
 
-fn point(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<[f32; 2]> {
-    match list(v) {
+fn point(v: Given<'_>, path: &str, min: f64, max: f64, notes: &mut Notes) -> Option<[f32; 2]> {
+    match list(v).and_then(List::exactly) {
         Some([x, y]) => Some([
             num32(x, &index(path, 0), min, max, notes)?,
             num32(y, &index(path, 1), min, max, notes)?,
@@ -281,7 +268,7 @@ fn point(v: &ThemeValue, path: &str, min: f64, max: f64, notes: &mut Notes) -> O
 /// A gradient table, as `gmnb.linear`, `gmnb.radial` and `gmnb.conic`
 /// make them. `pixels`: whether placement in pixels is taken (draw hooks)
 /// or refused (a style).
-pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> Option<Gradient> {
+pub fn gradient(v: Given<'_>, path: &str, pixels: bool, notes: &mut Notes) -> Option<Gradient> {
     let m = map(v, path, "a gradient", notes)?;
     unknown_keys(
         m,
@@ -292,7 +279,7 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
         &[],
         notes,
     );
-    let kind = match m.get("kind").and_then(ThemeValue::as_str) {
+    let kind = match m.get("kind").and_then(Given::as_str) {
         Some("linear") => GradientKind::Linear,
         Some("radial") => GradientKind::Radial,
         Some("conic") => GradientKind::Conic,
@@ -371,7 +358,7 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
     }
     match m.get("radius") {
         None => {}
-        Some(ThemeValue::String(s)) => match Extent::ALL.iter().find(|(n, _)| n == s) {
+        Some(Given::String(s)) => match Extent::ALL.iter().find(|(n, _)| *n == s) {
             Some((_, e)) => g.extent = *e,
             None => {
                 notes.push(
@@ -405,9 +392,9 @@ pub fn gradient(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> 
 }
 
 /// A Paint: a colour or a gradient.
-pub fn paint(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> Option<Paint> {
+pub fn paint(v: Given<'_>, path: &str, pixels: bool, notes: &mut Notes) -> Option<Paint> {
     match v {
-        ThemeValue::Map(m) if m.contains_key("kind") || m.contains_key("colors") => {
+        Given::Map(m) if m.contains_key("kind") || m.contains_key("colors") => {
             gradient(v, path, pixels, notes).map(Paint::Gradient)
         }
         _ => color(v, path, notes).map(Paint::Color),
@@ -417,9 +404,9 @@ pub fn paint(v: &ThemeValue, path: &str, pixels: bool, notes: &mut Notes) -> Opt
 /// A Fill: one paint, or several layered, topmost first. No layers at all
 /// is a clear one: the theme's own background, which shows nothing (a key
 /// class without one of its own gets a plate, `keys.plates`).
-pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
+pub fn fill(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Fill> {
     match list(v) {
-        Some([]) => Some(Fill::color(TRANSPARENT)),
+        Some(layers) if layers.is_empty() => Some(Fill::color(TRANSPARENT)),
         Some(layers) => {
             let mut out = Vec::with_capacity(layers.len());
             for (i, layer) in layers.iter().enumerate() {
@@ -433,7 +420,7 @@ pub fn fill(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Fill> {
 
 // ---- Shadows, borders, radii, spacing ---------------------------------------
 
-pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
+pub fn shadow(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Shadow> {
     let m = map(
         v,
         path,
@@ -476,7 +463,7 @@ pub fn shadow(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Shadow> {
 }
 
 /// A shadow list, topmost first.
-pub fn shadows(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<Shadow>> {
+pub fn shadows(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Vec<Shadow>> {
     let Some(items) = list(v) else {
         notes.wrong(path, "a list of shadows", v);
         return None;
@@ -489,8 +476,8 @@ pub fn shadows(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<Shad
 }
 
 /// A Border, or `false` (`Some(None)`): no border.
-pub fn border(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Option<Border>> {
-    if *v == ThemeValue::Bool(false) {
+pub fn border(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Option<Border>> {
+    if matches!(v, Given::Bool(false)) {
         return Some(None);
     }
     let m = map(v, path, "a border { width, color } or false", notes)?;
@@ -506,7 +493,7 @@ pub fn border(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Option<Bo
 }
 
 /// A Radius: a number, or four.
-pub fn radius(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Radius> {
+pub fn radius(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Radius> {
     if v.as_f64().is_some() {
         return num32(v, path, EXTENT.0, EXTENT.1, notes).map(Radius::all);
     }
@@ -527,7 +514,7 @@ pub fn radius(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Radius> {
 
 /// A Spacing: a number, `{ vertical, horizontal }` or `{ top, right,
 /// bottom, left }`.
-pub fn spacing(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Spacing> {
+pub fn spacing(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Spacing> {
     if v.as_f64().is_some() {
         return num32(v, path, ANY.0, ANY.1, notes).map(Spacing::all);
     }
@@ -557,9 +544,9 @@ pub fn family_ok(name: &str) -> bool {
 }
 
 /// Font families: one name, or a list to fall back through.
-pub fn families(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<String>> {
-    let names: Vec<&ThemeValue> = match v {
-        ThemeValue::String(_) => vec![v],
+pub fn families(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Vec<String>> {
+    let names: Vec<Given<'_>> = match v {
+        Given::String(_) => vec![v],
         other => match list(other) {
             Some(l) if !l.is_empty() => l.iter().collect(),
             _ => {
@@ -569,7 +556,7 @@ pub fn families(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Vec<Str
         },
     };
     let mut out = Vec::with_capacity(names.len());
-    for (i, name) in names.iter().enumerate() {
+    for (i, name) in names.into_iter().enumerate() {
         match name.as_str() {
             Some(s) if family_ok(s) => out.push(s.to_string()),
             _ => {
@@ -596,7 +583,7 @@ fn feature(s: &str) -> Option<(String, u32)> {
 }
 
 /// A Font, onto `base`: every field is optional.
-pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font {
+pub fn font(v: Given<'_>, base: &Font, path: &str, notes: &mut Notes) -> Font {
     let mut f = base.clone();
     let Some(m) = map(v, path, "a font { family, size, weight, … }", notes) else {
         return f;
@@ -660,12 +647,12 @@ pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font 
     if let Some(v) = m.get("variations") {
         let vpath = join(path, "variations");
         match v {
-            ThemeValue::Map(axes) if axes.keys().all(|k| tag(k)) => {
+            Given::Map(axes) if axes.keys().all(tag) => {
                 let mut out = Vec::with_capacity(axes.len());
                 let mut ok = true;
-                for (axis, value) in axes {
+                for (axis, value) in axes.iter() {
                     match num32(value, &join(&vpath, axis), ANY.0, ANY.1, notes) {
-                        Some(n) => out.push((axis.clone(), n)),
+                        Some(n) => out.push((axis.to_string(), n)),
                         None => ok = false,
                     }
                 }
@@ -681,7 +668,7 @@ pub fn font(v: &ThemeValue, base: &Font, path: &str, notes: &mut Notes) -> Font 
 
 // ---- Transitions -------------------------------------------------------------
 
-fn ease(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Ease> {
+fn ease(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Ease> {
     if let Some(s) = v.as_str() {
         let found = Ease::NAMED.iter().find(|(n, _)| *n == s).map(|(_, e)| *e);
         if found.is_none() {
@@ -715,17 +702,17 @@ fn ease(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Ease> {
 }
 
 /// A Transition: property → milliseconds, or `{ ms, ease }`.
-pub fn transition(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Transition> {
+pub fn transition(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<Transition> {
     let m = map(v, path, "a transition { background = 160, … }", notes)?;
     let mut out = Vec::new();
-    for (key, value) in m {
+    for (key, value) in m.iter() {
         let kpath = join(path, key);
-        let Some((_, prop)) = TransitionProp::ALL.iter().find(|(n, _)| n == key) else {
+        let Some((_, prop)) = TransitionProp::ALL.iter().find(|(n, _)| *n == key) else {
             notes.push(&kpath, "unknown key");
             continue;
         };
         let (ms, e) = match value {
-            ThemeValue::Map(d) => {
+            Given::Map(d) => {
                 unknown_keys(d, &kpath, &["ms", "ease"], &[], notes);
                 let Some(ms) = d.get("ms") else {
                     notes.push(&kpath, "a duration needs `ms`");
@@ -754,7 +741,7 @@ pub fn transition(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<Trans
 // ---- Icons, focus rings, states ----------------------------------------------
 
 /// An Icon, onto `base`.
-pub fn icon(v: &ThemeValue, base: Icon, path: &str, notes: &mut Notes) -> Icon {
+pub fn icon(v: Given<'_>, base: Icon, path: &str, notes: &mut Notes) -> Icon {
     let mut icon = base;
     let Some(m) = map(v, path, "an icon { size, stroke, color }", notes) else {
         return icon;
@@ -779,7 +766,7 @@ pub fn icon(v: &ThemeValue, base: Icon, path: &str, notes: &mut Notes) -> Icon {
 }
 
 /// A FocusRing, onto `base`.
-pub fn focus_ring(v: &ThemeValue, base: FocusRing, path: &str, notes: &mut Notes) -> FocusRing {
+pub fn focus_ring(v: Given<'_>, base: FocusRing, path: &str, notes: &mut Notes) -> FocusRing {
     let mut ring = base;
     let Some(m) = map(
         v,
@@ -845,7 +832,7 @@ const STATE_KEYS: [&str; 14] = [
 /// A State. It is taken whole: what it leaves out stays as at rest, not as
 /// the base look's state had it. A part of the wrong type is noted and left
 /// out.
-pub fn state(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<State> {
+pub fn state(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<State> {
     let m = map(v, path, "a state { background, overlay, color, … }", notes)?;
     unknown_keys(m, path, &STATE_KEYS, &[], notes);
     let mut s = State::default();
@@ -900,7 +887,7 @@ pub fn state(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<State> {
 // ---- Text, surfaces, controls, fields ------------------------------------------
 
 /// A Text, onto `base`. `also`: keys of `v` that are other rows' business.
-pub fn text(v: &ThemeValue, base: &Text, path: &str, also: &[&str], notes: &mut Notes) -> Text {
+pub fn text(v: Given<'_>, base: &Text, path: &str, also: &[&str], notes: &mut Notes) -> Text {
     let mut t = base.clone();
     let Some(m) = map(
         v,
@@ -945,7 +932,7 @@ const SURFACE_KEYS: [&str; 6] = [
 /// given.
 #[allow(clippy::too_many_arguments)]
 fn boxed(
-    m: &BTreeMap<String, ThemeValue>,
+    m: Table<'_>,
     path: &str,
     notes: &mut Notes,
     background: &mut Fill,
@@ -990,7 +977,7 @@ fn boxed(
 
 /// A Surface, onto `base`.
 pub fn surface(
-    v: &ThemeValue,
+    v: Given<'_>,
     base: &Surface,
     path: &str,
     also: &[&str],
@@ -1043,7 +1030,7 @@ const CONTROL_KEYS: [&str; 17] = [
 /// A Control, onto `base`. `checked`: whether the element has that state
 /// (the key classes don't: a toggle that is on uses `keys.on`).
 pub fn control(
-    v: &ThemeValue,
+    v: Given<'_>,
     base: &Control,
     path: &str,
     also: &[&str],
@@ -1134,7 +1121,7 @@ const FIELD_KEYS: [&str; 13] = [
 ];
 
 /// A text field's style, onto `base`.
-pub fn field(v: &ThemeValue, base: &Field, path: &str, also: &[&str], notes: &mut Notes) -> Field {
+pub fn field(v: Given<'_>, base: &Field, path: &str, also: &[&str], notes: &mut Notes) -> Field {
     let mut f = base.clone();
     let Some(m) = map(v, path, "a field { background, color, border, … }", notes) else {
         return f;

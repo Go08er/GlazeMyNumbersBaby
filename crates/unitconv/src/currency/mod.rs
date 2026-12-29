@@ -24,9 +24,7 @@ mod snapshot;
 mod http;
 
 #[cfg(feature = "network")]
-pub use http::{
-    FRANKFURTER_API, FRANKFURTER_LEGACY_API, FetchConfig, fetch_latest, fetch_latest_with,
-};
+pub use http::{FRANKFURTER_API, FetchConfig, fetch_latest, fetch_latest_with};
 pub use loader::{
     CURRENCY_CATEGORY_ID, Clock, CurrencyDataLoader, CurrencyDataLoaderConfig, CurrencyDataSource,
     CurrencyLoadStatus, CurrencyUnit, DAY_DURATION, WEEK_DURATION, format_short_date,

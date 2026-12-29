@@ -19,7 +19,7 @@ use crate::module;
 use crate::picture::Pictures;
 use crate::style::{Resolved, resolve_with_background};
 use crate::tokens::{Colors, Ctx, OptionValue, Tokens};
-use crate::{Engine, FunctionHandle, HostTable, ThemeError, ThemeValue};
+use crate::{Engine, FunctionHandle, Given, HostTable, List, ThemeError, ThemeValue};
 
 // ---- Where themes are ------------------------------------------------------
 
@@ -634,9 +634,9 @@ pub struct ThemeDef {
     pub sound: Option<FunctionHandle>,
 }
 
-fn text_field(m: &ThemeValue, key: &str, path: &str, notes: &mut Notes) -> Option<String> {
+fn text_field(m: Given<'_>, key: &str, path: &str, notes: &mut Notes) -> Option<String> {
     let text = match m.get(key)? {
-        ThemeValue::String(s) => s.clone(),
+        Given::String(s) => s,
         other => {
             notes.push(
                 &format!("{path}{key}"),
@@ -652,17 +652,17 @@ fn text_field(m: &ThemeValue, key: &str, path: &str, notes: &mut Notes) -> Optio
             "holds a NUL character; shown as \u{FFFD}",
         );
     }
-    Some(crate::check::shown(text))
+    Some(crate::check::shown(text.to_string()))
 }
 
 fn function_field(
-    m: &ThemeValue,
+    m: Given<'_>,
     key: &str,
     path: &str,
     notes: &mut Notes,
 ) -> Option<FunctionHandle> {
     match m.get(key)? {
-        ThemeValue::Function(f) => Some(f.clone()),
+        Given::Function(f) => Some(f.clone()),
         other => {
             notes.push(
                 &format!("{path}{key}"),
@@ -677,15 +677,20 @@ fn option_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn option_value(v: &ThemeValue) -> Option<OptionValue> {
+/// Whether a hook gave back `false`.
+fn is_false(v: &ThemeValue) -> bool {
+    matches!(v.given(), Given::Bool(false))
+}
+
+fn option_value(v: Given<'_>) -> Option<OptionValue> {
     match v {
-        ThemeValue::Bool(b) => Some(OptionValue::Bool(*b)),
-        ThemeValue::String(s) => Some(OptionValue::Text(s.clone())),
+        Given::Bool(b) => Some(OptionValue::Bool(b)),
+        Given::String(s) => Some(OptionValue::Text(s.to_string())),
         other => other.as_f64().map(OptionValue::Number),
     }
 }
 
-fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionDef> {
+fn parse_option(v: Given<'_>, path: &str, notes: &mut Notes) -> Option<OptionDef> {
     const KEYS: [&str; 14] = [
         "id",
         "type",
@@ -702,17 +707,17 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
         "visible",
         "actions",
     ];
-    let ThemeValue::Map(m) = v else {
+    let Given::Map(m) = v else {
         notes.push(path, "expected an option table");
         return None;
     };
     for key in m.keys() {
-        if !KEYS.contains(&key.as_str()) {
+        if !KEYS.contains(&key) {
             notes.push(&format!("{path}.{key}"), "unknown key");
         }
     }
     let dot = format!("{path}.");
-    let id = match v.get("id").and_then(ThemeValue::as_str) {
+    let id = match v.get("id").and_then(Given::as_str) {
         Some(id) if option_id(id) => id.to_string(),
         _ => {
             notes.push(
@@ -722,15 +727,17 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
             return None;
         }
     };
-    let number =
-        |key: &str, default: f64| v.get(key).and_then(ThemeValue::as_f64).unwrap_or(default);
-    let kind = match v.get("type").and_then(ThemeValue::as_str) {
+    let number = |key: &str, default: f64| v.get(key).and_then(Given::as_f64).unwrap_or(default);
+    let kind = match v.get("type").and_then(Given::as_str) {
         Some("choice") => {
             let mut choices = Vec::new();
-            let listed = v.get("choices").and_then(crate::check::list).unwrap_or(&[]);
+            let listed = v
+                .get("choices")
+                .and_then(crate::check::list)
+                .unwrap_or(List::EMPTY);
             for (i, c) in listed.iter().enumerate() {
                 let cpath = format!("{dot}choices[{}].", i + 1);
-                let cid = c.get("id").and_then(ThemeValue::as_str);
+                let cid = c.get("id").and_then(Given::as_str);
                 match cid {
                     Some(cid) if !cid.is_empty() => {
                         // Unnamed (absent or blank) it is named by its id: a tile
@@ -765,7 +772,7 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
                 return None;
             }
             let step = number("step", 0.0);
-            let percent = match v.get("format").and_then(ThemeValue::as_str) {
+            let percent = match v.get("format").and_then(Given::as_str) {
                 None | Some("number") => false,
                 Some("percent") => true,
                 Some(_) => {
@@ -800,7 +807,7 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
     for (i, a) in v
         .get("actions")
         .and_then(crate::check::list)
-        .unwrap_or(&[])
+        .unwrap_or(List::EMPTY)
         .iter()
         .enumerate()
     {
@@ -856,15 +863,15 @@ fn parse_option(v: &ThemeValue, path: &str, notes: &mut Notes) -> Option<OptionD
     Some(option)
 }
 
-fn parse_layer(v: &ThemeValue, path: &str, notes: &mut Notes) -> Layer {
+fn parse_layer(v: Given<'_>, path: &str, notes: &mut Notes) -> Layer {
     let mut layer = Layer::default();
-    let ThemeValue::Map(m) = v else {
+    let Given::Map(m) = v else {
         notes.push(path, "expected a layer table");
         return layer;
     };
     let dot = format!("{path}.");
     for key in m.keys() {
-        if !["draw", "events", "unseen", "pointer", "place", "fade"].contains(&key.as_str()) {
+        if !["draw", "events", "unseen", "pointer", "place", "fade"].contains(&key) {
             notes.push(&format!("{dot}{key}"), "unknown key");
         }
     }
@@ -876,7 +883,7 @@ fn parse_layer(v: &ThemeValue, path: &str, notes: &mut Notes) -> Layer {
     ] {
         match v.get(key) {
             None => {}
-            Some(ThemeValue::Bool(b)) => *flag = *b,
+            Some(Given::Bool(b)) => *flag = b,
             Some(other) => notes.push(
                 &format!("{dot}{key}"),
                 format!("expected true or false, got {}", other.type_name()),
@@ -885,7 +892,7 @@ fn parse_layer(v: &ThemeValue, path: &str, notes: &mut Notes) -> Layer {
     }
     match v.get("fade") {
         None => {}
-        Some(ThemeValue::Bool(b)) => layer.unfaded = !*b,
+        Some(Given::Bool(b)) => layer.unfaded = !b,
         Some(other) => notes.push(
             &format!("{dot}fade"),
             format!("expected true or false, got {}", other.type_name()),
@@ -893,12 +900,12 @@ fn parse_layer(v: &ThemeValue, path: &str, notes: &mut Notes) -> Layer {
     }
     match v.get("events") {
         None => {}
-        Some(ThemeValue::Map(events)) => {
-            for (kind, seconds) in events {
-                match (EVENTS.contains(&kind.as_str()), seconds.as_f64()) {
+        Some(Given::Map(events)) => {
+            for (kind, seconds) in events.iter() {
+                match (EVENTS.contains(&kind), seconds.as_f64()) {
                     // (As long as it says: 0.3 kept 5 s at most.)
                     (true, Some(s)) if s > 0.0 => {
-                        layer.events.insert(kind.clone(), s);
+                        layer.events.insert(kind.to_string(), s);
                     }
                     (true, _) => notes.push(&format!("{dot}events.{kind}"), "expected seconds"),
                     (false, _) => notes.push(&format!("{dot}events.{kind}"), "unknown event"),
@@ -934,17 +941,18 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
         "sounds",
         "sound",
     ];
-    let ThemeValue::Map(m) = v else {
+    let v = v.given();
+    let Given::Map(m) = v else {
         return Err(LoadError::NotATable);
     };
-    match v.get("api").and_then(ThemeValue::as_f64) {
+    match v.get("api").and_then(Given::as_f64) {
         None => return Err(LoadError::NoApi),
         Some(n) if n > API as f64 => return Err(LoadError::NewerApi(n as i64)),
         Some(n) if n < 1.0 => return Err(LoadError::NoApi),
         Some(_) => {}
     }
     for key in m.keys() {
-        if !KEYS.contains(&key.as_str()) {
+        if !KEYS.contains(&key) {
             notes.push(key, "unknown key");
         }
     }
@@ -960,7 +968,7 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
     for (i, f) in v
         .get("fonts")
         .and_then(crate::check::list)
-        .unwrap_or(&[])
+        .unwrap_or(List::EMPTY)
         .iter()
         .enumerate()
     {
@@ -975,7 +983,7 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
     for (i, c) in v
         .get("credits")
         .and_then(crate::check::list)
-        .unwrap_or(&[])
+        .unwrap_or(List::EMPTY)
         .iter()
         .enumerate()
     {
@@ -983,7 +991,7 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
         let title = text_field(c, "title", &path, notes);
         let file = c
             .get("file")
-            .and_then(ThemeValue::as_str)
+            .and_then(Given::as_str)
             .filter(|f| safe_relative(f));
         match (title, file) {
             (Some(title), Some(file)) => def.credits.push(Credit {
@@ -1016,9 +1024,9 @@ pub fn parse(v: &ThemeValue, notes: &mut Notes) -> Result<ThemeDef, LoadError> {
     def.style = function_field(v, "style", "", notes);
     match v.get("layers") {
         None => {}
-        Some(ThemeValue::Map(layers)) => {
-            for (name, layer) in layers {
-                match LAYERS.iter().find(|l| *l == name) {
+        Some(Given::Map(layers)) => {
+            for (name, layer) in layers.iter() {
+                match LAYERS.iter().find(|l| **l == name) {
                     Some(known) => {
                         let path = format!("layers.{name}");
                         let parsed = parse_layer(layer, &path, notes);
@@ -1176,11 +1184,11 @@ impl Theme {
                 engine.load(&name, &text).map_err(LoadError::Script)?
             }
             TableFrom::Own(mut value, exports) => {
-                if let ThemeValue::Map(m) = &mut value
-                    && let Some(declared) = m.remove(crate::sound::DECLARED)
-                {
-                    crate::sound::declare_own(&engine, &declared, &mut notes);
+                use crate::sound::{DECLARED, declare_own};
+                if let Some(declared) = value.given().get(DECLARED) {
+                    declare_own(&engine, declared, &mut notes);
                 }
+                value.place().remove(DECLARED);
                 crate::wasm::hooks_into(&mut value, &exports, engine.id(), &mut notes);
                 value
             }
@@ -1602,14 +1610,14 @@ impl Theme {
         })
     }
 
-    fn resolve_style(&self, ctx: &Ctx, value: &ThemeValue) -> Resolved {
+    fn resolve_style(&self, ctx: &Ctx, value: Given<'_>) -> Resolved {
         resolve_with_background(ctx, value, self.draws(LayerKind::Background))
     }
 
     /// If the first style fails, its background layer can still be drawn.
     /// Resolve the base keys over that same background.
     pub fn fallback_style(&self, ctx: &Ctx) -> Resolved {
-        self.resolve_style(ctx, &ThemeValue::Map(BTreeMap::new()))
+        self.resolve_style(ctx, Given::EMPTY)
     }
 
     /// The style for `ctx`: `style(ctx)` is run only when `ctx` changed
@@ -1618,7 +1626,7 @@ impl Theme {
     pub fn style(&mut self, ctx: &Ctx) -> Result<&Resolved, ThemeError> {
         let fresh = !matches!(&self.last, Some((last, _)) if last == ctx);
         if fresh {
-            let resolved = self.resolve_style(ctx, &self.style_value(ctx)?);
+            let resolved = self.resolve_style(ctx, self.style_value(ctx)?.given());
             self.last = Some((ctx.clone(), resolved));
         }
         match &self.last {
@@ -1633,7 +1641,7 @@ impl Theme {
     /// (a Luau one and its own module, say) give back.
     pub fn style_value(&self, ctx: &Ctx) -> Result<ThemeValue, ThemeError> {
         match &self.def.style {
-            None => Ok(ThemeValue::Map(BTreeMap::new())),
+            None => Ok(ThemeValue::empty_table()),
             Some(style) if style.own_export().is_some() => {
                 let told = crate::wasm::Told::Nothing;
                 Ok(self.call_own(style, &[], &told, ctx)?.value())
@@ -1658,7 +1666,7 @@ impl Theme {
             if let Err(e) = &shown {
                 self.tell_failure(visible, e);
             }
-            return !matches!(shown.map(|r| r.value()), Ok(ThemeValue::Bool(false)));
+            return !shown.is_ok_and(|r| is_false(&r.value()));
         }
         if self.fill_ctx(ctx).is_err() {
             return true;
@@ -1666,10 +1674,10 @@ impl Theme {
         let Ok(options) = self.ctx.table().raw_get::<Value>("options") else {
             return true;
         };
-        !matches!(
-            self.engine.call(visible, (options, self.ctx.table())),
-            Ok(ThemeValue::Bool(false))
-        )
+        !self
+            .engine
+            .call(visible, (options, self.ctx.table()))
+            .is_ok_and(|v| is_false(&v))
     }
 
     /// Runs an option's action: the options it changes, each checked
@@ -1699,17 +1707,17 @@ impl Theme {
             }
         };
         let mut out = BTreeMap::new();
-        if let ThemeValue::Map(m) = &changed {
-            for (id, value) in m {
+        if let Given::Map(m) = changed.given() {
+            for (id, value) in m.iter() {
                 let fits = self
                     .def
                     .options
                     .iter()
-                    .find(|o| o.id == *id)
+                    .find(|o| o.id == id)
                     .zip(option_value(value))
                     .and_then(|(o, v)| o.accept(&v));
                 if let Some(v) = fits {
-                    out.insert(id.clone(), v);
+                    out.insert(id.to_string(), v);
                 }
             }
         }
@@ -1773,7 +1781,7 @@ impl Theme {
                     break;
                 };
                 match self.engine.call(place, (cell, frames.table())) {
-                    Ok(v) => places.push(layer::placement(&v)),
+                    Ok(v) => places.push(layer::placement(v.given())),
                     // One failure ends this frame's placing: the cells
                     // stay where they are.
                     Err(_) => {
@@ -1825,7 +1833,7 @@ impl Theme {
             for i in 0..keys.cells.len() {
                 let cell = [Val::I32(i32::try_from(i).unwrap_or(i32::MAX))];
                 match self.call_own(place, &cell, &told, ctx) {
-                    Ok(v) => places.push(layer::placement(&v.value())),
+                    Ok(v) => places.push(layer::placement(v.value().given())),
                     // One failure ends this frame's placing: the cells
                     // stay where they are.
                     Err(e) => {

@@ -100,7 +100,9 @@
 //!   focus, `focusdown:<script>` and `focusup:<script>` the one or the
 //!   other: given to the key controllers of what has the focus and of what
 //!   holds it, the window's or the open popover's first, as GTK gives them
-//!   a key (GTK's own bindings don't run); `ctrlkey:<character><letter>`:
+//!   a key (of GTK's own bindings only a text field's Enter, Backspace,
+//!   Left and characters are run, in one turn with the keys before them);
+//!   `ctrlkey:<character><letter>`:
 //!   the same with Ctrl and the key that types `<character>`, where a US
 //!   layout has `<letter>` (`фa`: a Russian layout's A key); `fieldtext`: a
 //!   line `GMNB_STEPS: fieldtext <text> | <selected>` of the field that
@@ -115,7 +117,8 @@
 //!   far it is scrolled from its start;
 //! - `guess:<on|off>`: a pause until some of the graph is a guess, or none
 //!   is, 60 s at most, then a line `GMNB_STEPS: guess on, more to come;
-//!   key <what it says>` (`guess off; key …`);
+//!   key <what it says>` (`guess off; key …`); `guess:rest` waits until no
+//!   better picture is to come;
 //! - `sidebar`: a line `GMNB_STEPS: sidebar open` or `GMNB_STEPS: sidebar
 //!   closed`;
 //! - `mode`: the mode showing, a line `GMNB_STEPS: mode <mode>` (as
@@ -134,6 +137,9 @@
 //!   pointer's primary button taps them ([`crate::pages::Page::tap_lists`]);
 //! - `clicktip:<tooltip>`: the first button shown with that tooltip
 //!   (`Memory`: M▾) clicked, as a click on it;
+//! - `clickpad:<label>:<x>,<y>`: the graphing keypad's key with that label
+//!   clicked by the pointer, `<x>`,`<y>` from its bottom right corner (`1`
+//!   down: in the gap below it, which clicks it too);
 //! - `clickvalue`: the first readout on screen clicked by the pointer, at
 //!   its middle;
 //! - `across:<tooltip>`: how far from the window's left edge the first
@@ -203,6 +209,7 @@ enum Step {
     ShowTab(String),
     TapPanel,
     ClickTip(String),
+    ClickPad(String, f32, f32),
     ClickValue,
     Across(String),
     Debugging,
@@ -257,7 +264,7 @@ enum Step {
     FocusRow(String),
     FocusedRow,
     /// Whether there is to be one, and until when it is waited for.
-    Guess(bool, Option<std::time::Instant>),
+    Guess(String, Option<std::time::Instant>),
     Sidebar,
     Slide(String, Vec<f64>),
     HoldSwitch(String),
@@ -351,6 +358,11 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "rightclick" => Step::RightClick(arg.trim().to_string()),
                 "showtab" => Step::ShowTab(arg.trim().to_string()),
                 "clicktip" => Step::ClickTip(arg.trim().to_string()),
+                "clickpad" => {
+                    let (label, at) = arg.split_once(':')?;
+                    let (x, y) = at.split_once(',')?;
+                    Step::ClickPad(label.to_string(), x.parse().ok()?, y.parse().ok()?)
+                }
                 "across" => Step::Across(arg.trim().to_string()),
                 "size" => {
                     let (w, h) = arg.trim().split_once('x')?;
@@ -389,7 +401,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "holdswitch" => Step::HoldSwitch(arg.trim().to_string()),
                 "untilshown" => Step::UntilShown(arg.trim().to_string(), None),
                 "setheldswitch" => Step::SetHeldSwitch(arg.trim() == "on"),
-                "guess" => Step::Guess(arg.trim() == "on", None),
+                "guess" => Step::Guess(arg.trim().to_string(), None),
                 "focusrow" => Step::FocusRow(arg.trim().to_string()),
                 "slide" => {
                     let (class, values) = arg.split_once(':')?;
@@ -596,6 +608,23 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 Some(b) if b.is_sensitive() => b.emit_clicked(),
                 Some(_) => eprintln!("GMNB_STEPS: {tip} is insensitive"),
                 None => eprintln!("GMNB_STEPS: no button {tip} shown"),
+            }
+        }
+        Step::ClickPad(label, x, y) => {
+            let has_label = |b: &gtk::Button| {
+                let text = b.child().and_downcast::<crate::widgets::fit::FitLabel>();
+                b.has_css_class("wc-pad-key") && text.is_some_and(|t| t.text() == label)
+            };
+            let key = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .find(has_label);
+            match key {
+                Some(key) => {
+                    let at = (key.width() as f32 + x, key.height() as f32 + y);
+                    win.ctx().hub.layers().click_for_test(&key, at);
+                }
+                None => eprintln!("GMNB_STEPS: no graphing key {label}"),
             }
         }
         Step::ClickValue => {
@@ -1114,7 +1143,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 _ => eprintln!("GMNB_STEPS: no colour button held, or no colour {hex:?}"),
             }
         }
-        Step::Guess(on, until) => {
+        Step::Guess(what, until) => {
             let until =
                 until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(60));
             let graph = widgets(&win.widget().upcast())
@@ -1123,12 +1152,18 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             let Some((guess, more, key)) = graph.map(|g| g.certainty()) else {
                 return;
             };
-            if guess == on || std::time::Instant::now() >= until {
+            let is_there = match what.as_str() {
+                "rest" => !more,
+                what => guess == (what == "on"),
+            };
+            if is_there || std::time::Instant::now() >= until {
                 let guess = if guess { "on" } else { "off" };
                 let more = if more { ", more to come" } else { "" };
                 eprintln!("GMNB_STEPS: guess {guess}{more}; key {key}");
             } else {
-                steps.borrow_mut().push_front(Step::Guess(on, Some(until)));
+                steps
+                    .borrow_mut()
+                    .push_front(Step::Guess(what, Some(until)));
             }
         }
         Step::UntilShown(id, until) => {
@@ -1332,6 +1367,7 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
     let name = match kp.key {
         Key::Char(c) => typing(c).name().unwrap_or_default().to_string(),
         Key::Named(Named::Enter) => "Return".to_string(),
+        Key::Named(Named::Backspace) => "BackSpace".to_string(),
         Key::Named(Named::F(n)) => format!("F{n}"),
         Key::Named(named) => format!("{named:?}"),
     };
@@ -1377,7 +1413,30 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
                 c.emit_by_name::<bool>("key-pressed", &args)
             })
     };
-    let _ = inwards.iter().rev().any(|w| takes(w, true)) || inwards.iter().any(|w| takes(w, false));
+    let taken =
+        inwards.iter().rev().any(|w| takes(w, true)) || inwards.iter().any(|w| takes(w, false));
+    if let (false, false, Some(text)) = (taken, up, focus(win).and_downcast::<gtk::Text>()) {
+        field_takes(&text, kp);
+    }
+}
+
+/// What a text field does with a key no controller took: Enter, Backspace,
+/// Left or a character. GTK gives a key only to a widget that is mapped.
+fn field_takes(text: &gtk::Text, kp: &appcore::KeyPress) {
+    use appcore::{Key, Named};
+    if kp.ctrl || kp.alt || !text.is_mapped() {
+        return;
+    }
+    match kp.key {
+        Key::Named(Named::Enter) if !kp.shift => text.emit_by_name("activate", &[]),
+        Key::Named(Named::Backspace) => text.emit_by_name("backspace", &[]),
+        Key::Named(Named::Left) => {
+            let step = gtk::MovementStep::VisualPositions;
+            text.emit_by_name("move-cursor", &[&step, &-1, &kp.shift])
+        }
+        Key::Char(c) => crate::paste::replace_selection(text, c.encode_utf8(&mut [0; 4])),
+        _ => {}
+    }
 }
 
 /// The first widget in `root` (itself included) that `wanted` says is it,

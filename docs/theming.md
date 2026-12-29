@@ -178,8 +178,10 @@ return {
 	api = 1,
 	name = "Night",
 	style = function(ctx)
-		local c = ctx.base.colors
+		-- Its background is dark in light mode too: so are its colours.
+		local c = gmnb.base(true, ctx.accent)
 		return {
+			colors = c,
 			keys = {
 				radius = 14,
 				equals = {
@@ -532,9 +534,10 @@ both in pixels. Without `color` an icon takes its control's.
 what holds the keyboard focus, shown for keyboard use only. `offset` is
 how far out from the element's edge the ring's outer edge is (negative:
 inside); the ring is `width` wide inside that, so the base look's
-`{ width 2, offset 2 }` touches the element. Round a control filled
-with the accent ("=", what is switched on) the base look's own ring stands
-2 px further off; one a theme writes doesn't. Its corners are the
+`{ width 2, offset 2 }` touches the element. Around a control filled
+with the accent ("=", or what is switched on), the base look's own ring
+stands 2 px further out; a ring a theme writes doesn't. Its corners are
+the
 element's radius plus `offset`. `edge` (a Border, or `false`) is a line
 along both sides of the ring around a keypad's keys, which lie on
 whatever the theme draws and may need it to read. GMNB draws the ring as
@@ -631,7 +634,7 @@ ones for `#3b6fd8`, the accent when the desktop has none.
 | `fg_faint` | `fg` at 0.40 | `fg` at 0.41 | Disabled text, scrollbars |
 | `accent` | the desktop accent (or `#3b6fd8`) at saturation ≤ 0.85 and lightness 0.62 dark / 0.48 light, then moved to 4.5:1 against `on_accent` | | The equals key, whatever is switched on |
 | `on_accent` | white or `#101014`, whichever contrasts more with `accent` | | Text on `accent` |
-| `accent_text` | the desktop accent moved to 4.5:1 against `bg` and `surface`, and 5:1 against the operators' rail (`keys.plates.operator`) | | Operators, the chosen page, the focus ring |
+| `accent_text` | the desktop accent, its lightness moved towards 4.5:1 against `bg`, then towards 4.5:1 against `surface`, then towards 5:1 against the operators' default rail (`accent` at 0.20 dark / 0.14 light over `bg`, as `keys.plates.operator` has it), each move starting from the one before, so that a later one can undo an earlier one: with unusual colours not every figure is reached. A theme that gives its own `accent`, `bg` or `surface` and no `accent_text` gets the same moves from its own colours (its `accent`, else the base look's). A theme that needs a certain contrast gives `accent_text` | | Operators, the chosen page, the focus ring |
 | `hover` | `fg` at 0.07 | `fg` at 0.05 | Laid over a control under the pointer |
 | `press` | `fg` at 0.13 | `fg` at 0.10 | Laid over a control being pressed |
 | `danger` | `#ff7b72` | `#c62828` | Errors |
@@ -872,21 +875,33 @@ The key classes are Controls without `checked`; a toggle that is on uses
 `keys.on`. A class takes `keys`' shared values (`radius`, `padding`,
 `min_width`, `min_height`, `transition`, `icon`, and the three states)
 unless it gives its own. A key's label is drawn in its class's `font`,
-shrunk to the key's width less 8, and to 0.8 of its height (as its icon
-is; not one that `keys.short` gives a size); superscripts and subscripts
-are 62% of the label's size, raised 0.36 of it or lowered 0.16.
+shrunk to the key's width less 8, and to 0.8 of its height; superscripts
+and subscripts are 62% of the label's size, raised 0.36 of it or lowered
+0.16. Its height shrinks a label no further than 10 pixels, however low
+the key; its width can still shrink it below that. A key's icon shrinks
+to 0.8 of the key's height in the same way, and its strokes thin with it,
+down to 1.2 pixels. On a short keypad (below), labels and icons keep the
+sizes `keys.short` gives them, however low the keys; a label still
+shrinks to the key's width.
 
-In the base look the digits share a plate, the operators another, and
-the function keys lie on the window. If a theme paints behind the keys
-(`colors.bg`, `window.background`, a `background` layer or `keys.plates.under`),
-each function key has a `surface2` tile unless the theme gives it a
-background of its own (`keys.func.background = {}` leaves it bare). A
-class that a theme gives a `background` (a clear one too) has tiles
-instead and no plate, so a theme that wants every key to be a tile writes
-one for `number`, `func` and `operator`. A plate takes the keys' radius
-(`keys.radius`, or `keys.pad.radius` on the graphing page), up to half the
-shorter side of a key. It lies under what a `keypad` layer draws.
-A state's `brightness` on a key without a background changes its label alone.
+In the base look, keys have no tiles of their own: the digits share one
+plate, the operators another, and the function keys lie on the window.
+Giving a key class a `background` (even a clear one) gives it tiles and
+removes its plate, so to make every key a tile, set a `background` on
+`number`, `func` and `operator`. If a theme sets no background on
+`keys.func` but sets any of `colors.bg`, `colors.surface2`,
+`window.background`, `popover.background` or `keys.plates.under` — or
+has a `background` layer — function keys get `surface2` tiles as in
+0.4.2 (including in flyouts); `keys.func = { background = {} }` leaves
+them bare.
+
+A plate takes the keys' radius (`keys.radius`; on the graphing page
+`keys.pad.radius`), no more than half the shorter side of a key at its
+corner, and lies under what a `keypad` layer draws. A flyout's keypad
+(Scientific's Trigonometry and Function, Programmer's Bitwise and Bit
+shift) has no `keys.plates.under`, so its keys sit on the `popover`
+background. On a key without a background, a state's `brightness`
+affects its label alone.
 
 Keys shrink with the window, down to the least window, 300×400, where
 Scientific's and Programmer's are some fifteen pixels high in the base
@@ -901,11 +916,11 @@ and make them short instead.
 
 | Path | Kind | Base | Notes |
 |---|---|---|---|
-| `panel` | Surface | background `surface`; radius `shape.card_radius`; padding 8; no border, no shadow | The wide window's panel |
+| `panel` | Surface | background `surface` (0.4's was `surface2`); radius `shape.card_radius`; padding 8; no border, no shadow | The wide window's panel |
 | `panel.sheet` | Surface | background `surface`; border `{ 1, border }`; radius 18; the popover's three-ring shadow; padding 8; margin `{ 0, 6, 6, 6 }` | The narrow window's bottom sheet |
 | `panel.tabs.stretch` | boolean | `true` | The History/Memory switch fills the panel's width, or hugs its labels |
 | `panel.tabs.gap` | number | 0 | |
-| `panel.tabs.item` | Control | min_height 34; padding `{ 0, 6 }`; radius `shape.radius`; `text.strong`; `fg`; no background; `checked = { background surface2, color fg }` | |
+| `panel.tabs.item` | Control | min_height 34; padding `{ 0, 6 }`; radius `shape.radius`; `text.strong`; `fg`; no background; `checked = { background surface2, color fg }` | The chosen tab. A theme that gives `colors.surface`, `colors.surface2`, `panel.background`, `panel.sheet.background` or `panel.tabs.item.background` (`colors = gmnb.base(…)` gives them all) gets `checked = { background accent, color on_accent }` instead, as in 0.4.2, unless it gives `checked` itself |
 | `panel.title` | Text | none: accepted and not drawn | |
 | `panel.row` | Control | radius `shape.row_radius`; min_height 64 (a memory row: 70); padding `{ 6, 10 }`; margin `{ 0, 0, 2, 0 }` | A history or memory row. No slide-in unless `motion.history_row` |
 | `panel.expression` | Text | `text.small`, `fg_dim` | |
@@ -956,7 +971,7 @@ calendar sits in a `popover`, and its arrows are `icon_button`s.
 | Path | Kind | Base | Notes |
 |---|---|---|---|
 | `converter.field` | Control | no background; radius 0; padding 0; `checked` changes nothing | A value's field; `checked`: the one being typed into |
-| `converter.marker` | `{ color, width, height }` or `false` | `{ accent, 36, 3 }` | A bar at the bottom left of the active field |
+| `converter.marker` | `{ color, width, height }` or `false` | `{ accent, 36, 3 }` | A bar at the bottom left of the active field, at the bottom right in a language read from right to left |
 | `converter.value` | `{ size, font, checked_weight, focus }` | 38; `fonts.display` weight 300 with `{ "tnum", "ss01" }`; 500; `focus` | The two values (readouts, `role = "converter"`), shrunk to fit down to 14 |
 | `converter.symbol` | Text | 26 / 400, `fg_dim` | A currency's symbol before a value |
 | `converter.unit` | Control | min_height 34; radius `shape.radius`; background `surface2`; `text.body`; `fg`; `checked = { background accent, color on_accent }` | A unit button; `checked` while its list is open. The list is a `menu` |
@@ -995,7 +1010,7 @@ calendar sits in a `popover`, and its arrows are `icon_button`s.
 | `graph.analysis.text` | Text | `text.small`, `fg` | |
 | `graph.analysis.note` | Text | `text.caption`, `fg_dim` | |
 | `graph.toolbar` | Surface | background `surface2` at 0.94; radius 10; padding `{ 4, 2, 6, 2 }` | |
-| `graph.toolbar_button` | Control | `icon_button` at 34×34 | |
+| `graph.toolbar_button` | Control | `icon_button` at 34×34 | The seven buttons include the verification shield between Trace and Copy. |
 
 The canvas, drawn on screen and again for *Copy image*:
 
@@ -1017,7 +1032,13 @@ The canvas, drawn on screen and again for *Copy image*:
 | `graph.canvas.trace.bubble` | `{ background, color, radius, font, border, shadow }` | `surface`; `fg`; 8; `text.small`; `{ 1, border }`; the popover's three rings |
 
 Curve colours are `colors.series`; line width and dashes are the user's
-graph settings.
+graph settings. The key in the graph's lower left corner (shown while
+part of the graph in view isn't certain) takes the corners, font and
+shadow of `graph.canvas.trace.bubble`, the canvas's background (the last
+colour if a gradient), `fg` for its text and a 1-pixel `border`. With
+verification off, the *Approximate* note uses the same style. Dense
+parts of a curve use its full colour. In an inequality they join the
+ordinary fill.
 
 ---------------------------------------------------------------------------
 
@@ -1094,12 +1115,11 @@ What `draw` returns decides when it runs again:
   pictures a second instead of 30. For steady motion at such a rate,
   return a little less than `1 / 30`.
 - While the window can be seen, nothing else stops a layer that keeps
-  asking: it moves for as long as GMNB is open, whether or not it is the
-  window in use and however long nobody touches it. What it costs is what
-  GMNB uses for as long as it is open and seen, so ask for as few frames as
-  the motion needs: a slow drift may need no more than one
-  every 0.1 s, a fraction of the work of the display's rate, and a layer
-  with nothing to move for a while returns `nil` or that wait.
+  asking: it keeps moving even when inactive or untouched. Whatever it
+  costs per frame is spent for as long as GMNB stays visible, so ask for
+  only as many frames as the motion needs: a slow drift may need one
+  every 0.1 s (a fraction of the display's rate), and a layer with
+  nothing to move for a while returns `nil` or that wait.
 - A locked screen, a display asleep, another workspace and a minimised or
   covered window stop a layer as far as the desktop lets GMNB know:
   - KDE (KWin) says that nobody sees the window when the screen is locked,
@@ -1135,7 +1155,9 @@ with its `age` growing.
 Every event has `age`, `page` (`"calculator"`, `"converter"`, `"date"`,
 `"graphing"`, `"settings"`), `rect` (the control, readout, keypad or page
 it came from) and `x`, `y`: the point pressed for a pointer press on a
-key, else the middle of `rect`. All in the layer's own coordinates.
+key, else the middle of `rect`. All in the layer's own coordinates. A
+press in the gap between two keys of one plate belongs to the nearer
+key, and `x`, `y` are then the nearest point of that key's `rect`.
 `age` is the seconds since it happened: a `result` or an `error` when the
 readout shows it, which after a long calculation is some time after the
 press that brought it; ages fall in order, newest last.
@@ -1330,7 +1352,7 @@ paint.
 | `rect` | The box round the whole value. |
 | `band` | The strip the value sits in, as wide as the readout: `rect` grown by 4 px above and below. Spread vertical gradients over this, so digits don't change colour as the number grows. |
 | `error` | The readout shows an error. |
-| `align` | `"end"` (the calculator) or `"start"` (converter, date). |
+| `align` | `"end"` (the calculator, and the converter in a language read from right to left) or `"start"` (otherwise the converter, and the date). |
 | `role` | `"calculator"`, `"converter"` or `"date"`. |
 | `change` | While a change is being shown: `{ kind, age, from }`. `kind` is `"typing"`, `"result"`, `"replace"` or `"error"`; `from` is the first glyph that differs from the old value. |
 | `previous` | The old value's `{ glyphs, size, rect }`, while `change` is there. Its glyphs carry `previous = true`. |
@@ -1579,7 +1601,7 @@ shown as `�`.
 | The file doesn't load: a syntax error, an error while running, no table returned, `api` missing | The base look, and a toast: "Theme “id” couldn't be loaded". Settings shows the message and the line. |
 | `api` is newer than the app | The same; Settings says the theme needs a newer GMNB. |
 | The folder has both `theme.luau` and `theme.wasm` | It doesn't load: "the folder has both theme.luau and theme.wasm: a theme is one or the other, not both". |
-| `style` fails | The last style that worked, or the base look. A toast, once. |
+| `style` fails | The last style that worked. If none has, the base look, and a `background` layer is still drawn, with the function keys on tiles over it ([Keys](#keys)). A toast, once. |
 | A value is of the wrong type, or a key is unknown | That value's base stays. A note under the theme in Settings; no toast. |
 | A number outside what it means (a colour's part past 1, a negative size) | It is brought into range. A note. |
 | A `draw` fails | Nothing is drawn for that layer that frame (the display paints the base way), and Settings notes why. It is called again the next time the layer is drawn. |
@@ -1667,12 +1689,21 @@ changing the saved choice.
   ([Asking for the next frame](#asking-for-the-next-frame)).
   `frame.settled` is still there, always `false`, and `frame.active` only
   says whether the window is the one in use.
-- **0.5 has a new base look**, and a theme that leaves parts of it alone
-  gets those: other greys, rounder corners, smaller labels on the function
-  keys and larger digits, and shared plates for the digits and operators
-  ([Keys](#keys)). A theme that gives its key classes backgrounds keeps
-  its tiles. One that paints behind the keys and leaves the function
-  keys to the base look keeps their tiles too.
+- **0.5 has a new base look**, which any part a theme leaves alone
+  inherits: other greys, rounder corners, smaller function labels,
+  larger digits, and plates under the digits and operators instead of
+  tiles ([Keys](#keys)). Key classes with their own backgrounds keep
+  their tiles. A theme that leaves `keys.func` alone also keeps the
+  function keys' 0.4.2 tiles if it colours the window, popovers,
+  `keys.plates.under` or `colors.surface2` itself, or has a `background`
+  layer ([Keys](#keys) has the list). To keep all tiles as in 0.4.2:
+  `keys = { number = { background = c.surface }, func = { background =
+  c.surface2 }, operator = { background = c.surface2 } }`, with
+  `c = ctx.base.colors`. The chosen History or Memory tab now has a
+  quiet fill (`surface2`) instead of the accent; a theme that sets its
+  own colours for the panel, tabs, `colors.surface` or `colors.surface2`
+  (as `colors = gmnb.base(…)` does) keeps the accent
+  ([History and memory panel](#history-and-memory-panel)).
 - The base look can change between releases. A theme that returns `{}`
   follows it; that is the point.
 

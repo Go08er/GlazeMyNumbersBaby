@@ -49,6 +49,13 @@ pub fn good_copy(t: &BadTree) -> (BadTree, bool) {
 pub struct BadList<T>(pub T, pub Option<Box<BadList<T>>>);
 pub fn good_drop(_: BadList<u32>) {}
 
+/// Its Debug calls itself, though nothing here calls Debug.
+#[derive(Debug)]
+pub enum BadUnused {
+    One,
+    Of(&'static BadUnused),
+}
+
 /// It only makes a closure that calls it: whether that is recursion is for a
 /// person to say (a timer that starts the next one isn't).
 pub struct Later(pub Box<dyn FnOnce() -> Later>);
