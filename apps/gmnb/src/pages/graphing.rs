@@ -1233,11 +1233,11 @@ impl GraphingPage {
         // A value still being typed is its variable's, as when its field
         // loses the focus: the click left it there, and the variables' rows
         // are made anew below.
-        let var = self
-            .vars_box
-            .focus_child()
-            .and_then(|row| row.focus_child());
-        if let Some(value) = var.and_downcast::<gtk::SpinButton>() {
+        let focus = self.vars_box.root().and_then(|root| root.focus());
+        let field = focus
+            .filter(|w| w.is_ancestor(&self.vars_box))
+            .and_then(|w| w.ancestor(gtk::SpinButton::static_type()));
+        if let Some(value) = field.and_downcast::<gtk::SpinButton>() {
             value.update();
         }
         let row = self.rows.borrow_mut().remove(at);
