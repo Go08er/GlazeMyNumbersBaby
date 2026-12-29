@@ -20,12 +20,13 @@
 //! Boxes nearest the origin are decided first, so when the budget runs out
 //! what is left undecided is far out.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use super::cert::{Claim, R, Subject, Tail, XBox};
 use super::fun::{Fun, REACH, Stop, atomic, split, usable};
-use crate::ast::Expr;
+use crate::flat::{Expr, Part};
 use crate::interval::{Dec, DecInterval, Interval, Series};
 
 /// Boxes within this of 0 are not split (see `step`).
@@ -42,7 +43,7 @@ const TINY: f64 = 1e-290;
 #[derive(Clone)]
 pub struct Target<'e> {
     /// The expression: f's tree or one of its sub-trees.
-    pub expr: &'e Expr,
+    pub(crate) expr: Part<'e>,
     /// The derivative order: 0 for the value, 1 for f′, 2 for f″.
     pub k: usize,
     /// The boxes lie in f's proven domain, where f's side conditions hold
@@ -239,6 +240,8 @@ impl Cover {
         let mut found = 0;
         // Doubles where h is exactly a threshold (point, threshold).
         let mut exacts: Vec<(f64, usize)> = Vec::new();
+        // The target's zero factors, once a box asks for them.
+        let factors = OnceCell::new();
         while let Some(Item { a, b, .. }) = heap.pop() {
             if stopped.is_some() {
                 leaves.push(Leaf::Flag {
@@ -259,7 +262,7 @@ impl Cover {
                 });
                 continue;
             }
-            match step(fun, t, cs, a, b, &exacts) {
+            match step(fun, t, cs, a, b, &exacts, &factors) {
                 Ok(Step::Leaves(ls)) => {
                     // Each crossing once (one at a known exact point is
                     // already counted).
@@ -332,7 +335,10 @@ enum Step {
 }
 
 fn kth(s: &Series, k: usize) -> DecInterval {
-    s.get(k).copied().unwrap_or_else(DecInterval::unknown)
+    s.iter()
+        .nth(k)
+        .copied()
+        .unwrap_or_else(DecInterval::unknown)
 }
 
 /// h's coefficient at a point, if valid there.
@@ -353,6 +359,7 @@ fn step(
     a: f64,
     b: f64,
     exacts: &[(f64, usize)],
+    factors: &OnceCell<Vec<Expr>>,
 ) -> Result<Step, Stop> {
     let k = t.k;
     let s = fun.ser_of(t.expr, Interval::new(a, b), k + 1)?;
@@ -437,18 +444,20 @@ fn step(
     // with no factor reaching 0 keeps one sign, or with each that does
     // exactly 0 at an end and strictly monotone, is 0 only there.
     if k == 0 && c == 0.0 && cs.len() == 1 && cont {
-        let fs = if t.in_domain {
-            fun.factors(t.expr)
-        } else {
-            super::fun::zero_factors(t.expr)
-        };
-        if fs.len() != 1 || fs[0] != *t.expr {
+        let fs = factors.get_or_init(|| {
+            if t.in_domain {
+                fun.factors(t.expr)
+            } else {
+                super::fun::zero_factors(t.expr)
+            }
+        });
+        if fs.len() != 1 || fs[0].part() != t.expr {
             let ends: Vec<f64> = exacts
                 .iter()
                 .filter(|e| e.1 == j && finite && (e.0 == a || e.0 == b))
                 .map(|e| e.0)
                 .collect();
-            if let Some(leaf) = by_factors(fun, &fs, a, b, &ends, t)? {
+            if let Some(leaf) = by_factors(fun, fs, a, b, &ends, t)? {
                 return Ok(Step::Leaves(vec![leaf]));
             }
         }
@@ -540,7 +549,7 @@ fn by_factors(
     let iv = Interval::new(a, b);
     let mut at: Option<f64> = None;
     for h in fs {
-        let s = fun.ser_of(h, iv, 1)?;
+        let s = fun.ser_of(h.part(), iv, 1)?;
         if !s[0].is_empty() && s[0].ne0() {
             continue;
         }
@@ -549,7 +558,7 @@ fn by_factors(
         }
         let mut hit = None;
         for &p in ends {
-            let v = fun.ser_of(h, Interval::point(p), 0)?[0];
+            let v = fun.ser_of(h.part(), Interval::point(p), 0)?[0];
             if v.lo() == 0.0 && v.hi() == 0.0 {
                 hit = Some(p);
             }

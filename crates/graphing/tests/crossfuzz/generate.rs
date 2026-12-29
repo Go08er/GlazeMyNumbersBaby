@@ -58,10 +58,15 @@ impl Rng {
 
 // -------------------------------------------------------------------- trees
 
-/// An expression as typed: the generator's own tree, so that a failing
-/// one can be shrunk node by node.
+/// An expression as typed, each operation right after its operands: the
+/// generator's own form, so that a failing one can be shrunk node by node.
+/// With each node, how many it is made of, itself included.
 #[derive(Clone, Debug, PartialEq)]
-pub enum T {
+pub struct T(Vec<(What, usize)>);
+
+/// One node of an expression.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
     X,
     /// A slider.
     Var(&'static str),
@@ -73,166 +78,185 @@ pub enum T {
     /// (`1000001/3`, `10^17*(0.1+0.2-0.3)`). In parentheses wherever it is
     /// an operand.
     Raw(String),
-    Neg(Box<T>),
+    Neg,
     /// `+ - * / ^`.
-    Bin(char, Box<T>, Box<T>),
-    Call(&'static str, Vec<T>),
+    Bin(char),
+    /// Of so many arguments.
+    Call(&'static str, usize),
     /// `u!`, or `u!!` (`true`).
-    Bang(Box<T>, bool),
+    Bang(bool),
+}
+
+pub fn x() -> T {
+    T::leaf(What::X)
 }
 
 pub fn num(s: &str) -> T {
-    T::Num(s.to_string())
+    T::leaf(What::Num(s.to_string()))
 }
 
 pub fn raw(s: &str) -> T {
-    T::Raw(s.to_string())
+    T::leaf(What::Raw(s.to_string()))
 }
 
 pub fn bin(op: char, a: T, b: T) -> T {
-    T::Bin(op, Box::new(a), Box::new(b))
+    T::over(What::Bin(op), vec![a, b])
 }
 
 pub fn call(name: &'static str, args: Vec<T>) -> T {
-    T::Call(name, args)
+    T::over(What::Call(name, args.len()), args)
 }
 
 pub fn call1(name: &'static str, a: T) -> T {
-    T::Call(name, vec![a])
+    call(name, vec![a])
 }
 
 pub fn neg(a: T) -> T {
-    T::Neg(Box::new(a))
+    T::over(What::Neg, vec![a])
+}
+
+pub fn bang(a: T, double: bool) -> T {
+    T::over(What::Bang(double), vec![a])
+}
+
+impl What {
+    fn operands(&self) -> usize {
+        match self {
+            What::Neg | What::Bang(_) => 1,
+            What::Bin(_) => 2,
+            What::Call(_, n) => *n,
+            _ => 0,
+        }
+    }
+
+    /// The text typed, given each operand's and what that is: every product
+    /// explicit, every nested operation in parentheses unless its precedence
+    /// already says so.
+    fn text(&self, of: &[(String, &What)]) -> String {
+        // As an operand that must read as one unit, unless `bare`.
+        let unit = |(text, what): &(String, &What), bare: bool| match what {
+            What::X | What::Var(_) | What::Num(_) | What::Const(_) | What::Call(..) => text.clone(),
+            _ if bare => text.clone(),
+            _ => format!("({text})"),
+        };
+        match self {
+            What::X => "x".into(),
+            What::Var(s) | What::Const(s) => (*s).into(),
+            What::Num(s) | What::Raw(s) => s.clone(),
+            What::Neg => format!("-{}", unit(&of[0], false)),
+            What::Bin(op) => {
+                let is = |n: usize, ops: &str| matches!(of[n].1, What::Bin(o) if ops.contains(*o));
+                let is_power = |n: usize| is(n, "^") || matches!(of[n].1, What::Bang(_));
+                let (l, r) = match op {
+                    '+' | '-' => (is(0, "+-*/") || is_power(0), is(1, "*/") || is_power(1)),
+                    '*' | '/' => (is(0, "*/") || is_power(0), is_power(1)),
+                    _ => (false, false),
+                };
+                format!("{}{op}{}", unit(&of[0], l), unit(&of[1], r))
+            }
+            What::Call(name, _) => {
+                let args: Vec<&str> = of.iter().map(|(text, _)| text.as_str()).collect();
+                format!("{name}({})", args.join(","))
+            }
+            What::Bang(double) => {
+                let (text, what) = &of[0];
+                let mark = if *double { "!!" } else { "!" };
+                match what {
+                    What::X | What::Var(_) | What::Num(_) => format!("{text}{mark}"),
+                    _ => format!("({text}){mark}"),
+                }
+            }
+        }
+    }
 }
 
 impl T {
-    fn atom(&self) -> bool {
-        matches!(
-            self,
-            T::X | T::Var(_) | T::Num(_) | T::Const(_) | T::Call(..)
-        )
+    pub fn leaf(what: What) -> T {
+        T(vec![(what, 1)])
     }
 
-    /// As an operand that must read as one unit.
-    fn unit(&self) -> String {
-        if self.atom() {
-            self.text()
-        } else {
-            format!("({})", self.text())
-        }
+    fn over(what: What, operands: Vec<T>) -> T {
+        let mut nodes: Vec<_> = operands.into_iter().flat_map(|t| t.0).collect();
+        nodes.push((what, nodes.len() + 1));
+        T(nodes)
     }
 
-    /// The text typed: every product explicit, every nested operation in
-    /// parentheses unless its precedence already says so.
+    /// What it is as a whole.
+    pub fn what(&self) -> &What {
+        &self.0[self.0.len() - 1].0
+    }
+
     pub fn text(&self) -> String {
-        match self {
-            T::X => "x".into(),
-            T::Var(n) => (*n).into(),
-            T::Num(s) => s.clone(),
-            T::Const(c) => (*c).into(),
-            T::Raw(s) => s.clone(),
-            T::Neg(a) => format!("-{}", a.unit()),
-            T::Bin(op, a, b) => {
-                let sum = |t: &T| matches!(t, T::Bin('+' | '-', ..));
-                let product = |t: &T| matches!(t, T::Bin('*' | '/', ..));
-                let power = |t: &T| matches!(t, T::Bin('^', ..) | T::Bang(..));
-                let bare = |t: &T, yes: bool| if yes { t.text() } else { t.unit() };
-                let (l, r) = match op {
-                    '+' | '-' => (
-                        bare(a, sum(a) || product(a) || power(a)),
-                        bare(b, product(b) || power(b)),
-                    ),
-                    '*' | '/' => (bare(a, product(a) || power(a)), bare(b, power(b))),
-                    _ => (a.unit(), b.unit()),
-                };
-                format!("{l}{op}{r}")
-            }
-            T::Call(name, args) => {
-                let args: Vec<String> = args.iter().map(T::text).collect();
-                format!("{name}({})", args.join(","))
-            }
-            T::Bang(a, double) => {
-                let a = match **a {
-                    T::X | T::Var(_) | T::Num(_) => a.text(),
-                    _ => format!("({})", a.text()),
-                };
-                format!("{a}{}", if *double { "!!" } else { "!" })
-            }
+        let mut done: Vec<(String, &What)> = Vec::new();
+        for (what, _) in &self.0 {
+            let operands = done.split_off(done.len() - what.operands());
+            done.push((what.text(&operands), what));
         }
+        done.pop().expect("the whole").0
     }
 
     pub fn size(&self) -> usize {
-        match self {
-            T::Neg(a) | T::Bang(a, _) => 1 + a.size(),
-            T::Bin(_, a, b) => 1 + a.size() + b.size(),
-            T::Call(_, args) => 1 + args.iter().map(T::size).sum::<usize>(),
-            T::Raw(s) => 1 + s.len() / 8,
+        let size = |what: &What| match what {
+            What::Raw(s) => 1 + s.len() / 8,
             _ => 1,
-        }
-    }
-
-    pub fn children(&self) -> Vec<&T> {
-        match self {
-            T::Neg(a) | T::Bang(a, _) => vec![a],
-            T::Bin(_, a, b) => vec![a, b],
-            T::Call(_, args) => args.iter().collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// The tree with the node at `path` (child indices from the root)
-    /// replaced by `with`.
-    pub fn replaced(&self, path: &[usize], with: &T) -> T {
-        let Some((&i, rest)) = path.split_first() else {
-            return with.clone();
         };
-        match self {
-            T::Neg(a) => T::Neg(Box::new(a.replaced(rest, with))),
-            T::Bang(a, d) => T::Bang(Box::new(a.replaced(rest, with)), *d),
-            T::Bin(op, a, b) => {
-                if i == 0 {
-                    T::Bin(*op, Box::new(a.replaced(rest, with)), b.clone())
-                } else {
-                    T::Bin(*op, a.clone(), Box::new(b.replaced(rest, with)))
-                }
-            }
-            T::Call(n, args) => {
-                let mut args = args.clone();
-                args[i] = args[i].replaced(rest, with);
-                T::Call(n, args)
-            }
-            _ => self.clone(),
-        }
+        self.0.iter().map(|(what, _)| size(what)).sum()
     }
 
-    /// Every node's path, the root first, parents before children.
-    pub fn paths(&self) -> Vec<Vec<usize>> {
-        fn go(t: &T, at: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
-            out.push(at.clone());
-            for (i, c) in t.children().into_iter().enumerate() {
-                at.push(i);
-                go(c, at, out);
-                at.pop();
-            }
-        }
+    /// The places of the operands of the node at `place`, the last first.
+    fn operands(&self, place: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut end = place;
+        (0..self.0[place].0.operands()).map(move |_| {
+            let operand = end - 1;
+            end -= self.0[operand].1;
+            operand
+        })
+    }
+
+    pub fn children(&self) -> Vec<T> {
+        let mut all: Vec<T> = self
+            .operands(self.0.len() - 1)
+            .map(|p| self.at(p))
+            .collect();
+        all.reverse();
+        all
+    }
+
+    /// The place of every node, the root first, parents before children.
+    pub fn places(&self) -> Vec<usize> {
         let mut out = Vec::new();
-        go(self, &mut Vec::new(), &mut out);
+        let mut todo = vec![self.0.len() - 1];
+        while let Some(place) = todo.pop() {
+            out.push(place);
+            todo.extend(self.operands(place));
+        }
         out
     }
 
-    pub fn at(&self, path: &[usize]) -> &T {
-        match path.split_first() {
-            None => self,
-            Some((&i, rest)) => self.children()[i].at(rest),
+    /// The expression with the node at `place`, and all it is made of,
+    /// replaced by `with`.
+    pub fn replaced(&self, place: usize, with: &T) -> T {
+        let (old, new) = (self.0[place].1, with.0.len());
+        let start = place + 1 - old;
+        let mut nodes = [&self.0[..start], &with.0].concat();
+        for (at, (what, size)) in self.0.iter().enumerate().skip(place + 1) {
+            let is_around = at + 1 - size <= start;
+            let size = if is_around { size - old + new } else { *size };
+            nodes.push((what.clone(), size));
         }
+        T(nodes)
+    }
+
+    pub fn at(&self, place: usize) -> T {
+        T(self.0[place + 1 - self.0[place].1..=place].to_vec())
     }
 
     pub fn has_var(&self) -> bool {
-        match self {
-            T::Var(_) => true,
-            T::Raw(s) => raw_vars(s).next().is_some(),
-            _ => self.children().into_iter().any(T::has_var),
-        }
+        self.0.iter().any(|(what, _)| match what {
+            What::Var(_) => true,
+            What::Raw(s) => raw_vars(s).next().is_some(),
+            _ => false,
+        })
     }
 }
 
@@ -712,6 +736,19 @@ const SLIDER_VALUES: &[f64] = &[
     123456.7,
 ];
 
+/// What is still to do for an ordinary expression.
+#[derive(Clone)]
+enum Step {
+    /// One, so many operations deep at most.
+    Ordinary(usize),
+    Ready(T),
+    /// This operation on the last ones done.
+    Over(What),
+    /// The rest of a min, max or mod whose first argument is done, a second
+    /// one so deep at most.
+    Second(&'static str, usize),
+}
+
 struct Gen<'r> {
     r: &'r mut Rng,
     sliders: bool,
@@ -733,27 +770,27 @@ impl Gen<'_> {
             .r
             .weighted(&[50, 16, 8, 5, 8, if self.sliders { 30 } else { 0 }])
         {
-            0 => T::X,
+            0 => x(),
             1 => self.small(),
             2 => self.decimal(),
-            3 => T::Const(self.r.pick(&["pi", "e"])),
+            3 => T::leaf(What::Const(self.r.pick(&["pi", "e"]))),
             4 => num(self.r.pick(RISKY_NUMBERS)),
-            _ => T::Var(self.r.pick(&["a", "b"])),
+            _ => T::leaf(What::Var(self.r.pick(&["a", "b"]))),
         }
     }
 
     /// A polynomial in x with small coefficients.
     fn poly(&mut self) -> T {
         let mut t = match self.r.below(3) {
-            0 => T::X,
-            1 => bin('^', T::X, num(&(2 + self.r.below(3)).to_string())),
-            _ => bin('*', self.small(), T::X),
+            0 => x(),
+            1 => bin('^', x(), num(&(2 + self.r.below(3)).to_string())),
+            _ => bin('*', self.small(), x()),
         };
         for _ in 0..self.r.below(3) {
             let term = match self.r.below(4) {
                 0 => self.small(),
-                1 => bin('*', self.small(), T::X),
-                2 => bin('^', T::X, num(&(2 + self.r.below(4)).to_string())),
+                1 => bin('*', self.small(), x()),
+                2 => bin('^', x(), num(&(2 + self.r.below(4)).to_string())),
                 _ => self.decimal(),
             };
             t = bin(self.r.pick(&['+', '-']), t, term);
@@ -763,23 +800,53 @@ impl Gen<'_> {
 
     /// An ordinary expression of x, `depth` operations deep at most.
     fn ordinary(&mut self, depth: usize) -> T {
-        if depth == 0 {
-            return self.leaf();
+        let mut todo = vec![Step::Ordinary(depth)];
+        let mut done = Vec::new();
+        while let Some(step) = todo.pop() {
+            match step {
+                Step::Ordinary(0) => done.push(self.leaf()),
+                Step::Ordinary(depth) => self.operation(depth, &mut todo),
+                Step::Ready(t) => done.push(t),
+                Step::Over(what) => {
+                    let operands = done.split_off(done.len() - what.operands());
+                    done.push(T::over(what, operands));
+                }
+                Step::Second(f, depth) => {
+                    // One min or max in three has three arguments, a tent:
+                    // min(u, c, k − u) has its maximum at a kink and
+                    // max(u, c, k − u) its minimum, and the monotone pieces
+                    // change there (the certifier had kinks for two arguments
+                    // only).
+                    if f != "mod" && self.r.below(3) == 0 {
+                        let (a, c, k) =
+                            (done.pop().expect("the first"), self.small(), self.small());
+                        done.push(call(f, vec![a.clone(), c, bin('-', k, a)]));
+                    } else {
+                        todo.extend([Step::Over(What::Call(f, 2)), Step::Ordinary(depth)]);
+                    }
+                }
+            }
         }
+        done.pop().expect("the whole")
+    }
+
+    /// Chooses an operation, and leaves it and its operands to do.
+    fn operation(&mut self, depth: usize, todo: &mut Vec<Step>) {
+        let operand = Step::Ordinary(depth - 1);
         match self.r.weighted(&[22, 14, 26, 18, 8, 6, 6]) {
-            0 => self.leaf(),
-            1 => self.poly(),
+            0 => todo.push(Step::Ready(self.leaf())),
+            1 => todo.push(Step::Ready(self.poly())),
             2 => {
                 let f = self.r.pick(&[
                     "sin", "cos", "tan", "exp", "ln", "sqrt", "abs", "floor", "ceil", "round",
                     "sign", "atan", "sinh", "cosh", "tanh", "asin", "acos", "cbrt", "log", "sec",
                     "cot",
                 ]);
-                call1(f, self.ordinary(depth - 1))
+                todo.extend([Step::Over(What::Call(f, 1)), operand]);
             }
             3 => {
                 let op = self.r.pick(&['+', '-', '*', '/', '+', '*']);
-                bin(op, self.ordinary(depth - 1), self.ordinary(depth - 1))
+                todo.extend([Step::Over(What::Bin(op)), operand.clone(), operand]);
             }
             4 => {
                 let e = match self.r.below(3) {
@@ -787,23 +854,13 @@ impl Gen<'_> {
                     1 => raw(self.r.pick(&["1/2", "1/3", "2/3", "-1", "-2", "3/2"])),
                     _ => self.leaf(),
                 };
-                bin('^', self.ordinary(depth - 1), e)
+                todo.extend([Step::Over(What::Bin('^')), Step::Ready(e), operand]);
             }
             5 => {
                 let f = self.r.pick(&["min", "max", "mod"]);
-                let a = self.ordinary(depth - 1);
-                // One min or max in three has three arguments, a tent:
-                // min(u, c, k − u) has its maximum at a kink and
-                // max(u, c, k − u) its minimum, and the monotone pieces
-                // change there (the certifier had kinks for two arguments
-                // only).
-                if f != "mod" && self.r.below(3) == 0 {
-                    let (c, k) = (self.small(), self.small());
-                    return call(f, vec![a.clone(), c, bin('-', k, a)]);
-                }
-                call(f, vec![a, self.ordinary(depth - 1)])
+                todo.extend([Step::Second(f, depth - 1), operand]);
             }
-            _ => neg(self.ordinary(depth - 1)),
+            _ => todo.extend([Step::Over(What::Neg), operand]),
         }
     }
 
@@ -812,22 +869,22 @@ impl Gen<'_> {
     fn partial(&mut self) -> T {
         let c = self.small();
         match self.r.below(16) {
-            0 => call1("sqrt", bin('-', T::X, c)),
-            1 => call1("ln", T::X),
-            2 => bin('/', num("1"), T::X),
-            3 => call1("sqrt", call1("sin", T::X)),
-            4 => call1("asin", T::X),
-            5 => bin('^', T::X, T::X),
-            6 => bin('^', T::X, num("0.5")),
-            7 => bin('^', bin('-', T::X, c), num("0")),
-            8 => bin('^', call1("floor", T::X), num("0")),
+            0 => call1("sqrt", bin('-', x(), c)),
+            1 => call1("ln", x()),
+            2 => bin('/', num("1"), x()),
+            3 => call1("sqrt", call1("sin", x())),
+            4 => call1("asin", x()),
+            5 => bin('^', x(), x()),
+            6 => bin('^', x(), num("0.5")),
+            7 => bin('^', bin('-', x(), c), num("0")),
+            8 => bin('^', call1("floor", x()), num("0")),
             9 => call("root", vec![raw("-1"), raw("3+x^4")]),
-            10 => bin('/', num("1"), call1("floor", T::X)),
-            11 => call1("tan", T::X),
-            12 => T::Bang(Box::new(T::X), false),
-            13 => call1("ln", bin('-', c, bin('^', T::X, num("2")))),
-            14 => call1("acosh", T::X),
-            _ => call("log", vec![T::X, num("2")]),
+            10 => bin('/', num("1"), call1("floor", x())),
+            11 => call1("tan", x()),
+            12 => bang(x(), false),
+            13 => call1("ln", bin('-', c, bin('^', x(), num("2")))),
+            14 => call1("acosh", x()),
+            _ => call("log", vec![x(), num("2")]),
         }
     }
 
@@ -942,12 +999,12 @@ impl Gen<'_> {
 
     fn counting(&mut self) -> T {
         let u = match self.r.below(8) {
-            0 | 1 => T::X,
-            2 => call1("floor", T::X),
-            3 => bin('-', T::X, num("0.5")),
-            4 => call1("abs", T::X),
-            5 => bin('*', num("2"), T::X),
-            6 => neg(T::X),
+            0 | 1 => x(),
+            2 => call1("floor", x()),
+            3 => bin('-', x(), num("0.5")),
+            4 => call1("abs", x()),
+            5 => bin('*', num("2"), x()),
+            6 => neg(x()),
             _ => self.ordinary(1),
         };
         let k = raw(self.r.pick(&[
@@ -964,8 +1021,8 @@ impl Gen<'_> {
             "floor(x)",
         ]));
         match self.r.below(14) {
-            0 => T::Bang(Box::new(u), false),
-            1 => T::Bang(Box::new(u), true),
+            0 => bang(u, false),
+            1 => bang(u, true),
             2 | 3 => call("nCr", vec![u, k]),
             4 => call("nPr", vec![u, k]),
             5 => call("nCr", vec![self.small(), u]),
@@ -978,8 +1035,8 @@ impl Gen<'_> {
             9 | 10 => {
                 let base = match self.r.below(5) {
                     0 => raw("-8"),
-                    1 => bin('-', T::X, self.small()),
-                    2 => neg(bin('^', T::X, num("2"))),
+                    1 => bin('-', x(), self.small()),
+                    2 => neg(bin('^', x(), num("2"))),
                     3 => raw("-1"),
                     _ => u.clone(),
                 };
@@ -997,27 +1054,27 @@ impl Gen<'_> {
                     ("5", "3"),
                     ("4294967298", "2"),
                 ]);
-                let b = bin('+', T::X, num("1"));
+                let b = bin('+', x(), num("1"));
                 bin(
                     '-',
                     call("root", vec![b.clone(), num(p)]),
                     call("root", vec![b, num(q)]),
                 )
             }
-            12 => bin('/', num("1"), T::Bang(Box::new(u), false)),
-            _ => call1("ceil", bin('/', T::Bang(Box::new(u), true), self.small())),
+            12 => bin('/', num("1"), bang(u, false)),
+            _ => call1("ceil", bin('/', bang(u, true), self.small())),
         }
     }
 
     fn display(&mut self) -> T {
         let (c, g) = self.r.pick(NEAR);
-        let d = || bin('-', T::X, raw(c));
-        let dg = || bin('-', bin('-', T::X, raw(c)), num(g));
+        let d = || bin('-', x(), raw(c));
+        let dg = || bin('-', bin('-', x(), raw(c)), num(g));
         match self.r.below(9) {
             0 => bin(
                 '+',
                 raw(c),
-                bin('/', bin('+', call1("sin", T::X), num("2")), raw("10^7")),
+                bin('/', bin('+', call1("sin", x()), num("2")), raw("10^7")),
             ),
             1 => bin('/', num("1"), bin('*', d(), dg())),
             2 => call1("sqrt", bin('*', d(), dg())),
@@ -1025,10 +1082,10 @@ impl Gen<'_> {
             4 => bin('*', d(), dg()),
             5 => bin('+', call1("abs", d()), call1("abs", dg())),
             6 => bin('*', bin('^', d(), num("2")), bin('^', dg(), num("2"))),
-            7 => bin('+', call1("atan", T::X), num(g)),
+            7 => bin('+', call1("atan", x()), num(g)),
             _ => bin(
                 '/',
-                bin('*', call1("sign", T::X), bin('/', T::X, T::X)),
+                bin('*', call1("sign", x()), bin('/', x(), x())),
                 raw("10^3"),
             ),
         }
@@ -1043,7 +1100,7 @@ impl Gen<'_> {
         let s = raw(self.r.pick(STEPS));
         let u = self.ordinary(1);
         match self.r.below(11) {
-            0 | 1 => bin('+', T::X, s),
+            0 | 1 => bin('+', x(), s),
             2 => bin('+', self.small(), s),
             3 => bin('*', s, u),
             4 => bin('^', u, s),
@@ -1052,7 +1109,7 @@ impl Gen<'_> {
                 let f = self
                     .r
                     .pick(&["sin", "sqrt", "ln", "abs", "floor", "exp", "atan"]);
-                call1(f, bin('+', T::X, s))
+                call1(f, bin('+', x(), s))
             }
             7 => bin('/', u, s),
             8 | 9 => {
@@ -1076,7 +1133,7 @@ impl Gen<'_> {
     /// doubles.
     fn kinks(&mut self) -> T {
         let c = self.r.pick(CENTRES);
-        let d = || bin('-', T::X, raw(c));
+        let d = || bin('-', x(), raw(c));
         let n = self.r.pick(&[
             "1000003",
             "1000003",
@@ -1091,12 +1148,12 @@ impl Gen<'_> {
             0 | 1 => call("min", vec![bin('^', d(), narrow(n)), k]),
             2 => bin(
                 '+',
-                T::X,
+                x(),
                 call("min", vec![bin('^', d(), narrow("1000003")), num("0.01")]),
             ),
             3 => call1("abs", d()),
             4 => bin('*', d(), call1("abs", d())),
-            5 => call("max", vec![d(), bin('-', raw(c), T::X), k]),
+            5 => call("max", vec![d(), bin('-', raw(c), x()), k]),
             6 => bin('^', d(), raw("2/3")),
             7 => bin('^', d(), raw(self.r.pick(&["1/3", "5/3", "4/3", "2/5"]))),
             8 => call(
@@ -1121,15 +1178,15 @@ impl Gen<'_> {
         let e = raw(e);
         let u = self.ordinary(1);
         let t = match self.r.below(8) {
-            0 | 1 => bin('+', T::X, e),
+            0 | 1 => bin('+', x(), e),
             2 => bin('*', e, u),
             3 => bin('+', u, e),
             4 => bin('-', u, e),
             5 => bin('/', u, e),
-            6 => bin('^', T::X, e),
+            6 => bin('^', x(), e),
             _ => {
                 let f = self.r.pick(&["sqrt", "ln", "floor", "sign", "abs"]);
-                call1(f, bin('+', T::X, e))
+                call1(f, bin('+', x(), e))
             }
         };
         (t, unit)
@@ -1188,10 +1245,10 @@ impl Gen<'_> {
                 let u = match self.r.below(6) {
                     0 => raw("sin(4)^2"),
                     1 => num(self.r.pick(RISKY_NUMBERS)),
-                    2 => call1("sin", T::X),
-                    3 => bin('^', T::X, num("2")),
+                    2 => call1("sin", x()),
+                    3 => bin('^', x(), num("2")),
                     4 => raw("10^17"),
-                    _ => call1("atan", T::X),
+                    _ => call1("atan", x()),
                 };
                 (bin('+', bin('-', u.clone(), u), f.clone()), f)
             }
@@ -1244,8 +1301,11 @@ impl Gen<'_> {
     }
 }
 
-fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 { a } else { gcd(b, a % b) }
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 /// The largest tree generated (nodes), and the longest text (characters).
@@ -1325,18 +1385,15 @@ pub fn case(seed: u64, index: u64) -> Case {
         // decimal again).
         let mut expr = expr;
         if wanted && !used && pair.is_none() {
-            let numbers: Vec<Vec<usize>> = expr
-                .paths()
-                .into_iter()
-                .filter(|p| matches!(expr.at(p), T::Num(_)))
-                .collect();
+            let is_number = |p: &usize| matches!(expr.at(*p).what(), What::Num(_));
+            let numbers: Vec<usize> = expr.places().into_iter().filter(is_number).collect();
             if !numbers.is_empty() {
                 let at = r.pick(&numbers);
-                if let T::Num(text) = expr.at(&at)
+                if let What::Num(text) = expr.at(at).what()
                     && let Ok(v) = text.parse::<f64>()
                     && v.is_finite()
                 {
-                    expr = expr.replaced(&at, &T::Var("a"));
+                    expr = expr.replaced(at, &T::leaf(What::Var("a")));
                     sliders = vec![("a", v)];
                 }
             }
@@ -1373,7 +1430,7 @@ pub fn case(seed: u64, index: u64) -> Case {
     Case {
         index,
         family: "plain",
-        expr: bin('+', bin('^', T::X, num("2")), num("1")),
+        expr: bin('+', bin('^', x(), num("2")), num("1")),
         pair: None,
         digits: None,
         sliders: Vec::new(),

@@ -392,7 +392,11 @@ fn a_limit_needs_its_constants_defined() {
     let lim = |src: &str, dir: Dir| {
         let eq = Equation::parse(&format!("y={src}")).unwrap();
         let opts = CompileOptions::default();
-        limit_at(eq.explicit().unwrap().1, dir, &Settings::new(&opts))
+        limit_at(
+            eq.explicit().unwrap().1.flat().part(),
+            dir,
+            &Settings::new(&opts),
+        )
     };
     let c = "floor(sqrt(sin(4)^2+cos(4)^2-1-10^(-30)))";
     for (src, dirs) in [

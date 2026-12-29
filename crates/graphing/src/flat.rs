@@ -21,10 +21,10 @@
 //! (Children are found from the last to the first, so pushed in that order
 //! they come off the list from the first to the last.)
 
-use crate::ast::{self, BinOp, Constant, Func, Lit};
+use crate::ast::{self, BinOp, Constant, Func, Lit, fmt_lit};
 use std::convert::Infallible;
+use std::fmt;
 use std::sync::Arc;
-use std::vec::Drain;
 
 /// An expression.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,28 +97,69 @@ impl<'a> Iterator for FromLast<'a> {
     }
 }
 
-/// What the parts a node asked for came to, the first one's first.
-pub struct Below<'v, T>(Drain<'v, T>);
+impl<'a> FromLast<'a> {
+    /// The same from the first to the last, to be had by number.
+    pub(crate) fn in_order(self) -> Vec<Part<'a>> {
+        let mut all: Vec<Part<'a>> = self.collect();
+        all.reverse();
+        all
+    }
+}
+
+/// What the parts a node asked for came to, the first one's first: the values
+/// from `from` on. What isn't taken is gone with it.
+pub struct Below<'v, T> {
+    values: &'v mut Vec<T>,
+    from: usize,
+    /// They are turned round, to be taken one by one from the end.
+    turned: bool,
+}
+
+impl<'v, T> Below<'v, T> {
+    fn new(values: &'v mut Vec<T>, from: usize) -> Below<'v, T> {
+        Below {
+            values,
+            from,
+            turned: false,
+        }
+    }
+}
 
 impl<T> Iterator for Below<'_, T> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
-        self.0.next()
+        if !self.turned {
+            self.values[self.from..].reverse();
+            self.turned = true;
+        }
+        if self.values.len() > self.from {
+            self.values.pop()
+        } else {
+            None
+        }
+    }
+}
+
+impl<T> Drop for Below<'_, T> {
+    fn drop(&mut self) {
+        self.values.truncate(self.from);
     }
 }
 
 impl<T> Below<'_, T> {
     /// The value of the only operand.
-    pub fn one(mut self) -> T {
-        debug_assert_eq!(self.0.len(), 1);
-        self.0.next().expect("a value for each operand")
+    pub fn one(self) -> T {
+        debug_assert_eq!(self.values.len(), self.from + 1);
+        self.values.pop().expect("a value for each operand")
     }
 
-    /// The values of the two operands.
-    pub fn two(mut self) -> (T, T) {
-        let first = self.0.next().expect("a value for each operand");
-        (first, self.one())
+    /// The values of the two operands, or of the last two.
+    pub fn two(self) -> (T, T) {
+        debug_assert_eq!(self.values.len(), self.from + 2);
+        let mut at_end = || self.values.pop().expect("a value for each operand");
+        let (a, b) = (at_end(), at_end());
+        if self.turned { (a, b) } else { (b, a) }
     }
 }
 
@@ -126,20 +167,33 @@ impl<T> Below<'_, T> {
 pub enum Asks<'a, T> {
     /// The values of all its children.
     Children,
+    /// The same, taken in turn, so that the walk can end before the last:
+    /// the first two are combined, then what they came to and the third.
+    InTurn,
     /// The value of this part of it alone: the base of a power whose
     /// exponent is read as typed, the u of `e^(ln u)`.
     Only(Part<'a>),
+    /// The values of these two alone, the first one's first: a and b of
+    /// `a/b^2`, computed as `a*b^(-2)`.
+    Both(Part<'a>, Part<'a>),
     /// No other: this is its value.
     Nothing(T),
+    /// No other either: its value is told from itself, in its turn.
+    Itself,
 }
 
-/// For [`Part::up_some_by`]: a power asks for its base alone (its exponent is
-/// read as typed), everything else for all its children.
-pub fn all_but_exponents<'a, T>(e: Part<'a>) -> Option<Asks<'a, T>> {
-    Some(match e.view() {
-        View::Bin(BinOp::Pow, base, _) => Asks::Only(base),
-        _ => Asks::Children,
-    })
+/// What a copy has for a part, see [`Part::map`].
+pub enum Put<'a> {
+    /// The same node, over copies of its children.
+    Node,
+    /// A copy of this part of it: the x of `|x|` where x ≥ 0.
+    Inner(Part<'a>),
+    /// Minus a copy of this part of it.
+    Minus(Part<'a>),
+    /// A copy of this part of it, to this power.
+    Power(Part<'a>, Expr),
+    /// This in its place.
+    Other(Expr),
 }
 
 /// How a walk down goes on after a node.
@@ -152,6 +206,13 @@ pub enum Down<B> {
     Stop(B),
 }
 
+/// Until everything reads the flat form: as the old one is written.
+impl fmt::Display for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.part().tree().fmt(f)
+    }
+}
+
 impl Expr {
     /// The whole of it.
     pub fn part(&self) -> Part<'_> {
@@ -161,19 +222,72 @@ impl Expr {
     /// `a op b`. The nodes of `b` are copied behind those of `a`.
     pub fn bin(op: BinOp, a: Expr, b: Part<'_>) -> Expr {
         let mut nodes = a.nodes;
-        nodes.reserve_exact(b.size() + 1);
+        nodes.reserve(b.size() + 1);
         nodes.extend_from_slice(b.0);
         cover(&mut nodes, What::Bin(op), 0);
         Expr { nodes }
     }
 
-    /// The outermost node of `part` with `children` in place of its own.
-    pub fn with_children(part: Part<'_>, children: impl IntoIterator<Item = Expr>) -> Expr {
-        let mut children = children.into_iter();
-        let mut nodes = children.next().map_or(Vec::new(), |first| first.nodes);
-        children.for_each(|e| nodes.extend(e.nodes));
-        let root = part.0.last().expect("a part has a node");
-        cover(&mut nodes, root.what.clone(), 0);
+    /// `a op b`, both used up: the longer list is kept, not copied.
+    pub(crate) fn join(op: BinOp, a: Expr, b: Expr) -> Expr {
+        let mut nodes = if a.nodes.len() < b.nodes.len() {
+            let mut nodes = b.nodes;
+            nodes.splice(..0, a.nodes);
+            nodes
+        } else {
+            let mut nodes = a.nodes;
+            nodes.extend(b.nodes);
+            nodes
+        };
+        cover(&mut nodes, What::Bin(op), 0);
+        Expr { nodes }
+    }
+
+    /// `what` over these operands, the first one first.
+    pub(crate) fn over(what: What, operands: impl IntoIterator<Item = Expr>) -> Expr {
+        let mut nodes: Vec<Node> = operands.into_iter().flat_map(|a| a.nodes).collect();
+        cover(&mut nodes, what, 0);
+        Expr { nodes }
+    }
+
+    /// `what`, a node without operands.
+    pub(crate) fn leaf(what: What) -> Expr {
+        Expr::over(what, [])
+    }
+
+    /// The double `v` itself, exactly (a slider's value).
+    pub(crate) fn exact(v: f64) -> Expr {
+        Expr::leaf(What::Num(v, Lit::Exact))
+    }
+
+    /// A number written by the program, not typed: exact when it is a whole
+    /// number of magnitude at most 2⁵³, otherwise only near `v`.
+    pub(crate) fn num(v: f64) -> Expr {
+        let whole = v == v.trunc() && v.abs() <= 9007199254740992.0;
+        let lit = if whole { Lit::Exact } else { Lit::Near };
+        Expr::leaf(What::Num(v, lit))
+    }
+
+    /// The whole number `n` ≥ 0 exactly: past 2⁵³, where its double is no
+    /// longer n, by its digits.
+    pub(crate) fn int(n: u128) -> Expr {
+        ast::Expr::int(n).flat()
+    }
+
+    /// `x`.
+    pub(crate) fn x() -> Expr {
+        Expr::leaf(What::X)
+    }
+
+    /// `f(a)`.
+    pub(crate) fn call(f: Func, a: Part<'_>) -> Expr {
+        Expr::over(What::Call(f), [a.to_expr()])
+    }
+
+    /// `-a`.
+    pub fn minus(a: Expr) -> Expr {
+        let mut nodes = a.nodes;
+        cover(&mut nodes, What::Neg, 0);
         Expr { nodes }
     }
 }
@@ -182,6 +296,82 @@ impl Expr {
 pub(crate) fn cover(nodes: &mut Vec<Node>, what: What, start: usize) {
     let size = (nodes.len() - start + 1) as u32;
     nodes.push(Node { what, size });
+}
+
+/// What stands in a place of an expression being written, see [`write`].
+pub(crate) enum New<T> {
+    /// This node, over what stands in these places.
+    Node(What, Vec<T>),
+    /// What stands in this other place.
+    As(T),
+    /// All of this.
+    Ready(Expr),
+}
+
+impl<T> New<T> {
+    /// The outermost node of `e`, over what `f` says of its children.
+    pub(crate) fn over_children<'a>(e: Part<'a>, f: impl Fn(Part<'a>) -> T) -> New<T> {
+        let mut places: Vec<T> = e.children().map(f).collect();
+        places.reverse();
+        New::Node(e.what().clone(), places)
+    }
+}
+
+/// The expression with `root` in its outermost place, written from there
+/// down: `f` says what stands in each place. It is one list from the
+/// beginning, so a node is written once, however deep it lies.
+pub(crate) fn write<T>(root: T, mut f: impl FnMut(T) -> New<T>) -> Expr {
+    enum Todo<T> {
+        Write(T),
+        Cover(What, usize),
+    }
+    let mut nodes = Vec::new();
+    let mut todo = vec![Todo::Write(root)];
+    while let Some(next) = todo.pop() {
+        match next {
+            Todo::Cover(what, start) => cover(&mut nodes, what, start),
+            Todo::Write(place) => match f(place) {
+                New::Ready(e) => nodes.extend(e.nodes),
+                New::As(place) => todo.push(Todo::Write(place)),
+                New::Node(what, places) => {
+                    todo.push(Todo::Cover(what, nodes.len()));
+                    todo.extend(places.into_iter().rev().map(Todo::Write));
+                }
+            },
+        }
+    }
+    Expr { nodes }
+}
+
+/// The value of what stands at `root`, from the places below it up: `asks`
+/// says whose values one needs, and `f` makes its own of them, the first
+/// one's first. ([`Part::up_by`] for what isn't written anywhere as it is
+/// worked out.)
+pub(crate) fn work_out<P: Copy, T>(
+    root: P,
+    asks: impl Fn(P) -> Vec<P>,
+    mut f: impl FnMut(P, Below<'_, T>) -> T,
+) -> T {
+    enum Todo<P> {
+        Ask(P),
+        /// The values from this one on are what it asked for.
+        Combine(P, usize),
+    }
+    let mut values = Vec::new();
+    let mut todo = vec![Todo::Ask(root)];
+    while let Some(next) = todo.pop() {
+        match next {
+            Todo::Ask(place) => {
+                todo.push(Todo::Combine(place, values.len()));
+                todo.extend(asks(place).into_iter().rev().map(Todo::Ask));
+            }
+            Todo::Combine(place, from) => {
+                let value = f(place, Below::new(&mut values, from));
+                values.push(value);
+            }
+        }
+    }
+    values.pop().expect("the root has a value")
 }
 
 impl<'a> Part<'a> {
@@ -205,6 +395,10 @@ impl<'a> Part<'a> {
         }
     }
 
+    pub(crate) fn what(self) -> &'a What {
+        &self.0.last().expect("a part has a node").what
+    }
+
     /// The children of the outermost node, from the last to the first.
     pub fn children(self) -> FromLast<'a> {
         FromLast(&self.0[..self.0.len() - 1])
@@ -222,6 +416,16 @@ impl<'a> Part<'a> {
         self.0.len()
     }
 
+    /// What is under the minus signs in front, and whether they make it
+    /// negative: `--x` is x, `-(-(-x))` is −x.
+    pub fn past_signs(self) -> (Part<'a>, bool) {
+        let (mut e, mut negative) = (self, false);
+        while let View::Neg(a) = e.view() {
+            (e, negative) = (a, !negative);
+        }
+        (e, negative)
+    }
+
     /// The double of a number that is exactly its double (`Lit::Exact`).
     pub fn exact_value(self) -> Option<f64> {
         match self.view() {
@@ -237,19 +441,13 @@ impl<'a> Part<'a> {
         self,
         mut f: impl FnMut(Part<'a>, Below<'_, T>) -> Result<T, E>,
     ) -> Result<T, E> {
-        // What the subexpressions came to that no node covers yet, and
-        // where each begins.
-        let mut values = Vec::new();
-        let mut starts: Vec<usize> = Vec::new();
-        for (i, node) in self.0.iter().enumerate() {
-            let start = i + 1 - node.size as usize;
-            while starts.last().is_some_and(|&s| s >= start) {
-                starts.pop();
-            }
-            let below = Below(values.drain(starts.len()..));
-            let value = f(Part(&self.0[start..=i]), below)?;
+        // What the subexpressions came to that no node covers yet: seldom
+        // more than these few at once.
+        let mut values = Vec::with_capacity(self.size().min(8));
+        for part in self.all() {
+            let from = values.len() - part.children().count();
+            let value = f(part, Below::new(&mut values, from))?;
             values.push(value);
-            starts.push(start);
         }
         Ok(values.pop().expect("a part has a node"))
     }
@@ -278,7 +476,7 @@ impl<'a> Part<'a> {
             let part = match next {
                 Todo::Ask(part) => part,
                 Todo::Combine(part, from) => {
-                    let value = f(part, Below(values.drain(from..)))?;
+                    let value = f(part, Below::new(&mut values, from))?;
                     values.push(value);
                     continue;
                 }
@@ -289,8 +487,19 @@ impl<'a> Part<'a> {
                     todo.push(combine);
                     todo.extend(part.children().map(Todo::Ask));
                 }
+                Asks::InTurn => {
+                    let mut from_last = part.children().peekable();
+                    while let Some(child) = from_last.next() {
+                        if from_last.peek().is_some() {
+                            todo.push(Todo::Combine(part, values.len()));
+                        }
+                        todo.push(Todo::Ask(child));
+                    }
+                }
                 Asks::Only(one) => todo.extend([combine, Todo::Ask(one)]),
+                Asks::Both(a, b) => todo.extend([combine, Todo::Ask(b), Todo::Ask(a)]),
                 Asks::Nothing(value) => values.push(value),
+                Asks::Itself => todo.push(combine),
             }
         }
         Ok(values.pop().expect("the whole was asked for"))
@@ -306,12 +515,48 @@ impl<'a> Part<'a> {
         self.up_by(|part| asks(part).ok_or(()), f).ok()
     }
 
-    /// A copy with each part that `f` gives another for replaced by that.
-    /// What is replaced isn't looked into.
-    pub fn map(self, mut f: impl FnMut(Part<'a>) -> Option<Expr>) -> Expr {
-        let asks = |part| Ok::<_, Infallible>(f(part).map_or(Asks::Children, Asks::Nothing));
-        let Ok(e) = self.up_by(asks, |part, below| Ok(Expr::with_children(part, below)));
-        e
+    /// A copy, where `f` says from the root down what stands for each part.
+    /// It is asked about what is copied, not about what is put there.
+    pub fn map(self, mut f: impl FnMut(Part<'a>) -> Put<'a>) -> Expr {
+        enum Place<'a> {
+            CopyOf(Part<'a>),
+            Ready(Expr),
+        }
+        write(Place::CopyOf(self), |place| {
+            let part = match place {
+                Place::CopyOf(part) => part,
+                Place::Ready(e) => return New::Ready(e),
+            };
+            match f(part) {
+                Put::Node => New::over_children(part, Place::CopyOf),
+                Put::Inner(a) => New::As(Place::CopyOf(a)),
+                Put::Minus(a) => New::Node(What::Neg, vec![Place::CopyOf(a)]),
+                Put::Power(a, to) => {
+                    let places = vec![Place::CopyOf(a), Place::Ready(to)];
+                    New::Node(What::Bin(BinOp::Pow), places)
+                }
+                Put::Other(e) => New::Ready(e),
+            }
+        })
+    }
+
+    /// A copy from the leaves up: `f` gets each part of it with its children
+    /// already done, and may give another for it.
+    pub fn map_up(self, f: impl Fn(Part<'_>) -> Option<Expr>) -> Expr {
+        let mut nodes = Vec::with_capacity(self.size());
+        for part in self.all() {
+            let mut below = FromLast(&nodes);
+            for _ in part.children() {
+                below.next();
+            }
+            let start = below.0.len();
+            cover(&mut nodes, part.what().clone(), start);
+            if let Some(other) = f(Part(&nodes[start..])) {
+                nodes.truncate(start);
+                nodes.extend(other.nodes);
+            }
+        }
+        Expr { nodes }
     }
 
     /// From the root down, each node before its children and the first child
@@ -330,9 +575,20 @@ impl<'a> Part<'a> {
 
     /// Every subexpression in the list's order, children before their node.
     /// Needs no memory of where it is: for what asks in no other order.
-    pub fn all(self) -> impl Iterator<Item = Part<'a>> {
+    pub fn all(self) -> impl DoubleEndedIterator<Item = Part<'a>> {
         let nodes = self.0.iter().enumerate();
         nodes.map(move |(i, node)| Part(&self.0[i + 1 - node.size as usize..=i]))
+    }
+
+    /// Every subexpression, each before its children and the first child
+    /// first.
+    pub(crate) fn top_down(self) -> impl Iterator<Item = Part<'a>> {
+        let mut todo = vec![self];
+        std::iter::from_fn(move || {
+            let part = todo.pop()?;
+            todo.extend(part.children());
+            Some(part)
+        })
     }
 
     /// Whether `is` holds for any subexpression.
@@ -351,8 +607,54 @@ impl<'a> Part<'a> {
     }
 
     /// Until everything reads the flat form: this in the old one.
-    pub(crate) fn tree(self) -> ast::Expr {
+    pub fn tree(self) -> ast::Expr {
         self.into()
+    }
+
+    /// Unambiguous prefix notation, e.g. `Mul(2,Pow(x,2))`.
+    pub(crate) fn formula(self) -> String {
+        let Ok(text) = self.up(|e, below| {
+            let below = below.collect::<Vec<String>>().join(",");
+            let name = match e.view() {
+                View::Num(v, lit) => return Ok::<_, Infallible>(fmt_lit(v, lit)),
+                View::Const(Constant::Pi) => return Ok("pi".into()),
+                View::Const(Constant::E) => return Ok("e".into()),
+                View::X => return Ok("x".into()),
+                View::Y => return Ok("y".into()),
+                View::Var(n) => return Ok(n.into()),
+                View::Neg(_) => "Neg",
+                View::Degrees(_) => "Deg",
+                View::Bin(BinOp::Add, ..) => "Add",
+                View::Bin(BinOp::Sub, ..) => "Sub",
+                View::Bin(BinOp::Mul, ..) => "Mul",
+                View::Bin(BinOp::Div, ..) => "Div",
+                View::Bin(BinOp::Pow, ..) => "Pow",
+                View::Call(func, _) => func.name(),
+            };
+            Ok(format!("{name}({below})"))
+        });
+        text
+    }
+
+    /// This with `u` for x.
+    pub(crate) fn at_x(self, u: &Expr) -> Expr {
+        self.map(|e| match e.view() {
+            View::X => Put::Other(u.clone()),
+            _ => Put::Node,
+        })
+    }
+
+    /// The names of the sliders in it, each once, in the order they are read.
+    pub(crate) fn variables(self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for e in self.top_down() {
+            if let View::Var(n) = e.view()
+                && !out.iter().any(|o| o == n)
+            {
+                out.push(n.into());
+            }
+        }
+        out
     }
 
     /// The longest way from the outermost node to a leaf, in nodes.
@@ -366,35 +668,25 @@ impl<'a> Part<'a> {
 /// Until everything reads the flat form: its nodes, from the old one.
 impl From<&ast::Expr> for Expr {
     fn from(e: &ast::Expr) -> Expr {
-        enum Todo<'a> {
-            Read(&'a ast::Expr),
-            Cover(What, usize),
-        }
-        let mut nodes = Vec::new();
-        let mut todo = vec![Todo::Read(e)];
-        while let Some(next) = todo.pop() {
-            let e = match next {
-                Todo::Read(e) => e,
-                Todo::Cover(what, start) => {
-                    cover(&mut nodes, what, start);
-                    continue;
-                }
-            };
-            let (what, children): (What, Vec<&ast::Expr>) = match e {
-                ast::Expr::Num(v, lit) => (What::Num(*v, lit.clone()), vec![]),
-                ast::Expr::Const(c) => (What::Const(*c), vec![]),
-                ast::Expr::X => (What::X, vec![]),
-                ast::Expr::Y => (What::Y, vec![]),
-                ast::Expr::Var(name) => (What::Var(name.as_str().into()), vec![]),
-                ast::Expr::Neg(a) => (What::Neg, vec![a]),
-                ast::Expr::Degrees(a) => (What::Degrees, vec![a]),
-                ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![a, b]),
-                ast::Expr::Call(f, args) => (What::Call(*f), args.iter().collect()),
-            };
-            todo.push(Todo::Cover(what, nodes.len()));
-            todo.extend(children.into_iter().rev().map(Todo::Read));
-        }
-        Expr { nodes }
+        write(e, New::from)
+    }
+}
+
+/// The outermost node of the old form, over its operands.
+impl<'a> From<&'a ast::Expr> for New<&'a ast::Expr> {
+    fn from(e: &'a ast::Expr) -> New<&'a ast::Expr> {
+        let (what, operands) = match e {
+            ast::Expr::Num(v, lit) => (What::Num(*v, lit.clone()), vec![]),
+            ast::Expr::Const(c) => (What::Const(*c), vec![]),
+            ast::Expr::X => (What::X, vec![]),
+            ast::Expr::Y => (What::Y, vec![]),
+            ast::Expr::Var(name) => (What::Var(name.as_str().into()), vec![]),
+            ast::Expr::Neg(a) => (What::Neg, vec![&**a]),
+            ast::Expr::Degrees(a) => (What::Degrees, vec![&**a]),
+            ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![&**a, &**b]),
+            ast::Expr::Call(f, args) => (What::Call(*f), args.iter().collect()),
+        };
+        New::Node(what, operands)
     }
 }
 
@@ -424,6 +716,7 @@ mod tests {
     use super::*;
     use crate::lexer::ParseOptions;
     use crate::parser::parse_flat;
+    use std::convert::Infallible;
 
     fn read(text: &str) -> Expr {
         let parsed = parse_flat(text, ParseOptions::default()).unwrap();
@@ -477,6 +770,21 @@ mod tests {
     }
 
     #[test]
+    fn the_last_two_after_one_taken_first() {
+        let digits = read("min(1,2,3)").part().up_some(|p, mut below| {
+            Some(match p.view() {
+                View::Num(v, _) => vec![v],
+                _ => {
+                    let first = below.next()?;
+                    let (a, b) = below.two();
+                    [first, a, b].concat()
+                }
+            })
+        });
+        assert_eq!(digits, Some(vec![1.0, 2.0, 3.0]));
+    }
+
+    #[test]
     fn down_goes_past_what_is_not_wanted() {
         let e = read("sin(x+1)*y-2");
         let mut order = Vec::new();
@@ -527,7 +835,104 @@ mod tests {
         assert_eq!(stopped, Err("y"));
     }
 
+    #[test]
+    fn what_is_told_from_itself_comes_in_its_turn() {
+        let e = read("x+2-y*3");
+        let mut seen = Vec::new();
+        let Ok(()) = e.part().up_by(
+            |p| {
+                Ok::<_, Infallible>(match p.view() {
+                    View::Bin(BinOp::Mul, ..) => Asks::Itself,
+                    _ => Asks::Children,
+                })
+            },
+            |p, _| {
+                seen.push(text(p));
+                Ok(())
+            },
+        );
+        assert_eq!(seen, ["x", "2", "x+2", "y*3", "x+2-y*3"]);
+    }
+
+    #[test]
+    fn in_turn_the_walk_may_end_before_the_last() {
+        let e = read("max(1,2+x,3,y)-max(5)");
+        let mut asked = Vec::new();
+        let mut walk = |end: &str| {
+            asked.clear();
+            let written = e.part().up_some_by(
+                |p| {
+                    asked.push(text(p));
+                    Some(match p.view() {
+                        View::Call(..) => Asks::InTurn,
+                        View::Bin(BinOp::Add, ..) | View::Num(..) => Asks::Nothing(text(p)),
+                        _ => Asks::Children,
+                    })
+                },
+                |p, below| {
+                    let (View::Bin(..) | View::Call(..)) = p.view() else {
+                        return Some(text(p));
+                    };
+                    let (a, b) = below.two();
+                    (b != end).then(|| format!("[{a} {b}]"))
+                },
+            );
+            (written, asked[2..].join(" "))
+        };
+        let all = "[[[[1 2+x] 3] y] 5]".to_string();
+        assert_eq!(walk(""), (Some(all), "1 2+x 3 y max(5) 5".into()));
+        assert_eq!(walk("3"), (None, "1 2+x 3".into()));
+    }
+
+    #[test]
+    fn copies_with_something_else_in_places() {
+        let e = read("max(x*x,2^(x*x),x)-x^2");
+        let copy = e.part().map(|_| Put::Node);
+        assert_eq!(copy, e);
+        let copy = e.part().map(|p| match p.view() {
+            View::X => Put::Other(read("y+1")),
+            View::Bin(BinOp::Pow, a, b) => Put::Power(a, b.to_expr()),
+            _ => Put::Node,
+        });
+        assert_eq!(copy, read("max((y+1)*(y+1),2^(x*x),y+1)-(y+1)^2"));
+        // What is copied instead is asked about too.
+        let nested = read("1+max(max(|x-|y||,2),x)");
+        let copy = nested.part().map(|p| match p.view() {
+            View::Call(Func::Abs, args) => Put::Minus(args.last().unwrap()),
+            View::Call(Func::Max, args) => Put::Inner(args.last().unwrap()),
+            _ => Put::Node,
+        });
+        assert_eq!(copy, read("1+(-(x-(-y)))"));
+        // From the leaves up, a part is seen with what is in it done.
+        let square = |p: Part<'_>| match p.view() {
+            View::Bin(BinOp::Mul, a, b) if a == b => {
+                Some(Expr::bin(BinOp::Pow, a.to_expr(), read("2").part()))
+            }
+            _ => None,
+        };
+        assert_eq!(
+            read("(x*x)*(x*x)-1").part().map_up(square),
+            read("(x^2)^2-1")
+        );
+    }
+
     /// Far deeper than any stack would take.
+    #[test]
+    fn work_out_gives_each_place_what_those_below_came_to() {
+        let below = |n: u32| match n {
+            0 | 1 => vec![],
+            _ => vec![n - 1, n - 2],
+        };
+        let written = work_out(4, below, |n, below| match n {
+            0 | 1 => n.to_string(),
+            _ => {
+                let (a, b) = below.two();
+                format!("[{a} {b}]")
+            }
+        });
+        assert_eq!(written, "[[[1 0] 1] [1 0]]");
+    }
+
     #[test]
     fn depth_costs_no_stack() {
         let mut e = read("x");

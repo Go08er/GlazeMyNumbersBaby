@@ -37,6 +37,8 @@ pub use relation::RelationFn;
 #[cfg(feature = "mpfr-oracle")]
 #[doc(hidden)]
 pub use relation::probe as relation_probe;
+#[cfg(test)]
+pub(crate) use relation::rewriting;
 pub(crate) use relation::{Condition, Field, Rect, Want};
 
 /// A point in world coordinates.
@@ -565,5 +567,17 @@ mod tests {
         let mut v: Vec<u32> = (0..300_007).rev().collect();
         sort_by(&mut v, &Ord::cmp, &Cancel(Some(&AtomicBool::new(true))));
         assert!(!v.is_sorted());
+    }
+
+    #[test]
+    fn a_long_sort_can_be_stopped() {
+        // (Each number once, in no order.)
+        let mixed = || -> Vec<u64> { (0..10_007).map(|i| i * 5_003 % 10_007).collect() };
+        let mut sorted = mixed();
+        sort_by(&mut sorted, &Ord::cmp, &Cancel(None));
+        assert!(sorted.is_sorted());
+        let mut left = mixed();
+        sort_by(&mut left, &Ord::cmp, &Cancel(Some(&AtomicBool::new(true))));
+        assert_eq!(left, mixed());
     }
 }

@@ -37,10 +37,12 @@ use graphing::analysis::{AnalysisError, KeyGraphFeatures, analyze, analyze_certi
 use graphing::ast::{BinOp, Expr};
 use graphing::certify::{Analysis, Enc, Row};
 use graphing::compile::{CompileOptions, Input, Sliders};
+use graphing::flat::{self, Part, Put, View};
 use graphing::interval::{Ctx, Dec, DecInterval, Interval, derivs_valid, enclose, taylor};
 use graphing::lexer::ParseOptions;
 use graphing::plot::{PlotOptions, plot};
 use graphing::{Equation, TrigUnit, Viewport};
+use serde_json::Value;
 
 use crate::checks::{self, Density, F, K, NoFunction, Setting, Val};
 use crate::generate::{rounded_text, slider_unrounded, unrounded};
@@ -286,16 +288,12 @@ fn sample_xs(f: &F) -> Vec<f64> {
 /// Whether `e` is arithmetic on numbers alone (sums, products,
 /// quotients, whole powers), which is folded exactly as typed and
 /// rounded once.
-fn literal_arithmetic(e: &Expr) -> bool {
-    match e {
-        Expr::Num(..) => true,
-        Expr::Neg(a) => literal_arithmetic(a),
-        Expr::Bin(BinOp::Pow, a, b) => {
-            literal_arithmetic(a) && matches!(**b, Expr::Num(n, _) if n == n.trunc())
-        }
-        Expr::Bin(_, a, b) => literal_arithmetic(a) && literal_arithmetic(b),
+fn literal_arithmetic(e: Part<'_>) -> bool {
+    e.all().all(|e| match e.view() {
+        View::Bin(BinOp::Pow, _, b) => matches!(b.view(), View::Num(n, _) if n == n.trunc()),
+        View::Num(..) | View::Neg(_) | View::Bin(..) => true,
         _ => false,
-    }
+    })
 }
 
 /// `e` with each number that is not exactly its double, and each piece of
@@ -307,20 +305,15 @@ fn literal_arithmetic(e: &Expr) -> bool {
 /// 1 it is, 0.25/(that − tanh x) was −0.25 for 3·10⁹ at 12, and the
 /// bound, 6.8, a thousandth of what 1 − tanh 12 costs in doubles.
 fn noisy(e: &Expr) -> Expr {
-    if literal_arithmetic(e) {
-        return if matches!(e, Expr::Num(_, lit) if lit.is_exact()) {
-            e.clone()
-        } else {
-            Expr::bin(BinOp::Mul, e.clone(), Expr::exact(1.0))
-        };
-    }
-    match e {
-        Expr::Neg(a) => Expr::Neg(Box::new(noisy(a))),
-        Expr::Degrees(a) => Expr::Degrees(Box::new(noisy(a))),
-        Expr::Bin(op, a, b) => Expr::bin(*op, noisy(a), noisy(b)),
-        Expr::Call(f, args) => Expr::Call(*f, args.iter().map(noisy).collect()),
-        other => other.clone(),
-    }
+    let one = Expr::exact(1.0).flat();
+    let rounded_once = |e: Part<'_>| match e.view() {
+        View::Num(_, lit) if lit.is_exact() => Put::Node,
+        _ if literal_arithmetic(e) => {
+            Put::Other(flat::Expr::bin(BinOp::Mul, e.to_expr(), one.part()))
+        }
+        _ => Put::Node,
+    };
+    e.flat().part().map(rounded_once).part().tree()
 }
 
 /// How far the compiled value may sit from f's true value at x by its own
@@ -2594,45 +2587,45 @@ fn stripped(a: &Analysis) -> serde_json::Value {
 }
 
 /// The first place two JSON values differ.
-fn first_difference(a: &serde_json::Value, b: &serde_json::Value, at: &str) -> Option<String> {
-    use serde_json::Value::{Array, Object};
-    match (a, b) {
-        (Object(x), Object(y)) => {
-            for (k, v) in x {
-                match y.get(k) {
-                    Some(w) => {
-                        if let Some(d) = first_difference(v, w, &format!("{at}.{k}")) {
-                            return Some(d);
-                        }
-                    }
-                    None => return Some(format!("{at}.{k}: only in the first")),
-                }
+fn first_difference(a: &Value, b: &Value, at: &str) -> Option<String> {
+    let mut todo = vec![Ok((a, b, at.to_string()))];
+    while let Some(next) = todo.pop() {
+        let (a, b, at) = match next {
+            Ok(two) => two,
+            Err(difference) => return Some(difference),
+        };
+        match (a, b) {
+            (Value::Object(x), Value::Object(y)) => {
+                let first = x.iter().map(|(k, v)| match y.get(k) {
+                    Some(w) => Ok((v, w, format!("{at}.{k}"))),
+                    None => Err(format!("{at}.{k}: only in the first")),
+                });
+                let more = y.keys().filter(|k| !x.contains_key(*k));
+                let more = more.map(|k| Err(format!("{at}.{k}: only in the second")));
+                let all: Vec<_> = first.chain(more).collect();
+                todo.extend(all.into_iter().rev());
             }
-            y.keys()
-                .find(|k| !x.contains_key(*k))
-                .map(|k| format!("{at}.{k}: only in the second"))
-        }
-        (Array(x), Array(y)) => {
-            if x.len() != y.len() {
+            (Value::Array(x), Value::Array(y)) if x.len() != y.len() => {
                 return Some(format!("{at}: {} items against {}", x.len(), y.len()));
             }
-            x.iter()
-                .zip(y)
-                .enumerate()
-                .find_map(|(i, (v, w))| first_difference(v, w, &format!("{at}[{i}]")))
+            (Value::Array(x), Value::Array(y)) => {
+                let two = |(i, (v, w))| Ok((v, w, format!("{at}[{i}]")));
+                let all: Vec<_> = x.iter().zip(y).enumerate().map(two).collect();
+                todo.extend(all.into_iter().rev());
+            }
+            _ if a == b => {}
+            _ => return Some(format!("{at}: {} against {}", shortened(a), shortened(b))),
         }
-        _ if a == b => None,
-        _ => {
-            let short = |v: &serde_json::Value| {
-                let s = v.to_string();
-                if s.chars().count() > 160 {
-                    format!("{}…", s.chars().take(160).collect::<String>())
-                } else {
-                    s
-                }
-            };
-            Some(format!("{at}: {} against {}", short(a), short(b)))
-        }
+    }
+    None
+}
+
+fn shortened(v: &Value) -> String {
+    let s = v.to_string();
+    if s.chars().count() > 160 {
+        format!("{}…", s.chars().take(160).collect::<String>())
+    } else {
+        s
     }
 }
 

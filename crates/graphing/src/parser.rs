@@ -111,10 +111,11 @@ pub(crate) fn parse_flat(
     input: &str,
     opts: ParseOptions,
 ) -> Result<ParsedInput<Expr>, EquationError> {
-    let text: Vec<char> = input.chars().collect();
-    if text.len() > MAX_EXPRESSION_LEN {
-        return Err(too_complex(0..text.len()));
+    let length = input.chars().count();
+    if length > MAX_EXPRESSION_LEN {
+        return Err(too_complex(0..length));
     }
+    let text: Vec<char> = input.chars().collect();
     let mut toks = tokenize(input, opts)?;
     if toks.is_empty() {
         return err(SyntaxErrorCode::EmptyExpression, 0..text.len());

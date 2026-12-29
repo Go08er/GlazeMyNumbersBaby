@@ -27,6 +27,7 @@
 use super::Fx;
 use super::eval::{contains_x, written_rational};
 use super::iv::{self, Iv, Unit};
+use super::walk::{Read, operands, up};
 use graphing::ast::{BinOp, Constant, Expr, Func};
 
 /// Orders kept: below t^TOP.
@@ -385,11 +386,12 @@ impl<'a> Tail<'a> {
     /// [`MAX_ORDER`]: each node's are sums of a few of its operands', so
     /// none overflows.
     pub fn of(&self, e: &Expr) -> Option<Lp> {
-        self.unbounded(e)
-            .filter(|x| x.lo.unsigned_abs() <= MAX_ORDER && x.p.unsigned_abs() <= MAX_ORDER)
+        let short = |x: &Lp| x.lo.unsigned_abs() <= MAX_ORDER && x.p.unsigned_abs() <= MAX_ORDER;
+        up(e, |e, _| reads(e), |e, of| self.node(e, of).filter(short))
     }
 
-    fn unbounded(&self, e: &Expr) -> Option<Lp> {
+    /// The expansion of a node, from those of what it [`reads`].
+    fn node(&self, e: &Expr, of: Vec<Lp>) -> Option<Lp> {
         if !contains_x(e) {
             let v = self.fx.series_iv(e, Iv::of(0.0), 0)[0].clone();
             if !ok(&v) || !v.def {
@@ -397,8 +399,9 @@ impl<'a> Tail<'a> {
             }
             return Some(Lp::number(v));
         }
-        Some(match e {
-            Expr::X => {
+        let mut of = of.into_iter();
+        Some(match (e, of.next(), of.next()) {
+            (Expr::X, ..) => {
                 let mut a = vec![nil(); (TOP + 1) as usize];
                 a[0] = Iv::of(1.0);
                 Lp {
@@ -408,50 +411,44 @@ impl<'a> Tail<'a> {
                     rho: nil(),
                 }
             }
-            Expr::Neg(x) => Tail::minus(&self.of(x)?),
-            Expr::Bin(op, x, y) => match op {
-                BinOp::Add => self.sum(&self.of(x)?, &self.of(y)?),
-                BinOp::Sub => self.sum(&self.of(x)?, &Tail::minus(&self.of(y)?)),
-                BinOp::Mul => self.product(&self.of(x)?, &self.of(y)?),
-                BinOp::Div => self.product(&self.of(x)?, &self.inverse(&self.of(y)?)?),
-                BinOp::Pow => return self.power(x, y),
+            // (e^(ln u) is u.)
+            (_, Some(u), None) if exponent_of_ln(e).is_some() => u,
+            (Expr::Neg(_), Some(x), _) => Tail::minus(&x),
+            (Expr::Bin(BinOp::Pow, _, k), Some(u), None) => {
+                if contains_x(k) {
+                    // (u the expansion of k: the base is e.)
+                    return self.exponential(&self.product(&u, &Lp::number(Iv::of(1.0))));
+                }
+                return self.power(&u, k);
+            }
+            (Expr::Bin(op, ..), Some(x), Some(y)) => match op {
+                BinOp::Add => self.sum(&x, &y),
+                BinOp::Sub => self.sum(&x, &Tail::minus(&y)),
+                BinOp::Mul => self.product(&x, &y),
+                BinOp::Div => self.product(&x, &self.inverse(&y)?),
+                BinOp::Pow => {
+                    let ln = self.through(&Expr::Call(Func::Ln, vec![Expr::X]), &x)?;
+                    return self.exponential(&self.product(&y, &ln));
+                }
             },
-            Expr::Call(func, args) if args.len() == 1 => return self.call(*func, &args[0]),
+            (Expr::Call(func, _), Some(u), None) => return self.call(*func, u),
             _ => return None,
         })
     }
 
-    fn power(&self, base: &Expr, k: &Expr) -> Option<Lp> {
-        let is_e = matches!(base, Expr::Const(Constant::E));
-        if contains_x(k) {
-            if is_e && let Expr::Call(Func::Ln, args) = k {
-                return self.of(&args[0]);
-            }
-            let ln = if is_e {
-                Lp::number(Iv::of(1.0))
-            } else {
-                self.through(&Expr::Call(Func::Ln, vec![Expr::X]), &self.of(base)?)?
-            };
-            return self.exponential(&self.product(&self.of(k)?, &ln));
-        }
-        let u = self.of(base)?;
+    /// u to a constant k.
+    fn power(&self, u: &Lp, k: &Expr) -> Option<Lp> {
         // (Past machine integers, through the power itself.)
         if let Some((n, d)) = written_rational(k, &self.fx.lits)
             && let (Some(n), Some(d)) = (n.to_i64(), d.to_i64())
         {
-            return self.root_power(&u, n, d, k);
+            return self.root_power(u, n, d, k);
         }
         let g = Expr::Bin(BinOp::Pow, Box::new(Expr::X), Box::new(k.clone()));
-        self.through(&g, &u)
+        self.through(&g, u)
     }
 
-    fn call(&self, func: Func, arg: &Expr) -> Option<Lp> {
-        if func == Func::Exp
-            && let Expr::Call(Func::Ln, args) = arg
-        {
-            return self.of(&args[0]);
-        }
-        let u = self.of(arg)?;
+    fn call(&self, func: Func, u: Lp) -> Option<Lp> {
         let bounded = self.over(&u).is_some();
         let tree = Expr::Call(func, vec![Expr::X]);
         // u's sign on T, from its leading term (the rest staying positive).
@@ -538,4 +535,32 @@ pub fn line(fx: &Fx, from: f64) -> Option<(Iv, Iv, Iv)> {
     }
     let band = tail.over(&rest.tidy())?;
     Some((m, b, band))
+}
+
+/// What a node's expansion is worked out from.
+fn reads(e: &Expr) -> Read<'_, Lp> {
+    if let Some(u) = exponent_of_ln(e) {
+        return Read::Of(vec![u]);
+    }
+    Read::Of(match e {
+        _ if !contains_x(e) => vec![],
+        Expr::Bin(BinOp::Pow, a, k) if !contains_x(k) => vec![a],
+        Expr::Bin(BinOp::Pow, a, k) if matches!(**a, Expr::Const(Constant::E)) => vec![k],
+        Expr::Neg(_) | Expr::Bin(..) => operands(e),
+        Expr::Call(_, args) if args.len() == 1 => operands(e),
+        _ => vec![],
+    })
+}
+
+/// The u of an e^(ln u) that varies with x.
+fn exponent_of_ln(e: &Expr) -> Option<&Expr> {
+    let k = match e {
+        Expr::Call(Func::Exp, args) => args.first()?,
+        Expr::Bin(BinOp::Pow, a, k) if matches!(**a, Expr::Const(Constant::E)) => &**k,
+        _ => return None,
+    };
+    match k {
+        Expr::Call(Func::Ln, args) if contains_x(k) => args.first(),
+        _ => None,
+    }
 }

@@ -15,9 +15,15 @@
 use std::f64::consts::LN_2;
 
 use crate::ast::{BinOp, Expr, Func};
-use crate::compile::{CompileOptions, DEFAULT_VARIABLE_VALUE};
+use crate::compile::{
+    CompileOptions, DEFAULT_VARIABLE_VALUE, PowKind, TypedValue, exact_calls, face_pow_kind,
+    past_pole_factors, typed_odd_root_power, typed_pow_kind, typed_root_power, typed_value,
+};
 use crate::dd::{self, Dd};
+use crate::flat::{Asks, Below, Part, View};
 use crate::functions::{self as fns, TrigUnit};
+use crate::wide::Wide;
+use std::convert::Infallible;
 
 /// `e` with every slider variable replaced by its value in `opts`.
 pub fn bind_variables(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
@@ -30,38 +36,6 @@ pub fn bind_variables(e: &Expr, opts: &CompileOptions<'_>) -> Expr {
         }
         _ => None,
     })
-}
-
-// Floats.
-
-/// Floats in order as integers (−0 and +0 coincide).
-pub fn to_ord(x: f64) -> i64 {
-    let b = x.to_bits() as i64;
-    if b < 0 { -(b & i64::MAX) } else { b }
-}
-
-pub fn from_ord(o: i64) -> f64 {
-    if o < 0 {
-        f64::from_bits(o.unsigned_abs() | (1 << 63))
-    } else {
-        f64::from_bits(o as u64)
-    }
-}
-
-/// The float `k` representable steps from x.
-pub fn nudge(x: f64, k: i64) -> f64 {
-    if !x.is_finite() {
-        return x;
-    }
-    let y = from_ord(to_ord(x).saturating_add(k));
-    if y.is_finite() { y } else { x }
-}
-
-/// Floats strictly between a and b, roughly (saturating).
-pub fn floats_between(a: f64, b: f64) -> i64 {
-    (to_ord(b) as i128 - to_ord(a) as i128)
-        .unsigned_abs()
-        .min(i64::MAX as u128) as i64
 }
 
 // ---------------------------------------------------------------------------
@@ -394,158 +368,183 @@ pub fn reval_typed(e: &Expr, x: f64, u: TrigUnit) -> R {
 }
 
 fn reval_in(e: &Expr, x: f64, u: TrigUnit, typed: bool) -> R {
-    use crate::compile::PowKind;
     let opts = CompileOptions {
         trig_unit: u,
         variables: &(),
     };
-    if typed && let Some(v) = crate::compile::typed_value(e, &opts) {
-        return match v {
-            crate::compile::TypedValue::Value(v) => R::V(Xf::of(v)),
-            // m·2^e, 1 ≤ |m| < 2.
-            crate::compile::TypedValue::Far(crate::wide::Wide::Val(m, e)) => {
-                R::V(Xf::norm(m, e as i64))
-            }
-            crate::compile::TypedValue::Far(_) => R::Unknown,
-            crate::compile::TypedValue::DivZero => R::Undef,
-            crate::compile::TypedValue::Unknown => R::Unknown,
-        };
-    }
     // A function of an exact value that rounds onto a number the function
     // turns on (off, tan(90.00000000000000000001) in degrees): from the
-    // value's exact distance to that number, as the program computes it
-    // (`compile::exact_call`).
-    if typed
-        && let Expr::Call(f, args) = e
-        && let Some(exact) = crate::compile::exact_call(*f, args, &opts)
-    {
-        return match exact {
-            crate::compile::Exact::As(rewritten) => reval_in(&rewritten, x, u, typed),
-            crate::compile::Exact::Unknown => R::Unknown,
-        };
-    }
-    let reval = |a: &Expr, x: f64, u: TrigUnit| reval_in(a, x, u, typed);
-    let kind = |b: &Expr| {
-        if typed {
-            crate::compile::typed_pow_kind(b, &opts)
-        } else {
-            crate::compile::face_pow_kind(b)
-        }
+    // value's exact distance to that number, as the program computes it.
+    let e = if typed {
+        exact_calls(e.flat(), &opts)
+    } else {
+        e.flat()
     };
-    match e {
-        Expr::Num(v, _) => R::V(Xf::of(*v)),
-        Expr::Const(c) => R::V(Xf::of(c.value())),
-        Expr::X => R::V(Xf::of(x)),
-        Expr::Y => R::Unknown,
-        Expr::Var(_) => R::V(Xf::of(DEFAULT_VARIABLE_VALUE)),
-        Expr::Degrees(a) => reval(a, x, u),
-        Expr::Neg(a) => match reval(a, x, u) {
-            R::V(v) => R::V(v.neg()),
-            r => r,
-        },
-        // (No `if let` guard: it needs Rust 1.95, and the MSRV is 1.92.)
-        Expr::Bin(BinOp::Pow, a, b) if matches!(kind(b), PowKind::Rational(..)) => {
-            let PowKind::Rational(p, q) = kind(b) else {
-                unreachable!()
-            };
-            pow_rat(reval(a, x, u), p, q)
-        }
-        // Written as a ratio past (p, q) of machine integers: the same real
-        // root, by the parities of p and q (review 15, R15-M-01).
-        Expr::Bin(BinOp::Pow, a, b) if matches!(kind(b), PowKind::Ratio(..)) => {
-            let PowKind::Ratio(r) = kind(b) else {
-                unreachable!()
-            };
-            pow_ratio(reval(a, x, u), r)
-        }
-        // An exponent that varies with x, or a constant that is exactly no
-        // integer: the TI rule (`fns::pow_var`).
-        Expr::Bin(BinOp::Pow, a, b) if varies(b) || matches!(kind(b), PowKind::NonInteger) => {
-            match (reval(a, x, u), reval(b, x, u)) {
-                (R::Undef, _) | (_, R::Undef) => R::Undef,
-                (R::V(va), _) if va.sign() < 0.0 => R::Undef,
-                (R::V(va), R::V(vb)) => pow_var(va, vb),
-                _ => R::Unknown,
-            }
-        }
-        // A constant exponent exactly an odd integer that its double isn't
-        // (past 2⁵³ every double is even): the power of |a|, negative for
-        // a negative a (review 14, R14-M-02: x^9007199254740993 was +1 at
-        // −1, its exponent read as 2⁵³). One beyond the doubles and not
-        // carried exactly (3^20000): odd, even or no integer isn't known,
-        // so a negative a's power is unknown.
-        Expr::Bin(BinOp::Pow, a, b)
-            if typed && !varies(b) && matches!(kind(b), PowKind::Odd | PowKind::Beyond) =>
+    let at = At { x, opts, typed };
+    let value = |e, below: Below<'_, R>| Ok(at.combine(e, below));
+    let Ok::<_, Infallible>(value) = e.part().up_by(|e| Ok(at.asks(e)), value);
+    value
+}
+
+/// Where an expression's value is asked for, and how it is read.
+struct At {
+    x: f64,
+    opts: CompileOptions<'static>,
+    typed: bool,
+}
+
+impl At {
+    fn asks<'a>(&self, e: Part<'a>) -> Asks<'a, R> {
+        if self.typed
+            && let Some(v) = typed_value(e, &self.opts)
         {
-            let odd = matches!(kind(b), PowKind::Odd);
-            match (reval(a, x, u), reval(b, x, u)) {
-                (R::Undef, _) | (_, R::Undef) => R::Undef,
-                (R::V(va), R::V(vb)) if va.sign() < 0.0 => {
-                    if !odd {
-                        return R::Unknown;
-                    }
-                    match pow_real(va.neg(), vb) {
-                        R::V(m) => R::V(m.neg()),
-                        r => r,
-                    }
-                }
-                (R::V(va), R::V(vb)) => pow_real(va, vb),
-                _ => R::Unknown,
-            }
+            return Asks::Nothing(match v {
+                TypedValue::Value(v) => R::V(Xf::of(v)),
+                // m·2^e, 1 ≤ |m| < 2.
+                TypedValue::Far(Wide::Val(m, e)) => R::V(Xf::norm(m, e as i64)),
+                TypedValue::DivZero => R::Undef,
+                TypedValue::Far(_) | TypedValue::Unknown => R::Unknown,
+            });
         }
-        // A root of a degree exactly no integer: the power 1/n, base ≥ 0.
-        Expr::Call(Func::Root, args)
-            if args.len() == 2
-                && typed
-                && crate::compile::typed_root_power(&args[1], &opts).is_some() =>
-        {
-            let inv = crate::compile::typed_root_power(&args[1], &opts).expect("checked");
-            match reval(&args[0], x, u) {
-                R::V(va) if va.sign() < 0.0 => R::Undef,
-                R::V(va) => pow_var(va, Xf::of(inv)),
+        match e.view() {
+            View::Bin(BinOp::Pow, a, b) => match self.kind(b) {
+                PowKind::Rational(..) | PowKind::Ratio(_) => Asks::Only(a),
+                _ => Asks::Children,
+            },
+            View::Call(Func::Root, mut args) => match self.root_power(args.next()) {
+                Some(_) => Asks::Only(args.next().expect("what the root is of")),
+                None => Asks::Children,
+            },
+            _ if self.typed && past_pole_factors(e, &self.opts) => Asks::Nothing(R::Unknown),
+            _ => Asks::Children,
+        }
+    }
+
+    fn combine(&self, e: Part<'_>, below: Below<'_, R>) -> R {
+        match e.view() {
+            View::Num(v, _) => R::V(Xf::of(v)),
+            View::Const(c) => R::V(Xf::of(c.value())),
+            View::X => R::V(Xf::of(self.x)),
+            View::Y => R::Unknown,
+            View::Var(_) => R::V(Xf::of(DEFAULT_VARIABLE_VALUE)),
+            View::Degrees(_) => below.one(),
+            View::Neg(_) => match below.one() {
+                R::V(v) => R::V(v.neg()),
                 r => r,
+            },
+            View::Bin(BinOp::Pow, _, b) => match self.kind(b) {
+                PowKind::Rational(p, q) => pow_rat(below.one(), p, q),
+                // Written as a ratio past (p, q) of machine integers: the
+                // same real root, by the parities of p and q (review 15,
+                // R15-M-01).
+                PowKind::Ratio(r) => pow_ratio(below.one(), r),
+                kind => self.power(below.two(), b, &kind),
+            },
+            View::Bin(op, ..) => both(below.two(), |a, b| bin(op, a, b)),
+            View::Call(f, mut args) => {
+                if f == Func::Root
+                    && let Some(power) = self.root_power(args.next())
+                {
+                    return power.of(below.one());
+                }
+                let values: Vec<R> = below.collect();
+                if values.iter().any(|v| matches!(v, R::Undef)) {
+                    return R::Undef;
+                }
+                let known = |v: &R| match v {
+                    R::V(v) => Some(*v),
+                    _ => None,
+                };
+                let values: Option<Vec<Xf>> = values.iter().map(known).collect();
+                values.map_or(R::Unknown, |v| call(f, &v, self.opts.trig_unit))
             }
         }
-        // A root of a degree exactly an odd integer its double isn't (past
-        // 2⁵³): the real root sign(a)·|a|^(1/n).
-        Expr::Call(Func::Root, args)
-            if args.len() == 2
-                && typed
-                && crate::compile::typed_odd_root_power(&args[1], &opts).is_some() =>
-        {
-            let inv = crate::compile::typed_odd_root_power(&args[1], &opts).expect("checked");
-            match reval(&args[0], x, u) {
-                R::V(va) => {
-                    let neg = va.sign() < 0.0;
-                    match pow_var(if neg { va.neg() } else { va }, Xf::of(inv)) {
-                        R::V(m) if neg => R::V(m.neg()),
-                        r => r,
-                    }
-                }
+    }
+
+    /// How an exponent is read.
+    fn kind(&self, b: Part<'_>) -> PowKind {
+        if self.typed {
+            typed_pow_kind(b, &self.opts)
+        } else {
+            face_pow_kind(b)
+        }
+    }
+
+    /// a to the exponent `e` of the value b, not written as a ratio.
+    fn power(&self, (a, b): (R, R), e: Part<'_>, kind: &PowKind) -> R {
+        let below_0 = matches!(a, R::V(a) if a.sign() < 0.0);
+        match kind {
+            // An exponent that varies with x, or a constant that is exactly
+            // no integer: the TI rule (`fns::pow_var`).
+            _ if e.contains_x() || e.contains_y() => positive_power(a, b),
+            PowKind::NonInteger => positive_power(a, b),
+            // A constant exponent exactly an odd integer that its double
+            // isn't (past 2⁵³ every double is even): the power of |a|,
+            // negative for a negative a (review 14, R14-M-02:
+            // x^9007199254740993 was +1 at −1, its exponent read as 2⁵³).
+            PowKind::Odd if self.typed && below_0 => {
+                both((a, b), |a, b| match pow_real(a.neg(), b) {
+                    R::V(m) => R::V(m.neg()),
+                    r => r,
+                })
+            }
+            // One beyond the doubles and not carried exactly (3^20000): odd,
+            // even or no integer isn't known, so a negative a's power is
+            // unknown.
+            PowKind::Beyond if self.typed && below_0 => both((a, b), |_, _| R::Unknown),
+            _ => both((a, b), pow_real),
+        }
+    }
+
+    /// The power that a root of degree `n` is, where the degree's double
+    /// would decide wrongly.
+    fn root_power(&self, n: Option<Part<'_>>) -> Option<RootPower> {
+        let n = n.filter(|_| self.typed)?;
+        let positive = typed_root_power(n, &self.opts).map(RootPower::Positive);
+        positive.or_else(|| typed_odd_root_power(n, &self.opts).map(RootPower::Odd))
+    }
+}
+
+/// See [`At::root_power`], with 1/n.
+enum RootPower {
+    /// A degree exactly no integer: the power 1/n, base ≥ 0.
+    Positive(f64),
+    /// A degree exactly an odd integer its double isn't (past 2⁵³): the real
+    /// root sign(a)·|a|^(1/n).
+    Odd(f64),
+}
+
+impl RootPower {
+    fn of(self, a: R) -> R {
+        let R::V(a) = a else {
+            return a;
+        };
+        let below_0 = a.sign() < 0.0;
+        match self {
+            RootPower::Positive(_) if below_0 => R::Undef,
+            RootPower::Odd(n) if below_0 => match pow_var(a.neg(), Xf::of(n)) {
+                R::V(m) => R::V(m.neg()),
                 r => r,
-            }
+            },
+            RootPower::Positive(n) | RootPower::Odd(n) => pow_var(a, Xf::of(n)),
         }
-        Expr::Bin(op, a, b) => match (reval(a, x, u), reval(b, x, u)) {
-            (R::Undef, _) | (_, R::Undef) => R::Undef,
-            (R::V(va), R::V(vb)) => bin(*op, va, vb),
-            _ => R::Unknown,
-        },
-        Expr::Call(f, args) => {
-            let mut vs = Vec::with_capacity(args.len());
-            let mut unknown = false;
-            for a in args {
-                match reval(a, x, u) {
-                    R::Undef => return R::Undef,
-                    R::Unknown => unknown = true,
-                    R::V(v) => vs.push(v),
-                }
-            }
-            if unknown {
-                R::Unknown
-            } else {
-                call(*f, &vs, u)
-            }
-        }
+    }
+}
+
+/// `of` two values, if both are known; undefined if either is.
+fn both(values: (R, R), of: impl Fn(Xf, Xf) -> R) -> R {
+    match values {
+        (R::Undef, _) | (_, R::Undef) => R::Undef,
+        (R::V(a), R::V(b)) => of(a, b),
+        _ => R::Unknown,
+    }
+}
+
+/// a^b by the TI rule: undefined for a negative a, whatever b.
+fn positive_power(a: R, b: R) -> R {
+    match (a, b) {
+        (R::V(a), R::Unknown) if a.sign() < 0.0 => R::Undef,
+        values => both(values, pow_var),
     }
 }
 
@@ -581,11 +580,6 @@ pub fn bin(op: BinOp, a: Xf, b: Xf) -> R {
         BinOp::Mul => a.mul(b),
         _ => a.div(b),
     })
-}
-
-/// Whether an exponent varies with x or y (so the power takes the TI rule).
-fn varies(e: &Expr) -> bool {
-    e.contains_x() || e.contains_y()
 }
 
 /// a^b for an exponent that varies with x (`fns::pow_var`): a positive

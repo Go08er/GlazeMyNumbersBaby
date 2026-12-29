@@ -936,24 +936,37 @@ impl<'a> Tracer<'a> {
     /// −2 to 0. Or F is 0 at an end alone, which is asked for its own side. So
     /// its slope is asked too, then the halves, so many `times`.
     fn may_touch(&mut self, line: Line, a: f64, b: f64, times: u32) -> bool {
+        let mut todo = vec![(a, b, times)];
+        while let Some((a, b, times)) = todo.pop() {
+            if self.has_no_zero(line, a, b) {
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if times == 0 || self.is_zero(line, m) || !self.may_look() {
+                return true;
+            }
+            todo.extend([(m, b, times - 1), (a, m, times - 1)]);
+        }
+        false
+    }
+
+    /// Whether F's values between `a` and `b`, or its slope there, show that it
+    /// isn't 0 in between.
+    fn has_no_zero(&self, line: Line, a: f64, b: f64) -> bool {
         let r = line.rect(Interval::new(a, b));
         let (all, own) = self.probe.enclose_with_slopes(&r, |v| v.iv.contains_zero());
-        if !all.iv.contains_zero() {
-            return false;
-        }
-        let is_zero = |t: f64| self.side(line.point(t)).is_none_or(|s| s.zero);
-        // (F is then between its values at the ends.)
-        if let Some(slope) = own.map(|s| turned(s.gradient, line.runs).0)
-            && (!slope.contains_zero() || one_sign(slope) && !is_zero(a) && !is_zero(b))
-        {
-            return false;
-        }
-        let m = 0.5 * (a + b);
-        times == 0
-            || is_zero(m)
-            || !self.may_look()
-            || self.may_touch(line, a, m, times - 1)
-            || self.may_touch(line, m, b, times - 1)
+        // (With one sign, F is between its values at the ends.)
+        !all.iv.contains_zero()
+            || own.is_some_and(|s| {
+                let slope = turned(s.gradient, line.runs).0;
+                !slope.contains_zero()
+                    || one_sign(slope) && !self.is_zero(line, a) && !self.is_zero(line, b)
+            })
+    }
+
+    /// Whether F is 0 at `t`, or may be.
+    fn is_zero(&self, line: Line, t: f64) -> bool {
+        self.side(line.point(t)).is_none_or(|s| s.zero)
     }
 
     /// How well a zero's place on `line` is to be known.
@@ -1266,24 +1279,45 @@ impl<'a> Tracer<'a> {
     /// Adds points between `a` and `b`, two points of the curve, until every
     /// chord is near enough to it. `slope` holds the curve's slopes between
     /// them. False where that isn't reached.
-    fn bend(&mut self, arc: &Arc, a: Point, b: Point, slope: Interval) -> bool {
+    fn bend(&mut self, arc: &Arc, mut a: Point, b: Point, slope: Interval) -> bool {
+        // The points further on, the next one last, each with the slopes of the
+        // curve from the one before it.
+        let mut ahead = vec![(b, slope)];
+        while let Some((next, slope)) = ahead.pop() {
+            match self.chord_or_middle(arc, a, next, slope) {
+                None => return false,
+                Some(Err((m, slope))) => ahead.extend([(next, slope), (m, slope)]),
+                Some(Ok(())) if ahead.is_empty() => {}
+                Some(Ok(())) => {
+                    self.grid.add(next);
+                    a = next;
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether the chord from `a` to `b` is near enough to the curve; if not,
+    /// the curve's point halfway, and its slopes as far as they are known now.
+    /// `None` where neither is found.
+    fn chord_or_middle(
+        &mut self,
+        arc: &Arc,
+        a: Point,
+        b: Point,
+        slope: Interval,
+    ) -> Option<Result<(), (Point, Interval)>> {
         if !self.may_look() {
-            return false;
+            return None;
         }
         if self.slopes_hold(arc, a, b, slope) {
-            return true;
+            return Some(Ok(()));
         }
         let slope = self.slope_between(arc, a, b, slope);
         if self.slopes_hold(arc, a, b, slope) || self.is_beside(arc, a, b) {
-            return true;
+            return Some(Ok(()));
         }
-        let Some(m) = self.midway(arc, a, b) else {
-            return false;
-        };
-        self.bend(arc, a, m, slope) && {
-            self.grid.add(m);
-            self.bend(arc, m, b, slope)
-        }
+        Some(Err((self.midway(arc, a, b)?, slope)))
     }
 
     /// The point of the curve halfway along from `a` to `b`.

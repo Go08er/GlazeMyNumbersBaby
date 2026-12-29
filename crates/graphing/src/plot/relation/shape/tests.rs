@@ -105,16 +105,34 @@ const SMALLEST: i32 = -6;
 const STEEP: i32 = -3;
 
 fn divide(all: &[Condition], c: Cell, arc: i32, out: &mut Cells) {
+    let mut todo = vec![c];
+    while let Some(c) = todo.pop() {
+        let Some(state) = state_of(all, c, arc) else {
+            continue;
+        };
+        let unknown = State::Unknown { exists: false };
+        if let Some(state) = state.or((c.kx == SMALLEST).then_some(unknown)) {
+            out.cells.push((c, state));
+        } else {
+            let quarters = c.split_x().map(Cell::split_y);
+            todo.extend(quarters.into_iter().flatten().rev());
+        }
+    }
+}
+
+/// What `c` is: `None` if a condition is false of it, no state if it has to
+/// be divided.
+fn state_of(all: &[Condition], c: Cell, arc: i32) -> Option<Option<State>> {
     let r = c.rect();
     let mut open = Vec::new();
     for (n, cond) in all.iter().enumerate() {
         match cond.on(&r, &mut Vec::new()) {
-            Truth::False => return,
+            Truth::False => return None,
             Truth::True => {}
             Truth::Unknown => open.push(n),
         }
     }
-    let state = match open[..] {
+    Some(match open[..] {
         [] => Some(State::Inside),
         [condition] if c.kx <= arc => {
             let gradient = all[condition].field.gradient(&r);
@@ -138,17 +156,7 @@ fn divide(all: &[Condition], c: Cell, arc: i32, out: &mut Cells) {
             })
         }
         _ => None,
-    };
-    let unknown = State::Unknown { exists: false };
-    if let Some(state) = state.or((c.kx == SMALLEST).then_some(unknown)) {
-        out.cells.push((c, state));
-        return;
-    }
-    for half in c.split_x() {
-        for quarter in half.split_y() {
-            divide(all, quarter, arc, out);
-        }
-    }
+    })
 }
 
 fn is_closed(line: &[Point]) -> bool {

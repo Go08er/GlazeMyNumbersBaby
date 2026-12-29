@@ -207,17 +207,22 @@ fn div_shift(a: &S, b: &S) -> Option<S> {
         }
         t
     };
-    Some(div(&pad(a), &pad(b)))
+    Some(quotient(&pad(a), &pad(b)))
 }
 
 pub fn div(a: &S, b: &S) -> S {
-    let n = order(a);
     if SHIFT.get()
         && b[0].is_exactly(0.0)
         && let Some(s) = div_shift(a, b)
     {
         return s;
     }
+    quotient(a, b)
+}
+
+/// a / b as it stands, nothing shifted.
+fn quotient(a: &S, b: &S) -> S {
+    let n = order(a);
     let mut out: S = Vec::with_capacity(n + 1);
     out.push(iv::div(&a[0], &b[0]));
     if out[0].empty {

@@ -29,6 +29,7 @@ use std::sync::atomic::AtomicBool;
 use crate::Equation;
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
+use crate::flat::Expr;
 use crate::lexer::ParseOptions;
 use cover::{Cover, Target};
 use serde::{Deserialize, Serialize};
@@ -132,7 +133,7 @@ fn periodic_window(f: &Fun<'_>, dom: &side::Domain) -> Option<(f64, Enc)> {
         return None;
     }
     let s = f.settings()?;
-    let per = crate::simplify::prove_period(&f.expr, &s)?;
+    let per = crate::simplify::prove_period(f.expr.part(), &s)?;
     let pv = rows::piq_interval(per.value)?;
     if !(pv.lo() > 0.0 && pv.hi() <= 1e6) {
         return None;
@@ -217,25 +218,25 @@ pub fn certify_equation(
     let mut f = Fun::new(expr, opts, budget, cancel);
     f.simplifier = true;
     if let Some(g) = rewrite(&f) {
-        f.eval = canonical(&g);
+        f.eval = canonical(g.part());
     }
-    f.eval = fun::recentre(&f.eval);
+    f.eval = fun::recentre(f.eval.part());
     // A symbolic derivative only for f differentiable wherever defined: no
     // floor, round, sign, mod (their derivative 0 hides the jumps), and no
     // abs, min or max of x (their derivative's tree, sign(u)·u′, is defined
     // at the kink, where f′ is not).
-    let steps = !crate::simplify::side::jumps(&f.expr).is_empty();
+    let steps = !crate::simplify::side::jumps(f.expr.part()).is_empty();
     f.steps = steps;
-    f.kinked = kinked(&f.expr) || kinked(&f.eval);
+    f.kinked = fun::has_corner(f.expr.part()) || fun::has_corner(f.eval.part());
     f.smooth_tree = !steps && !f.kinked;
     if let Ok(conds) = side::sides(&f) {
         f.nonzero = conds
             .iter()
             .filter(|c| c.allowed_nonzero())
-            .map(|c| canonical(&c.g))
+            .map(|c| canonical(c.g.part()))
             .collect();
     }
-    f.numerators = fun::rational_numerators(&f.expr);
+    f.numerators = fun::rational_numerators(f.expr.part());
     let mut a = certify(&f, text);
     a.binding = Some(binding);
     Ok(a)
@@ -246,13 +247,13 @@ pub fn certify_equation(
 /// enclosed by a box a few doubles wide (one double either side of an
 /// exact zero), merged where they meet. `None` when a kink can't be placed
 /// (those zeros aren't all decided, or the argument is 0 on a stretch).
-fn kinks(f: &Fun<'_>, spans: &[(f64, f64)], args: &[crate::ast::Expr]) -> Option<Vec<(f64, f64)>> {
+fn kinks(f: &Fun<'_>, spans: &[(f64, f64)], args: &[Expr]) -> Option<Vec<(f64, f64)>> {
     let mut boxes: Vec<(f64, f64)> = Vec::new();
     for u in args {
         let c = Cover::run(
             f,
             &Target {
-                expr: u,
+                expr: u.part(),
                 k: 0,
                 in_domain: true,
             },
@@ -295,7 +296,7 @@ fn merged(mut boxes: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 /// continuous across it. Those not placed are left out (f⁽ᵏ⁾ is then
 /// undecided there, as before).
 fn singular_boxes(f: &Fun<'_>, spans: &[(f64, f64)], k: usize) -> Vec<(f64, f64)> {
-    let args: Vec<crate::ast::Expr> = f
+    let args: Vec<Expr> = f
         .singular_args()
         .into_iter()
         .filter(|(_, r)| *r < k as f64)
@@ -360,16 +361,7 @@ fn continuous_on(f: &Fun<'_>, l: f64, r: f64) -> bool {
     let dac = |v: Result<crate::interval::DecInterval, fun::Stop>| {
         v.is_ok_and(|v| !v.is_empty() && v.dec >= crate::interval::Dec::Dac)
     };
-    dac(f.val(iv)) && (f.eval == f.expr || dac(f.ser_of(&f.expr, iv, 0).map(|s| s[0])))
-}
-
-/// Whether f has a kink: abs, min or max of something depending on x.
-fn kinked(e: &crate::ast::Expr) -> bool {
-    use crate::ast::{Expr, Func};
-    e.any(&|n| {
-        matches!(n, Expr::Call(Func::Abs | Func::Min | Func::Max, args)
-            if args.iter().any(|a| a.contains_x()))
-    })
+    dac(f.val(iv)) && (f.eval == f.expr || dac(f.ser_of(f.expr.part(), iv, 0).map(|s| s[0])))
 }
 
 /// The simplifier's form of f to enclose values with, if it changed f and
@@ -377,10 +369,10 @@ fn kinked(e: &crate::ast::Expr) -> bool {
 /// (`evaluated`), and a checker reads each number in it as the decimal
 /// written. An opaque constant (a number not known exactly) could be
 /// anything near its double, and none is in f's own tree.
-fn rewrite(f: &Fun<'_>) -> Option<crate::ast::Expr> {
+fn rewrite(f: &Fun<'_>) -> Option<Expr> {
     use crate::simplify::lang::Math;
     let settings = f.settings()?;
-    let s = crate::simplify::simplify(&f.expr, &settings).ok()?;
+    let s = crate::simplify::simplify(f.expr.part(), &settings).ok()?;
     if !s.changed {
         return None;
     }
@@ -410,11 +402,11 @@ fn or_unknown<T>(r: Result<Row<T>, Stop>) -> Row<T> {
 fn evaluated(f: &Fun<'_>) -> Option<String> {
     let mut parts = Vec::new();
     if f.eval != f.expr {
-        parts.push(format!("f = {}", f.eval.formula()));
+        parts.push(format!("f = {}", f.eval.part().formula()));
     }
     if let Some([d1, d2]) = f.derivs_built() {
-        parts.push(format!("f′ = {}", d1.formula()));
-        parts.push(format!("f″ = {}", d2.formula()));
+        parts.push(format!("f′ = {}", d1.part().formula()));
+        parts.push(format!("f″ = {}", d2.part().formula()));
     }
     (!parts.is_empty()).then(|| parts.join("; "))
 }
@@ -527,7 +519,7 @@ pub fn certify(f: &Fun<'_>, source: &str) -> Analysis {
     let c0 = Cover::run(
         f,
         &Target {
-            expr: &f.eval,
+            expr: f.eval.part(),
             k: 0,
             in_domain: true,
         },
@@ -630,7 +622,7 @@ pub fn certify(f: &Fun<'_>, source: &str) -> Analysis {
         let c = Cover::run(
             f,
             &Target {
-                expr: &f.eval,
+                expr: f.eval.part(),
                 k,
                 in_domain: true,
             },
@@ -646,7 +638,7 @@ pub fn certify(f: &Fun<'_>, source: &str) -> Analysis {
             let r = Cover::run(
                 f,
                 &Target {
-                    expr: &d[k - 1],
+                    expr: d[k - 1].part(),
                     k: 0,
                     in_domain: true,
                 },
@@ -798,8 +790,9 @@ pub fn certify(f: &Fun<'_>, source: &str) -> Analysis {
         && (f
             .numerators
             .as_ref()
-            .is_some_and(|n| n[1].exact_value() == Some(0.0))
-            || f.derivs().is_some_and(|d| d[0].exact_value() == Some(0.0)));
+            .is_some_and(|n| n[1].part().exact_value() == Some(0.0))
+            || f.derivs()
+                .is_some_and(|d| d[0].part().exact_value() == Some(0.0)));
     let cleared1 = rows::Cleared {
         all: clear1,
         gaps: &cl1,
@@ -809,7 +802,7 @@ pub fn certify(f: &Fun<'_>, source: &str) -> Analysis {
         eprintln!("gaps {gap_boxes:?}: clear {clear0} {clear1} {clear2}");
         for g in &gap_boxes {
             let iv = crate::interval::Interval::new(g.a.0, g.b.0);
-            eprintln!("  {g:?}: {:?}", f.ser(iv, 2).map(|s| s.to_vec()));
+            eprintln!("  {g:?}: {:?}", f.ser(iv, 2));
         }
     }
     if let Some(p) = period {
@@ -869,7 +862,7 @@ pub fn certify(f: &Fun<'_>, source: &str) -> Analysis {
     let oblique = or_unknown(rows::oblique(f, &dom, &horizontal, &scope));
     Analysis {
         source: source.to_string(),
-        formula: f.expr.formula(),
+        formula: f.expr.part().formula(),
         evaluated: evaluated(f),
         unit: unit_name(f.opts.trig_unit).into(),
         x_intercepts,

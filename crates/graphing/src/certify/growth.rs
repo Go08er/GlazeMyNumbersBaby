@@ -20,10 +20,10 @@ use std::convert::Infallible;
 
 use super::cert::{R, To, Toward};
 use super::fun::{Fun, affine};
-use crate::ast::{BinOp, Expr, Func};
-use crate::flat::{Asks, Below, Part, View};
+use crate::ast::{BinOp, Func};
+use crate::flat::{Asks, Below, Expr, FromLast, Part, View};
 use crate::functions::TrigUnit;
-use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, taylor};
+use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, series};
 use crate::simplify::q::Q;
 
 /// How a node behaves as u → +∞.
@@ -592,15 +592,30 @@ fn at_inf(up: bool, phi: &dyn Fn(&DecInterval) -> DecInterval) -> Asy {
     }
 }
 
-/// The n-th root of a, for a degree n free of x.
-fn root(a: Asy, n: Part<'_>) -> Asy {
-    let n = crate::compile::syntactic_rational(&n.tree(), crate::compile::Reading::Typed);
-    match n {
-        Some((n, 1)) if n != 0 => match Q::new(1, i128::from(n)) {
-            Some(k) => pow_q(a, k, n % 2 != 0),
-            None => Unknown,
-        },
-        _ => Unknown,
+/// The values a function's node takes, by its arguments (`from_last`):
+/// none where it has no rule ([`Cx::node`]).
+fn call_asks<'e>(func: Func, mut from_last: FromLast<'e>) -> Asks<'e, Asy> {
+    let (last, before) = (from_last.next(), from_last.next());
+    match (func, last, before, from_last.next()) {
+        (_, _, None, _) => Asks::Children,
+        (Func::Root, Some(n), Some(a), None) if degree(n).is_some() => Asks::Only(a),
+        (Func::LogBase, _, Some(base), None) if !base.contains_x() => Asks::Children,
+        (Func::Min | Func::Max, _, _, None) => Asks::Children,
+        _ => Asks::Nothing(Unknown),
+    }
+}
+
+/// The degree of a root, written as a whole number other than 0.
+fn degree(n: Part<'_>) -> Option<i32> {
+    let (n, d) = crate::compile::syntactic_rational(n, crate::compile::Reading::Typed)?;
+    (d == 1 && n != 0).then_some(n)
+}
+
+/// The n-th root of a.
+fn root(a: Asy, n: i32) -> Asy {
+    match Q::new(1, i128::from(n)) {
+        Some(k) => pow_q(a, k, n % 2 != 0),
+        None => Unknown,
     }
 }
 
@@ -682,9 +697,8 @@ impl Cx<'_, '_> {
             return Zero;
         }
         // (Literals and sliders alone by their exact value.)
-        let e = e.tree();
-        let v = crate::compile::typed_enclosure(&e, &self.ctx.opts)
-            .unwrap_or_else(|| taylor(&e, Interval::point(0.0), 0, &self.ctx)[0]);
+        let v = crate::compile::typed_enclosure(e, &self.ctx.opts)
+            .unwrap_or_else(|| series(e, Interval::point(0.0), 0, &self.ctx)[0]);
         if v.is_empty() || v.dec < Dec::Def || !v.iv.is_bounded() {
             return Unknown;
         }
@@ -765,6 +779,7 @@ impl Cx<'_, '_> {
         }
         match e.view() {
             View::Bin(BinOp::Pow, a, k) if !k.contains_x() => Asks::Only(a),
+            View::Call(func, from_last) => call_asks(func, from_last),
             _ => Asks::Children,
         }
     }
@@ -788,16 +803,16 @@ impl Cx<'_, '_> {
             }
             View::Call(func, mut from_last) => match (from_last.next(), from_last.next()) {
                 (Some(_), None) => self.call(func, below.one()),
-                (Some(second), Some(first)) if from_last.next().is_none() => {
+                (Some(n), _) if func == Func::Root => {
+                    degree(n).map_or(Unknown, |n| root(below.one(), n))
+                }
+                _ => {
                     let (a, b) = below.two();
                     match func {
-                        Func::Root if !second.contains_x() => root(a, second),
-                        Func::LogBase if !first.contains_x() => log(a, b),
-                        Func::Min | Func::Max => extreme(func == Func::Max, a, b),
-                        _ => Unknown,
+                        Func::LogBase => log(a, b),
+                        _ => extreme(func == Func::Max, a, b),
                     }
                 }
-                _ => Unknown,
             },
             _ => Unknown,
         }
@@ -825,11 +840,10 @@ impl Cx<'_, '_> {
 
     /// a^k for a k free of x.
     fn pow(&self, a: Asy, k: Part<'_>) -> Asy {
-        let k = k.tree();
         // Written as a ratio of integers, any size: its real root
         // (review 15, R15-M-01), or unknown past what a `Q` holds
         // (never the positive-base rule of an exponent read otherwise).
-        match crate::compile::written(&k, crate::compile::Reading::Typed) {
+        match crate::compile::written_as(k, crate::compile::Reading::Typed) {
             Some(crate::compile::Written::Ratio(r)) => {
                 return match r.parts().and_then(|(p, q)| Q::new(p, q)) {
                     Some(kq) => pow_q(a, kq, r.odd_q()),
@@ -840,12 +854,12 @@ impl Cx<'_, '_> {
             None => {}
         }
         if self.f.simplifier
-            && let Some(v) = crate::simplify::period::exact_constant(&k)
+            && let Some(v) = crate::simplify::period::exact_constant(k)
             && v.k == 0
         {
             return pow_q(a, v.q, v.q.is_int());
         }
-        let kv = taylor(&k, Interval::point(0.0), 0, &self.ctx)[0];
+        let kv = series(k, Interval::point(0.0), 0, &self.ctx)[0];
         if kv.is_empty() || kv.dec < Dec::Def {
             return Unknown;
         }
@@ -983,7 +997,7 @@ impl Cx<'_, '_> {
 /// `None` when the rules don't decide it.
 pub fn limit(f: &Fun<'_>, at: Toward, over_x: bool) -> Option<To> {
     let e = if over_x {
-        Expr::bin(BinOp::Div, f.expr.clone(), Expr::X)
+        Expr::bin(BinOp::Div, f.expr.clone(), Expr::x().part())
     } else {
         f.expr.clone()
     };
@@ -992,7 +1006,7 @@ pub fn limit(f: &Fun<'_>, at: Toward, over_x: bool) -> Option<To> {
         at,
         ctx: Ctx::new(f.opts),
     };
-    let a = cx.asy(e.flat().part());
+    let a = cx.asy(e.part());
     match a {
         Zero => Some(To::In {
             lo: R(0.0),

@@ -174,9 +174,22 @@ impl Kind {
     }
 }
 
+/// A box [lo, hi] on which f is continuous, with values in [from, to].
+struct Continuous {
+    lo: f64,
+    hi: f64,
+    from: f64,
+    to: f64,
+    /// How often it was halved below a pixel.
+    halved: usize,
+}
+
 /// A jump between neighbouring leaf samples larger than this (pixels) is
 /// examined to decide between "steep but continuous" and "discontinuous".
 const JUMP_PX: f64 = 2.0;
+
+/// A place and f's value there.
+type Sample = (f64, f64);
 
 pub(crate) struct ExplicitSampler<'a> {
     f: &'a Program,
@@ -193,10 +206,6 @@ pub(crate) struct ExplicitSampler<'a> {
     pass_limit: usize,
     /// Work spent telling jumps from steep parts in unresolved boxes.
     fallback_work: usize,
-    /// Interval evaluations spent in the column being structured (None
-    /// outside one), and the most it may spend.
-    column: Option<usize>,
-    column_limit: usize,
     /// Where the last dense column ended: the column starting there is
     /// right after it, in its run. (None: the last column structured
     /// wasn't dense.)
@@ -211,8 +220,6 @@ pub(crate) struct ExplicitSampler<'a> {
     /// whether one may be ([`IntervalFn::has_loose_sum`]).
     close: bool,
     may_be_close: bool,
-    /// How often the box being shaped was halved below a pixel.
-    halved: usize,
     /// Some detail wasn't resolved: a box over its share of the budget, a
     /// column of more poles than a pixel shows, an undecided point.
     partial: bool,
@@ -281,15 +288,12 @@ impl<'a> ExplicitSampler<'a> {
             chunk_limit: usize::MAX,
             pass_limit: usize::MAX,
             fallback_work: 0,
-            column: None,
-            column_limit: COLUMN_EVALS,
             dense_end: None,
             pt_cost,
             iv_cost: [0; 2],
             iv_factors: [0; 2],
             close: false,
             may_be_close: false,
-            halved: 0,
             partial: false,
             fills: false,
             axis,
@@ -369,6 +373,15 @@ impl<'a> ExplicitSampler<'a> {
         &self.pieces
     }
 
+    /// All that came of it, for the comparison of steps.
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> impl std::fmt::Debug {
+        (
+            (&self.pieces, &self.guessed, &self.holes, &self.unsure),
+            (self.work, self.uncharged, self.exhausted, self.partial),
+        )
+    }
+
     pub(crate) fn run(&mut self) {
         match self.iv {
             Some(iv) => self.run_certified(iv),
@@ -392,7 +405,7 @@ impl<'a> ExplicitSampler<'a> {
             .eval_batch(Input::Slice(&ts), Input::Scalar(0.0), &mut fs);
         self.work += n * self.pt_cost;
         for i in 0..n.saturating_sub(1) {
-            self.segment(ts[i], fs[i], ts[i + 1], fs[i + 1], 0);
+            self.segment((ts[i], fs[i]), (ts[i + 1], fs[i + 1]));
         }
         self.break_piece();
     }
@@ -509,7 +522,16 @@ impl<'a> ExplicitSampler<'a> {
         let mut out = Vec::new();
         for &(a, b, kind) in first {
             match kind {
-                Kind::Proven(flo, fhi) => self.shape(iv, a, b, flo, fhi, &mut out),
+                Kind::Proven(from, to) => {
+                    let whole = Continuous {
+                        lo: a,
+                        hi: b,
+                        from,
+                        to,
+                        halved: 0,
+                    };
+                    self.shape(iv, whole, &mut out);
+                }
                 _ => out.push((a, b, kind)),
             }
         }
@@ -524,98 +546,109 @@ impl<'a> ExplicitSampler<'a> {
     /// First pass: splits [lo, hi] until each part is proven continuous
     /// (`Proven`), undefined, beyond the band, or a narrowest `Gap`.
     fn structure(&mut self, iv: &IntervalFn, lo: f64, hi: f64, out: &mut Vec<(f64, f64, Kind)>) {
-        if let Some(n) = &mut self.column {
-            *n += 1;
-            if *n > self.column_limit {
-                // Dropped: the whole column is dense.
-                return;
+        let mut todo = vec![(lo, hi)];
+        while let Some((lo, hi)) = todo.pop() {
+            let found = match self.charge(1, ENCLOSURE) {
+                true => self.kind_or_middle(iv, lo, hi, false),
+                false => Ok(Kind::Unresolved),
+            };
+            match found {
+                Ok(kind) => out.push((lo, hi, kind)),
+                Err(m) if (hi - lo) * self.t_px <= 1.0 => self.column(iv, (lo, m, hi), out),
+                Err(m) => todo.extend([(m, hi), (lo, m)]),
             }
         }
-        if !self.charge(1, ENCLOSURE) {
-            if let Some(n) = &mut self.column {
-                // Out of budget inside a column already known to break:
-                // drawn as a dense one.
-                *n = usize::MAX / 2;
-                return;
-            }
-            out.push((lo, hi, Kind::Unresolved));
-            return;
-        }
+    }
+
+    /// What an enclosure (charged already) shows of [lo, hi], or where to
+    /// halve it. `closely`: by one with closer sums too.
+    fn kind_or_middle(
+        &mut self,
+        iv: &IntervalFn,
+        lo: f64,
+        hi: f64,
+        closely: bool,
+    ) -> Result<Kind, f64> {
         let mut f0 = iv.enclose(lo, hi);
-        // (A run of dense columns doesn't pay for it.)
-        if self.close
-            && self.column.is_some()
-            && self.column_limit == COLUMN_EVALS
-            && f0.dec < Dec::Dac
-            && !f0.is_empty()
-            && self.charge(1, SERIES)
-        {
+        if closely && f0.dec < Dec::Dac && !f0.is_empty() && self.charge(1, SERIES) {
             f0 = iv.close_series(lo, hi, 0)[0];
         }
         if f0.is_empty() {
-            out.push((lo, hi, Kind::Undefined));
-            return;
+            return Ok(Kind::Undefined);
         }
         if f0.dec >= Dec::Def && (f0.lo() > self.band_hi || f0.hi() < self.band_lo) {
-            out.push((lo, hi, Kind::Off));
-            return;
+            return Ok(Kind::Off);
         }
-        if f0.dec < Dec::Dac {
-            // Not proven continuous (or defined) throughout.
-            let m = 0.5 * (lo + hi);
-            let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
-            if narrowest || m <= lo || m >= hi || self.is_lost(iv, lo, hi) {
-                out.push((lo, hi, Kind::Gap));
-            } else if self.column.is_none() && (hi - lo) * self.t_px <= 1.0 {
-                // A column: its breaks are located within COLUMN_EVALS
-                // (fewer right after a dense one, in its run: a column
-                // further on starts afresh. A dense column at one end of
-                // a domain used to leave the short allowance to the next
-                // unresolved column however far off, which made a stroke
-                // of the curve's start at the domain's other end).
-                self.column_limit = if self.dense_end == Some(lo) {
-                    DENSE_RUN_EVALS
-                } else {
-                    COLUMN_EVALS
-                };
-                let mut dense = self.is_dense(iv, (lo, m, hi), out);
-                // Term by term, too many boxes beside a root of x² − 5x + 6
-                // hold it: again, by closer sums.
-                if dense && self.may_be_close && !self.close && self.column_limit == COLUMN_EVALS {
-                    self.close = true;
-                    dense = self.is_dense(iv, (lo, m, hi), out);
-                    self.close = !dense;
-                }
-                self.dense_end = dense.then_some(hi);
-                if dense {
-                    out.push((lo, hi, Kind::Dense));
-                }
-            } else {
-                self.structure(iv, lo, m, out);
-                self.structure(iv, m, hi, out);
-            }
-            return;
+        if f0.dec >= Dec::Dac {
+            return Ok(Kind::Proven(f0.lo(), f0.hi()));
         }
-        out.push((lo, hi, Kind::Proven(f0.lo(), f0.hi())));
+        // Not proven continuous (or defined) throughout.
+        let m = 0.5 * (lo + hi);
+        let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs()));
+        if narrowest || m <= lo || m >= hi || self.is_lost(iv, lo, hi) {
+            return Ok(Kind::Gap);
+        }
+        Err(m)
     }
 
-    /// Structures the column [lo, hi], halved at m: whether it has more
-    /// breaks than [`Self::column_limit`] locates (`out` is then as it was).
-    fn is_dense(
+    /// The parts of the column [lo, hi], halved at m, or the whole of it as a
+    /// dense one.
+    fn column(
         &mut self,
         iv: &IntervalFn,
         (lo, m, hi): (f64, f64, f64),
         out: &mut Vec<(f64, f64, Kind)>,
-    ) -> bool {
-        let mark = out.len();
-        self.column = Some(0);
-        self.structure(iv, lo, m, out);
-        self.structure(iv, m, hi, out);
-        let dense = self.column.take().is_some_and(|n| n > self.column_limit);
-        if dense {
-            out.truncate(mark);
+    ) {
+        // Its breaks are located within COLUMN_EVALS (fewer right after a
+        // dense one, in its run: a column further on starts afresh. A dense
+        // column at one end of a domain used to leave the short allowance to
+        // the next unresolved column however far off, which made a stroke of
+        // the curve's start at the domain's other end).
+        let in_run = self.dense_end == Some(lo);
+        let most = if in_run {
+            DENSE_RUN_EVALS
+        } else {
+            COLUMN_EVALS
+        };
+        let mut parts = self.column_parts(iv, (lo, m, hi), most);
+        // Term by term, too many boxes beside a root of x² − 5x + 6 hold it:
+        // again, by closer sums.
+        if parts.is_none() && self.may_be_close && !self.close && !in_run {
+            self.close = true;
+            parts = self.column_parts(iv, (lo, m, hi), most);
+            self.close = parts.is_some();
         }
-        dense
+        self.dense_end = parts.is_none().then_some(hi);
+        match parts {
+            Some(parts) => out.extend(parts),
+            None => out.push((lo, hi, Kind::Dense)),
+        }
+    }
+
+    /// The parts of the column [lo, hi], halved at m: none if it has more
+    /// breaks than `most` enclosures locate, or the budget runs out.
+    fn column_parts(
+        &mut self,
+        iv: &IntervalFn,
+        (lo, m, hi): (f64, f64, f64),
+        most: usize,
+    ) -> Option<Vec<(f64, f64, Kind)>> {
+        let mut parts = Vec::new();
+        let mut todo = vec![(m, hi), (lo, m)];
+        let mut looked = 0;
+        while let Some((lo, hi)) = todo.pop() {
+            looked += 1;
+            if looked > most || !self.charge(1, ENCLOSURE) {
+                return None;
+            }
+            // (A run of dense columns doesn't pay for the closer sums.)
+            let closely = self.close && most == COLUMN_EVALS;
+            match self.kind_or_middle(iv, lo, hi, closely) {
+                Ok(kind) => parts.push((lo, hi, kind)),
+                Err(m) => todo.extend([(m, hi), (lo, m)]),
+            }
+        }
+        Some(parts)
     }
 
     /// Whether rounding leaves too little of f on [lo, hi], narrower than a
@@ -632,39 +665,41 @@ impl<'a> ExplicitSampler<'a> {
             })
     }
 
-    /// Second pass: how to draw [lo, hi], on which f is continuous with
-    /// values in [flo, fhi]; split until decided.
-    #[allow(clippy::too_many_arguments)]
-    fn shape(
+    /// Second pass: how to draw `whole`, split until each part is decided.
+    fn shape(&mut self, iv: &IntervalFn, whole: Continuous, out: &mut Vec<(f64, f64, Kind)>) {
+        let mut todo = vec![whole];
+        while let Some(part) = todo.pop() {
+            match self.shape_or_halves(iv, &part) {
+                Ok(kind) => out.push((part.lo, part.hi, kind)),
+                Err([left, right]) => todo.extend([right, left]),
+            }
+        }
+    }
+
+    fn shape_or_halves(
         &mut self,
         iv: &IntervalFn,
-        lo: f64,
-        hi: f64,
-        flo: f64,
-        fhi: f64,
-        out: &mut Vec<(f64, f64, Kind)>,
-    ) {
-        if flo > self.band_hi || fhi < self.band_lo {
-            out.push((lo, hi, Kind::Off));
-            return;
+        part: &Continuous,
+    ) -> Result<Kind, [Continuous; 2]> {
+        let &Continuous { lo, hi, halved, .. } = part;
+        if part.from > self.band_hi || part.to < self.band_lo {
+            return Ok(Kind::Off);
         }
         // A curvature bound gives the chord width that keeps the drawn
         // line within tolerance. At most a pixel wide, the cheaper test
         // that the ends bound it comes first.
         let width_px = (hi - lo) * self.t_px;
         let tol_d = self.opts.tolerance_px / self.d_px;
-        if width_px <= 1.0 && self.within_ends(iv, lo, hi, flo, fhi, tol_d) {
-            out.push((lo, hi, Kind::Steep));
-            return;
+        if width_px <= 1.0 && self.within_ends(iv, part, tol_d) {
+            return Ok(Kind::Steep);
         }
         if self.charge(1, SERIES) {
             // (A half's whole had no other than the close one.)
-            let halved = self.halved > 0;
-            let mut s = match halved {
+            let mut s = match halved > 0 {
                 true => iv.close_series(lo, hi, 2),
                 false => iv.series(lo, hi, 2),
             };
-            let may_be_closer = self.close && !halved && width_px <= 1.0;
+            let may_be_closer = self.close && halved == 0 && width_px <= 1.0;
             if may_be_closer && !derivs_valid(&s, 2) && self.charge(1, SERIES) {
                 s = iv.close_series(lo, hi, 2);
             }
@@ -677,8 +712,7 @@ impl<'a> ExplicitSampler<'a> {
                     f64::INFINITY
                 };
                 if step > 0.0 && (hi - lo) / step <= (width_px * MAX_PTS_PER_PX).max(1.0) {
-                    out.push((lo, hi, Kind::Smooth(step)));
-                    return;
+                    return Ok(Kind::Smooth(step));
                 }
             }
         }
@@ -686,41 +720,41 @@ impl<'a> ExplicitSampler<'a> {
         let narrowest = (hi - lo) <= self.floor_at(lo.abs().max(hi.abs())) || m <= lo || m >= hi;
         // (By its close series a box beside a hole or a pole is smooth once
         // it is a few times narrower than its distance from it.)
-        let halve = self.close && self.halved < CLOSE_HALVINGS && !narrowest;
+        let halve = self.close && halved < CLOSE_HALVINGS && !narrowest;
         if width_px <= 1.0 && !halve {
-            let hi_pt = self.extreme(iv, lo, hi, tol_d, 1.0);
-            let lo_pt = self.extreme(iv, lo, hi, tol_d, -1.0);
-            match (lo_pt, hi_pt) {
-                (Some(a), Some(b)) => out.push((lo, hi, Kind::Peak(a, b))),
-                _ => {
-                    self.partial = true;
-                    out.push((lo, hi, Kind::Continuous));
-                }
+            let hi_pt = self.extreme(iv, part, tol_d, 1.0);
+            let lo_pt = self.extreme(iv, part, tol_d, -1.0);
+            if let (Some(a), Some(b)) = (lo_pt, hi_pt) {
+                return Ok(Kind::Peak(a, b));
             }
-            return;
+            self.partial = true;
+            return Ok(Kind::Continuous);
         }
         let below = width_px <= 1.0;
         let of = if below { SERIES } else { ENCLOSURE };
         if narrowest || !self.charge(2, of) {
             self.partial = true;
-            out.push((lo, hi, Kind::Continuous));
-            return;
+            return Ok(Kind::Continuous);
         }
-        self.halved += usize::from(below);
-        for (a, b) in [(lo, m), (m, hi)] {
+        Err([(lo, m), (m, hi)].map(|(lo, hi)| {
             // Each half is continuous too; its own enclosure is tighter.
             let e = match below {
-                true => iv.close_series(a, b, 0)[0],
-                false => iv.enclose(a, b),
+                true => iv.close_series(lo, hi, 0)[0],
+                false => iv.enclose(lo, hi),
             };
-            let (elo, ehi) = (e.lo().max(flo), e.hi().min(fhi));
-            if e.is_empty() || elo > ehi {
-                self.shape(iv, a, b, flo, fhi, out);
-            } else {
-                self.shape(iv, a, b, elo, ehi, out);
+            let (mut from, mut to) = (e.lo().max(part.from), e.hi().min(part.to));
+            if e.is_empty() || from > to {
+                (from, to) = (part.from, part.to);
             }
-        }
-        self.halved -= usize::from(below);
+            let halved = halved + usize::from(below);
+            Continuous {
+                lo,
+                hi,
+                from,
+                to,
+                halved,
+            }
+        }))
     }
 
     /// The point of [lo, hi] where `sign`·f is largest, to within `tol`:
@@ -732,8 +766,7 @@ impl<'a> ExplicitSampler<'a> {
     fn extreme(
         &mut self,
         iv: &IntervalFn,
-        lo: f64,
-        hi: f64,
+        &Continuous { lo, hi, halved, .. }: &Continuous,
         tol: f64,
         sign: f64,
     ) -> Option<(f64, f64)> {
@@ -751,7 +784,7 @@ impl<'a> ExplicitSampler<'a> {
         let mut spent = 0;
         while let Some((a, b)) = stack.pop() {
             spent += 1;
-            if spent > EXTREME_EVALS >> self.halved {
+            if spent > EXTREME_EVALS >> halved {
                 break;
             }
             if !self.charge(1, ENCLOSURE) {
@@ -777,23 +810,13 @@ impl<'a> ExplicitSampler<'a> {
         best
     }
 
-    /// Whether the enclosure [flo, fhi] of f over [lo, hi] lies within the
-    /// hull of f's values at the ends, widened by tol, as far as it lies
-    /// in the band.
-    fn within_ends(
-        &mut self,
-        iv: &IntervalFn,
-        lo: f64,
-        hi: f64,
-        flo: f64,
-        fhi: f64,
-        tol: f64,
-    ) -> bool {
+    /// Whether the enclosure of f on `part` lies within the hull of f's
+    /// values at the ends, widened by tol, as far as it lies in the band.
+    fn within_ends(&mut self, iv: &IntervalFn, part: &Continuous, tol: f64) -> bool {
         if !self.charge(2, ENCLOSURE) {
             return false;
         }
-        let a = iv.enclose(lo, lo);
-        let b = iv.enclose(hi, hi);
+        let [a, b] = [part.lo, part.hi].map(|t| iv.enclose(t, t));
         if a.is_empty() || b.is_empty() {
             return false;
         }
@@ -803,7 +826,8 @@ impl<'a> ExplicitSampler<'a> {
         // the tolerance of its ends there, and the column at 0 was left
         // unresolved.)
         let band = |v: f64| v.clamp(self.band_lo, self.band_hi);
-        band(flo) >= band(a.lo().min(b.lo())) - tol && band(fhi) <= band(a.hi().max(b.hi())) + tol
+        band(part.from) >= band(a.lo().min(b.lo())) - tol
+            && band(part.to) <= band(a.hi().max(b.hi())) + tol
     }
 
     /// Finds [`Self::unsure`]: at 10⁻¹⁷ (eˣ−1)/x computes to 0.
@@ -1012,16 +1036,16 @@ impl<'a> ExplicitSampler<'a> {
                     // sampler finds no jump (so no chord is a pixel wide).
                     self.partial = true;
                     let n = ((2.0 * (hi - lo) / h).ceil() as usize).clamp(1, 1 << 20);
-                    let mut prev = (lo, self.eval(lo));
+                    let mut last = (lo, self.eval(lo));
                     for k in 1..=n {
                         let t = if k == n {
                             hi
                         } else {
                             lo + (hi - lo) * k as f64 / n as f64
                         };
-                        let d = self.eval(t);
-                        self.segment(prev.0, prev.1, t, d, 0);
-                        prev = (t, d);
+                        let next = (t, self.eval(t));
+                        self.segment(last, next);
+                        last = next;
                     }
                 }
             }
@@ -1171,38 +1195,52 @@ impl<'a> ExplicitSampler<'a> {
         }
     }
 
-    fn segment(&mut self, a: f64, fa: f64, b: f64, fb: f64, depth: u32) {
-        match (fa.is_finite(), fb.is_finite()) {
-            (false, false) => self.break_piece(),
+    /// Draws f between two samples, in halves until each is near a chord.
+    fn segment(&mut self, a: Sample, b: Sample) {
+        let mut later = Vec::new();
+        let mut next = Some((a, b, 0));
+        while let Some((a, b, depth)) = next {
+            next = if let Some((a, b)) = self.finite_part(a, b)
+                && let Some(m) = self.middle(a, b, depth)
+            {
+                later.push((m, b, depth + 1));
+                Some((a, m, depth + 1))
+            } else {
+                later.pop()
+            };
+        }
+        if !b.1.is_finite() {
+            self.break_piece();
+        }
+    }
+
+    /// The part between two samples on which both ends are finite, if there
+    /// is one; the current piece then ends where it starts.
+    fn finite_part(&mut self, a: Sample, b: Sample) -> Option<(Sample, Sample)> {
+        if a.1.is_finite() {
+            self.push(a.0, a.1);
+        } else {
+            self.break_piece();
+        }
+        match (a.1.is_finite(), b.1.is_finite()) {
+            (true, true) => Some((a, b)),
             (true, false) => {
-                self.push(a, fa);
-                let (e, fe) = self.find_edge(a, fa, b);
-                if e != a {
-                    self.finite(a, fa, e, fe, depth);
-                }
-                self.break_piece();
+                let edge = self.find_edge(a, b.0);
+                (edge.0 != a.0).then_some((a, edge))
             }
             (false, true) => {
-                self.break_piece();
-                let (e, fe) = self.find_edge(b, fb, a);
-                self.push(e, fe);
-                if e != b {
-                    self.finite(e, fe, b, fb, depth);
-                }
+                let edge = self.find_edge(b, a.0);
+                self.push(edge.0, edge.1);
+                (edge.0 != b.0).then_some((edge, b))
             }
-            (true, true) => {
-                self.push(a, fa);
-                self.finite(a, fa, b, fb, depth);
-            }
+            (false, false) => None,
         }
     }
 
     /// Locates the edge of the domain between a finite sample and a
     /// non-finite one; returns the finite point closest to the edge.
-    fn find_edge(&mut self, good_t: f64, good_f: f64, bad_t: f64) -> (f64, f64) {
-        let mut good = (good_t, good_f);
-        let mut bad = bad_t;
-        let min_w = (1e-6 / self.t_px).max(good_t.abs() * 4e-16);
+    fn find_edge(&mut self, mut good: Sample, mut bad: f64) -> Sample {
+        let min_w = (1e-6 / self.t_px).max(good.0.abs() * 4e-16);
         for _ in 0..64 {
             if (bad - good.0).abs() <= min_w {
                 break;
@@ -1221,9 +1259,10 @@ impl<'a> ExplicitSampler<'a> {
         good
     }
 
-    /// Both endpoints finite; the current piece ends at `(a, fa)`.
-    /// Leaves the current piece ending at `(b, fb)`.
-    fn finite(&mut self, a: f64, fa: f64, b: f64, fb: f64, depth: u32) {
+    /// Both samples are finite, and the current piece ends at `a`. Either it
+    /// ends at `b` afterwards, or this is the sample between them, to go on
+    /// in halves.
+    fn middle(&mut self, (a, fa): Sample, (b, fb): Sample, depth: u32) -> Option<Sample> {
         let jump = (fb - fa).abs() * self.d_px;
         let out_same =
             (fa > self.band_hi && fb > self.band_hi) || (fa < self.band_lo && fb < self.band_lo);
@@ -1232,14 +1271,12 @@ impl<'a> ExplicitSampler<'a> {
                 self.break_piece();
             }
             self.push(b, fb);
-            return;
+            return None;
         }
         let m = 0.5 * (a + b);
         let fm = self.eval(m);
         if !fm.is_finite() {
-            self.segment(a, fa, m, fm, depth + 1);
-            self.segment(m, fm, b, fb, depth + 1);
-            return;
+            return Some((m, fm));
         }
         let tol = self.opts.tolerance_px;
         let mut refine = (fm - 0.5 * (fa + fb)).abs() * self.d_px > tol;
@@ -1256,11 +1293,10 @@ impl<'a> ExplicitSampler<'a> {
                 || (f3 - (0.25 * fa + 0.75 * fb)).abs() * self.d_px > tol;
         }
         if refine {
-            self.finite(a, fa, m, fm, depth + 1);
-            self.finite(m, fm, b, fb, depth + 1);
-        } else {
-            self.push(b, fb);
+            return Some((m, fm));
         }
+        self.push(b, fb);
+        None
     }
 
     /// [`Self::is_jump`], or true (break, don't join) once the budget and

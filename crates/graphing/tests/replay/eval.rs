@@ -24,6 +24,7 @@
 
 use super::iv::{self, Iv, Unit};
 use super::series::{self as se, S};
+use super::walk::{Read, any, down, operands, up};
 use graphing::ast::{BinOp, Constant, Expr, Func, Lit};
 
 /// What the numbers of a tree stand for: each occurrence its own value,
@@ -391,13 +392,7 @@ pub fn recentered(e: &Expr, origin: f64, ctx: &Ctx<'_>) -> Expr {
 }
 
 pub fn contains_x(e: &Expr) -> bool {
-    match e {
-        Expr::X | Expr::Y => true,
-        Expr::Num(..) | Expr::Const(_) | Expr::Var(_) => false,
-        Expr::Neg(a) | Expr::Degrees(a) => contains_x(a),
-        Expr::Bin(_, a, b) => contains_x(a) || contains_x(b),
-        Expr::Call(_, args) => args.iter().any(contains_x),
-    }
+    any(e, |e| matches!(e, Expr::X | Expr::Y))
 }
 
 /// An exponent written as an integer or a ratio of integers, in lowest
@@ -408,72 +403,94 @@ pub fn contains_x(e: &Expr) -> bool {
 /// R15-M-01: a part of 10⁶ or more wasn't read as written, and
 /// x^(1000001/3) took the positive-base rule here too).
 pub fn written_rational(e: &Expr, lits: &Lits) -> Option<(rug::Integer, rug::Integer)> {
-    fn int(e: &Expr, lits: &Lits) -> Option<rug::Integer> {
-        match e {
-            Expr::Num(v, lit) => {
-                let r = lits.exact(*v, lit)?;
-                (*r.denom() == 1).then(|| r.numer().clone())
-            }
-            Expr::Neg(a) => int(a, lits).map(|v| -v),
-            _ => None,
-        }
-    }
+    let int = |e: &Expr| -> Option<rug::Integer> {
+        let (e, negative) = past_signs(e);
+        let Expr::Num(v, lit) = e else {
+            return None;
+        };
+        let r = lits.exact(*v, lit)?;
+        let n = (*r.denom() == 1).then(|| r.numer().clone())?;
+        Some(if negative { -n } else { n })
+    };
+    let (e, negative) = past_signs(e);
     let (p, q) = match e {
-        Expr::Neg(a) => {
-            let (p, q) = written_rational(a, lits)?;
-            return Some((-p, q));
-        }
-        Expr::Bin(BinOp::Div, a, b) => (int(a, lits)?, int(b, lits)?),
-        _ => (int(e, lits)?, rug::Integer::from(1)),
+        Expr::Bin(BinOp::Div, a, b) => (int(a)?, int(b)?),
+        _ => (int(e)?, rug::Integer::from(1)),
     };
     if q == 0 {
         return None;
     }
     // (A rational is kept in lowest terms, its denominator positive.)
     let (p, q) = rug::Rational::from((p, q)).into_numer_denom();
-    Some((p, q))
+    Some((if negative { -p } else { p }, q))
+}
+
+/// `e` without the minus signs in front of it, and whether they are odd in
+/// number.
+fn past_signs(e: &Expr) -> (&Expr, bool) {
+    let (mut e, mut negative) = (e, false);
+    while let Expr::Neg(a) = e {
+        (e, negative) = (a, !negative);
+    }
+    (e, negative)
 }
 
 /// The tree claims refer to: the parser's, with `a·a` written `a²` (each
 /// number with its own value: two factors are the same only when their
 /// numbers are, and the written 2 is exactly 2).
 pub fn canonical(e: &Expr) -> Expr {
+    rebuilt(
+        e,
+        |_| None,
+        |e| match e {
+            Expr::Bin(BinOp::Mul, a, b) if a == b => Expr::bin(BinOp::Pow, *a, Expr::exact(2.0)),
+            e => e,
+        },
+    )
+}
+
+/// `e` with its parts replaced: a part is what `whole` makes of it, else
+/// `over` of its node over what its operands became.
+pub fn rebuilt(
+    e: &Expr,
+    whole: impl Fn(&Expr) -> Option<Expr>,
+    over: impl Fn(Expr) -> Expr,
+) -> Expr {
+    let reads = |e| match whole(e) {
+        Some(new) => Read::Is(new),
+        None => Read::Of(operands(e)),
+    };
+    let node = |e: &Expr, of| Some(over(with_operands(e, of)));
+    up(e, |e, _| reads(e), node).expect("a tree of every tree")
+}
+
+/// The node of `e` over other operands.
+pub fn with_operands(e: &Expr, operands: Vec<Expr>) -> Expr {
+    let mut of = operands.into_iter();
+    let mut next = || Box::new(of.next().expect("an operand for each of the node's"));
     match e {
-        Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => e.clone(),
-        Expr::Neg(a) => Expr::Neg(Box::new(canonical(a))),
-        Expr::Degrees(a) => Expr::Degrees(Box::new(canonical(a))),
-        Expr::Bin(op, a, b) => {
-            let (a, b) = (canonical(a), canonical(b));
-            if *op == BinOp::Mul && a == b {
-                Expr::Bin(BinOp::Pow, Box::new(a), Box::new(Expr::exact(2.0)))
-            } else {
-                Expr::Bin(*op, Box::new(a), Box::new(b))
-            }
-        }
-        Expr::Call(f, args) => Expr::Call(*f, args.iter().map(canonical).collect()),
+        Expr::Neg(_) => Expr::Neg(next()),
+        Expr::Degrees(_) => Expr::Degrees(next()),
+        Expr::Bin(op, ..) => Expr::Bin(*op, next(), next()),
+        Expr::Call(f, _) => Expr::Call(*f, of.collect()),
+        leaf => leaf.clone(),
     }
 }
 
 /// The sub-tree at `path` (child indices from the root).
 pub fn at_path<'e>(e: &'e Expr, path: &[u8]) -> Option<&'e Expr> {
-    let Some((&i, rest)) = path.split_first() else {
-        return Some(e);
-    };
-    let child = match e {
-        Expr::Neg(a) | Expr::Degrees(a) if i == 0 => a,
-        Expr::Bin(_, a, _) if i == 0 => a,
-        Expr::Bin(_, _, b) if i == 1 => b,
-        Expr::Call(_, args) => args.get(i as usize)?,
-        _ => return None,
-    };
-    at_path(child, rest)
+    path.iter()
+        .try_fold(e, |e, &i| operands(e).get(usize::from(i)).copied())
 }
 
 // ------------------------------------------------------------ formulas
 
-fn func_named(name: &str, arity: usize) -> Option<Func> {
+/// The function of this name over `count` operands; none if it doesn't take
+/// that many (a tree the language can't write, which the readers of a call
+/// needn't agree on).
+fn func_named(name: &str, count: usize) -> Option<Func> {
     use Func::*;
-    Some(match name {
+    let f = match name {
         "sin" => Sin,
         "cos" => Cos,
         "tan" => Tan,
@@ -501,7 +518,7 @@ fn func_named(name: &str, arity: usize) -> Option<Func> {
         "sqrt" => Sqrt,
         "cbrt" => Cbrt,
         "root" => Root,
-        "log" if arity == 2 => LogBase,
+        "log" if count == 2 => LogBase,
         "log" => Log,
         "ln" => Ln,
         "exp" => Exp,
@@ -518,18 +535,55 @@ fn func_named(name: &str, arity: usize) -> Option<Func> {
         "min" => Min,
         "max" => Max,
         _ => return None,
-    })
+    };
+    let takes = match f {
+        Root | LogBase | Mod | NCr | NPr => count == 2,
+        Min | Max => count >= 1,
+        _ => count == 1,
+    };
+    takes.then_some(f)
 }
 
 /// Parses the prefix notation of `Expr::formula` (`Add(x,Mul(2,x))`).
 pub fn parse_formula(s: &str) -> Option<Expr> {
     let cs: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
     let mut i = 0;
-    let e = term(&cs, &mut i)?;
-    (i == cs.len()).then_some(e)
+    // The calls that are still open: their names and what they have so far.
+    let mut open: Vec<(String, Vec<Expr>)> = Vec::new();
+    loop {
+        let mut e = match term(&cs, &mut i)? {
+            Term::Whole(e) => e,
+            Term::Opens(name) => {
+                open.push((name, Vec::new()));
+                continue;
+            }
+        };
+        loop {
+            let Some((name, mut args)) = open.pop() else {
+                return (i == cs.len()).then_some(e);
+            };
+            args.push(e);
+            i += 1;
+            match cs.get(i - 1)? {
+                ',' => {
+                    open.push((name, args));
+                    break;
+                }
+                ')' => e = named(&name, args)?,
+                _ => return None,
+            }
+        }
+    }
 }
 
-fn term(cs: &[char], i: &mut usize) -> Option<Expr> {
+/// What stands at a place of the prefix notation.
+enum Term {
+    Whole(Expr),
+    /// The name before a bracket.
+    Opens(String),
+}
+
+fn term(cs: &[char], i: &mut usize) -> Option<Term> {
     let start = *i;
     let c = *cs.get(*i)?;
     if c.is_ascii_digit() || c == '-' || c == '.' {
@@ -542,7 +596,7 @@ fn term(cs: &[char], i: &mut usize) -> Option<Expr> {
         }
         let t: String = cs[start..*i].iter().collect();
         let v = t.parse::<f64>().ok()?;
-        return Some(Expr::Num(v, written(&t, v)));
+        return Some(Term::Whole(Expr::Num(v, written(&t, v))));
     }
     while *i < cs.len() && (cs[*i].is_alphanumeric() || cs[*i] == '_') {
         *i += 1;
@@ -551,90 +605,80 @@ fn term(cs: &[char], i: &mut usize) -> Option<Expr> {
     if name.is_empty() {
         return None;
     }
-    if cs.get(*i) != Some(&'(') {
-        return Some(match name.as_str() {
-            "pi" => Expr::Const(Constant::Pi),
-            "e" => Expr::Const(Constant::E),
-            "x" => Expr::X,
-            "y" => Expr::Y,
-            "inf" => Expr::Num(f64::INFINITY, Lit::Near),
-            _ => Expr::Var(name),
-        });
+    if cs.get(*i) == Some(&'(') {
+        *i += 1;
+        return Some(Term::Opens(name));
     }
-    *i += 1;
-    let mut args = Vec::new();
-    loop {
-        args.push(term(cs, i)?);
-        match cs.get(*i)? {
-            ',' => *i += 1,
-            ')' => {
-                *i += 1;
-                break;
-            }
-            _ => return None,
-        }
-    }
-    let bin = |op: BinOp, mut a: Vec<Expr>| -> Option<Expr> {
-        if a.len() != 2 {
-            return None;
-        }
-        let b = a.pop()?;
-        let x = a.pop()?;
-        Some(Expr::Bin(op, Box::new(x), Box::new(b)))
-    };
-    match name.as_str() {
-        "Add" => bin(BinOp::Add, args),
-        "Sub" => bin(BinOp::Sub, args),
-        "Mul" => bin(BinOp::Mul, args),
-        "Div" => bin(BinOp::Div, args),
-        "Pow" => bin(BinOp::Pow, args),
-        "Neg" if args.len() == 1 => Some(Expr::Neg(Box::new(args.pop()?))),
-        "Deg" if args.len() == 1 => Some(Expr::Degrees(Box::new(args.pop()?))),
-        _ => Some(Expr::Call(func_named(&name, args.len())?, args)),
-    }
+    Some(Term::Whole(match name.as_str() {
+        "pi" => Expr::Const(Constant::Pi),
+        "e" => Expr::Const(Constant::E),
+        "x" => Expr::X,
+        "y" => Expr::Y,
+        "inf" => Expr::Num(f64::INFINITY, Lit::Near),
+        _ => Expr::Var(name),
+    }))
 }
 
-// ------------------------------------------------------------ evaluation
+/// The node of this name over these operands.
+fn named(name: &str, args: Vec<Expr>) -> Option<Expr> {
+    let op = match name {
+        "Add" => BinOp::Add,
+        "Sub" => BinOp::Sub,
+        "Mul" => BinOp::Mul,
+        "Div" => BinOp::Div,
+        "Pow" => BinOp::Pow,
+        "Neg" if args.len() == 1 => return Some(Expr::Neg(Box::new(args.into_iter().next()?))),
+        "Deg" if args.len() == 1 => return Some(Expr::Degrees(Box::new(args.into_iter().next()?))),
+        _ => return Some(Expr::Call(func_named(name, args.len())?, args)),
+    };
+    let [a, b] = <[Expr; 2]>::try_from(args).ok()?;
+    Some(Expr::bin(op, a, b))
+}
 
 /// A term of a sum as a monomial: its constant factor (an expression, its
 /// numbers kept as typed) and the power of x.
-fn monomial(e: &Expr, base: &Expr, lits: &Lits) -> Option<(Expr, u32)> {
+fn monomial<'e>(e: &'e Expr, base: &Expr, lits: &Lits) -> Option<(Expr, u32)> {
     let one = || Expr::exact(1.0);
-    Some(match e {
-        _ if e == base => (one(), 1),
-        _ if !contains_x(e) => (e.clone(), 0),
-        Expr::Neg(a) => {
-            let (c, k) = monomial(a, base, lits)?;
-            (Expr::Neg(Box::new(c)), k)
-        }
-        Expr::Bin(BinOp::Mul, a, b) => {
-            let ((c, k), (d, j)) = (monomial(a, base, lits)?, monomial(b, base, lits)?);
-            (Expr::Bin(BinOp::Mul, Box::new(c), Box::new(d)), k + j)
-        }
-        Expr::Bin(BinOp::Div, a, b) if !contains_x(b) => {
-            let (c, k) = monomial(a, base, lits)?;
-            (Expr::Bin(BinOp::Div, Box::new(c), b.clone()), k)
-        }
-        // (Not a written 0th power: u⁰ is 1 only where u ≠ 0, 0⁰ being
-        // undefined. Read as the constant 1, Horner's form of (x − c)² +
-        // (x − c)⁰ was defined at c, and a domain of all ℝ passed for it
-        // on that form: round 20's checker audit.)
-        Expr::Bin(BinOp::Pow, a, b) if **a == *base => {
-            let (n, q) = written_rational(b, lits)?;
-            if q != 1 {
-                return None;
+    let reads = |e: &'e Expr, _: usize| match e {
+        _ if e == base => Read::Is((one(), 1)),
+        _ if !contains_x(e) => Read::Is((e.clone(), 0)),
+        Expr::Neg(a) => Read::Of(vec![&**a]),
+        Expr::Bin(BinOp::Mul, a, b) => Read::Of(vec![&**a, &**b]),
+        Expr::Bin(BinOp::Div, a, b) if !contains_x(b) => Read::Of(vec![&**a]),
+        _ => Read::Of(vec![]),
+    };
+    let node = |e: &'e Expr, mut of: Vec<(Expr, u32)>| {
+        let last = of.pop();
+        Some(match (e, of.pop(), last) {
+            (Expr::Neg(_), None, Some((c, k))) => (Expr::Neg(Box::new(c)), k),
+            (Expr::Bin(BinOp::Mul, ..), Some((c, k)), Some((d, j))) => {
+                (Expr::bin(BinOp::Mul, c, d), k + j)
             }
-            (one(), n.to_u32().filter(|n| (1..=64).contains(n))?)
-        }
-        _ => return None,
-    })
+            (Expr::Bin(BinOp::Div, _, b), None, Some((c, k))) => {
+                (Expr::Bin(BinOp::Div, Box::new(c), b.clone()), k)
+            }
+            // (Not a written 0th power: u⁰ is 1 only where u ≠ 0, 0⁰ being
+            // undefined. Read as the constant 1, Horner's form of (x − c)² +
+            // (x − c)⁰ was defined at c, and a domain of all ℝ passed for it
+            // on that form: round 20's checker audit.)
+            (Expr::Bin(BinOp::Pow, a, b), None, None) if **a == *base => {
+                let (n, q) = written_rational(b, lits)?;
+                if q != 1 {
+                    return None;
+                }
+                (one(), n.to_u32().filter(|n| (1..=64).contains(n))?)
+            }
+            _ => return None,
+        })
+    };
+    up(e, reads, node)
 }
 
 /// The bases a sum's terms may be monomials in: x, and each base of a
 /// whole power among them ((x − 1000)² + (x − 1000) + 1).
 fn bases(e: &Expr, lits: &Lits) -> Vec<Expr> {
     let mut out = vec![Expr::X];
-    e.visit(&mut |n| {
+    down(e, |n| {
         if let Expr::Bin(BinOp::Pow, a, b) = n
             && contains_x(a)
             && written_rational(b, lits).is_some_and(|(_, q)| q == 1)
@@ -642,19 +686,24 @@ fn bases(e: &Expr, lits: &Lits) -> Vec<Expr> {
         {
             out.push((**a).clone());
         }
+        true
     });
     out
 }
 
 /// The signed terms of a sum, a node equal to `base` kept whole.
-fn terms(e: &Expr, base: &Expr, sign: bool, out: &mut Vec<(bool, Expr)>) {
-    match e {
-        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) if e != base => {
-            terms(a, base, sign, out);
-            terms(b, base, sign == (*op == BinOp::Add), out);
+fn terms(e: &Expr, base: &Expr) -> Vec<(bool, Expr)> {
+    let mut out = Vec::new();
+    let mut ahead = vec![(true, e)];
+    while let Some((sign, e)) = ahead.pop() {
+        match e {
+            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) if e != base => {
+                ahead.extend([(sign == (*op == BinOp::Add), &**b), (sign, &**a)]);
+            }
+            _ => out.push((sign, e.clone())),
         }
-        _ => out.push((sign, e.clone())),
     }
+    out
 }
 
 /// `e` with each sum of monomials of degree ≥ 2 in Horner's form,
@@ -662,60 +711,43 @@ fn terms(e: &Expr, base: &Expr, sign: bool, out: &mut Vec<(bool, Expr)>) {
 /// factors of the terms in xᵏ. Only + and · rearranged: the same function
 /// on the same domain. `None` if nothing changes.
 pub fn horner(e: &Expr, lits: &Lits) -> Option<Expr> {
-    fn go(e: &Expr, lits: &Lits) -> Expr {
-        if matches!(e, Expr::Bin(BinOp::Add | BinOp::Sub, ..)) {
-            let (ms, base) = bases(e, lits)
-                .into_iter()
-                .find_map(|b| {
-                    let mut ts = Vec::new();
-                    terms(e, &b, true, &mut ts);
-                    let ms: Option<Vec<(bool, Expr, u32)>> = ts
-                        .iter()
-                        .map(|(s, t)| monomial(t, &b, lits).map(|(c, k)| (*s, c, k)))
-                        .collect();
-                    ms.filter(|m| m.iter().any(|t| t.2 >= 2)).map(|m| (m, b))
-                })
-                .map_or((None, Expr::X), |(m, b)| (Some(m), b));
-            if let Some(ms) = ms
-                && let Some(n) = ms.iter().map(|m| m.2).max()
-                && n >= 2
-                && ms.len() >= 2
-            {
-                let coef = |k: u32| -> Option<Expr> {
-                    ms.iter().filter(|m| m.2 == k).fold(None, |acc, (s, c, _)| {
-                        let c = c.clone();
-                        Some(match acc {
-                            None if *s => c,
-                            None => Expr::Neg(Box::new(c)),
-                            Some(a) => Expr::Bin(
-                                if *s { BinOp::Add } else { BinOp::Sub },
-                                Box::new(a),
-                                Box::new(c),
-                            ),
-                        })
-                    })
-                };
-                let mut acc = coef(n).unwrap_or(Expr::exact(0.0));
-                for k in (0..n).rev() {
-                    let ax = Expr::Bin(BinOp::Mul, Box::new(acc), Box::new(base.clone()));
-                    acc = match coef(k) {
-                        Some(c) => Expr::Bin(BinOp::Add, Box::new(ax), Box::new(c)),
-                        None => ax,
-                    };
-                }
-                return acc;
-            }
-        }
-        match e {
-            Expr::Neg(a) => Expr::Neg(Box::new(go(a, lits))),
-            Expr::Degrees(a) => Expr::Degrees(Box::new(go(a, lits))),
-            Expr::Bin(op, a, b) => Expr::Bin(*op, Box::new(go(a, lits)), Box::new(go(b, lits))),
-            Expr::Call(f, args) => Expr::Call(*f, args.iter().map(|a| go(a, lits)).collect()),
-            _ => e.clone(),
-        }
-    }
-    let h = go(e, lits);
+    let h = rebuilt(e, |e| horner_sum(e, lits), |e| e);
     (h != *e).then_some(h)
+}
+
+/// [`horner`] of a sum that is one of monomials itself.
+fn horner_sum(e: &Expr, lits: &Lits) -> Option<Expr> {
+    if !matches!(e, Expr::Bin(BinOp::Add | BinOp::Sub, ..)) {
+        return None;
+    }
+    let (ms, base) = bases(e, lits).into_iter().find_map(|b| {
+        let read = |(s, t): &(bool, Expr)| monomial(t, &b, lits).map(|(c, k)| (*s, c, k));
+        let ms: Option<Vec<(bool, Expr, u32)>> = terms(e, &b).iter().map(read).collect();
+        ms.filter(|m| m.iter().any(|t| t.2 >= 2)).map(|m| (m, b))
+    })?;
+    let n = ms.iter().map(|m| m.2).max()?;
+    if ms.len() < 2 {
+        return None;
+    }
+    let coef = |k: u32| -> Option<Expr> {
+        ms.iter().filter(|m| m.2 == k).fold(None, |acc, (s, c, _)| {
+            let c = c.clone();
+            Some(match acc {
+                None if *s => c,
+                None => Expr::Neg(Box::new(c)),
+                Some(a) => Expr::bin(if *s { BinOp::Add } else { BinOp::Sub }, a, c),
+            })
+        })
+    };
+    let mut acc = coef(n).unwrap_or(Expr::exact(0.0));
+    for k in (0..n).rev() {
+        let ax = Expr::bin(BinOp::Mul, acc, base.clone());
+        acc = match coef(k) {
+            Some(c) => Expr::bin(BinOp::Add, ax, c),
+            None => ax,
+        };
+    }
+    Some(acc)
 }
 
 /// `e` with the differences that cancel near u = 0 written without the
@@ -727,7 +759,7 @@ pub fn horner(e: &Expr, lits: &Lits) -> Option<Expr> {
 /// of 1 it keeps its sign (sin²x/(1 − cos x) in degrees at 10⁻¹⁵³: 1 −
 /// cos x is 10⁻³¹⁰, past 640 bits; (eˣ − 1)/(eˣ − 1) at 5·10⁻³²⁴). `None`
 /// if nothing changes.
-pub fn small_differences(e: &Expr, lits: &Lits) -> Option<Expr> {
+pub fn small_differences<'e>(e: &'e Expr, lits: &Lits) -> Option<Expr> {
     fn is_one(e: &Expr, lits: &Lits) -> bool {
         matches!(e, Expr::Num(v, lit) if lits.exact(*v, lit).is_some_and(|q| q == 1))
     }
@@ -746,54 +778,45 @@ pub fn small_differences(e: &Expr, lits: &Lits) -> Option<Expr> {
             _ => None,
         }
     }
-    fn go(e: &Expr, lits: &Lits) -> Expr {
-        let two = || Box::new(Expr::exact(2.0));
-        // c(u) − 1 for c(u) = cos u or eᵘ: −2·sin²(u/2), 2·e^(u/2)·sinh(u/2).
-        let less_one = |u: &Expr, cos: bool| {
-            let half = Expr::Bin(BinOp::Div, Box::new(go(u, lits)), two());
-            if cos {
-                let sq = Expr::Bin(
-                    BinOp::Pow,
-                    Box::new(Expr::Call(Func::Sin, vec![half])),
-                    two(),
-                );
-                Expr::Neg(Box::new(Expr::Bin(BinOp::Mul, two(), Box::new(sq))))
-            } else {
-                let grow = Expr::Bin(
-                    BinOp::Pow,
-                    Box::new(Expr::Const(Constant::E)),
-                    Box::new(half.clone()),
-                );
-                let sinh = Expr::Call(Func::Sinh, vec![half]);
-                Expr::Bin(
-                    BinOp::Mul,
-                    Box::new(Expr::Bin(BinOp::Mul, two(), Box::new(grow))),
-                    Box::new(sinh),
-                )
-            }
-        };
-        let neg = |e: Expr| match e {
-            Expr::Neg(a) => *a,
-            e => Expr::Neg(Box::new(e)),
-        };
-        match e {
-            Expr::Bin(BinOp::Sub, a, b) if is_one(b, lits) && near_one(a).is_some() => {
-                let (u, cos) = near_one(a).expect("cos or exp");
-                less_one(u, cos)
-            }
-            Expr::Bin(BinOp::Sub, a, b) if is_one(a, lits) && near_one(b).is_some() => {
-                let (u, cos) = near_one(b).expect("cos or exp");
-                neg(less_one(u, cos))
-            }
-            Expr::Neg(a) => Expr::Neg(Box::new(go(a, lits))),
-            Expr::Degrees(a) => Expr::Degrees(Box::new(go(a, lits))),
-            Expr::Bin(op, a, b) => Expr::Bin(*op, Box::new(go(a, lits)), Box::new(go(b, lits))),
-            Expr::Call(f, args) => Expr::Call(*f, args.iter().map(|a| go(a, lits)).collect()),
-            _ => e.clone(),
-        }
-    }
-    let h = go(e, lits);
+    // The u of a difference c(u) − 1, whether c is the cosine, and whether
+    // it is 1 − c(u).
+    let difference = |e: &'e Expr| match e {
+        Expr::Bin(BinOp::Sub, a, b) => match (near_one(a), near_one(b)) {
+            (Some((u, cos)), _) if is_one(b, lits) => Some((u, cos, false)),
+            (_, Some((u, cos))) if is_one(a, lits) => Some((u, cos, true)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let reads = |e: &'e Expr, _: usize| match difference(e) {
+        Some((u, ..)) => Read::Of(vec![u]),
+        None => Read::Of(operands(e)),
+    };
+    let node = |e: &'e Expr, mut of: Vec<Expr>| {
+        Some(match difference(e) {
+            Some((_, cos, negated)) => match (less_one(of.pop()?, cos), negated) {
+                (e, false) => e,
+                (Expr::Neg(a), true) => *a,
+                (e, true) => Expr::Neg(Box::new(e)),
+            },
+            None => with_operands(e, of),
+        })
+    };
+    let h = up(e, reads, node)?;
     (h != *e).then_some(h)
+}
+
+/// c(u) − 1 for c(u) = cos u or eᵘ: −2·sin²(u/2), 2·e^(u/2)·sinh(u/2).
+fn less_one(u: Expr, cos: bool) -> Expr {
+    let two = || Expr::exact(2.0);
+    let half = Expr::bin(BinOp::Div, u, two());
+    if cos {
+        let sq = Expr::bin(BinOp::Pow, Expr::call1(Func::Sin, half), two());
+        return Expr::Neg(Box::new(Expr::bin(BinOp::Mul, two(), sq)));
+    }
+    let grow = Expr::bin(BinOp::Pow, Expr::Const(Constant::E), half.clone());
+    let twice = Expr::bin(BinOp::Mul, two(), grow);
+    Expr::bin(BinOp::Mul, twice, Expr::call1(Func::Sinh, half))
 }
 
 /// f's series over `[lo, hi]` (endpoints doubles, ±∞ allowed) to order n.
@@ -883,103 +906,142 @@ fn pow_ratio(a: &S, p: &rug::Integer, q: &rug::Integer) -> S {
 }
 
 pub fn eval(e: &Expr, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
+    over_tree(e, x, n, ctx, |e, x| Some(value(e, x, ctx)))
+}
+
+/// e's value alone over a box of x.
+fn value(e: &Expr, x: Iv, ctx: &Ctx<'_>) -> Iv {
+    // (Without derivatives nothing asks what is beside the box.)
+    over_tree(e, &se::var(x, 0), 0, ctx, |_, _| None)[0].clone()
+}
+
+/// [`eval`], each node from its operands' series. `beside` gives a part's
+/// value over another box, which only derivatives ask for.
+fn over_tree(
+    e: &Expr,
+    x: &S,
+    n: usize,
+    ctx: &Ctx<'_>,
+    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
+) -> S {
+    let node = |e: &Expr, of: Vec<S>| {
+        Some(match e {
+            Expr::Neg(_) => se::neg(&of[0]),
+            Expr::Degrees(_) => of.into_iter().next()?,
+            Expr::Bin(BinOp::Add, ..) => se::add(&of[0], &of[1]),
+            Expr::Bin(BinOp::Sub, ..) => se::sub(&of[0], &of[1]),
+            Expr::Bin(BinOp::Mul, ..) => se::mul(&of[0], &of[1]),
+            Expr::Bin(BinOp::Div, ..) => se::div(&of[0], &of[1]),
+            Expr::Bin(BinOp::Pow, _, b) => pow(b, &of, n, ctx),
+            Expr::Call(f, args) => call(*f, args, &of, x, n, ctx, &beside),
+            leaf => self::leaf(leaf, x, n, ctx),
+        })
+    };
+    up(e, |e, _| reads(e, n, ctx), node).expect("a series of every tree")
+}
+
+/// What a node's series is worked out from.
+fn reads<'e>(e: &'e Expr, n: usize, ctx: &Ctx<'_>) -> Read<'e, S> {
     match e {
-        Expr::Num(v, lit) => se::constant(ctx.lits.num(*v, lit), n),
-        Expr::Const(Constant::Pi) => se::constant(iv::pi(), n),
-        Expr::Const(Constant::E) => se::constant(iv::e(), n),
-        Expr::X => x.clone(),
-        // Stand-ins for a node whose own condition is set aside (the
-        // domain check): any real, any positive, any negative value.
-        Expr::Var(name) if name == "__any" => se::constant(Iv::entire(), n),
-        Expr::Var(name) if name == "__pos" => {
-            se::constant(Iv::of2(0.0, f64::INFINITY).strict(true, false), n)
-        }
-        Expr::Var(name) if name == "__neg" => {
-            se::constant(Iv::of2(f64::NEG_INFINITY, 0.0).strict(false, true), n)
-        }
-        // ... any value in [−1, 1], any value ≥ 1 (supersets of the open
-        // sets a node's argument keeps beside an edge of its domain).
-        Expr::Var(name) if name == "__unit" => se::constant(Iv::of2(-1.0, 1.0), n),
-        Expr::Var(name) if name == "__ge1" => se::constant(Iv::of2(1.0, f64::INFINITY), n),
-        // A slider: its double, or the decimal a digit limit made it.
-        Expr::Var(name) => match (
-            ctx.lits.slider(name),
-            ctx.vars.iter().find(|(v, _)| v == name),
-        ) {
-            (Some(d), _) => se::constant(
-                match d.strip_prefix('-') {
-                    Some(p) => iv::neg(&iv::decimal(p)),
-                    None => iv::decimal(d),
-                },
-                n,
-            ),
-            (None, Some((_, v))) => se::constant(Iv::of(*v), n),
-            (None, None) => se::constant(Iv::unknown(), n),
-        },
-        Expr::Y => se::constant(Iv::unknown(), n),
-        Expr::Neg(a) => se::neg(&eval(a, x, n, ctx)),
         // A degree mark: the angle as typed in degrees mode; the language
         // refuses it in any other unit (RequireDegreesMode), so f has no
         // value anywhere (review 17, R17-M-02: it was dropped, and
         // (x + 1)^(1°) in radians was (x + 1)¹).
-        Expr::Degrees(a) if ctx.unit == Unit::Degrees => eval(a, x, n, ctx),
-        Expr::Degrees(_) => vec![Iv::empty(); n + 1],
-        Expr::Bin(op, a, b) => {
-            if *op == BinOp::Pow {
-                return pow(a, b, x, n, ctx);
-            }
-            // A constant the exact reader works out is that rational,
-            // enclosed: typed decimals as typed. (Intervals of each term
-            // of 0.1 + 0.2 − 0.3 + 10^(−400) straddle 0 about 10^(−400);
-            // x to 1 over it, 10^400 exactly, was refuted at 0. FUZZ's seed
-            // 1409.)
-            if !contains_x(e)
-                && let Some(q) = super::exact::eval(e, None, ctx.lits, ctx.vars, ctx.unit)
-            {
-                return se::constant(iv::ratio(q.numer(), q.denom()), n);
-            }
-            let (ea, eb) = (eval(a, x, n, ctx), eval(b, x, n, ctx));
-            match op {
-                BinOp::Add => se::add(&ea, &eb),
-                BinOp::Sub => se::sub(&ea, &eb),
-                BinOp::Mul => se::mul(&ea, &eb),
-                BinOp::Div => se::div(&ea, &eb),
-                BinOp::Pow => unreachable!(),
-            }
+        Expr::Degrees(_) if ctx.unit != Unit::Degrees => Read::Is(vec![Iv::empty(); n + 1]),
+        Expr::Bin(BinOp::Pow, a, b) if exponent(b, ctx).is_some() => Read::Of(vec![a]),
+        Expr::Bin(BinOp::Pow, ..) => Read::Of(operands(e)),
+        // A constant the exact reader works out is that rational,
+        // enclosed: typed decimals as typed. (Intervals of each term
+        // of 0.1 + 0.2 − 0.3 + 10^(−400) straddle 0 about 10^(−400);
+        // x to 1 over it, 10^400 exactly, was refuted at 0. FUZZ's seed
+        // 1409.)
+        Expr::Bin(..) => match exact_constant(e, ctx) {
+            Some(q) => Read::Is(se::constant(iv::ratio(q.numer(), q.denom()), n)),
+            None => Read::Of(operands(e)),
+        },
+        // (Not modelled.)
+        Expr::Call(Func::Factorial | Func::DoubleFactorial | Func::NCr | Func::NPr, _) => {
+            Read::Is(se::only_value_unless(se::constant(Iv::unknown(), n), false))
         }
-        Expr::Call(f, args) => call(*f, args, x, n, ctx),
+        _ => Read::Of(operands(e)),
     }
 }
 
-fn pow(a: &Expr, b: &Expr, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
-    let ea = eval(a, x, n, ctx);
+/// The value of an x-free tree where the exact reader has one.
+fn exact_constant(e: &Expr, ctx: &Ctx<'_>) -> Option<rug::Rational> {
+    if contains_x(e) {
+        return None;
+    }
+    super::exact::eval(e, None, ctx.lits, ctx.vars, ctx.unit)
+}
+
+/// The series of a number or a name.
+fn leaf(e: &Expr, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
+    let value = match e {
+        Expr::X => return x.clone(),
+        Expr::Num(v, lit) => ctx.lits.num(*v, lit),
+        Expr::Const(Constant::Pi) => iv::pi(),
+        Expr::Const(Constant::E) => iv::e(),
+        Expr::Var(name) => match name.as_str() {
+            // Stand-ins for a node whose own condition is set aside (the
+            // domain check): any real, any positive, any negative value.
+            "__any" => Iv::entire(),
+            "__pos" => Iv::of2(0.0, f64::INFINITY).strict(true, false),
+            "__neg" => Iv::of2(f64::NEG_INFINITY, 0.0).strict(false, true),
+            // ... any value in [−1, 1], any value ≥ 1 (supersets of the open
+            // sets a node's argument keeps beside an edge of its domain).
+            "__unit" => Iv::of2(-1.0, 1.0),
+            "__ge1" => Iv::of2(1.0, f64::INFINITY),
+            // A slider: its double, or the decimal a digit limit made it.
+            _ => match (
+                ctx.lits.slider(name),
+                ctx.vars.iter().find(|(v, _)| v == name),
+            ) {
+                (Some(d), _) => match d.strip_prefix('-') {
+                    Some(p) => iv::neg(&iv::decimal(p)),
+                    None => iv::decimal(d),
+                },
+                (None, Some((_, v))) => Iv::of(*v),
+                (None, None) => Iv::unknown(),
+            },
+        },
+        _ => Iv::unknown(),
+    };
+    se::constant(value, n)
+}
+
+/// An exponent p/q that is read as written or exactly, not by its value.
+fn exponent(b: &Expr, ctx: &Ctx<'_>) -> Option<(rug::Integer, rug::Integer)> {
     // Written as a ratio of integers, any size: the integer power or real
     // root by the parities of p and q.
-    if let Some((p, q)) = written_rational(b, ctx.lits) {
+    written_rational(b, ctx.lits).or_else(|| {
+        // A constant exponent whose exact value is an integer (0.1 + 0.9) is
+        // an integer power, however written; any other constant allows a
+        // negative base only for an integer value, which the decimals typed
+        // decide (1.0000000000000001 is none, though its double is 1).
+        // (An exact value is a defined one: the exact reader has none where a
+        // step is undefined, a ° outside degrees mode included.)
+        let k = exact_constant(b, ctx).filter(|k| k.is_integer())?;
+        let small = k.numer().to_i64()?.unsigned_abs() < 1 << 20;
+        small.then(|| k.into_numer_denom())
+    })
+}
+
+/// a^b from the series of a, and of b where that is asked for ([`reads`]).
+fn pow(b: &Expr, of: &[S], n: usize, ctx: &Ctx<'_>) -> S {
+    let ea = &of[0];
+    if let Some((p, q)) = exponent(b, ctx) {
         return match p.to_i64() {
-            Some(p) if q == 1 => se::powi(&ea, p),
-            _ => pow_ratio(&ea, &p, &q),
+            Some(p) if q == 1 => se::powi(ea, p),
+            _ => pow_ratio(ea, &p, &q),
         };
     }
-    // A constant exponent whose exact value is an integer (0.1 + 0.9) is
-    // an integer power, however written; any other constant allows a
-    // negative base only for an integer value, which the decimals typed
-    // decide (1.0000000000000001 is none, though its double is 1).
-    // (An exact value is a defined one: the exact reader has none where a
-    // step is undefined, a ° outside degrees mode included.)
-    if !contains_x(b)
-        && let Some(k) = super::exact::eval(b, None, ctx.lits, ctx.vars, ctx.unit)
-        && k.is_integer()
-        && let Some(k) = k.numer().to_i64().filter(|k| k.unsigned_abs() < 1 << 20)
-    {
-        return se::powi(&ea, k);
-    }
-    let eb = eval(b, x, n, ctx);
+    let eb = &of[1];
     if contains_x(b) {
         // The TI rule: a positive base, or 0 to a positive power.
         let value = iv::pow_var(&ea[0], &eb[0]);
         if ea[0].gt(0.0) {
-            let s = se::exp(&se::mul(&eb, &se::ln(&ea)));
+            let s = se::exp(&se::mul(eb, &se::ln(ea)));
             let v = s[0].meet(&value);
             return se::with_value(s, v);
         }
@@ -991,25 +1053,41 @@ fn pow(a: &Expr, b: &Expr, x: &S, n: usize, ctx: &Ctx<'_>) -> S {
     // ⌊√(sin²4 + cos²4 − 1 − 10⁻¹⁰⁰)⌋ is the point 0 at 160 bits, possibly
     // undefined, and (x + 1) to it was proved 1 at 0).
     if e0.is_point() && e0.lo.is_integer() && e0.lo.to_f64().abs() < 1e9 {
-        return se::with_operand(se::powi(&ea, e0.lo.to_f64() as i64), e0);
+        return se::with_operand(se::powi(ea, e0.lo.to_f64() as i64), e0);
     }
     let value = iv::pow_const(&ea[0], e0);
     if ea[0].gt(0.0) && e0.def {
-        return se::pow_real(&ea, e0, value);
+        return se::pow_real(ea, e0, value);
     }
     se::only_value_unless(se::constant(value, n), false)
 }
 
-fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
+/// The series of f over its arguments', `of`.
+fn call(
+    f: Func,
+    args: &[Expr],
+    of: &[S],
+    x: &S,
+    n: usize,
+    ctx: &Ctx<'_>,
+    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
+) -> S {
     use Func::*;
     let unit = ctx.unit;
-    let a = || eval(&args[0], x, n, ctx);
+    let ea = &of[0];
+    // 1/a, for the inverses of the reciprocal functions.
+    let recip = || {
+        let e = Expr::bin(BinOp::Div, Expr::exact(1.0), args[0].clone());
+        match exact_constant(&e, ctx) {
+            Some(q) => se::constant(iv::ratio(q.numer(), q.denom()), n),
+            None => se::div(&one(n), ea),
+        }
+    };
     match f {
-        Sin => sin_cos(&a(), unit).0,
-        Cos => sin_cos(&a(), unit).1,
+        Sin => sin_cos(ea, unit).0,
+        Cos => sin_cos(ea, unit).1,
         Tan => {
-            let ea = a();
-            let (s, c) = sin_cos(&ea, unit);
+            let (s, c) = sin_cos(ea, unit);
             let t = se::div(&s, &c);
             let direct = iv::tan(&ea[0], unit);
             if direct.empty {
@@ -1017,61 +1095,23 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
             }
             let v = t[0].meet(&direct);
             // Again from tan′ = 1 + tan², which keeps f′ ≥ 1 by a pole.
-            let ode = se::tan_ode(&to_rad(&ea, unit), v.clone());
+            let ode = se::tan_ode(&to_rad(ea, unit), v.clone());
             let t = t.iter().zip(&ode).map(|(a, b)| a.meet(b)).collect();
             se::with_value(t, v)
         }
-        Sec => se::recip(&sin_cos(&a(), unit).1),
-        Csc => se::recip(&sin_cos(&a(), unit).0),
+        Sec => se::recip(&sin_cos(ea, unit).1),
+        Csc => se::recip(&sin_cos(ea, unit).0),
         Cot => {
-            let (s, c) = sin_cos(&a(), unit);
+            let (s, c) = sin_cos(ea, unit);
             se::div(&c, &s)
         }
-        Asin | Acos | Atan | Acot => {
-            let ea = a();
-            let (y0, d) = match f {
-                Asin => (
-                    iv::asin(&ea[0]),
-                    se::recip(&se::sqrt(&se::sub(&one(n), &sq(&ea)))),
-                ),
-                Acos => (
-                    iv::acos(&ea[0]),
-                    se::neg(&se::recip(&se::sqrt(&se::sub(&one(n), &sq(&ea))))),
-                ),
-                Atan => (iv::atan(&ea[0]), se::recip(&se::add(&one(n), &sq(&ea)))),
-                _ => (
-                    iv::acot(&ea[0]),
-                    se::neg(&se::recip(&se::add(&one(n), &sq(&ea)))),
-                ),
-            };
-            let s = from_rad(&se::integrate(&ea, y0, &d), unit);
-            // The value rounded in the unit itself (arctan(−∞) = −90°
-            // exactly).
-            let which = match f {
-                Asin => 's',
-                Acos => 'c',
-                Atan => 't',
-                _ => return s,
-            };
-            if unit == Unit::Radians {
-                return s;
-            }
-            let v = s[0].meet(&iv::ainv_unit(&ea[0], unit, which));
-            se::with_value(s, v)
-        }
-        Asec => {
-            let inner = Expr::Call(Acos, vec![recip_expr(&args[0])]);
-            eval(&inner, x, n, ctx)
-        }
-        Acsc => {
-            let inner = Expr::Call(Asin, vec![recip_expr(&args[0])]);
-            eval(&inner, x, n, ctx)
-        }
-        Sinh => se::sinh_cosh(&a()).0,
-        Cosh => se::sinh_cosh(&a()).1,
+        Asin | Acos | Atan | Acot => arc(f, ea, unit),
+        Asec => arc(Acos, &recip(), unit),
+        Acsc => arc(Asin, &recip(), unit),
+        Sinh => se::sinh_cosh(ea).0,
+        Cosh => se::sinh_cosh(ea).1,
         Tanh => {
-            let ea = a();
-            let (s, c) = se::sinh_cosh(&ea);
+            let (s, c) = se::sinh_cosh(ea);
             let t = se::div(&s, &c);
             let v = t[0].meet(&iv::tanh(&ea[0]));
             // Again from tanh′ = 1 − tanh² = sech², which keeps the
@@ -1080,40 +1120,25 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
             // apart: tanh(x)³'s f″ at 18 took the whole budget at every
             // precision, undecided).
             let sech2 = iv::recip(&iv::powi(&c[0], 2));
-            let ode = se::tanh_ode(&ea, v.clone(), sech2);
+            let ode = se::tanh_ode(ea, v.clone(), sech2);
             let t = t.iter().zip(&ode).map(|(a, b)| a.meet(b)).collect();
             se::with_value(t, v)
         }
-        Sech => se::recip(&se::sinh_cosh(&a()).1),
-        Csch => se::recip(&se::sinh_cosh(&a()).0),
+        Sech => se::recip(&se::sinh_cosh(ea).1),
+        Csch => se::recip(&se::sinh_cosh(ea).0),
         Coth => {
             // The value as 1/tanh: monotone, where cosh/sinh is ∞/∞ far out.
-            let ea = a();
-            let (s, c) = se::sinh_cosh(&ea);
+            let (s, c) = se::sinh_cosh(ea);
             let t = se::div(&c, &s);
             let v = t[0].meet(&iv::recip(&iv::tanh(&ea[0])));
             se::with_value(t, v)
         }
-        Asinh | Acosh | Atanh => {
-            let ea = a();
-            let (y0, d) = match f {
-                Asinh => (
-                    iv::asinh(&ea[0]),
-                    se::recip(&se::sqrt(&se::add(&one(n), &sq(&ea)))),
-                ),
-                Acosh => (
-                    iv::acosh(&ea[0]),
-                    se::recip(&se::sqrt(&se::sub(&sq(&ea), &one(n)))),
-                ),
-                _ => (iv::atanh(&ea[0]), se::recip(&se::sub(&one(n), &sq(&ea)))),
-            };
-            se::integrate(&ea, y0, &d)
-        }
-        Asech => eval(&Expr::Call(Acosh, vec![recip_expr(&args[0])]), x, n, ctx),
-        Acsch => eval(&Expr::Call(Asinh, vec![recip_expr(&args[0])]), x, n, ctx),
-        Acoth => eval(&Expr::Call(Atanh, vec![recip_expr(&args[0])]), x, n, ctx),
-        Sqrt => se::sqrt(&a()),
-        Cbrt => pow_rat(&a(), 1, 3),
+        Asinh | Acosh | Atanh => area(f, ea),
+        Asech => area(Acosh, &recip()),
+        Acsch => area(Asinh, &recip()),
+        Acoth => area(Atanh, &recip()),
+        Sqrt => se::sqrt(ea),
+        Cbrt => pow_rat(ea, 1, 3),
         // root(a, d), the language's rule (`graphing::functions::root`,
         // and `interval::elem::root` over boxes), by the degree d's value:
         //
@@ -1132,8 +1157,7 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
         // are the decimals typed": a typed 9007199254740993 is odd, a
         // typed 3.0000000000000001 no integer).
         Root => {
-            let ea = a();
-            let en = eval(&args[1], x, n, ctx);
+            let en = &of[1];
             let k = &en[0];
             // A radicand or a degree defined nowhere: so is the root.
             if ea[0].empty || k.empty {
@@ -1148,11 +1172,7 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
             // −(10³⁰¹ + 1) is odd: review 14, R14-M-04); else by its
             // enclosure over the box: a point is that number, a box
             // holding no integer is nowhere whole.
-            let exact = if varies {
-                None
-            } else {
-                super::exact::eval(&args[1], None, ctx.lits, ctx.vars, ctx.unit)
-            };
+            let exact = exact_constant(&args[1], ctx);
             let whole: Option<rug::Integer> = match &exact {
                 Some(q) => q.is_integer().then(|| q.numer().clone()),
                 None if k.is_point() && k.lo.is_infinite() => {
@@ -1184,9 +1204,9 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
                 }
                 let (p, q) = if d > 0 { (1, d) } else { (-1, -d) };
                 let s = keep(if q == 1 {
-                    se::powi(&ea, p)
+                    se::powi(ea, p)
                 } else {
-                    pow_ratio(&ea, &rug::Integer::from(p), &q)
+                    pow_ratio(ea, &rug::Integer::from(p), &q)
                 });
                 // A varying degree that is this whole number over the box
                 // may be another beside it (root(x, ⌊x⌋) at 2): the value
@@ -1216,80 +1236,67 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
             if varies {
                 // a > 0 and d ≠ 0 on the box, so beside each of its points
                 // too where both have derivatives: e^(ln a / d) there.
-                let s = se::exp(&se::div(&se::ln(&ea), &en));
+                let s = se::exp(&se::div(&se::ln(ea), en));
                 let v = s[0].meet(&value);
                 return se::with_value(s, v);
             }
-            keep(se::pow_real(&ea, &e, value))
+            keep(se::pow_real(ea, &e, value))
         }
-        Ln => se::ln(&a()),
+        Ln => se::ln(ea),
         Log => {
-            let ea = a();
             let ln10 = iv::ln(&Iv::of(10.0));
-            let s = se::scale(&se::ln(&ea), &iv::recip(&ln10));
+            let s = se::scale(&se::ln(ea), &iv::recip(&ln10));
             let v = s[0].meet(&iv::log10(&ea[0]));
             se::with_value(s, v)
         }
-        LogBase => {
-            let eb = a();
-            let ex = eval(&args[1], x, n, ctx);
-            se::div(&se::ln(&ex), &se::ln(&eb))
-        }
-        Exp => se::exp(&a()),
+        LogBase => se::div(&se::ln(&of[1]), &se::ln(ea)),
+        Exp => se::exp(ea),
         Abs => {
-            let ea = a();
             if ea[0].gt(0.0) {
-                ea
+                ea.clone()
             } else if ea[0].lt(0.0) {
-                se::neg(&ea)
+                se::neg(ea)
             } else {
                 let v = iv::abs(&ea[0]);
                 se::only_value_unless(se::constant(v, n), false)
             }
         }
         Floor | Ceil => {
-            let ea = a();
             let a0 = &ea[0];
             let v = if f == Floor {
                 iv::floor(a0)
             } else {
                 iv::ceil(a0)
             };
-            se::step(&ea, v, iv::no_jump(a0, 0.0), || {
-                steady(&args[0], x, ctx, |w| iv::no_jump(w, 0.0))
+            se::step(ea, v, iv::no_jump(a0, 0.0), || {
+                steady(&args[0], x, &beside, |w| iv::no_jump(w, 0.0))
             })
         }
-        Round => {
-            let ea = a();
-            se::step(&ea, iv::round(&ea[0]), iv::no_jump(&ea[0], 0.5), || {
-                steady(&args[0], x, ctx, |w| iv::no_jump(w, 0.5))
-            })
-        }
+        Round => se::step(ea, iv::round(&ea[0]), iv::no_jump(&ea[0], 0.5), || {
+            steady(&args[0], x, &beside, |w| iv::no_jump(w, 0.5))
+        }),
         Sign => {
-            let ea = a();
             let smooth = ea[0].ne0();
-            se::step(&ea, iv::sign(&ea[0]), smooth, || {
-                steady(&args[0], x, ctx, Iv::ne0)
+            se::step(ea, iv::sign(&ea[0]), smooth, || {
+                steady(&args[0], x, &beside, Iv::ne0)
             })
         }
         Mod => {
-            let ea = a();
-            let eb = eval(&args[1], x, n, ctx);
+            let eb = &of[1];
             let v = iv::modulo(&ea[0], &eb[0]);
             let ratio = iv::div(&ea[0], &eb[0]);
             let q = iv::floor(&ratio);
             if v.cont && q.cont && q.is_point() && iv::no_jump(&ratio, 0.0) {
                 let k = se::constant(q, n);
-                let s = se::sub(&ea, &se::mul(&eb, &k));
+                let s = se::sub(ea, &se::mul(eb, &k));
                 let v2 = s[0].meet(&v);
                 return se::with_value(s, v2);
             }
             se::only_value_unless(se::constant(v, n), false)
         }
         Min | Max => {
-            let mut acc = eval(&args[0], x, n, ctx);
-            for (i, b) in args.iter().enumerate().skip(1) {
-                let eb = eval(b, x, n, ctx);
+            let mut acc = ea.clone();
+            for (i, eb) in of.iter().enumerate().skip(1) {
                 let (lo_a, lo_b) = (&acc[0], &eb[0]);
                 let mut pick_a = if f == Min {
                     lo_a.hi < lo_b.lo
@@ -1304,7 +1311,7 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
                 // The enclosures overlap (x + 1 + |x − 3| against x on
                 // (−∞, 3): ∞ − ∞): the difference's sign, by its slope.
                 if !(pick_a || pick_b)
-                    && let Some(a_bigger) = monotone_sign(f, &args[..i], b, &acc, &eb, x, ctx)
+                    && let Some(a_bigger) = monotone_sign(f, &args[..=i], &acc, eb, x, &beside)
                 {
                     if a_bigger == (f == Max) {
                         pick_a = true;
@@ -1313,9 +1320,9 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
                     }
                 }
                 acc = if pick_a && !lo_a.empty && !lo_b.empty {
-                    se::winner(acc, &eb)
+                    se::winner(acc, eb)
                 } else if pick_b && !lo_a.empty && !lo_b.empty {
-                    se::winner(eb, &acc)
+                    se::winner(eb.clone(), &acc)
                 } else {
                     let v = if f == Min {
                         iv::min2(lo_a, lo_b)
@@ -1327,10 +1334,61 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
             }
             acc
         }
-        Factorial | DoubleFactorial | NCr | NPr => {
-            se::only_value_unless(se::constant(Iv::unknown(), n), false)
-        }
+        Factorial | DoubleFactorial | NCr | NPr => unreachable!("not read"),
     }
+}
+
+/// arcsin, arccos, arctan or arccot, in the angle unit.
+fn arc(f: Func, ea: &S, unit: Unit) -> S {
+    use Func::*;
+    let n = se::order(ea);
+    let (y0, d) = match f {
+        Asin => (
+            iv::asin(&ea[0]),
+            se::recip(&se::sqrt(&se::sub(&one(n), &sq(ea)))),
+        ),
+        Acos => (
+            iv::acos(&ea[0]),
+            se::neg(&se::recip(&se::sqrt(&se::sub(&one(n), &sq(ea))))),
+        ),
+        Atan => (iv::atan(&ea[0]), se::recip(&se::add(&one(n), &sq(ea)))),
+        _ => (
+            iv::acot(&ea[0]),
+            se::neg(&se::recip(&se::add(&one(n), &sq(ea)))),
+        ),
+    };
+    let s = from_rad(&se::integrate(ea, y0, &d), unit);
+    // The value rounded in the unit itself (arctan(−∞) = −90°
+    // exactly).
+    let which = match f {
+        Asin => 's',
+        Acos => 'c',
+        Atan => 't',
+        _ => return s,
+    };
+    if unit == Unit::Radians {
+        return s;
+    }
+    let v = s[0].meet(&iv::ainv_unit(&ea[0], unit, which));
+    se::with_value(s, v)
+}
+
+/// arsinh, arcosh or artanh.
+fn area(f: Func, ea: &S) -> S {
+    use Func::*;
+    let n = se::order(ea);
+    let (y0, d) = match f {
+        Asinh => (
+            iv::asinh(&ea[0]),
+            se::recip(&se::sqrt(&se::add(&one(n), &sq(ea)))),
+        ),
+        Acosh => (
+            iv::acosh(&ea[0]),
+            se::recip(&se::sqrt(&se::sub(&sq(ea), &one(n)))),
+        ),
+        _ => (iv::atanh(&ea[0]), se::recip(&se::sub(&one(n), &sq(ea)))),
+    };
+    se::integrate(ea, y0, &d)
 }
 
 /// A step's argument `a` on a neighbourhood of the box: its enclosure over
@@ -1340,7 +1398,12 @@ fn call(f: Func, args: &[Expr], x: &S, n: usize, ctx: &Ctx<'_>) -> S {
 /// derivatives (0) exist throughout, whether or not `a`'s own do (⌊|x| +
 /// 0.5⌋ at 0: |x| has no derivative there, but stays within [0, 0.5)
 /// beside it). (x is the variable's series: its value is the box.)
-fn steady(a: &Expr, x: &S, ctx: &Ctx<'_>, clear: impl Fn(&Iv) -> bool) -> bool {
+fn steady(
+    a: &Expr,
+    x: &S,
+    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
+    clear: impl Fn(&Iv) -> bool,
+) -> bool {
     let b = &x[0];
     if !b.bounded() {
         return false;
@@ -1348,13 +1411,12 @@ fn steady(a: &Expr, x: &S, ctx: &Ctx<'_>, clear: impl Fn(&Iv) -> bool) -> bool {
     let (mut lo, mut hi) = (b.lo.clone(), b.hi.clone());
     lo.next_down();
     hi.next_up();
-    let w = eval(a, &se::var(Iv::new(lo, hi), 0), 0, ctx)[0].clone();
-    !w.empty && w.cont && clear(&w)
+    beside(a, Iv::new(lo, hi)).is_some_and(|w| !w.empty && w.cont && clear(&w))
 }
 
 /// The strict sign of d = a − b throughout x's box (true: positive),
-/// where the enclosures of a and b overlap, `a` being min or max of
-/// `prefix` and `b` the next argument: d differentiable throughout the box
+/// where the enclosures of a and b overlap, b being the last of `args` and
+/// `a` the min or max of those before it: d differentiable throughout the box
 /// (an interval) with a slope of one sign there is monotone on it, so it
 /// lies between its values at the box's ends. With d′ ≥ 0, d ≤ d(hi): d
 /// is negative throughout if d(hi) is, and positive if d(lo) is; with d′ ≤
@@ -1365,12 +1427,11 @@ fn steady(a: &Expr, x: &S, ctx: &Ctx<'_>, clear: impl Fn(&Iv) -> bool) -> bool {
 /// the box's right end.)
 fn monotone_sign(
     f: Func,
-    prefix: &[Expr],
-    b: &Expr,
+    args: &[Expr],
     ea: &S,
     eb: &S,
     x: &S,
-    ctx: &Ctx<'_>,
+    beside: impl Fn(&Expr, Iv) -> Option<Iv>,
 ) -> Option<bool> {
     let bx = &x[0];
     if se::order(ea) == 0 || bx.empty || bx.is_point() {
@@ -1383,13 +1444,14 @@ fn monotone_sign(
     let (up, down) = (d[1].ge(0.0), d[1].le(0.0));
     let lo_in = bx.lo.is_finite() && !(bx.pos && bx.lo <= 0);
     let hi_in = bx.hi.is_finite() && !(bx.neg && bx.hi >= 0);
-    let a = match prefix {
+    let (b, before) = args.split_last()?;
+    let a = match before {
         [one] => one.clone(),
-        _ => Expr::Call(f, prefix.to_vec()),
+        _ => Expr::Call(f, before.to_vec()),
     };
     let at = |p: &rug::Float| -> Option<Iv> {
-        let xs = se::var(Iv::point(p.clone()), 0);
-        let v = iv::sub(&eval(&a, &xs, 0, ctx)[0], &eval(b, &xs, 0, ctx)[0]);
+        let at_p = |e| beside(e, Iv::point(p.clone()));
+        let v = iv::sub(&at_p(&a)?, &at_p(b)?);
         (!v.empty && v.def).then_some(v)
     };
     // Negative throughout: at the end where d is largest.
@@ -1415,8 +1477,4 @@ fn monotone_sign(
         return Some(true);
     }
     None
-}
-
-fn recip_expr(a: &Expr) -> Expr {
-    Expr::Bin(BinOp::Div, Box::new(Expr::exact(1.0)), Box::new(a.clone()))
 }

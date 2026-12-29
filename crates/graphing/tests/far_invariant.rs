@@ -500,6 +500,17 @@ fn decimal(v: f64) -> String {
     }
 }
 
+/// What is still to do for a program: so deep in others.
+enum Step {
+    Core(u32),
+    /// Another operand: far, or within reach.
+    Other(u32),
+    /// One more operation on the last one done.
+    Transform(u32),
+    /// This operation on the last two.
+    Join(u64),
+}
+
 /// One case: a program built node by node, each checked as it is made.
 struct Case {
     rng: Rng,
@@ -1039,8 +1050,56 @@ impl Case {
     }
 
     /// A value far out, mostly.
-    fn core(&mut self, depth: u32) -> Built {
-        match self.rng.below(10) {
+    fn core(&mut self) -> Built {
+        self.built(Vec::new(), Step::Core(0))
+    }
+
+    /// One more operation on f.
+    fn transform(&mut self, f: Built) -> Built {
+        self.built(vec![f], Step::Transform(0))
+    }
+
+    /// What comes of `first`, given what is `done`.
+    fn built(&mut self, mut done: Vec<Built>, first: Step) -> Built {
+        const DONE: &str = "its operands are done";
+        let mut todo = vec![first];
+        while let Some(step) = todo.pop() {
+            match step {
+                Step::Core(depth) => match self.simple_core(depth) {
+                    Some(f) => done.push(f),
+                    None => todo.extend([Step::Transform(depth + 1), Step::Core(depth + 1)]),
+                },
+                Step::Other(depth) => {
+                    if self.rng.chance(0.5) {
+                        todo.push(Step::Core(depth + 1));
+                    } else {
+                        done.push(self.within());
+                    }
+                }
+                Step::Transform(depth) => {
+                    let f = done.pop().expect(DONE);
+                    let way = self.rng.below(17);
+                    if !(9..=13).contains(&way) {
+                        done.push(self.transformed(way, f));
+                        continue;
+                    }
+                    // (11 is a sum of one sign.)
+                    let f = if way == 11 { self.positive(f) } else { f };
+                    done.push(f);
+                    todo.extend([Step::Join(way), Step::Other(depth)]);
+                }
+                Step::Join(way) => {
+                    let (g, f) = (done.pop().expect(DONE), done.pop().expect(DONE));
+                    done.push(self.joined(way, f, g));
+                }
+            }
+        }
+        done.pop().expect(DONE)
+    }
+
+    /// One, or none if it is to be another one transformed.
+    fn simple_core(&mut self, depth: u32) -> Option<Built> {
+        Some(match self.rng.below(10) {
             0..=3 => {
                 let b = self.near_one();
                 if self.rng.chance(0.3) {
@@ -1066,12 +1125,9 @@ impl Case {
             5 | 6 => self.exp_far(),
             7 => self.counts(),
             8 => self.within(),
-            _ if depth < 2 => {
-                let f = self.core(depth + 1);
-                self.transform(f, depth + 1)
-            }
+            _ if depth < 2 => return None,
             _ => self.exp_far(),
-        }
+        })
     }
 
     /// A small power of a far value aimed at the 2⁵³-binade edge, or
@@ -1111,21 +1167,16 @@ impl Case {
         self.op1("neg/abs", text, f, |r| Truth::Is(r.abs()))
     }
 
-    /// Another operand: far, or within reach.
-    fn other(&mut self, depth: u32) -> Built {
-        if self.rng.chance(0.5) {
-            self.core(depth + 1)
-        } else {
-            self.within()
-        }
+    fn positive(&mut self, f: Built) -> Built {
+        if f.positive() { f } else { self.abs(&f) }
     }
 
-    /// One more operation on f.
-    fn transform(&mut self, f: Built, depth: u32) -> Built {
-        match self.rng.below(17) {
+    /// The operation `way` on f alone.
+    fn transformed(&mut self, way: u64, f: Built) -> Built {
+        match way {
             0..=2 => self.aimed(&f),
             3 => {
-                let a = if f.positive() { f } else { self.abs(&f) };
+                let a = self.positive(f);
                 let k = self.rng.range(1, 300);
                 let s = if self.rng.chance(0.5) { "-" } else { "" };
                 let tv: f64 = format!("{s}1e-{k}").parse().unwrap();
@@ -1154,7 +1205,7 @@ impl Case {
                 self.pow(&a, Expo::Ratio(p, q))
             }
             6 => {
-                let a = if f.positive() { f } else { self.abs(&f) };
+                let a = self.positive(f);
                 let q = *self.rng.pick(&[3i128, 7, 1_000_003]);
                 let p = self.rng.range(1_000_001, 1_000_000_000_000) as i128;
                 let g = gcd(p, q);
@@ -1175,59 +1226,12 @@ impl Case {
             }
             8 => {
                 if self.rng.chance(0.5) {
-                    let a = if f.positive() { f } else { self.abs(&f) };
+                    let a = self.positive(f);
                     let text = format!("sqrt({})", a.text);
                     self.op1("root", text, &a, |r| pow_mag(r, &fl(0.5)))
                 } else {
                     let text = format!("cbrt({})", f.text);
                     self.op1("root", text, &f, |r| root(r, 3.0))
-                }
-            }
-            9 => {
-                let g = self.other(depth);
-                if self.rng.chance(0.5) {
-                    self.mul(&f, &g)
-                } else {
-                    self.mul(&g, &f)
-                }
-            }
-            10 => {
-                let g = self.other(depth);
-                match self.rng.below(3) {
-                    0 => self.div(&f, &g),
-                    1 => self.div(&g, &f),
-                    _ => {
-                        let one = self.leaf("1".into(), 1.0, false);
-                        self.div(&one, &f)
-                    }
-                }
-            }
-            11 => {
-                // A sum of one sign.
-                let a = if f.positive() { f } else { self.abs(&f) };
-                let g = self.other(depth);
-                let b = if g.positive() { g } else { self.abs(&g) };
-                if self.rng.chance(0.5) {
-                    self.add(&a, &b)
-                } else {
-                    self.add(&b, &a)
-                }
-            }
-            12 => {
-                let g = self.other(depth);
-                if self.rng.chance(0.5) {
-                    self.sub(&f, &g)
-                } else {
-                    self.sub(&g, &f)
-                }
-            }
-            13 => {
-                let g = self.other(depth);
-                let max = self.rng.chance(0.5);
-                if self.rng.chance(0.5) {
-                    self.minmax(max, &f, &g)
-                } else {
-                    self.minmax(max, &g, &f)
                 }
             }
             14 => {
@@ -1246,10 +1250,54 @@ impl Case {
         }
     }
 
+    /// The operation `way` on f and g, in either order.
+    fn joined(&mut self, way: u64, f: Built, g: Built) -> Built {
+        match way {
+            9 => {
+                if self.rng.chance(0.5) {
+                    self.mul(&f, &g)
+                } else {
+                    self.mul(&g, &f)
+                }
+            }
+            10 => match self.rng.below(3) {
+                0 => self.div(&f, &g),
+                1 => self.div(&g, &f),
+                _ => {
+                    let one = self.leaf("1".into(), 1.0, false);
+                    self.div(&one, &f)
+                }
+            },
+            11 => {
+                let g = self.positive(g);
+                if self.rng.chance(0.5) {
+                    self.add(&f, &g)
+                } else {
+                    self.add(&g, &f)
+                }
+            }
+            12 => {
+                if self.rng.chance(0.5) {
+                    self.sub(&f, &g)
+                } else {
+                    self.sub(&g, &f)
+                }
+            }
+            _ => {
+                let max = self.rng.chance(0.5);
+                if self.rng.chance(0.5) {
+                    self.minmax(max, &f, &g)
+                } else {
+                    self.minmax(max, &g, &f)
+                }
+            }
+        }
+    }
+
     /// f against a value near its own: e^c with c·log₂e a hair from
     /// log₂ f, by difference, sign, min or max.
     fn near(&mut self, f: Built) -> Built {
-        let a = if f.positive() { f } else { self.abs(&f) };
+        let a = self.positive(f);
         let l = a
             .input()
             .and_then(|r| r.log2().map(Float::to_f64))
@@ -1308,12 +1356,12 @@ fn show(t: &Truth) -> String {
 /// One case's program, checked node by node.
 fn run_case(seed: u64, index: u64) -> Case {
     let mut c = Case::new(seed, index);
-    let mut f = c.core(0);
+    let mut f = c.core();
     for _ in 0..c.rng.range(0, 4) {
         if c.failure.is_some() {
             break;
         }
-        f = c.transform(f, 0);
+        f = c.transform(f);
     }
     if c.failure.is_none() && c.rng.chance(0.3) {
         c.near(f);

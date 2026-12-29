@@ -686,9 +686,9 @@ fn numbers_that_share_a_double_are_two_arguments() {
     assert_eq!(nodes("floor(x+0.1)-floor(x+0.1000000000000000001)=y"), 2);
     assert_eq!(nodes("floor(x+0.1)-floor(0.10+x)=y"), 1);
     let near = Expr::Num(0.1, Lit::Near);
-    assert!(!same_tree(&near, &near));
-    let sin = Expr::call1(Func::Sin, near);
-    assert!(!same_tree(&sin, &sin));
+    for e in [near.flat(), Expr::call1(Func::Sin, near).flat()] {
+        assert!(!same_tree(e.part(), e.part()));
+    }
 }
 
 #[test]
@@ -760,7 +760,7 @@ fn nesting_remainders_does_not_double_the_cut_argument_at_each_step() {
         let cuts = Cuts::new(&tree(&text), &CompileOptions::default()).unwrap();
         cuts.sites
             .iter()
-            .map(|s| cuts.tree(s.arg).depth_and_size().1)
+            .map(|s| cuts.tree(s.arg).part().size())
             .max()
             .unwrap()
     };
@@ -978,21 +978,22 @@ mod oracle {
     const BITS: u32 = 400;
 
     /// F at a point.
-    enum At {
+    type At = Result<Real, No>;
+
+    /// Why it has no value there.
+    enum No {
         Undefined,
         /// Too near a jump or a pole for its digits.
         Unsure,
-        Is(Real),
     }
 
-    #[derive(Clone)]
     struct Real {
         q: Rational,
         exact: bool,
     }
 
     fn exact(q: Rational) -> At {
-        At::Is(Real { q, exact: true })
+        Ok(Real { q, exact: true })
     }
 
     fn rational(v: f64) -> Rational {
@@ -1008,14 +1009,14 @@ mod oracle {
         /// `q`, computed from the numbers `from`.
         fn of(q: Rational, from: &[&Real]) -> At {
             let exact = from.iter().all(|r| r.exact);
-            At::Is(Real { q, exact })
+            Ok(Real { q, exact })
         }
 
         /// By a function of MPFR's.
         fn rounded(&self, f: impl Fn(Float) -> Float) -> At {
             match f(Float::with_val(BITS, &self.q)).to_rational() {
-                Some(q) => At::Is(Real { q, exact: false }),
-                None => At::Unsure,
+                Some(q) => Ok(Real { q, exact: false }),
+                None => Err(No::Unsure),
             }
         }
 
@@ -1027,9 +1028,9 @@ mod oracle {
                 .flatten()
                 .any(|e| self.near(&Rational::from(*e)))
             {
-                At::Unsure
+                Err(No::Unsure)
             } else if self.q < lo || hi.is_some_and(|hi| self.q > hi) {
-                At::Undefined
+                Err(No::Undefined)
             } else {
                 self.rounded(f)
             }
@@ -1043,48 +1044,54 @@ mod oracle {
         fn step(&self, f: impl Fn(Rational) -> Rational) -> At {
             let half = Rational::from(&self.q * 2u32).round() / 2u32;
             if self.near(&half) {
-                return At::Unsure;
+                return Err(No::Unsure);
             }
             exact(f(self.q.clone()))
         }
 
         fn over(&self, d: &Real) -> At {
             if d.near(&Rational::new()) {
-                At::Unsure
+                Err(No::Unsure)
             } else if d.q == 0 {
-                At::Undefined
+                Err(No::Undefined)
             } else {
                 Real::of(Rational::from(&self.q / &d.q), &[self, d])
             }
         }
     }
 
-    fn at(e: &Expr, x: &Rational, y: &Rational) -> At {
-        let go = |e: &Expr| at(e, x, y);
-        // The value of an operand, or what F is for the want of one.
-        macro_rules! real {
-            ($e:expr) => {
-                match $e {
-                    At::Is(r) => r,
-                    other => return other,
-                }
-            };
-        }
-        match e {
-            Expr::X => exact(x.clone()),
-            Expr::Y => exact(y.clone()),
-            Expr::Num(v, Lit::Exact) => exact(rational(*v)),
+    /// (The first operand without a value decides, undefined or unsure: the
+    /// others aren't checked.)
+    fn at(e: flat::Part<'_>, x: &Rational, y: &Rational) -> At {
+        e.up(|e, below| match e.view() {
+            View::X => exact(x.clone()),
+            View::Y => exact(y.clone()),
+            View::Num(v, Lit::Exact) => exact(rational(v)),
             // (A literal folded to a number that is no double.)
-            Expr::Num(..) => At::Unsure,
-            Expr::Neg(a) => {
-                let a = real!(go(a));
+            View::Num(..) => Err(No::Unsure),
+            View::Neg(_) => {
+                let a = below.one();
                 Real::of(Rational::from(-&a.q), &[&a])
             }
-            Expr::Bin(BinOp::Pow, a, n) => {
-                let a = real!(go(a));
-                let Expr::Num(n, Lit::Exact) = **n else {
-                    unreachable!("a whole exponent")
-                };
+            View::Bin(op, ..) => binary(op, below.two()),
+            View::Call(Func::Mod, _) => {
+                let (a, b) = below.two();
+                let k = a.over(&b)?.step(|q| q.floor())?;
+                Real::of(&a.q - &b.q * k.q, &[&a, &b])
+            }
+            View::Call(f, _) => call(f, &below.one()),
+            _ => unreachable!("not made here"),
+        })
+    }
+
+    fn binary(op: BinOp, (a, b): (Real, Real)) -> At {
+        match op {
+            BinOp::Add => Real::of(Rational::from(&a.q + &b.q), &[&a, &b]),
+            BinOp::Sub => Real::of(Rational::from(&a.q - &b.q), &[&a, &b]),
+            BinOp::Mul => Real::of(Rational::from(&a.q * &b.q), &[&a, &b]),
+            BinOp::Div => a.over(&b),
+            BinOp::Pow => {
+                let n = b.q.to_f64();
                 let mut p = Real {
                     q: Rational::from(1),
                     exact: a.exact,
@@ -1092,54 +1099,36 @@ mod oracle {
                 for _ in 0..n.abs() as u32 {
                     p.q *= &a.q;
                 }
+                if n > 0.0 {
+                    return Ok(p);
+                }
                 let one = Real {
                     q: Rational::from(1),
                     exact: true,
                 };
-                if n > 0.0 {
-                    return At::Is(p);
-                }
                 // (0⁰ is undefined, as 0⁻¹ is.)
-                real!(one.over(&a));
+                one.over(&a)?;
                 one.over(&p)
             }
-            Expr::Bin(op, a, b) => {
-                // (Undefined wins over unsure: neither is checked.)
-                let (a, b) = (real!(go(a)), real!(go(b)));
-                match op {
-                    BinOp::Add => Real::of(Rational::from(&a.q + &b.q), &[&a, &b]),
-                    BinOp::Sub => Real::of(Rational::from(&a.q - &b.q), &[&a, &b]),
-                    BinOp::Mul => Real::of(Rational::from(&a.q * &b.q), &[&a, &b]),
-                    _ => a.over(&b),
-                }
-            }
-            Expr::Call(f, args) => {
-                let a = real!(go(&args[0]));
-                match f {
-                    Func::Floor => a.step(|q| q.floor()),
-                    Func::Ceil => a.step(|q| q.ceil()),
-                    Func::Round => a.step(|q| q.round()),
-                    Func::Sign => a.step(|q| q.signum()),
-                    Func::Abs => Real::of(a.q.clone().abs(), &[&a]),
-                    Func::Sqrt => a.on_domain(0, None, Float::sqrt),
-                    Func::Asin => a.on_domain(-1, Some(1), Float::asin),
-                    Func::Acosh => a.on_domain(1, None, Float::acosh),
-                    Func::Sin => a.rounded(Float::sin),
-                    Func::Tan => a.rounded(Float::tan),
-                    Func::Sec => a.rounded(Float::sec),
-                    Func::Csc if a.q == 0 && a.exact => At::Undefined,
-                    Func::Csc => a.rounded(Float::csc),
-                    Func::Cot if a.q == 0 && a.exact => At::Undefined,
-                    Func::Cot => a.rounded(Float::cot),
-                    Func::Mod => {
-                        let b = real!(go(&args[1]));
-                        let q = real!(a.over(&b));
-                        let k = real!(q.step(|q| q.floor()));
-                        Real::of(&a.q - &b.q * k.q, &[&a, &b])
-                    }
-                    _ => unreachable!("not made here"),
-                }
-            }
+        }
+    }
+
+    fn call(f: Func, a: &Real) -> At {
+        match f {
+            Func::Floor => a.step(|q| q.floor()),
+            Func::Ceil => a.step(|q| q.ceil()),
+            Func::Round => a.step(|q| q.round()),
+            Func::Sign => a.step(|q| q.signum()),
+            Func::Abs => Real::of(a.q.clone().abs(), &[a]),
+            Func::Sqrt => a.on_domain(0, None, Float::sqrt),
+            Func::Asin => a.on_domain(-1, Some(1), Float::asin),
+            Func::Acosh => a.on_domain(1, None, Float::acosh),
+            Func::Sin => a.rounded(Float::sin),
+            Func::Tan => a.rounded(Float::tan),
+            Func::Sec => a.rounded(Float::sec),
+            Func::Csc | Func::Cot if a.q == 0 && a.exact => Err(No::Undefined),
+            Func::Csc => a.rounded(Float::csc),
+            Func::Cot => a.rounded(Float::cot),
             _ => unreachable!("not made here"),
         }
     }
@@ -1148,9 +1137,9 @@ mod oracle {
     /// isn't known.
     fn right(p: &DecInterval, v: &At) -> Option<bool> {
         let r = match v {
-            At::Undefined => return Some(p.dec < Dec::Def),
-            At::Unsure => return None,
-            At::Is(r) => r,
+            Err(No::Undefined) => return Some(p.dec < Dec::Def),
+            Err(No::Unsure) => return None,
+            Ok(r) => r,
         };
         if p.is_empty() {
             return Some(false);
@@ -1170,12 +1159,13 @@ mod oracle {
     /// edges.
     fn missed(cuts: &Cuts, f: &Expr, r: &Rect) -> Option<(f64, f64)> {
         let (inner, edges) = parts_of(cuts, f, r);
+        let flat = f.flat();
         const N: u32 = 8;
         let on = |iv: Interval, k: u32| iv.lo() + (iv.hi() - iv.lo()) * f64::from(k) / f64::from(N);
         for i in 0..N {
             for j in 0..N {
                 let (x, y) = (on(r.x, i), on(r.y, j));
-                let v = at(f, &rational(x), &rational(y));
+                let v = at(flat.part(), &rational(x), &rational(y));
                 // (No width, no edges.)
                 let edge = (i == 0 && !r.x.is_point()) || (j == 0 && !r.y.is_point());
                 let mut all = inner.iter().chain(edges.iter().filter(|_| edge));
@@ -1198,31 +1188,48 @@ mod oracle {
             (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
         }
 
-        /// A tree of operations with cuts and without. Often one that was
-        /// made before, so that its cuts are met twice.
-        fn tree(&mut self, depth: usize, made: &mut Vec<Expr>) -> Expr {
-            if !made.is_empty() && self.below(4) == 0 {
-                return made[self.below(made.len())].clone();
+        fn leaf(&mut self) -> Expr {
+            match self.below(9) {
+                0..=2 => Expr::X,
+                3..=5 => Expr::Y,
+                k => Expr::num((k - 5) as f64),
             }
-            if depth == 0 {
-                let k = self.below(9);
-                return match k {
-                    0..=2 => Expr::X,
-                    3..=5 => Expr::Y,
-                    _ => Expr::num((k - 5) as f64),
-                };
+        }
+
+        /// A tree of operations with cuts and without, made from the leaves
+        /// up. Often a part is one that was made before, so that its cuts are
+        /// met twice.
+        fn tree(&mut self, depth: usize) -> Expr {
+            let mut made: Vec<Expr> = Vec::new();
+            let mut parts: Vec<Expr> = (0..1 << depth).map(|_| self.leaf()).collect();
+            while parts.len() > 1 {
+                let (pairs, _) = parts.as_chunks();
+                let next = pairs.iter().map(|[a, b]| {
+                    if !made.is_empty() && self.below(4) == 0 {
+                        return made[self.below(made.len())].clone();
+                    }
+                    let e = self.operation(a, b);
+                    made.push(e.clone());
+                    e
+                });
+                parts = next.collect();
             }
-            let a = self.tree(depth - 1, made);
-            let e = match self.below(22) {
+            parts.remove(0)
+        }
+
+        /// One of `a`, or of both.
+        fn operation(&mut self, a: &Expr, b: &Expr) -> Expr {
+            let a = a.clone();
+            match self.below(22) {
                 k @ 0..=8 => {
                     let ops = [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div];
-                    Expr::bin(ops[k % 4], a, self.tree(depth - 1, made))
+                    Expr::bin(ops[k % 4], a, b.clone())
                 }
                 9 => {
                     let n = [-3.0, -2.0, -1.0, 0.0, 2.0, 3.0][self.below(6)];
                     Expr::bin(BinOp::Pow, a, Expr::num(n))
                 }
-                10 | 11 => Expr::Call(Func::Mod, vec![a, self.tree(depth - 1, made)]),
+                10 | 11 => Expr::Call(Func::Mod, vec![a, b.clone()]),
                 k @ 20.. => {
                     let ends = [Func::Sqrt, [Func::Asin, Func::Acosh][self.below(2)]];
                     Expr::call1(ends[k - 20], a)
@@ -1240,9 +1247,7 @@ mod oracle {
                     ];
                     Expr::call1(functions[k - 12], a)
                 }
-            };
-            made.push(e.clone());
-            e
+            }
         }
 
         /// A cell of the plotter's grid, not far from 0; now and then one
@@ -1269,7 +1274,7 @@ mod oracle {
         let mut with_cuts = 0;
         for n in 0..trees {
             let depth = 2 + n % 3;
-            let f = rng.tree(depth, &mut Vec::new());
+            let f = rng.tree(depth);
             let f = fold_literals(&f, &CompileOptions::default());
             let Some(cuts) = Cuts::new(&f, &CompileOptions::default()) else {
                 continue;

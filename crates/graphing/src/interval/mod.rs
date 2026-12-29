@@ -22,10 +22,11 @@ mod arith;
 mod dec;
 pub mod elem;
 mod literal;
+mod series;
 mod taylor;
 
 pub use arith::Interval;
 pub use dec::{Dec, DecInterval};
-pub(crate) use taylor::apply;
-pub use taylor::{Ctx, Series, derivs_valid, enclose, taylor};
-pub(crate) use taylor::{typed_odd, unit_scale};
+pub use series::Series;
+pub use taylor::{Ctx, derivs_valid, enclose, taylor};
+pub(crate) use taylor::{apply, is_odd, series, unit_scale};

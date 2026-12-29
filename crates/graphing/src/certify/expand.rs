@@ -23,10 +23,10 @@
 //! [`Claim::TailLine`]: super::cert::Claim::TailLine
 
 use super::fun::Fun;
-use crate::ast::{BinOp, Constant, Expr, Func};
-use crate::flat::{Asks, Below, Part, View};
+use crate::ast::{BinOp, Constant, Func};
+use crate::flat::{Asks, Below, Expr, Part, View};
 use crate::functions::TrigUnit;
-use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, taylor};
+use crate::interval::{Ctx, Dec, DecInterval, Interval, elem, series};
 
 /// Coefficients are kept below t^P.
 const P: i32 = 4;
@@ -291,7 +291,7 @@ impl<'a> Ex<'a> {
 
     /// g(u) for g's tree in x (smooth where u goes), u bounded on T:
     /// g's series at u₀ with Lagrange's remainder over u's values.
-    fn compose(&self, g: &Expr, u: &Tm) -> Option<Tm> {
+    fn compose(&self, g: Part<'_>, u: &Tm) -> Option<Tm> {
         if u.lo < 0 && u.c.iter().take((-u.lo) as usize).any(|c| !exact_zero(*c)) {
             return None;
         }
@@ -303,12 +303,12 @@ impl<'a> Ex<'a> {
         }
         let sigma = sigma.trim();
         let s_range = self.range(&sigma)?;
-        let gs = taylor(g, u0, J, &self.ctx);
+        let gs = series(g, u0, J, &self.ctx);
         if !super::fun::usable(&gs, J) || gs.iter().any(|c| !c.iv.is_bounded()) {
             return None;
         }
         let over = u0.hull(u0 + s_range);
-        let gr = taylor(g, over, J + 1, &self.ctx);
+        let gr = series(g, over, J + 1, &self.ctx);
         if !super::fun::usable(&gr, J + 1) || !gr[J + 1].iv.is_bounded() {
             return None;
         }
@@ -332,13 +332,13 @@ impl<'a> Ex<'a> {
     }
 
     fn tree(f: Func) -> Expr {
-        Expr::Call(f, vec![Expr::X])
+        Expr::call(f, Expr::x().part())
     }
 
     fn recip(&self, u: &Tm) -> Option<Tm> {
         let (m, c, v) = self.factor(u)?;
-        let inv = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::X);
-        let w = self.compose(&inv, &v)?;
+        let inv = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::x().part());
+        let w = self.compose(inv.part(), &v)?;
         Some(Ex::shift(&Ex::scale(&w, c.recip()), -m))
     }
 
@@ -349,7 +349,7 @@ impl<'a> Ex<'a> {
 
     /// uᵏ for k = n/d (`odd`: d odd, so a negative u has a real power):
     /// |c|ᵏ·|t|^(mk)·(u/(c·tᵐ))ᵏ, with u's sign.
-    fn power(&self, u: &Tm, n: i64, d: i64, k: &Expr) -> Option<Tm> {
+    fn power(&self, u: &Tm, n: i64, d: i64, k: Part<'_>) -> Option<Tm> {
         if n == 0 {
             return Some(Tm::constant(Interval::point(1.0)));
         }
@@ -377,8 +377,8 @@ impl<'a> Ex<'a> {
             return None;
         }
         // (A whole k is exact as written; a ratio as its value.)
-        let g = Expr::bin(BinOp::Pow, Expr::X, k.clone());
-        let w = self.compose(&g, &v)?;
+        let g = Expr::bin(BinOp::Pow, Expr::x(), k);
+        let w = self.compose(g.part(), &v)?;
         let mut s = self.t_sign(e);
         if neg && n % 2 != 0 {
             s = -s;
@@ -396,7 +396,7 @@ impl<'a> Ex<'a> {
     }
 
     fn exp(&self, u: &Tm) -> Option<Tm> {
-        if let Some(t) = self.compose(&Ex::tree(Func::Exp), u) {
+        if let Some(t) = self.compose(Ex::tree(Func::Exp).part(), u) {
             return Some(t);
         }
         // u → −∞: |u| ≥ κ/|t| on T (|t| ≤ 1), so e^u/|t|^P ≤ e^(−κM)·M^P
@@ -429,8 +429,8 @@ impl<'a> Ex<'a> {
     /// The expansion of `e` over the tail, its orders within
     /// [`MAX_ORDER`]: each node's are sums of a few of its operands', so
     /// none overflows.
-    pub fn of(&self, e: &Expr) -> Option<Tm> {
-        e.flat().part().up_some_by(
+    pub(crate) fn of(&self, e: Part<'_>) -> Option<Tm> {
+        e.up_some_by(
             |e| self.asks(e),
             |e, below: Below<'_, Tm>| {
                 self.combine(e, below)
@@ -457,10 +457,9 @@ impl<'a> Ex<'a> {
 
     /// The constant `e`, defined and bounded.
     fn fixed(&self, e: Part<'_>) -> Option<Tm> {
-        let e = &e.tree();
         // (Literals and sliders alone by their exact value.)
         let v = crate::compile::typed_enclosure(e, &self.ctx.opts)
-            .unwrap_or_else(|| taylor(e, Interval::point(0.0), 0, &self.ctx)[0]);
+            .unwrap_or_else(|| series(e, Interval::point(0.0), 0, &self.ctx)[0]);
         if v.is_empty() || v.dec < Dec::Def || !v.iv.is_bounded() {
             return None;
         }
@@ -507,18 +506,17 @@ impl<'a> Ex<'a> {
                 (below.one(), Tm::constant(Interval::point(1.0)))
             } else {
                 let (u, v) = below.two();
-                (v, self.compose(&Ex::tree(Func::Ln), &u)?)
+                (v, self.compose(Ex::tree(Func::Ln).part(), &u)?)
             };
             return self.exp(&self.mul(&v, &ln_a));
         }
         let u = below.one();
-        let b = b.tree();
-        if let Some((n, d)) = crate::compile::syntactic_rational(&b, crate::compile::Reading::Typed)
-        {
-            return self.power(&u, i64::from(n), i64::from(d), &b);
+        let typed = crate::compile::syntactic_rational(b, crate::compile::Reading::Typed);
+        if let Some((n, d)) = typed {
+            return self.power(&u, i64::from(n), i64::from(d), b);
         }
         // Another constant exponent: a base tending to a positive value.
-        self.compose(&Expr::bin(BinOp::Pow, Expr::X, b), &u)
+        self.compose(Expr::bin(BinOp::Pow, Expr::x(), b).part(), &u)
     }
 
     fn call(&self, func: Func, u: Tm) -> Option<Tm> {
@@ -526,12 +524,12 @@ impl<'a> Ex<'a> {
         match func {
             Func::Exp => self.exp(&u),
             Func::Sqrt => {
-                let half = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::exact(2.0));
-                self.power(&u, 1, 2, &half)
+                let half = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::exact(2.0).part());
+                self.power(&u, 1, 2, half.part())
             }
             Func::Cbrt => {
-                let third = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::exact(3.0));
-                self.power(&u, 1, 3, &third)
+                let third = Expr::bin(BinOp::Div, Expr::exact(1.0), Expr::exact(3.0).part());
+                self.power(&u, 1, 3, third.part())
             }
             Func::Abs => {
                 let (m, c, v) = self.factor(&u)?;
@@ -555,7 +553,7 @@ impl<'a> Ex<'a> {
                 let pos = c.gt0() == (self.t_sign(m) > 0.0);
                 let q = self.quarter();
                 let inv = self.recip(&u)?;
-                let at = self.compose(&Ex::tree(Func::Atan), &inv)?;
+                let at = self.compose(Ex::tree(Func::Atan).part(), &inv)?;
                 let atan = self.add(&Tm::constant(if pos { q } else { -q }), &Ex::neg(&at));
                 Some(if func == Func::Atan {
                     atan
@@ -579,7 +577,7 @@ impl<'a> Ex<'a> {
             | Func::Asinh
             | Func::Sec
             | Func::Csc
-            | Func::Cot => self.compose(&Ex::tree(func), &u),
+            | Func::Cot => self.compose(Ex::tree(func).part(), &u),
             _ => None,
         }
     }
@@ -589,7 +587,7 @@ impl<'a> Ex<'a> {
 /// (−∞, −M]): (m, b, f − (m·x + b)'s range there), m away from 0.
 pub fn line(f: &Fun<'_>, right: bool, m: f64) -> Option<(Interval, Interval, Interval)> {
     let ex = Ex::new(f, right, m);
-    let tm = ex.of(&f.expr)?;
+    let tm = ex.of(f.expr.part())?;
     if tm.p < 1 {
         return None;
     }

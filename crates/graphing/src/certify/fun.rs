@@ -5,11 +5,12 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::ast::{BinOp, Expr, Func, Lit};
-use crate::compile::CompileOptions;
-use crate::flat::{self, Below, Down, Part, View, all_but_exponents};
-use crate::interval::{Ctx, DecInterval, Interval, Series, taylor};
+use crate::ast::{self, BinOp, Func};
+use crate::compile::{CompileOptions, Reading, syntactic_rational, written_as};
+use crate::flat::{Asks, Below, Down, Expr, Part, Put, View, What};
+use crate::interval::{Ctx, DecInterval, Interval, Series, series};
 use crate::simplify::q::Q;
+use crate::simplify::rational::q_expr;
 
 /// Why certification stopped early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,27 +31,28 @@ pub const UNIT_WORK: usize = 64;
 /// `(x−c)·(x−c)` over a box around c straddles 0, `(x−c)²` doesn't). Its
 /// numbers are the parser's, each with its own exact value: the written 2
 /// is exactly 2, whatever a typed `2.0000000000000001` parsed to.
-pub fn canonical(e: &Expr) -> Expr {
-    let two = Expr::exact(2.0).flat();
-    let Ok(e) = e.flat().part().up(|e, below: Below<'_, flat::Expr>| {
-        Ok::<_, Infallible>(match e.view() {
-            View::Bin(BinOp::Mul, ..) => {
-                let (a, b) = below.two();
-                if a == b {
-                    flat::Expr::bin(BinOp::Pow, a, two.part())
-                } else {
-                    flat::Expr::bin(BinOp::Mul, a, b.part())
-                }
-            }
-            _ => flat::Expr::with_children(e, below),
-        })
-    });
-    e.part().tree()
+pub fn canonical(e: Part<'_>) -> Expr {
+    e.map_up(|e| match e.view() {
+        View::Bin(BinOp::Mul, a, b) if a == b => {
+            let two = Expr::exact(2.0);
+            Some(Expr::bin(BinOp::Pow, a.to_expr(), two.part()))
+        }
+        _ => None,
+    })
 }
 
 /// `e` as a·x + b with a, b exact rationals, if it is one (sliders and π
 /// aside).
 pub(crate) fn affine(e: Part<'_>) -> Option<(Q, Q)> {
+    let may_be = |e: Part<'_>| match e.view() {
+        View::X | View::Num(..) | View::Neg(_) => true,
+        View::Bin(op, ..) => op != BinOp::Pow,
+        _ => false,
+    };
+    // (From the outermost node on: sin(…) is none without a look inside.)
+    if !e.all().rev().all(may_be) {
+        return None;
+    }
     e.up_some(|e, below: Below<'_, (Q, Q)>| {
         Some(match e.view() {
             View::X => (Q::ONE, Q::ZERO),
@@ -80,9 +82,19 @@ fn int_num(q: Q) -> Option<Expr> {
     (q.is_int() && q.signum() >= 0 && q.numer() <= 1 << 53).then(|| Expr::exact(q.numer() as f64))
 }
 
+/// What [`monomial`] takes from a node.
+fn monomial_asks(e: Part<'_>) -> Option<Asks<'_, (Q, u32)>> {
+    match e.view() {
+        View::X | View::Num(..) | View::Neg(_) => Some(Asks::Children),
+        View::Bin(BinOp::Mul | BinOp::Div, ..) => Some(Asks::Children),
+        View::Bin(BinOp::Pow, base, _) => Some(Asks::Only(base)),
+        _ => None,
+    }
+}
+
 /// `e` as c·xᵏ (c exact, k whole ≤ 64) if it is a monomial.
 fn monomial(e: Part<'_>) -> Option<(Q, u32)> {
-    e.up_some_by(all_but_exponents, |e, below: Below<'_, (Q, u32)>| {
+    e.up_some_by(monomial_asks, |e, below| {
         Some(match e.view() {
             View::X => (Q::ONE, 1),
             View::Num(v, lit) => (lit.q(v)?, 0),
@@ -103,7 +115,7 @@ fn monomial(e: Part<'_>) -> Option<(Q, u32)> {
             View::Bin(BinOp::Pow, _, b) => {
                 let (c, k) = below.one();
                 let typed = crate::compile::Reading::Typed;
-                let n = crate::compile::syntactic_rational(&b.tree(), typed)
+                let n = crate::compile::syntactic_rational(b, typed)
                     .filter(|&(_, q)| q == 1)
                     .map(|(p, _)| p)
                     .filter(|&p| (0..=64).contains(&p))?;
@@ -144,14 +156,10 @@ fn q_num(q: Q) -> Option<Expr> {
         Expr::bin(
             BinOp::Div,
             int_num(Q::int(m.numer()))?,
-            int_num(Q::int(m.denom()))?,
+            int_num(Q::int(m.denom()))?.part(),
         )
     };
-    Some(if q.signum() < 0 {
-        Expr::Neg(Box::new(e))
-    } else {
-        e
-    })
+    Some(if q.signum() < 0 { Expr::minus(e) } else { e })
 }
 
 /// A sum of monomials of degree ≥ 2 (x² + x + 1, as a rational function's
@@ -174,16 +182,16 @@ fn horner(e: Part<'_>) -> Option<Expr> {
         let next = match acc {
             None => q_num(*c)?,
             Some(a) => {
-                let ax = match a {
-                    Expr::Num(v, Lit::Exact) if v == 1.0 => Expr::X,
-                    a => Expr::bin(BinOp::Mul, a, Expr::X),
+                let ax = match a.part().exact_value() {
+                    Some(1.0) => Expr::x(),
+                    _ => Expr::bin(BinOp::Mul, a, Expr::x().part()),
                 };
                 if c.is_zero() {
                     ax
                 } else if c.signum() < 0 {
-                    Expr::bin(BinOp::Sub, ax, q_num(c.neg()?)?)
+                    Expr::bin(BinOp::Sub, ax, q_num(c.neg()?)?.part())
                 } else {
-                    Expr::bin(BinOp::Add, ax, q_num(*c)?)
+                    Expr::bin(BinOp::Add, ax, q_num(*c)?.part())
                 }
             }
         };
@@ -198,10 +206,9 @@ fn horner(e: Part<'_>) -> Option<Expr> {
 /// is [0, 2⁻⁵²]; as (x − 1000)/1000, 2⁻⁴³/1000 to an ulp.) And each sum of
 /// monomials of degree ≥ 2 in Horner's form ([`horner`]). The same real
 /// function, so f's evaluated tree may be written so.
-pub fn recentre(e: &Expr) -> Expr {
+pub fn recentre(e: Part<'_>) -> Expr {
     let form = |e| about_its_zero(e).or_else(|| horner(e));
-    let e = e.flat().part().map(|e| Some(form(e)?.flat()));
-    e.part().tree()
+    e.map(|e| form(e).map_or(Put::Node, Put::Other))
 }
 
 /// a·x + b as a·(x − c), see [`recentre`].
@@ -215,37 +222,37 @@ fn about_its_zero(e: Part<'_>) -> Option<Expr> {
     }
     let c = b.neg()?.div(a)?;
     let shifted = match c.signum() {
-        0 => Expr::X,
-        1 => Expr::bin(BinOp::Sub, Expr::X, int_num(c)?),
-        _ => Expr::bin(BinOp::Add, Expr::X, int_num(c.neg()?)?),
+        0 => Expr::x(),
+        1 => Expr::bin(BinOp::Sub, Expr::x(), int_num(c)?.part()),
+        _ => Expr::bin(BinOp::Add, Expr::x(), int_num(c.neg()?)?.part()),
     };
     let m = a.abs()?;
     let scaled = if m == Q::ONE {
         shifted
     } else if m.is_int() {
-        Expr::bin(BinOp::Mul, int_num(m)?, shifted)
+        Expr::bin(BinOp::Mul, int_num(m)?, shifted.part())
     } else if m.numer() == 1 {
-        Expr::bin(BinOp::Div, shifted, int_num(Q::int(m.denom()))?)
+        Expr::bin(BinOp::Div, shifted, int_num(Q::int(m.denom()))?.part())
     } else {
         let num = int_num(Q::int(m.numer()))?;
         let den = int_num(Q::int(m.denom()))?;
-        Expr::bin(BinOp::Mul, Expr::bin(BinOp::Div, num, den), shifted)
+        Expr::bin(
+            BinOp::Mul,
+            Expr::bin(BinOp::Div, num, den.part()),
+            shifted.part(),
+        )
     };
     Some(if a.signum() < 0 {
-        Expr::Neg(Box::new(scaled))
+        Expr::minus(scaled)
     } else {
         scaled
     })
 }
 
 /// The sub-expression at `path` (see [`super::cert`]).
-pub fn at_path<'e>(e: &'e Expr, path: &[u8]) -> Option<&'e Expr> {
-    path.iter().try_fold(e, |e, &i| match e {
-        Expr::Neg(a) | Expr::Degrees(a) if i == 0 => Some(&**a),
-        Expr::Bin(_, a, _) if i == 0 => Some(&**a),
-        Expr::Bin(_, _, b) if i == 1 => Some(&**b),
-        Expr::Call(_, args) => args.get(usize::from(i)),
-        _ => None,
+pub(crate) fn at_path<'e>(e: Part<'e>, path: &[u8]) -> Option<Part<'e>> {
+    path.iter().try_fold(e, |e, &i| {
+        e.children().in_order().get(usize::from(i)).copied()
     })
 }
 
@@ -311,12 +318,12 @@ pub struct Fun<'a> {
 
 impl<'a> Fun<'a> {
     pub fn new(
-        expr: &Expr,
+        expr: &ast::Expr,
         opts: CompileOptions<'a>,
         budget: u64,
         cancel: Option<&'a AtomicBool>,
     ) -> Fun<'a> {
-        let expr = canonical(expr);
+        let expr = canonical(expr.flat().part());
         Fun {
             eval: expr.clone(),
             expr,
@@ -377,7 +384,7 @@ impl<'a> Fun<'a> {
             return None;
         }
         // (A rational f's, expanded exactly, in Horner's form.)
-        let rational = rational_derivs(&self.expr).map(|d| d.map(|t| recentre(&t)));
+        let rational = rational_derivs(self.expr.part()).map(|d| d.map(|t| recentre(t.part())));
         rational.or_else(|| {
             if !symbolic {
                 return None;
@@ -388,9 +395,9 @@ impl<'a> Fun<'a> {
             // the derivative's exponents stay exact; and every constant in
             // the trees typed or an integer (none computed in floating
             // point).
-            let e = exact_exponents(&self.eval);
-            let d = symbolic_derivs(&e, self.opts.trig_unit, Some(&s))?;
-            d.iter().all(sound_constants).then_some(d)
+            let e = exact_exponents(self.eval.part());
+            let d = symbolic_derivs(e.part(), self.opts.trig_unit, Some(&s))?;
+            d.iter().all(|d| sound_constants(d.part())).then_some(d)
         })
     }
 
@@ -408,14 +415,14 @@ impl<'a> Fun<'a> {
     /// (x^(4/3)). Each base once, with its smallest r.
     pub fn singular_args(&self) -> Vec<(Expr, f64)> {
         let mut args: Vec<(Expr, f64)> = Vec::new();
-        let exponent = |b: &Expr| -> Option<f64> {
+        let exponent = |b: Part<'_>| -> Option<f64> {
             if b.contains_x() {
                 return None;
             }
             // Written as a ratio of integers, any size (review 15,
             // R15-M-01), its order against 1 and 2 kept exactly though
             // p/q rounds (to 1, say); too long to carry, as small as any.
-            match crate::compile::written(b, crate::compile::Reading::Typed) {
+            match written_as(b, Reading::Typed) {
                 Some(crate::compile::Written::Ratio(r)) => {
                     if r.is_integer() {
                         return None;
@@ -444,25 +451,30 @@ impl<'a> Fun<'a> {
             (v.k == 0 && !v.q.is_int()).then(|| v.q.to_f64())
         };
         for e in [&self.expr, &self.eval] {
-            e.visit(&mut |n| {
-                let (u, r) = match n {
-                    Expr::Bin(BinOp::Pow, u, b) if u.contains_x() => match exponent(b) {
-                        Some(r) => (&**u, r),
-                        None => return,
+            for n in e.part().top_down() {
+                let (u, r) = match n.view() {
+                    View::Bin(BinOp::Pow, u, b) if u.contains_x() => match exponent(b) {
+                        Some(r) => (u, r),
+                        None => continue,
                     },
-                    Expr::Call(Func::Sqrt, a) if a[0].contains_x() => (&a[0], 0.5),
-                    Expr::Call(Func::Cbrt, a) if a[0].contains_x() => (&a[0], 1.0 / 3.0),
-                    _ => return,
+                    View::Call(f @ (Func::Sqrt | Func::Cbrt), mut a) => {
+                        let r = if f == Func::Sqrt { 0.5 } else { 1.0 / 3.0 };
+                        match a.next().filter(|u| u.contains_x()) {
+                            Some(u) => (u, r),
+                            None => continue,
+                        }
+                    }
+                    _ => continue,
                 };
                 if r.is_nan() || r >= 2.0 {
-                    return;
+                    continue;
                 }
                 let u = canonical(u);
                 match args.iter_mut().find(|(v, _)| *v == u) {
                     Some(a) => a.1 = a.1.min(r),
                     None => args.push((u, r)),
                 }
-            });
+            }
         }
         args
     }
@@ -476,21 +488,11 @@ impl<'a> Fun<'a> {
     pub fn kink_args(&self) -> Vec<Expr> {
         let mut args: Vec<Expr> = Vec::new();
         for e in [&self.expr, &self.eval] {
-            e.visit(&mut |n| {
-                let us: Vec<Expr> = match n {
-                    Expr::Call(Func::Abs, a) if a[0].contains_x() => vec![canonical(&a[0])],
-                    Expr::Call(Func::Min | Func::Max, a) => min_max_pairs(a)
-                        .into_iter()
-                        .map(|(i, j)| difference(&a[i], &a[j]))
-                        .collect(),
-                    _ => return,
-                };
-                for u in us {
-                    if !args.contains(&u) {
-                        args.push(u);
-                    }
+            for u in e.part().top_down().flat_map(kinks_of) {
+                if !args.contains(&u) {
+                    args.push(u);
                 }
-            });
+            }
         }
         args
     }
@@ -517,26 +519,20 @@ impl<'a> Fun<'a> {
         // The kink arguments of a min or max of three or more.
         let mut several: Vec<Expr> = Vec::new();
         for e in [&self.expr, &self.eval] {
-            e.visit(&mut |n| {
-                if let Expr::Call(Func::Min | Func::Max, a) = n
-                    && a.len() > 2
-                {
-                    several.extend(
-                        min_max_pairs(a)
-                            .into_iter()
-                            .map(|(i, j)| difference(&a[i], &a[j])),
-                    );
+            for n in e.part().top_down() {
+                if n.children().count() > 2 {
+                    several.extend(kinks_of(n));
                 }
-            });
+            }
         }
         for u in self.kink_args() {
-            let s = self.ser_of(&u, around, 1)?;
+            let s = self.ser_of(u.part(), around, 1)?;
             if s[0].dec >= Dec::Def && s[0].ne0() {
                 let pos = s[0].gt0();
                 sides.push((u, pos, pos));
                 continue;
             }
-            let v = self.ser_of(&u, Interval::point(p), 0)?[0];
+            let v = self.ser_of(u.part(), Interval::point(p), 0)?[0];
             let zero = !v.is_empty() && v.lo() == 0.0 && v.hi() == 0.0 && v.dec >= Dec::Def;
             let d = s[1];
             if !(zero && s[0].dec >= Dec::Dac && d.dec >= Dec::Def && d.iv.is_bounded() && d.ne0())
@@ -559,8 +555,8 @@ impl<'a> Fun<'a> {
         }
         for tree in [&self.expr, &self.eval] {
             let slope = |left: bool, x: Interval| -> Result<Option<bool>, Stop> {
-                let e = one_sided(tree, &sides, left);
-                let s = self.ser_of(&e, x, 2)?;
+                let e = one_sided(tree.part(), &sides, left);
+                let s = self.ser_of(e.part(), x, 2)?;
                 let d = s[1];
                 if s[0].dec < Dec::Dac || d.dec < Dec::Def || !d.iv.is_bounded() {
                     return Ok(None);
@@ -578,7 +574,7 @@ impl<'a> Fun<'a> {
                 if dd.dec < Dec::Def || !dd.iv.is_bounded() || !dd.ne0() {
                     return Ok(None);
                 }
-                let at = self.ser_of(&e, Interval::point(p), 1)?;
+                let at = self.ser_of(e.part(), Interval::point(p), 1)?;
                 if at[0].dec < Dec::Dac
                     || at[1].dec < Dec::Def
                     || at[1].lo() != 0.0
@@ -587,7 +583,7 @@ impl<'a> Fun<'a> {
                     return Ok(None);
                 }
                 let far = if left { x.lo() } else { x.hi() };
-                let end = self.ser_of(&e, Interval::point(far), 1)?;
+                let end = self.ser_of(e.part(), Interval::point(far), 1)?;
                 let want = if left { dd.lt0() } else { dd.gt0() };
                 Ok((end[0].dec >= Dec::Dac
                     && end[1].dec >= Dec::Def
@@ -621,7 +617,7 @@ impl<'a> Fun<'a> {
             return Ok(out);
         }
         for tree in [&self.expr, &self.eval] {
-            let s = self.kink_sides_of(tree, l, r)?;
+            let s = self.kink_sides_of(tree.part(), l, r)?;
             out.d1 = out.d1.or(s.d1);
             out.d2 = out.d2.or(s.d2);
             if self.expr == self.eval || (out.d1.is_some() && out.d2.is_some()) {
@@ -637,7 +633,7 @@ impl<'a> Fun<'a> {
     }
 
     /// [`Fun::kink_sides`] on one formula of f.
-    fn kink_sides_of(&self, tree: &Expr, l: f64, r: f64) -> Result<KinkSides, Stop> {
+    fn kink_sides_of(&self, tree: Part<'_>, l: f64, r: f64) -> Result<KinkSides, Stop> {
         use super::cert::KinkSign;
         use crate::interval::Dec;
         const NONE: KinkSides = KinkSides { d1: None, d2: None };
@@ -646,22 +642,21 @@ impl<'a> Fun<'a> {
         // varies with x (the two that don't, too: which of three it picks
         // needs every pair).
         let mut args: Vec<Expr> = Vec::new();
-        tree.visit(&mut |n| {
-            let us: Vec<Expr> = match n {
-                Expr::Call(Func::Abs, a) if a[0].contains_x() => vec![canonical(&a[0])],
-                Expr::Call(Func::Min | Func::Max, a) if a.iter().any(|v| v.contains_x()) => (0..a
-                    .len())
-                    .flat_map(|i| (i + 1..a.len()).map(move |j| (i, j)))
-                    .map(|(i, j)| difference(&a[i], &a[j]))
-                    .collect(),
-                _ => return,
+        for n in tree.top_down() {
+            let us = match n.view() {
+                View::Call(Func::Min | Func::Max, a) if n.contains_x() => {
+                    let a = a.in_order();
+                    let pairs = (0..a.len()).flat_map(|i| (i + 1..a.len()).map(move |j| (i, j)));
+                    pairs.map(|(i, j)| difference(a[i], a[j])).collect()
+                }
+                _ => kinks_of(n),
             };
             for u in us {
                 if !args.contains(&u) {
                     args.push(u);
                 }
             }
-        });
+        }
         // The middle double of a box of three, where a kink can be placed.
         let middle = {
             let p = l.next_up();
@@ -670,7 +665,7 @@ impl<'a> Fun<'a> {
         let mut sides: Vec<(Expr, bool, bool)> = Vec::new();
         let (mut at, mut vanishing, mut between) = (None, 0usize, 0usize);
         for u in args {
-            let s = self.ser_of(&u, around, 1)?;
+            let s = self.ser_of(u.part(), around, 1)?;
             if s[0].dec >= Dec::Def && s[0].ne0() {
                 let pos = s[0].gt0();
                 sides.push((u, pos, pos));
@@ -679,7 +674,7 @@ impl<'a> Fun<'a> {
             if s[0].is_empty() || s[0].dec < Dec::Dac {
                 return Ok(NONE);
             }
-            let point = |p: f64| Ok::<_, Stop>(self.ser_of(&u, Interval::point(p), 0)?[0]);
+            let point = |p: f64| Ok::<_, Stop>(self.ser_of(u.part(), Interval::point(p), 0)?[0]);
             // Exactly 0 at the middle double: its sign on each side of it
             // (a zero of any order: |x³| at 0).
             if let Some(p) = middle {
@@ -690,8 +685,8 @@ impl<'a> Fun<'a> {
                         Some(KinkSign::Neg) => Some(false),
                         _ => None,
                     };
-                    let before = strict(self.signs_on(&u, Interval::new(l, p), Some(p))?[0]);
-                    let after = strict(self.signs_on(&u, Interval::new(p, r), Some(p))?[0]);
+                    let before = strict(self.signs_on(u.part(), Interval::new(l, p), Some(p))?[0]);
+                    let after = strict(self.signs_on(u.part(), Interval::new(p, r), Some(p))?[0]);
                     let (Some(before), Some(after)) = (before, after) else {
                         return Ok(NONE);
                     };
@@ -733,17 +728,7 @@ impl<'a> Fun<'a> {
             one_sided(tree, &sides, false),
         );
         // (Every corner resolved: a branch is a formula without one.)
-        let mut corner = false;
-        for g in [&gl, &gr] {
-            g.visit(&mut |n| {
-                corner |= match n {
-                    Expr::Call(Func::Abs, a) => a[0].contains_x(),
-                    Expr::Call(Func::Min | Func::Max, a) => a.iter().any(|v| v.contains_x()),
-                    _ => false,
-                }
-            });
-        }
-        if corner {
+        if [&gl, &gr].iter().any(|g| has_corner(g.part())) {
             return Ok(NONE);
         }
         // With the kink at a double p: each branch up to p. Between two:
@@ -752,12 +737,15 @@ impl<'a> Fun<'a> {
             Some(p) => (Interval::new(l, p), Interval::new(p, r)),
             None => (around, around),
         };
-        let (sl, sr) = (self.signs_on(&gl, xl, at)?, self.signs_on(&gr, xr, at)?);
+        let (sl, sr) = (
+            self.signs_on(gl.part(), xl, at)?,
+            self.signs_on(gr.part(), xr, at)?,
+        );
         let mut joined = false;
         if let Some(p) = at {
             let (a, b) = (
-                self.ser_of(&gl, Interval::point(p), 1)?,
-                self.ser_of(&gr, Interval::point(p), 1)?,
+                self.ser_of(gl.part(), Interval::point(p), 1)?,
+                self.ser_of(gr.part(), Interval::point(p), 1)?,
             );
             let exact = |v: crate::interval::DecInterval| {
                 !v.is_empty() && v.dec >= Dec::Def && v.lo() == v.hi() && v.lo().is_finite()
@@ -791,7 +779,7 @@ impl<'a> Fun<'a> {
     /// before it. (x·|x| at 0: f′ = 2|x| is 0 at the kink alone.)
     fn signs_on(
         &self,
-        g: &Expr,
+        g: Part<'_>,
         x: Interval,
         end: Option<f64>,
     ) -> Result<[Option<super::cert::KinkSign>; 3], Stop> {
@@ -871,7 +859,7 @@ impl<'a> Fun<'a> {
         let mut out = KinkSides { d1: None, d2: None };
         let around = Interval::new(l, r);
         for u in self.kink_args() {
-            let v = self.ser_of(&u, around, 0)?[0];
+            let v = self.ser_of(u.part(), around, 0)?[0];
             if v.is_empty() || v.dec < Dec::Def || !v.ne0() {
                 return Ok(out);
             }
@@ -882,7 +870,7 @@ impl<'a> Fun<'a> {
             return Ok(out);
         };
         let sign = |k: usize, x: Interval| -> Result<Option<KinkSign>, Stop> {
-            let v = self.ser_of(&d[k - 1], x, 0)?[0];
+            let v = self.ser_of(d[k - 1].part(), x, 0)?[0];
             Ok(if v.is_empty() {
                 None
             } else if v.gt0() {
@@ -900,11 +888,11 @@ impl<'a> Fun<'a> {
             let mut at_zero = false;
             let mut placed = true;
             for (u, _) in self.singular_args() {
-                let s = self.ser_of(&u, around, 1)?;
+                let s = self.ser_of(u.part(), around, 1)?;
                 if s[0].dec >= Dec::Def && s[0].ne0() {
                     continue;
                 }
-                let v = self.ser_of(&u, Interval::point(p), 0)?[0];
+                let v = self.ser_of(u.part(), Interval::point(p), 0)?[0];
                 let zero = !v.is_empty() && v.lo() == 0.0 && v.hi() == 0.0 && v.dec >= Dec::Def;
                 let du = s[1];
                 if !(zero && du.dec >= Dec::Def && du.iv.is_bounded() && du.ne0()) {
@@ -953,11 +941,11 @@ impl<'a> Fun<'a> {
         let around = Interval::new(l, r);
         let mut at_zero = false;
         for (u, rr) in self.singular_args() {
-            let s = self.ser_of(&u, around, 1)?;
+            let s = self.ser_of(u.part(), around, 1)?;
             if s[0].dec >= Dec::Def && s[0].ne0() {
                 continue;
             }
-            let v = self.ser_of(&u, Interval::point(p), 0)?[0];
+            let v = self.ser_of(u.part(), Interval::point(p), 0)?[0];
             let zero = !v.is_empty() && v.lo() == 0.0 && v.hi() == 0.0 && v.dec >= Dec::Def;
             let d = s[1];
             if !(zero && d.dec >= Dec::Def && d.iv.is_bounded() && d.ne0()) {
@@ -973,7 +961,7 @@ impl<'a> Fun<'a> {
             return Ok(None);
         };
         let sign = |x: Interval| -> Result<Option<bool>, Stop> {
-            let v = self.ser_of(&d, x, 0)?[0];
+            let v = self.ser_of(d.part(), x, 0)?[0];
             Ok(if v.is_empty() {
                 None
             } else if v.gt0() {
@@ -999,30 +987,28 @@ impl<'a> Fun<'a> {
     /// the box, with no corner between.
     pub fn no_kink_in(&self, x: Interval) -> Result<bool, Stop> {
         for u in self.kink_args() {
-            let v = self.ser_of(&u, x, 0)?[0];
+            let v = self.ser_of(u.part(), x, 0)?[0];
             if !v.is_empty() && v.ne0() {
                 continue;
             }
-            let at = |e: &Expr| {
-                e.map(&|n| match n {
-                    Expr::Call(Func::Abs, a) if canonical(&a[0]) == u => Some(Expr::num(0.0)),
-                    Expr::Call(Func::Min | Func::Max, a)
-                        if a.len() == 2
-                            && canonical(&Expr::Bin(
-                                BinOp::Sub,
-                                Box::new(a[0].clone()),
-                                Box::new(a[1].clone()),
-                            )) == u =>
-                    {
-                        Some(a[0].clone())
+            let at = |e: Part<'_>| {
+                e.map(|n| {
+                    let View::Call(f, a) = n.view() else {
+                        return Put::Node;
+                    };
+                    match (f, &a.in_order()[..]) {
+                        (Func::Abs, &[a]) if canonical(a) == u => Put::Other(Expr::exact(0.0)),
+                        (Func::Min | Func::Max, &[a, b]) if difference(a, b) == u => {
+                            Put::Other(a.to_expr())
+                        }
+                        _ => Put::Node,
                     }
-                    _ => None,
                 })
             };
             // (On the formula, or on the simplified form it equals.)
             let mut undefined = false;
             for e in [&self.expr, &self.eval] {
-                undefined |= self.ser_of(&at(e), x, 0)?[0].is_empty();
+                undefined |= self.ser_of(at(e.part()).part(), x, 0)?[0].is_empty();
             }
             if !undefined {
                 return Ok(false);
@@ -1033,7 +1019,7 @@ impl<'a> Fun<'a> {
 
     /// The zero factors of `e` ([`zero_factors`]) that can vanish where f is
     /// defined: those f's side conditions keep away from 0 are left out.
-    pub fn factors(&self, e: &Expr) -> Vec<Expr> {
+    pub fn factors(&self, e: Part<'_>) -> Vec<Expr> {
         zero_factors(e)
             .into_iter()
             .filter(|h| !self.nonzero.contains(h))
@@ -1065,11 +1051,11 @@ impl<'a> Fun<'a> {
     /// Charges one evaluation of `e` to order `n`: one unit for a tree
     /// of up to [`UNIT_WORK`] nodes·orders, more for a bigger one, as it
     /// takes longer (a sum of forty sines is thirty times x²'s work).
-    fn charge(&self, e: &Expr, n: usize) -> Result<(), Stop> {
+    fn charge(&self, e: Part<'_>, n: usize) -> Result<(), Stop> {
         if self.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err(Stop::Cancelled);
         }
-        let work = e.depth_and_size().1 * (n + 1);
+        let work = e.size() * (n + 1);
         let cost = work.div_ceil(UNIT_WORK).max(1) as u64;
         let n = self.evals.get() + cost;
         if n > self.budget.get() {
@@ -1085,16 +1071,16 @@ impl<'a> Fun<'a> {
 
     /// `e` with its arithmetic on literals alone folded ([`Fun::folds`]),
     /// or `None` where nothing folds.
-    fn folded(&self, e: &Expr) -> Option<std::sync::Arc<Expr>> {
-        if let Some((_, f)) = self.folds.borrow().iter().find(|(k, _)| k == e) {
+    fn folded(&self, e: Part<'_>) -> Option<std::sync::Arc<Expr>> {
+        if let Some((_, f)) = self.folds.borrow().iter().find(|(k, _)| k.part() == e) {
             return f.clone();
         }
-        let f = crate::compile::fold_literals(e, &self.opts);
-        let f = (f != *e).then(|| std::sync::Arc::new(f));
+        let f = crate::compile::fold_literals(&e.tree(), &self.opts).flat();
+        let f = (f.part() != e).then(|| std::sync::Arc::new(f));
         let mut folds = self.folds.borrow_mut();
         // (Bounded: past that, folded afresh each time.)
         if folds.len() < 64 {
-            folds.push((e.clone(), f.clone()));
+            folds.push((e.to_expr(), f.clone()));
         }
         f
     }
@@ -1107,20 +1093,20 @@ impl<'a> Fun<'a> {
     /// otherwise: an enclosure as tight as the exact value can't be shown
     /// any tighter at an open end, and the replay would leave a bound
     /// there unconfirmed.)
-    fn taylor_of(&self, e: &Expr, x: Interval, n: usize) -> Series {
-        let s = taylor(e, x, n, &self.ctx());
+    fn taylor_of(&self, e: Part<'_>, x: Interval, n: usize) -> Series {
+        let s = series(e, x, n, &self.ctx());
         if s[0].is_empty() || s[0].dec >= crate::interval::Dec::Def {
             return s;
         }
         match self.folded(e) {
-            Some(f) => merge(s, &taylor(&f, x, n, &self.ctx())),
+            Some(f) => merge(s, &series(f.part(), x, n, &self.ctx())),
             None => s,
         }
     }
 
     /// Taylor coefficients of `e` (a sub-tree of `expr`) over the box, up
     /// to order `n`.
-    pub fn ser_of(&self, e: &Expr, x: Interval, n: usize) -> Result<Series, Stop> {
+    pub(crate) fn ser_of(&self, e: Part<'_>, x: Interval, n: usize) -> Result<Series, Stop> {
         self.charge(e, n)?;
         let s = self.taylor_of(e, x, n);
         // f's simplified form, and the formula as written: each encloses
@@ -1130,10 +1116,11 @@ impl<'a> Fun<'a> {
         // distributed it).
         // (Only where the simplified form leaves something to decide: a
         // coefficient not valid, unbounded, or holding 0.)
-        if std::ptr::eq(e, &self.eval) && self.eval != self.expr && !s.iter().all(decided) {
+        if std::ptr::eq(e.0, self.eval.part().0) && self.eval != self.expr && !s.iter().all(decided)
+        {
             // (A second evaluation, charged as one.)
-            self.charge(&self.expr, n)?;
-            let t = self.taylor_of(&self.expr, x, n);
+            self.charge(self.expr.part(), n)?;
+            let t = self.taylor_of(self.expr.part(), x, n);
             return Ok(merge(s, &t));
         }
         Ok(s)
@@ -1141,7 +1128,7 @@ impl<'a> Fun<'a> {
 
     /// Taylor coefficients of f over the box (from the evaluated tree).
     pub fn ser(&self, x: Interval, n: usize) -> Result<Series, Stop> {
-        self.ser_of(&self.eval, x, n)
+        self.ser_of(self.eval.part(), x, n)
     }
 
     /// f over the box.
@@ -1189,16 +1176,17 @@ fn decided(c: &DecInterval) -> bool {
 fn merge(mut s: Series, t: &Series) -> Series {
     use crate::interval::Dec;
     let valid = |c: &DecInterval| !c.is_empty() && c.dec >= Dec::Def;
-    let Some(t0) = t.first().filter(|c| valid(c)) else {
+    let t0 = &t[0];
+    if !valid(t0) {
         return s;
-    };
+    }
     // The orders the formula's coefficients are good to.
     let upto = if t0.dec >= Dec::Dac {
         t.iter().skip(1).take_while(|c| valid(c)).count()
     } else {
         0
     };
-    let s_cont = s.first().is_some_and(|c| valid(c) && c.dec >= Dec::Dac);
+    let s_cont = valid(&s[0]) && s[0].dec >= Dec::Dac;
     for (j, c) in s.iter_mut().enumerate().take(upto + 1) {
         let tj = t[j];
         // The simplified form's coefficient j stands only with its value
@@ -1224,7 +1212,7 @@ fn merge(mut s: Series, t: &Series) -> Series {
 
 /// f′ and f″ of a rational function from its exact form (see
 /// [`Fun::derivs`]); `None` if f isn't one or the arithmetic would overflow.
-pub fn rational_derivs(e: &Expr) -> Option<[Expr; 2]> {
+pub fn rational_derivs(e: Part<'_>) -> Option<[Expr; 2]> {
     use crate::simplify::q::Q;
     use crate::simplify::rational::Poly;
     let rf = crate::simplify::rational_form(e)?;
@@ -1247,11 +1235,8 @@ pub fn rational_derivs(e: &Expr) -> Option<[Expr; 2]> {
             // D is monic: 1.
             num.to_expr()
         } else {
-            Expr::bin(
-                BinOp::Div,
-                num.to_expr(),
-                Expr::bin(BinOp::Pow, d.to_expr(), Expr::num(k)),
-            )
+            let d = Expr::bin(BinOp::Pow, d.to_expr(), Expr::exact(k).part());
+            Expr::bin(BinOp::Div, num.to_expr(), d.part())
         }
     };
     // Every coefficient written as doubles that hold it exactly (q_expr
@@ -1264,13 +1249,13 @@ pub fn rational_derivs(e: &Expr) -> Option<[Expr; 2]> {
     if !(exact(&p) && exact(&p2) && exact(&d)) {
         return None;
     }
-    Some([canonical(&over(&p, 2.0)), canonical(&over(&p2, 3.0))])
+    Some([over(&p, 2.0), over(&p2, 3.0)].map(|d| canonical(d.part())))
 }
 
 /// The numerators of f, f′ and f″ in lowest terms, for a rational f: on
 /// f's domain each vanishes exactly where its function does (what is left
 /// of the denominator vanishes only at f's poles).
-pub fn rational_numerators(e: &Expr) -> Option<[Expr; 3]> {
+pub fn rational_numerators(e: Part<'_>) -> Option<[Expr; 3]> {
     use crate::simplify::q::Q;
     use crate::simplify::rational::Poly;
     let rf = crate::simplify::rational_form(e)?;
@@ -1304,48 +1289,37 @@ pub fn rational_numerators(e: &Expr) -> Option<[Expr; 3]> {
             .iter()
             .all(|c| c.numer().unsigned_abs() <= 1 << 53 && c.denom() <= 1 << 53)
     });
-    exact.then(|| ps.map(|q| canonical(&q.to_expr())))
+    exact.then(|| ps.map(|q| canonical(q.to_expr().part())))
 }
 
 /// `e` with each constant exponent that is a typed decimal (`x^0.9`)
 /// written as the exact fraction it is (`x^(9/10)`). The two agree wherever
 /// the decimal power is defined (base ≥ 0, or an integer exponent).
-fn exact_exponents(e: &Expr) -> Expr {
-    e.map(&|n| match n {
-        Expr::Bin(BinOp::Pow, a, b)
-            if !b.contains_x()
-                && crate::compile::written(b, crate::compile::Reading::Typed).is_none() =>
-        {
-            let q = match &**b {
-                Expr::Num(v, lit) => lit.q(*v)?,
-                Expr::Neg(inner) => match &**inner {
-                    Expr::Num(v, lit) => lit.q(*v)?.neg()?,
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            Some(Expr::bin(
-                BinOp::Pow,
-                exact_exponents(a),
-                crate::simplify::rational::q_expr(q),
-            ))
+pub(crate) fn exact_exponents(e: Part<'_>) -> Expr {
+    let decimal = |exponent: Part<'_>| {
+        let (number, negative) = match exponent.view() {
+            View::Neg(a) => (a, true),
+            _ => (exponent, false),
+        };
+        let View::Num(v, lit) = number.view() else {
+            return None;
+        };
+        let q = lit.q(v)?;
+        if written_as(exponent, Reading::Typed).is_some() {
+            return None;
         }
-        _ => None,
+        if negative { q.neg() } else { Some(q) }
+    };
+    e.map(|n| match n.view() {
+        View::Bin(BinOp::Pow, a, b) => decimal(b).map_or(Put::Node, |q| Put::Power(a, q_expr(q))),
+        _ => Put::Node,
     })
 }
 
 /// Every constant of `e` is an integer or a typed literal (enclosed as the
 /// decimal typed), never a value computed in floating point.
-fn sound_constants(e: &Expr) -> bool {
-    let mut ok = true;
-    e.visit(&mut |n| {
-        if let Expr::Num(v, lit) = n
-            && lit.q(*v).is_none()
-        {
-            ok = false;
-        }
-    });
-    ok
+fn sound_constants(e: Part<'_>) -> bool {
+    !e.any(|n| matches!(n.view(), View::Num(v, lit) if lit.q(v).is_none()))
 }
 
 /// The node budget of a symbolic derivative.
@@ -1385,69 +1359,92 @@ pub struct KinkPoint {
 /// `e` on one side of a kink: each |u| as u or −u and each min(a, b),
 /// max(a, b) as the argument it picks, by the signs `sides` gives each
 /// kink argument (canonical u, or a − b) on that side; the rest as is.
-pub fn one_sided(e: &Expr, sides: &[(Expr, bool, bool)], left: bool) -> Expr {
+pub(crate) fn one_sided(e: Part<'_>, sides: &[(Expr, bool, bool)], left: bool) -> Expr {
     let sign_of = |u: &Expr| {
         sides
             .iter()
             .find(|(v, ..)| v == u)
             .map(|(_, l, r)| if left { *l } else { *r })
     };
-    e.map(&|n| match n {
-        Expr::Call(Func::Abs, a) if a[0].contains_x() => {
-            let inner = one_sided(&a[0], sides, left);
-            let pos = sign_of(&canonical(&a[0]))?;
-            Some(if pos {
-                inner
-            } else {
-                Expr::Neg(Box::new(inner))
-            })
-        }
-        Expr::Call(f @ (Func::Min | Func::Max), a)
-            if a.len() == 2 && a.iter().any(|v| v.contains_x()) =>
-        {
-            let d = difference(&a[0], &a[1]);
-            // a − b > 0: max picks a, min picks b.
-            let a_bigger = sign_of(&d)?;
-            let pick = if a_bigger == (*f == Func::Max) {
-                &a[0]
-            } else {
-                &a[1]
-            };
-            Some(one_sided(pick, sides, left))
-        }
-        // Of three or more: the argument that every difference it is in
-        // puts first (each of them known on this side, or it stays).
-        Expr::Call(f @ (Func::Min | Func::Max), a) if a.len() > 2 => {
-            let first = |k: usize| {
-                (0..a.len()).filter(|&j| j != k).all(|j| {
+    // Whether a − b > 0, where it is known.
+    let is_bigger = |a: Part<'_>, b: Part<'_>| sign_of(&difference(a, b));
+    e.map(|n| {
+        let View::Call(f, args) = n.view() else {
+            return Put::Node;
+        };
+        let args = args.in_order();
+        match f {
+            Func::Abs if args[0].contains_x() => match sign_of(&canonical(args[0])) {
+                Some(true) => Put::Inner(args[0]),
+                Some(false) => Put::Minus(args[0]),
+                None => Put::Node,
+            },
+            // Without x it has no kink, however deep the constants nest.
+            Func::Min | Func::Max if args.len() == 2 && !args.iter().any(|a| a.contains_x()) => {
+                Put::Node
+            }
+            Func::Min | Func::Max if args.len() == 2 => match is_bigger(args[0], args[1]) {
+                Some(bigger) if bigger == (f == Func::Max) => Put::Inner(args[0]),
+                Some(_) => Put::Inner(args[1]),
+                None => Put::Node,
+            },
+            // Of three or more: the argument that every difference it is in
+            // puts first (each of them known on this side, or it stays).
+            Func::Min | Func::Max if args.len() > 2 => {
+                let before = |k: usize, j: usize| {
                     let (i, j, k_first) = if k < j { (k, j, true) } else { (j, k, false) };
                     // a_i − a_j > 0: max puts a_i first, min a_j.
-                    sign_of(&difference(&a[i], &a[j]))
-                        .is_some_and(|i_bigger| (i_bigger == (*f == Func::Max)) == k_first)
-                })
-            };
-            let k = (0..a.len()).find(|&k| first(k))?;
-            Some(one_sided(&a[k], sides, left))
+                    is_bigger(args[i], args[j])
+                        .is_some_and(|i_bigger| (i_bigger == (f == Func::Max)) == k_first)
+                };
+                let is_first = |&k: &usize| (0..args.len()).all(|j| j == k || before(k, j));
+                let first = (0..args.len()).find(is_first);
+                first.map_or(Put::Node, |k| Put::Inner(args[k]))
+            }
+            _ => Put::Node,
         }
-        _ => None,
     })
 }
 
 /// a − b, canonical: the kink argument of min(a, b), max(a, b).
-fn difference(a: &Expr, b: &Expr) -> Expr {
-    canonical(&Expr::Bin(
-        BinOp::Sub,
-        Box::new(a.clone()),
-        Box::new(b.clone()),
-    ))
+fn difference(a: Part<'_>, b: Part<'_>) -> Expr {
+    canonical(Expr::bin(BinOp::Sub, a.to_expr(), b).part())
+}
+
+/// The kink arguments of the node `n` alone, see [`Fun::kink_args`].
+fn kinks_of(n: Part<'_>) -> Vec<Expr> {
+    let View::Call(f, a) = n.view() else {
+        return vec![];
+    };
+    let a = a.in_order();
+    match f {
+        Func::Abs if a[0].contains_x() => vec![canonical(a[0])],
+        Func::Min | Func::Max => {
+            let pairs = min_max_pairs(&a).into_iter();
+            pairs.map(|(i, j)| difference(a[i], a[j])).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// Whether an |u|, a min or a max of `e` varies with x.
+pub(crate) fn has_corner(e: Part<'_>) -> bool {
+    e.any(|n| {
+        let corner = matches!(n.view(), View::Call(Func::Abs | Func::Min | Func::Max, _));
+        corner && n.contains_x()
+    })
 }
 
 /// Each two of a min's or max's arguments of which one varies with x.
-fn min_max_pairs(a: &[Expr]) -> Vec<(usize, usize)> {
+fn min_max_pairs(a: &[Part<'_>]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
+    let varies: Vec<bool> = a.iter().map(|a| a.contains_x()).collect();
+    if !varies.contains(&true) {
+        return out;
+    }
     for i in 0..a.len() {
         for j in i + 1..a.len() {
-            if a[i].contains_x() || a[j].contains_x() {
+            if varies[i] || varies[j] {
                 out.push((i, j));
             }
         }
@@ -1463,26 +1460,23 @@ pub const CERTIFY_NODES: usize = 20_000;
 /// f′ and f″ of `e` by symbolic differentiation, each simplified (with
 /// `settings`, when given) so that what cancels in them cancels exactly.
 pub fn symbolic_derivs(
-    e: &Expr,
+    e: Part<'_>,
     unit: crate::functions::TrigUnit,
     settings: Option<&crate::simplify::Settings<'_>>,
 ) -> Option<[Expr; 2]> {
     let simp = |d: Expr| -> Expr {
-        match settings.and_then(|s| crate::simplify::simplify(&d, s).ok()) {
+        match settings.and_then(|s| crate::simplify::simplify(d.part(), s).ok()) {
             Some(s) if s.changed => s.expr,
             _ => d,
         }
     };
-    let d = |e: &Expr| -> Option<Expr> {
-        Some(exact_unit_factor(
-            crate::diff::derivative_bounded(e, unit, DIFF_NODES)?,
-            e,
-            unit,
-        ))
+    let d = |e: Part<'_>| -> Option<Expr> {
+        let d = crate::diff::derivative_bounded(e, unit, DIFF_NODES)?;
+        Some(exact_unit_factor(d, e, unit))
     };
     let d1 = simp(d(e)?);
-    let d2 = simp(d(&d1)?);
-    Some([canonical(&d1), canonical(&d2)])
+    let d2 = simp(d(d1.part())?);
+    Some([d1, d2].map(|d| canonical(d.part())))
 }
 
 /// `d`, the derivative of `e` in degrees or grads, with the angle unit's
@@ -1493,7 +1487,7 @@ pub fn symbolic_derivs(
 /// `e` holds one already, when `d` is left as it is. (Every derivative
 /// tree in degrees was refused so: atan(ln|x|) in degrees had no f′ to
 /// clear the gaps beside its excluded 0, where radians had. Round 20.)
-fn exact_unit_factor(d: Expr, e: &Expr, unit: crate::functions::TrigUnit) -> Expr {
+fn exact_unit_factor(d: Expr, e: Part<'_>, unit: crate::functions::TrigUnit) -> Expr {
     use crate::ast::{Constant, Lit};
     use crate::functions::TrigUnit;
     let half_turn = match unit {
@@ -1502,21 +1496,163 @@ fn exact_unit_factor(d: Expr, e: &Expr, unit: crate::functions::TrigUnit) -> Exp
         TrigUnit::Grads => 200.0,
     };
     let k = unit.to_radians_factor();
-    let is_factor = |n: &Expr| matches!(n, Expr::Num(v, Lit::Near) if *v == k);
-    let mut held = false;
-    e.visit(&mut |n| held |= is_factor(n));
-    if held {
+    let is_factor = |n: Part<'_>| matches!(n.view(), View::Num(v, Lit::Near) if v == k);
+    if e.any(is_factor) {
         return d;
     }
-    d.map(&|n| {
-        is_factor(n).then(|| {
-            Expr::bin(
-                BinOp::Div,
-                Expr::Const(Constant::Pi),
-                Expr::Num(half_turn, Lit::Exact),
-            )
-        })
+    let pi = Expr::leaf(What::Const(Constant::Pi));
+    let factor = Expr::bin(BinOp::Div, pi, Expr::exact(half_turn).part());
+    d.part().map(|n| {
+        if is_factor(n) {
+            Put::Other(factor.clone())
+        } else {
+            Put::Node
+        }
     })
+}
+
+/// Whether f(u) is 0 where u is, and nowhere else.
+fn is_zero_with_argument(f: Func) -> bool {
+    use Func::*;
+    matches!(
+        f,
+        Sqrt | Cbrt | Root | Abs | Sign | Atan | Asin | Sinh | Tanh | Asinh | Atanh
+    )
+}
+
+/// Whether f(u) is never 0.
+fn is_never_zero(f: Func) -> bool {
+    use Func::*;
+    matches!(f, Exp | Cosh | Sech | Sec | Csc | Csch)
+}
+
+/// What the tree alone says of a part, where it is defined.
+struct Signs {
+    never_zero: bool,
+    /// `Some(true)`: it is > 0. `Some(false)`: it is ≥ 0.
+    sign: Option<bool>,
+}
+
+impl Signs {
+    fn new(never_zero: bool, sign: Option<bool>) -> Signs {
+        Signs { never_zero, sign }
+    }
+
+    fn of(e: Part<'_>) -> Signs {
+        let Ok(signs) = e.up_by(
+            |e| Ok::<_, Infallible>(Signs::asks(e)),
+            |e, below| Ok(Signs::from_below(e, below)),
+        );
+        signs
+    }
+
+    fn asks(e: Part<'_>) -> Asks<'_, Signs> {
+        match e.view() {
+            View::Bin(BinOp::Pow, base, _) => Asks::Only(base),
+            View::Bin(BinOp::Sub, ..) | View::Degrees(_) => Asks::Nothing(Signs::new(false, None)),
+            // (The first argument: the u of the n-th root of u.)
+            View::Call(f, args) if is_zero_with_argument(f) => {
+                Asks::Only(args.last().expect("an argument"))
+            }
+            View::Call(f, _) => {
+                let positive = matches!(f, Func::Exp | Func::Cosh | Func::Sech);
+                Asks::Nothing(Signs::new(is_never_zero(f), positive.then_some(true)))
+            }
+            _ => Asks::Children,
+        }
+    }
+
+    fn from_below(e: Part<'_>, below: Below<'_, Signs>) -> Signs {
+        match e.view() {
+            View::Num(v, _) => Signs::new(v != 0.0, (v >= 0.0).then_some(v > 0.0)),
+            View::Const(_) => Signs::new(true, Some(true)),
+            View::Neg(_) => Signs::new(below.one().never_zero, None),
+            View::Bin(BinOp::Pow, _, exponent) => below.one().to_power(exponent),
+            View::Bin(op, ..) => {
+                let (a, b) = below.two();
+                a.with(op, &b)
+            }
+            View::Call(f, _) => {
+                let never_zero = below.one().never_zero;
+                let never_negative = matches!(f, Func::Abs | Func::Sqrt);
+                Signs::new(never_zero, never_negative.then_some(never_zero))
+            }
+            _ => Signs::new(false, None),
+        }
+    }
+
+    /// (At face value: an even power is ≥ 0, and so is a power of a base ≥ 0
+    /// if the exponent is in fact no integer.)
+    fn to_power(&self, exponent: Part<'_>) -> Signs {
+        let sign = match syntactic_rational(exponent, Reading::FaceValue) {
+            Some((n, 1)) if n % 2 == 0 => Some(self.never_zero),
+            _ => self.sign,
+        };
+        Signs::new(self.never_zero, sign)
+    }
+
+    /// Of a sum, a product or a quotient.
+    fn with(&self, op: BinOp, b: &Signs) -> Signs {
+        let both = self.sign.zip(b.sign);
+        if op == BinOp::Add {
+            // A positive term and one ≥ 0 are never 0 together.
+            let sign = both.map(|(a, b)| a || b);
+            return Signs::new(sign == Some(true), sign);
+        }
+        // (A divisor is never 0 where the quotient is defined.)
+        let never_zero = self.never_zero && (op == BinOp::Div || b.never_zero);
+        Signs::new(never_zero, both.map(|(a, b)| a && b))
+    }
+}
+
+/// e = ±Π factors (negations pulled out): (negative, factors).
+fn product(e: Part<'_>) -> (bool, Vec<Part<'_>>) {
+    let (mut negative, mut factors) = (false, Vec::new());
+    e.down(|e| {
+        match e.view() {
+            View::Neg(_) => negative = !negative,
+            View::Bin(BinOp::Mul, ..) => {}
+            _ => {
+                factors.push(e);
+                return Down::<Infallible>::Past;
+            }
+        }
+        Down::Into
+    });
+    (negative, factors)
+}
+
+/// a·c ± b·c as c·(a ± b): the factors with x that both have, and the rest.
+fn shared_factors<'a>(op: BinOp, a: Part<'a>, b: Part<'a>) -> Option<(Vec<Part<'a>>, Expr)> {
+    let (a, b) = (product(a), product(b));
+    // As multisets: x·x·eˣ and x·eˣ share x·eˣ once.
+    let mut pool = b.1.clone();
+    let mut shared = Vec::new();
+    for f in a.1.iter().filter(|f| f.contains_x()) {
+        if let Some(i) = pool.iter().position(|g| g == f) {
+            shared.push(pool.remove(i));
+        }
+    }
+    if shared.is_empty() {
+        return None;
+    }
+    let rest = |(negative, mut factors): (bool, Vec<Part<'_>>)| {
+        for s in &shared {
+            if let Some(i) = factors.iter().position(|f| f == s) {
+                factors.remove(i);
+            }
+        }
+        let mut factors = factors.into_iter();
+        let first = factors.next().map_or(Expr::exact(1.0), Part::to_expr);
+        let product = factors.fold(first, |x, y| Expr::bin(BinOp::Mul, x, y));
+        if negative {
+            Expr::minus(product)
+        } else {
+            product
+        }
+    };
+    let rest = Expr::bin(op, rest(a), rest(b).part());
+    Some((shared, rest))
 }
 
 /// Factors whose zeros, on the domain of `e`, are the zeros of `e`: the
@@ -1525,156 +1661,64 @@ fn exact_unit_factor(d: Expr, e: &Expr, unit: crate::functions::TrigUnit) -> Exp
 /// numerator of a quotient (its divisor is never 0 where `e` is defined),
 /// u − 1 for ln u; nothing for a function that never vanishes (exp, cosh,
 /// sec, …). `e` itself when nothing applies.
-pub fn zero_factors(e: &Expr) -> Vec<Expr> {
-    use crate::ast::Func;
+pub(crate) fn zero_factors(e: Part<'_>) -> Vec<Expr> {
+    enum Todo<'a> {
+        Split(Part<'a>),
+        Factor(Expr),
+    }
+    use Todo::{Factor, Split};
     let mut out = Vec::new();
-    fn go(e: &Expr, out: &mut Vec<Expr>) {
-        match e {
-            Expr::Num(v, _) if *v != 0.0 => {}
-            Expr::Const(_) => {}
-            Expr::Neg(a) => go(a, out),
-            Expr::Bin(BinOp::Mul, a, b) => {
-                go(a, out);
-                go(b, out);
+    let mut todo = vec![Split(e)];
+    while let Some(next) = todo.pop() {
+        let e = match next {
+            Split(e) => e,
+            Factor(e) => {
+                out.push(canonical(e.part()));
+                continue;
             }
-            Expr::Bin(BinOp::Div, a, _) => go(a, out),
-            Expr::Bin(BinOp::Pow, a, _) => go(a, out),
-            Expr::Call(f, args) if args.len() == 1 => match f {
-                Func::Sqrt
-                | Func::Cbrt
-                | Func::Abs
-                | Func::Sign
-                | Func::Atan
-                | Func::Asin
-                | Func::Sinh
-                | Func::Tanh
-                | Func::Asinh
-                | Func::Atanh => go(&args[0], out),
-                Func::Exp | Func::Cosh | Func::Sech | Func::Sec | Func::Csc | Func::Csch => {}
-                // tan u = 0 where sin u = 0, cot u = 0 where cos u = 0
-                // (both finite there): factors smooth across the poles.
-                Func::Tan => out.push(Expr::call1(Func::Sin, args[0].clone())),
-                Func::Cot => out.push(Expr::call1(Func::Cos, args[0].clone())),
-                Func::Ln | Func::Log => {
-                    out.push(Expr::bin(BinOp::Sub, args[0].clone(), Expr::num(1.0)))
-                }
-                // log_b u = 0 where u = 1 (b a valid base wherever defined).
-                Func::LogBase if args.len() == 2 => {
-                    out.push(Expr::bin(BinOp::Sub, args[1].clone(), Expr::num(1.0)))
-                }
-                _ => out.push(e.clone()),
-            },
-            Expr::Call(Func::Root, args) => go(&args[0], out),
-            // A sum of a positive term and a nonnegative one is never 0.
-            Expr::Bin(BinOp::Add, a, b)
-                if matches!(
-                    (sign_of(a), sign_of(b)),
-                    (Some(true), Some(_)) | (Some(_), Some(true))
-                ) => {}
-            // a·c ± b·c = c·(a ± b): the shared factors, then the rest.
-            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-                let (sa, fa) = product(a);
-                let (sb, fb) = product(b);
-                // As multisets: x·x·eˣ and x·eˣ share x·eˣ once.
-                let mut pool = fb.clone();
-                let mut common: Vec<Expr> = Vec::new();
-                for f in &fa {
-                    if f.contains_x()
-                        && let Some(i) = pool.iter().position(|g| g == f)
-                    {
-                        common.push(pool.remove(i));
-                    }
-                }
-                if common.is_empty() {
-                    out.push(e.clone());
-                    return;
-                }
-                let rest = |fs: &[Expr], neg: bool| -> Expr {
-                    let mut left: Vec<Expr> = fs.to_vec();
-                    for c in &common {
-                        if let Some(i) = left.iter().position(|f| f == c) {
-                            left.remove(i);
-                        }
-                    }
-                    let p = left
-                        .into_iter()
-                        .reduce(|x, y| Expr::bin(BinOp::Mul, x, y))
-                        .unwrap_or(Expr::num(1.0));
-                    if neg { Expr::Neg(Box::new(p)) } else { p }
-                };
-                for c in &common {
-                    go(c, out);
-                }
-                out.push(Expr::bin(*op, rest(&fa, sa), rest(&fb, sb)));
-            }
-            _ => out.push(e.clone()),
-        }
-    }
-    /// From the tree alone, where e is defined: `Some(true)` e > 0,
-    /// `Some(false)` e ≥ 0.
-    fn sign_of(e: &Expr) -> Option<bool> {
-        let never_zero = |e: &Expr| {
-            let mut fs = Vec::new();
-            go(e, &mut fs);
-            fs.is_empty()
         };
-        match e {
-            Expr::Num(v, _) => (*v >= 0.0).then_some(*v > 0.0),
-            Expr::Const(_) => Some(true),
-            // (At face value: an even power is ≥ 0, and so is a power of a
-            // base ≥ 0 if the exponent is in fact no integer.)
-            Expr::Bin(BinOp::Pow, a, p) => {
-                match crate::compile::syntactic_rational(p, crate::compile::Reading::FaceValue) {
-                    Some((n, 1)) if n % 2 == 0 => Some(never_zero(a)),
-                    _ => sign_of(a).map(|pos| pos && never_zero(e)),
+        match e.view() {
+            View::Num(v, _) if v != 0.0 => {}
+            View::Const(_) => {}
+            View::Neg(a) | View::Bin(BinOp::Div | BinOp::Pow, a, _) => todo.push(Split(a)),
+            View::Bin(BinOp::Mul, a, b) => todo.extend([Split(b), Split(a)]),
+            View::Bin(BinOp::Add, ..) if Signs::of(e).never_zero => {}
+            View::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => match shared_factors(op, a, b) {
+                Some((shared, rest)) => {
+                    todo.push(Factor(rest));
+                    todo.extend(shared.into_iter().rev().map(Split));
                 }
-            }
-            Expr::Bin(BinOp::Mul | BinOp::Div, a, b) => {
-                let (sa, sb) = (sign_of(a)?, sign_of(b)?);
-                Some(sa && sb)
-            }
-            Expr::Bin(BinOp::Add, a, b) => {
-                let (sa, sb) = (sign_of(a)?, sign_of(b)?);
-                Some(sa || sb)
-            }
-            Expr::Call(f, args) if args.len() == 1 => match f {
-                Func::Exp | Func::Cosh | Func::Sech => Some(true),
-                Func::Abs | Func::Sqrt => Some(never_zero(&args[0])),
-                _ => None,
+                None => todo.push(Factor(e.to_expr())),
             },
-            _ => None,
+            View::Call(f, args) if is_zero_with_argument(f) => todo.extend(args.last().map(Split)),
+            View::Call(f, _) if is_never_zero(f) => {}
+            // tan u = 0 where sin u = 0, cot u = 0 where cos u = 0 (both
+            // finite there): factors smooth across the poles.
+            View::Call(f @ (Func::Tan | Func::Cot), mut args) => {
+                let u = args.next().expect("an argument");
+                let zero_there = if f == Func::Tan { Func::Sin } else { Func::Cos };
+                todo.push(Factor(Expr::call(zero_there, u)));
+            }
+            View::Call(Func::Ln | Func::Log, mut args) => {
+                let u = args.next().expect("an argument");
+                let one = Expr::exact(1.0);
+                todo.push(Factor(Expr::bin(BinOp::Sub, u.to_expr(), one.part())));
+            }
+            _ => todo.push(Factor(e.to_expr())),
         }
     }
-
-    /// e = ±Π factors (negations pulled out): (negative, factors).
-    fn product(e: &Expr) -> (bool, Vec<Expr>) {
-        match e {
-            Expr::Neg(a) => {
-                let (s, f) = product(a);
-                (!s, f)
-            }
-            Expr::Bin(BinOp::Mul, a, b) => {
-                let (sa, mut fa) = product(a);
-                let (sb, fb) = product(b);
-                fa.extend(fb);
-                (sa != sb, fa)
-            }
-            _ => (false, vec![e.clone()]),
-        }
-    }
-    go(e, &mut out);
-    out.into_iter().map(|g| canonical(&g)).collect()
+    out
 }
 
 /// The values of the expression's x-free sub-trees: where its features
 /// tend to sit (the centre of `(x − c)²`, the scale of `x/s`).
 pub fn centres(f: &Fun<'_>) -> Vec<f64> {
     let mut out = Vec::new();
-    f.expr.flat().part().down(|e| {
+    f.expr.part().down(|e| {
         if e.contains_x() || e.contains_y() {
             return Down::<Infallible>::Into;
         }
-        if let Ok(v) = f.ser_of(&e.tree(), Interval::point(0.0), 0) {
+        if let Ok(v) = f.ser_of(e, Interval::point(0.0), 0) {
             let m = v[0].iv;
             if !m.is_empty() && m.is_bounded() && m.mid().is_finite() {
                 out.push(m.mid());
@@ -1695,8 +1739,9 @@ pub fn centres(f: &Fun<'_>) -> Vec<f64> {
 pub fn usable(s: &crate::interval::Series, k: usize) -> bool {
     use crate::interval::Dec;
     s[0].dec >= Dec::Dac
-        && s[1..=k.min(s.len() - 1)]
-            .iter()
+        && s.iter()
+            .skip(1)
+            .take(k)
             .all(|c| !c.is_empty() && c.dec >= Dec::Def)
 }
 
@@ -1757,3 +1802,75 @@ pub fn atomic(lo: f64, hi: f64) -> bool {
 /// 10¹⁵ doubles are integers apart and a periodic function's features
 /// can't be told apart.
 pub const REACH: f64 = 1e15;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Expr {
+        let eq = crate::Equation::parse(text).unwrap();
+        eq.explicit().unwrap().1.flat()
+    }
+
+    #[test]
+    fn no_order_is_too_high_to_ask_for() {
+        let opts = CompileOptions::default();
+        let at_0 = series(read("|x|").part(), Interval::point(0.0), 1, &Ctx::new(opts));
+        for k in [1, 2, usize::MAX] {
+            assert!(!usable(&at_0, k));
+            assert!(!crate::interval::derivs_valid(&at_0, k));
+        }
+    }
+
+    #[test]
+    fn zero_factors_in_their_order() {
+        let factors = |text: &str| -> Vec<String> {
+            let factors = zero_factors(read(text).part());
+            factors.iter().map(Expr::to_string).collect()
+        };
+        assert_eq!(factors("x*(x-1)*sin(x)"), ["x", "x-1", "sin(x)"]);
+        assert_eq!(factors("tan(x)*ln(x)/cos(x)"), ["sin(x)", "x-1"]);
+        assert_eq!(
+            factors("x*(x-1)*e^x-sin(x)*(x-1)*x"),
+            ["x", "x-1", "e^x-sin(x)"]
+        );
+        // Never 0: a square and a positive number, a positive power.
+        let none: [&str; 0] = [];
+        assert_eq!(factors("(x^2+1)*exp(x)"), none);
+        assert_eq!(factors("sqrt(x)+(|x|+2)^3"), none);
+        assert_eq!(factors("x^3+1"), ["x^3+1"]);
+    }
+
+    #[test]
+    fn a_side_of_a_kink_inside_another() {
+        let e = read("max(|x-1|,3)+|max(x,2)|");
+        let kinks = [
+            (read("x-1"), false, true),
+            (read("x-2"), false, true),
+            (read("|x-1|-3"), true, true),
+        ];
+        assert_eq!(one_sided(e.part(), &kinks, true), read("-(x-1)+|2|"));
+        assert_eq!(one_sided(e.part(), &kinks, false), read("x-1+|x|"));
+        // (Of constants alone there is no kink to take a side of.)
+        let constant = read("min(1,2)");
+        let known = [(read("1-2"), false, false)];
+        assert_eq!(one_sided(constant.part(), &known, true), constant);
+    }
+
+    #[test]
+    fn kinks_of_a_wide_min_in_their_order() {
+        let e = read("min(1,x,2,-x)+max(3,4,5)");
+        let f = Fun::new(&e.part().tree(), CompileOptions::default(), 1000, None);
+        let pairs = ["1-x", "1-(-x)", "x-2", "x-(-x)", "2-(-x)"];
+        assert_eq!(f.kink_args(), pairs.map(read));
+    }
+
+    #[test]
+    fn typed_decimals_as_exact_exponents() {
+        let e = read("(x^0.9+x^2)^-0.5");
+        assert_eq!(
+            exact_exponents(e.part()).to_string(),
+            read("(x^(9/10)+x^2)^-(1/2)").to_string()
+        );
+    }
+}

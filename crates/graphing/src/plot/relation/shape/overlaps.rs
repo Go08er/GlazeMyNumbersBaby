@@ -38,7 +38,12 @@ pub(super) fn cut(cells: Vec<Found>, cancel: &Cancel<'_>) -> Vec<Found> {
         }
     }
     for ((i, j), found) in areas {
-        cut_in(Cell { i, j, kx, ky }, found, cancel, &mut out);
+        let mut todo = vec![(Cell { i, j, kx, ky }, found)];
+        while let Some((area, found)) = todo.pop() {
+            if let Some([low, high]) = cut_in(area, found, cancel, &mut out) {
+                todo.extend([high, low]);
+            }
+        }
     }
     out
 }
@@ -49,20 +54,29 @@ fn position(c: Cell, kx: i32, ky: i32) -> (i64, i64) {
     (c.i >> (kx - c.kx).min(63), c.j >> (ky - c.ky).min(63))
 }
 
-/// Cuts the cells `found` in `area`, each no larger than it.
-fn cut_in(area: Cell, mut found: Vec<Found>, cancel: &Cancel<'_>, out: &mut [Found]) {
+/// An area, and the cells of each alternative in it, none larger than it.
+type Area = (Cell, Vec<Found>);
+
+/// Adds the cells `found` in `area` to those in `out` if they are cut as far
+/// as they have to be; else the halves of the area, with theirs.
+fn cut_in(
+    area: Cell,
+    mut found: Vec<Found>,
+    cancel: &Cancel<'_>,
+    out: &mut [Found],
+) -> Option<[Area; 2]> {
     let some = found.iter().filter(|f| !f.is_empty()).count();
     let whole = |f: &Found| matches!(f[..], [(c, _)] if c == area);
     let inside = |f: &Found| whole(f) && f[0].1 == State::Inside;
     if let Some(n) = found.iter().position(inside) {
         out[n].push((area, State::Inside));
-        return;
+        return None;
     }
     if cancel.is_set() || some < 2 || found.iter().all(|f| f.is_empty() || whole(f)) {
         out.iter_mut()
             .zip(&mut found)
             .for_each(|(o, f)| o.append(f));
-        return;
+        return None;
     }
     let spans = |in_x: bool| {
         let as_wide = |c: &Cell| {
@@ -79,7 +93,7 @@ fn cut_in(area: Cell, mut found: Vec<Found>, cancel: &Cancel<'_>, out: &mut [Fou
     let halves = |c: Cell| if in_x { c.split_x() } else { c.split_y() };
     let areas = halves(area);
     let is_in = |c: &Cell, half: &Cell| position(*c, half.kx, half.ky) == (half.i, half.j);
-    let mut parts = areas.map(|_| vec![Vec::new(); found.len()]);
+    let mut parts = areas.map(|half| (half, vec![Vec::new(); found.len()]));
     for (n, f) in found.into_iter().enumerate() {
         for (c, state) in f {
             let cut = if in_x {
@@ -87,7 +101,7 @@ fn cut_in(area: Cell, mut found: Vec<Found>, cancel: &Cancel<'_>, out: &mut [Fou
             } else {
                 c.ky == area.ky
             };
-            for (part, half) in parts.iter_mut().zip(&areas) {
+            for (half, part) in &mut parts {
                 if cut {
                     let [low, high] = halves(c);
                     let mine = if is_in(&low, half) { low } else { high };
@@ -98,9 +112,7 @@ fn cut_in(area: Cell, mut found: Vec<Found>, cancel: &Cancel<'_>, out: &mut [Fou
             }
         }
     }
-    for (half, part) in areas.into_iter().zip(parts) {
-        cut_in(half, part, cancel, out);
-    }
+    Some(parts)
 }
 
 /// The cells that more than one alternative has.

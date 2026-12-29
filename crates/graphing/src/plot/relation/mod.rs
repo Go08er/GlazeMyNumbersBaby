@@ -53,6 +53,8 @@ use cuts::{Cut, Holds};
 #[cfg(feature = "mpfr-oracle")]
 pub use field::probe;
 pub(crate) use field::{Costs, Field, Parts};
+#[cfg(test)]
+pub(crate) use rewrite::steps as rewriting;
 pub(super) use search::smallest_cell;
 
 /// A closed rectangle of the plane.

@@ -476,6 +476,17 @@ fn free(rng: &mut Rng, i: usize) -> Sample {
     }
 }
 
+/// Above 0.
+fn positive(rng: &mut Rng, i: usize) -> Sample {
+    match free(rng, i) {
+        Sample::Double(v) if v > 0.0 => Sample::Double(v),
+        Sample::Double(v) if v < 0.0 => Sample::Double(-v),
+        Sample::Exact(q) if q.signum() > 0 => Sample::Exact(q),
+        Sample::Exact(q) if q.signum() < 0 => Sample::Exact(q.neg().unwrap()),
+        _ => Sample::Double(1.5),
+    }
+}
+
 fn sample(c: Option<VarCond>, rng: &mut Rng, i: usize, unit: TrigUnit) -> Sample {
     let halves = |k: i64| -> Sample {
         let k = Q::int(k as i128);
@@ -487,14 +498,8 @@ fn sample(c: Option<VarCond>, rng: &mut Rng, i: usize, unit: TrigUnit) -> Sample
     };
     match c {
         None => free(rng, i),
-        Some(VarCond::Pos) => match free(rng, i) {
-            Sample::Double(v) if v > 0.0 => Sample::Double(v),
-            Sample::Double(v) if v < 0.0 => Sample::Double(-v),
-            Sample::Exact(q) if q.signum() > 0 => Sample::Exact(q),
-            Sample::Exact(q) if q.signum() < 0 => Sample::Exact(q.neg().unwrap()),
-            _ => Sample::Double(1.5),
-        },
-        Some(VarCond::Neg) => match sample(Some(VarCond::Pos), rng, i, unit) {
+        Some(VarCond::Pos) => positive(rng, i),
+        Some(VarCond::Neg) => match positive(rng, i) {
             Sample::Double(v) => Sample::Double(-v),
             Sample::Exact(q) => Sample::Exact(q.neg().unwrap()),
             s => s,

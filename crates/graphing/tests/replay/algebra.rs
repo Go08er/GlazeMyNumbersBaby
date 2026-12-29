@@ -19,9 +19,10 @@
 use super::eval::{Lits, contains_x, written_rational};
 use super::exact;
 use super::iv::Unit;
+use super::walk::{Read, operands, up};
 use graphing::ast::{BinOp, Constant, Expr, Func};
 use rug::{Integer, Rational};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A monomial: (variable, exponent) pairs by variable; variable 0 is x.
 type Mono = Vec<(u16, u32)>;
@@ -193,6 +194,11 @@ impl Frac {
         Frac::of(Poly::constant(q))
     }
 
+    /// The variables in it, the numerator's first (one in both twice).
+    fn vars(&self) -> Vec<u16> {
+        [self.n.vars(), self.d.vars()].concat()
+    }
+
     /// The fraction's value when it is a constant (no variable in it).
     fn constant_value(&self) -> Option<Rational> {
         let only = |p: &Poly| -> Option<Rational> {
@@ -321,6 +327,17 @@ enum Atom {
     PowVar(Frac, Frac),
     /// mod(a, b)'s floor(a/b).
     Steps,
+}
+
+impl Atom {
+    /// The variables in its arguments, the first argument's first.
+    fn vars(&self) -> Vec<u16> {
+        match self {
+            Atom::Const | Atom::Steps => Vec::new(),
+            Atom::Of(_, u) | Atom::Root(_, u) => u.vars(),
+            Atom::PowVar(a, b) => [a.vars(), b.vars()].concat(),
+        }
+    }
 }
 
 /// The variable of atom `i` (i + 1: 0 is x), if a monomial can name it.
@@ -500,83 +517,90 @@ impl<'a> Field<'a> {
 
     /// The tree as a fraction, or None (a number with no exact value, too
     /// many terms, a function read no way).
-    pub fn read(&mut self, e: &Expr) -> Option<Frac> {
-        Some(match e {
-            Expr::Num(v, lit) => Frac::constant(self.lits.exact(*v, lit)?),
-            Expr::Const(Constant::Pi) => self.pi()?,
-            Expr::Const(Constant::E) => self.atom("e".into(), Atom::Const)?,
-            Expr::X => Frac::of(Poly::var(0)),
-            Expr::Y => return None,
-            Expr::Var(n) => Frac::constant(
+    pub fn read<'e>(&mut self, e: &'e Expr) -> Option<Frac> {
+        let lits = self.lits;
+        // (A constant exponent is not read here: by [`Field::pow`].)
+        let constant = |e: &Expr| written_rational(e, lits).is_some() || !contains_x(e);
+        let reads = |e: &'e Expr, _: usize| match e {
+            Expr::Bin(BinOp::Pow, a, b) if constant(b) => Read::Of(vec![&**a]),
+            _ => Read::Of(operands(e)),
+        };
+        up(e, reads, |e, of| self.node(e, of))
+    }
+
+    /// A node as a fraction, over the fractions of what [`Field::read`]
+    /// reads of it.
+    fn node(&mut self, e: &Expr, of: Vec<Frac>) -> Option<Frac> {
+        let mut of = of.into_iter();
+        let (a, b) = (of.next(), of.next());
+        Some(match (e, a, b) {
+            (Expr::Num(v, lit), ..) => Frac::constant(self.lits.exact(*v, lit)?),
+            (Expr::Const(Constant::Pi), ..) => self.pi()?,
+            (Expr::Const(Constant::E), ..) => self.atom("e".into(), Atom::Const)?,
+            (Expr::X, ..) => Frac::of(Poly::var(0)),
+            (Expr::Var(n), ..) => Frac::constant(
                 self.lits
                     .slider_exact(n, self.vars.iter().find(|(m, _)| m == n)?.1)?,
             ),
-            Expr::Neg(a) => self.read(a)?.neg(),
+            (Expr::Neg(_), Some(a), _) => a.neg(),
             // (The language refuses ° outside degrees mode: no value.)
-            Expr::Degrees(a) if self.unit == Unit::Degrees => self.read(a)?,
-            Expr::Degrees(_) => return None,
-            Expr::Bin(BinOp::Pow, a, b) => {
-                let base = self.read(a)?;
-                if let Some((p, q)) = written_rational(b, self.lits) {
-                    // (A power not multiplied out is not read: never as a
-                    // constant exponent below, the positive-base rule.)
-                    return self.pow_ratio(base, &p, &q);
-                }
-                if contains_x(b) {
-                    let ex = self.read(b)?;
-                    let name = format!("pow{}{}", base.key(), ex.key());
-                    return self.atom(name, Atom::PowVar(base, ex));
-                }
-                // A constant exponent with an exact rational value (in
-                // lowest terms, its denominator positive).
-                let q = exact::eval(b, None, self.lits, self.vars, self.unit)?;
-                return self.pow_ratio(base, q.numer(), q.denom());
+            (Expr::Degrees(_), Some(a), _) if self.unit == Unit::Degrees => a,
+            (Expr::Bin(BinOp::Pow, _, b), Some(base), None) => {
+                // (A power not multiplied out is not read: never as a
+                // constant exponent below, the positive-base rule.)
+                let (p, q) = written_rational(b, self.lits).or_else(|| {
+                    // A constant exponent with an exact rational value (in
+                    // lowest terms, its denominator positive).
+                    let k = exact::eval(b, None, self.lits, self.vars, self.unit)?;
+                    Some(k.into_numer_denom())
+                })?;
+                self.pow_ratio(base, &p, &q)?
             }
-            Expr::Bin(op, a, b) => {
-                let (a, b) = (self.read(a)?, self.read(b)?);
-                match op {
-                    BinOp::Add => a.add(&b)?,
-                    BinOp::Sub => a.sub(&b)?,
-                    BinOp::Mul => a.mul(&b)?,
-                    BinOp::Div => a.div(&b)?,
-                    BinOp::Pow => unreachable!(),
-                }
+            (Expr::Bin(BinOp::Pow, ..), Some(base), Some(ex)) => {
+                let name = format!("pow{}{}", base.key(), ex.key());
+                self.atom(name, Atom::PowVar(base, ex))?
             }
-            Expr::Call(f, args) => self.call(*f, args)?,
+            (Expr::Bin(BinOp::Add, ..), Some(a), Some(b)) => a.add(&b)?,
+            (Expr::Bin(BinOp::Sub, ..), Some(a), Some(b)) => a.sub(&b)?,
+            (Expr::Bin(BinOp::Mul, ..), Some(a), Some(b)) => a.mul(&b)?,
+            (Expr::Bin(BinOp::Div, ..), Some(a), Some(b)) => a.div(&b)?,
+            (Expr::Call(f, args), Some(a), Some(b)) if args.len() == 2 => {
+                self.call2(*f, a, b, &args[1])?
+            }
+            (Expr::Call(f, _), Some(u), None) => self.call(*f, u)?,
+            _ => return None,
         })
     }
 
-    fn call(&mut self, f: Func, args: &[Expr]) -> Option<Frac> {
+    /// A function of a and b, `last` the tree of b.
+    fn call2(&mut self, f: Func, a: Frac, b: Frac, last: &Expr) -> Option<Frac> {
+        match f {
+            // log_b u = ln u / ln b.
+            Func::LogBase => self.of("ln", b)?.div(&self.of("ln", a)?),
+            Func::Root => {
+                let n = exact::eval(last, None, self.lits, self.vars, self.unit)?;
+                if contains_x(last) || !n.is_integer() || n == 0 {
+                    return None;
+                }
+                // ᵏ√a for the degree k > 0, its reciprocal for k < 0:
+                // a^(1/k), k whole, whatever its size (review 18,
+                // R18-M-02: |k| was cast to u32, 2³² + 3 to 3).
+                let sign = Integer::from(n.numer().signum_ref());
+                let degree = Integer::from(n.numer().abs_ref());
+                self.pow_ratio(a, &sign, &degree)
+            }
+            Func::Mod => {
+                // a − b·⌊a/b⌋, the floor an atom (derivative 0).
+                let fl = self.atom(format!("floor{}", a.div(&b)?.key()), Atom::Steps)?;
+                a.sub(&b.mul(&fl)?)
+            }
+            _ => None,
+        }
+    }
+
+    /// A function of u.
+    fn call(&mut self, f: Func, u: Frac) -> Option<Frac> {
         use Func::*;
-        if args.len() == 2 {
-            let (a, b) = (self.read(&args[0])?, self.read(&args[1])?);
-            return match f {
-                // log_b u = ln u / ln b.
-                LogBase => self.of("ln", b)?.div(&self.of("ln", a)?),
-                Root => {
-                    let n = exact::eval(&args[1], None, self.lits, self.vars, self.unit)?;
-                    if contains_x(&args[1]) || !n.is_integer() || n == 0 {
-                        return None;
-                    }
-                    // ᵏ√a for the degree k > 0, its reciprocal for k < 0:
-                    // a^(1/k), k whole, whatever its size (review 18,
-                    // R18-M-02: |k| was cast to u32, 2³² + 3 to 3).
-                    let sign = Integer::from(n.numer().signum_ref());
-                    let degree = Integer::from(n.numer().abs_ref());
-                    self.pow_ratio(a, &sign, &degree)
-                }
-                Mod => {
-                    // a − b·⌊a/b⌋, the floor an atom (derivative 0).
-                    let fl = self.atom(format!("floor{}", a.div(&b)?.key()), Atom::Steps)?;
-                    a.sub(&b.mul(&fl)?)
-                }
-                _ => None,
-            };
-        }
-        if args.len() != 1 {
-            return None;
-        }
-        let u = self.read(&args[0])?;
         let one = Field::one();
         match f {
             Sin => self.of("sin", u),
@@ -635,11 +659,9 @@ impl<'a> Field<'a> {
         }
     }
 
-    /// d/dx of variable i (x or an atom), where the atom is differentiable.
-    fn dvar(&mut self, i: u16) -> Option<Frac> {
-        if i == 0 {
-            return Some(Field::one());
-        }
+    /// d/dx of atom i, where it is differentiable, from `slopes`, which has
+    /// those of the variables in its argument.
+    fn slope(&mut self, i: u16, slopes: &BTreeMap<u16, Frac>) -> Option<Frac> {
         let a = self.atoms[i as usize - 1].clone();
         let me = Frac::of(Poly::var(i));
         let one = Field::one();
@@ -647,18 +669,21 @@ impl<'a> Field<'a> {
             Atom::Const | Atom::Steps => Frac::constant(Rational::from(0)),
             Atom::Root(q, u) => {
                 // d u^(1/q) = u^(1/q)·u′/(q·u).
-                let du = self.d(&u)?;
+                let du = Field::slope_over(&u, slopes)?;
                 me.mul(&du)?
                     .div(&u.mul(&Frac::constant(Rational::from(q)))?)?
             }
             Atom::PowVar(a, b) => {
                 // d aᵇ = aᵇ·(b′·ln a + b·a′/a).
-                let (da, db) = (self.d(&a)?, self.d(&b)?);
+                let (da, db) = (
+                    Field::slope_over(&a, slopes)?,
+                    Field::slope_over(&b, slopes)?,
+                );
                 let ln = self.of("ln", a.clone())?;
                 me.mul(&db.mul(&ln)?.add(&b.mul(&da)?.div(&a)?)?)?
             }
             Atom::Of(f, u) => {
-                let du = self.d(&u)?;
+                let du = Field::slope_over(&u, slopes)?;
                 let k = self.unit_rad()?;
                 let sq = u.mul(&u)?;
                 let two = || Integer::from(2);
@@ -685,36 +710,66 @@ impl<'a> Field<'a> {
         })
     }
 
-    /// d/dx of a fraction: (N′D − ND′)/D².
+    /// d/dx of a fraction.
     pub fn d(&mut self, f: &Frac) -> Option<Frac> {
-        let dn = self.dpoly(&f.n)?;
-        let dd = self.dpoly(&f.d)?;
+        // The slope of each variable in f, after those it is made of.
+        let mut slopes = BTreeMap::from([(0, Field::one())]);
+        let first_last = |vars: Vec<u16>| vars.into_iter().rev().map(|i| (i, false));
+        let mut ahead: Vec<(u16, bool)> = first_last(f.vars()).collect();
+        while let Some((i, ready)) = ahead.pop() {
+            if slopes.contains_key(&i) {
+                continue;
+            }
+            if ready {
+                let slope = self.slope(i, &slopes)?;
+                slopes.insert(i, slope);
+                continue;
+            }
+            ahead.push((i, true));
+            ahead.extend(first_last(self.atoms[i as usize - 1].vars()));
+        }
+        Field::slope_over(f, &slopes)
+    }
+
+    /// d/dx of a fraction, (N′D − ND′)/D², from its variables' slopes.
+    fn slope_over(f: &Frac, slopes: &BTreeMap<u16, Frac>) -> Option<Frac> {
+        let of_poly = |p: &Poly| {
+            let zero = Frac::constant(Rational::from(0));
+            p.vars().into_iter().try_fold(zero, |acc, i| {
+                acc.add(&Frac::of(p.partial(i)).mul(slopes.get(&i)?)?)
+            })
+        };
+        let (dn, dd) = (of_poly(&f.n)?, of_poly(&f.d)?);
         let num = dn
             .mul(&Frac::of(f.d.clone()))?
             .sub(&Frac::of(f.n.clone()).mul(&dd)?)?;
         num.div(&Frac::of(f.d.mul(&f.d)?))
     }
 
-    fn dpoly(&mut self, p: &Poly) -> Option<Frac> {
-        let mut acc = Frac::constant(Rational::from(0));
-        for i in p.vars() {
-            let part = p.partial(i);
-            let dv = self.dvar(i)?;
-            acc = acc.add(&Frac::of(part).mul(&dv)?)?;
+    /// The trees of the variables `f` is made of, by their numbers: x, and
+    /// of each atom its function of its argument's tree. An atom that has no
+    /// tree of its own is missing: a step, a degree no double holds, or what
+    /// is made of one.
+    fn var_trees(&self, f: &Frac) -> BTreeMap<u16, Expr> {
+        let mut needed = BTreeSet::new();
+        let mut ahead = f.vars();
+        while let Some(i) = ahead.pop() {
+            if i > 0 && needed.insert(i) {
+                ahead.extend(self.atoms[i as usize - 1].vars());
+            }
         }
-        Some(acc)
+        // (What an atom is made of was read before it: it comes first.)
+        let mut trees = BTreeMap::from([(0, Expr::X)]);
+        for i in needed {
+            if let Some(tree) = self.atom_tree(i as usize - 1, &trees) {
+                trees.insert(i, tree);
+            }
+        }
+        trees
     }
-}
 
-impl Field<'_> {
-    /// The variable `i` as a tree: x, or the atom's function of its
-    /// argument's tree. None for an atom that has no tree of its own (a
-    /// step), or a degree no double holds.
-    fn var_tree(&self, i: u16) -> Option<Expr> {
-        if i == 0 {
-            return Some(Expr::X);
-        }
-        let k = i as usize - 1;
+    /// Atom k as a tree, from the trees of what it is made of.
+    fn atom_tree(&self, k: usize, trees: &BTreeMap<u16, Expr>) -> Option<Expr> {
         let call = |f: Func, a: Expr| Expr::Call(f, vec![a]);
         Some(match self.atoms.get(k)? {
             Atom::Const => match self.names[k].as_str() {
@@ -725,16 +780,18 @@ impl Field<'_> {
             Atom::Steps => return None,
             Atom::Root(q, u) => {
                 let q = q.to_u32().filter(|q| *q >= 2)?;
-                let u = self.tree(u)?;
+                let u = Field::frac_tree(u, trees)?;
                 match q {
                     2 => call(Func::Sqrt, u),
                     3 => call(Func::Cbrt, u),
                     _ => Expr::Call(Func::Root, vec![u, Expr::exact(f64::from(q))]),
                 }
             }
-            Atom::PowVar(a, b) => {
-                Expr::Bin(BinOp::Pow, Box::new(self.tree(a)?), Box::new(self.tree(b)?))
-            }
+            Atom::PowVar(a, b) => Expr::bin(
+                BinOp::Pow,
+                Field::frac_tree(a, trees)?,
+                Field::frac_tree(b, trees)?,
+            ),
             Atom::Of(f, u) => {
                 let f = match *f {
                     "sin" => Func::Sin,
@@ -753,17 +810,17 @@ impl Field<'_> {
                     "atanh" => Func::Atanh,
                     _ => return None,
                 };
-                call(f, self.tree(u)?)
+                call(f, Field::frac_tree(u, trees)?)
             }
         })
     }
 
     /// A monomial as a tree: the product of its variables' powers (1 for
     /// none).
-    fn mono_tree(&self, m: &Mono) -> Option<Expr> {
+    fn mono_tree(m: &Mono, trees: &BTreeMap<u16, Expr>) -> Option<Expr> {
         let mut out: Option<Expr> = None;
         for (v, k) in m {
-            let var = self.var_tree(*v)?;
+            let var = trees.get(v)?.clone();
             let power = if *k == 1 {
                 var
             } else {
@@ -812,12 +869,8 @@ impl Field<'_> {
             .collect()
     }
 
-    fn poly_tree(&self, p: &Poly) -> Option<Expr> {
-        self.poly_tree_less(p, &Mono::new())
-    }
-
     /// p / `cut` as a tree (`cut` divides every term of p).
-    fn poly_tree_less(&self, p: &Poly, cut: &Mono) -> Option<Expr> {
+    fn poly_tree(p: &Poly, cut: &Mono, trees: &BTreeMap<u16, Expr>) -> Option<Expr> {
         if p.0.is_empty() {
             return Some(Expr::exact(0.0));
         }
@@ -840,7 +893,11 @@ impl Field<'_> {
                 term = Expr::Bin(BinOp::Div, Box::new(term), Box::new(whole(c.denom())?));
             }
             if !rest.is_empty() {
-                term = Expr::Bin(BinOp::Mul, Box::new(term), Box::new(self.mono_tree(&rest)?));
+                term = Expr::Bin(
+                    BinOp::Mul,
+                    Box::new(term),
+                    Box::new(Field::mono_tree(&rest, trees)?),
+                );
             }
             let negative = *c < 0;
             sum = Some(match sum {
@@ -859,7 +916,7 @@ impl Field<'_> {
         } else {
             Expr::Bin(
                 BinOp::Mul,
-                Box::new(self.mono_tree(&common)?),
+                Box::new(Field::mono_tree(&common, trees)?),
                 Box::new(sum),
             )
         })
@@ -869,8 +926,13 @@ impl Field<'_> {
     /// the monomial both hold cancelled (the same quotient wherever N/D is
     /// defined: ln x·u/ln x is u).
     fn tree(&self, f: &Frac) -> Option<Expr> {
+        Field::frac_tree(f, &self.var_trees(f))
+    }
+
+    /// [`Field::tree`], from the trees of its variables.
+    fn frac_tree(f: &Frac, trees: &BTreeMap<u16, Expr>) -> Option<Expr> {
         if f.d == Poly::constant(Rational::from(1)) {
-            return self.poly_tree(&f.n);
+            return Field::poly_tree(&f.n, &Mono::new(), trees);
         }
         let shared = if f.n.0.is_empty() {
             Mono::new()
@@ -885,8 +947,8 @@ impl Field<'_> {
                 })
                 .collect()
         };
-        let n = self.poly_tree_less(&f.n, &shared)?;
-        let d = self.poly_tree_less(&f.d, &shared)?;
+        let n = Field::poly_tree(&f.n, &shared, trees)?;
+        let d = Field::poly_tree(&f.d, &shared, trees)?;
         if d == Expr::exact(1.0) {
             return Some(n);
         }

@@ -6086,3 +6086,37 @@ fn a_limit_where_no_real_is_is_unreadable() {
     assert!(limit(json!(f64::MAX), json!("inf")).is_ok());
     assert!(limit(json!(0.0), json!(1.0)).is_ok());
 }
+
+/// A tree in which a function has too few or too many operands is
+/// unreadable: `Add(mod(5,3,2),0)` was 2 by its first two and 1 by its last
+/// two, and passed for 1.
+#[test]
+fn a_wrong_number_of_operands_is_unreadable() {
+    let with = |src: &str, tree: &str| {
+        let mut v = certificate(src);
+        v["evaluated"] = serde_json::json!(format!("f = {tree}"));
+        rejected(&v)
+    };
+    for (src, tree) in [
+        ("1", "Add(mod(4,3),0)"),
+        ("1", "Add(min(4,1,3),0)"),
+        ("1", "Add(max(1),0)"),
+        ("x", "Add(x,Add(mod(6,3),0))"),
+    ] {
+        assert_eq!(with(src, tree), None, "{src} as {tree}");
+    }
+    for (src, tree) in [
+        ("1", "Add(mod(5,3,2),0)"),
+        ("x", "Add(x,Add(mod(5,3,1),0))"),
+        ("1", "Add(mod(1),0)"),
+        ("1", "Add(abs(-1,2),0)"),
+        ("1", "Add(log(10,10,10),0)"),
+        ("1", "Add(root(1),0)"),
+        ("1", "Add(nCr(1),0)"),
+        ("1", "Add(1,0,0)"),
+        ("1", "Neg(-1,0)"),
+    ] {
+        let why = with(src, tree).unwrap_or_else(|| panic!("{src} as {tree} passed"));
+        assert!(why.contains("unreadable"), "{src} as {tree}: {why}");
+    }
+}

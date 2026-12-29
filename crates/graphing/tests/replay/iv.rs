@@ -433,14 +433,19 @@ pub fn div(a: &Iv, b: &Iv) -> Iv {
         // Undefined where b = 0. With 0 an end of b, where defined b is
         // strictly of one sign: the quotient as for that open interval,
         // not defined throughout.
-        if b.lo == 0 && b.hi > 0 {
-            return div(a, &b.clone().strict(true, false)).deco(&[a, b], false, false);
-        }
-        if b.hi == 0 && b.lo < 0 {
-            return div(a, &b.clone().strict(false, true)).deco(&[a, b], false, false);
-        }
-        return Iv::unknown().deco(&[a, b], false, false);
+        let (above, below) = (b.lo == 0 && b.hi > 0, b.hi == 0 && b.lo < 0);
+        let quotient = if above || below {
+            div_off_0(a, &b.clone().strict(above, below))
+        } else {
+            Iv::unknown()
+        };
+        return quotient.deco(&[a, b], false, false);
     }
+    div_off_0(a, b)
+}
+
+/// a / b for a b that is nowhere 0 (neither empty).
+fn div_off_0(a: &Iv, b: &Iv) -> Iv {
     let (pos, neg) = sign_of_product(a, b);
     // b is strictly of one sign: a 0 end of it is a limit, approached
     // from b's side (x/0⁺ = +∞ for x > 0).
@@ -707,8 +712,13 @@ pub fn powi_big(a: &Iv, n: &rug::Integer) -> Iv {
         return Iv::of(1.0).deco(&[a], ok, ok);
     }
     if *n < 0 {
-        return recip(&powi_big(a, &rug::Integer::from(-n)));
+        return recip(&power(a, &rug::Integer::from(-n)));
     }
+    power(a, n)
+}
+
+/// aⁿ for n ≥ 1 (a not empty).
+fn power(a: &Iv, n: &rug::Integer) -> Iv {
     if *n == 1 {
         return a.clone();
     }

@@ -32,7 +32,7 @@ use super::{
     AnalysisData, AsymptoteSide, Family as DataFamily, KeyGraphFeatures, Monotonicity, Parity,
     Periodicity, flags,
 };
-use crate::ast::{BinOp, Constant, Expr, Func};
+use crate::ast::{self, BinOp, Constant, Func, Lit};
 use crate::certify::fun::{Fun, at_path};
 use crate::certify::pole::{self, Found};
 use crate::certify::rows::EndSrc;
@@ -41,6 +41,7 @@ use crate::certify::{
     Subject, Tail, Via,
 };
 use crate::compile::{CompileOptions, VariableValues};
+use crate::flat::{Expr, Part, Put, View, What};
 use crate::functions::TrigUnit;
 use crate::interval::{Dec, Interval};
 use crate::simplify::rational::{Poly, Rational};
@@ -603,20 +604,9 @@ impl Rat {
 
 /// Every number in the tree's exponents is exactly its double (a power's
 /// rational form and derivative read its exponent off the double).
-fn honest_exponents(e: &Expr) -> bool {
-    let mut ok = true;
-    e.visit(&mut |n| {
-        if let Expr::Bin(BinOp::Pow, _, b) = n {
-            b.visit(&mut |m| {
-                if let Expr::Num(_, lit) = m
-                    && !lit.is_exact()
-                {
-                    ok = false;
-                }
-            });
-        }
-    });
-    ok
+fn honest_exponents(e: Part<'_>) -> bool {
+    let inexact = |e: Part<'_>| matches!(e.view(), View::Num(_, lit) if !lit.is_exact());
+    !e.any(|e| matches!(e.view(), View::Bin(BinOp::Pow, _, b) if b.any(inexact)))
 }
 
 /// f′ and f″ as trees whose constants read back exactly: the derivative
@@ -625,28 +615,20 @@ fn honest_exponents(e: &Expr) -> bool {
 /// multiplies in ln 10 and the angle-unit factor (numbers not known
 /// exactly, which no typed number is taken for). Numbers typed with more
 /// than 15 significant digits are refused.
-fn derivative_trees(f: &Expr, unit: TrigUnit) -> [Option<Expr>; 2] {
-    let none = [None, None];
-    if !honest_exponents(f) {
-        return none;
-    }
-    let mut ok = true;
-    f.visit(&mut |n| {
-        if let Expr::Num(v, lit) = n {
-            let short = lit.q(*v).is_some_and(|q| {
-                q.denom() <= 1_000_000_000_000_000
-                    && q.numer().unsigned_abs() <= 1_000_000_000_000_000
-            });
-            if !short {
-                ok = false;
-            }
-        }
-    });
-    if !ok {
-        return none;
+fn derivative_trees(f: Part<'_>, unit: TrigUnit) -> [Option<Expr>; 2] {
+    let short = |v: f64, lit: &Lit| {
+        lit.q(v).is_some_and(|q| {
+            q.denom() <= 1_000_000_000_000_000 && q.numer().unsigned_abs() <= 1_000_000_000_000_000
+        })
+    };
+    let long = |e: Part<'_>| matches!(e.view(), View::Num(v, lit) if !short(v, lit));
+    if !honest_exponents(f) || f.any(long) {
+        return [None, None];
     }
     let d1 = crate::diff::derivative(f, unit);
-    let d2 = d1.as_ref().and_then(|d| crate::diff::derivative(d, unit));
+    let d2 = d1
+        .as_ref()
+        .and_then(|d| crate::diff::derivative(d.part(), unit));
     [d1, d2]
 }
 
@@ -713,8 +695,9 @@ impl<'a> Ctx<'a> {
     ) -> Ctx<'a> {
         let unit = opts.trig_unit;
         // (Sliders at their values: a/x with a at 0 is 0 off x = 0.)
-        let fv = with_values(&f, opts.variables);
-        let rf = honest_exponents(&fv).then(|| rational_form(&fv)).flatten();
+        let fv = with_values(f.part(), opts.variables);
+        let honest = honest_exponents(fv.part());
+        let rf = honest.then(|| rational_form(fv.part())).flatten();
         // Every x the certifier pinned to a double.
         let mut hints: Vec<Q> = Vec::new();
         let mut hint = |e: Enc| {
@@ -740,7 +723,7 @@ impl<'a> Ctx<'a> {
         let d = if rat.is_some() {
             [None, None]
         } else {
-            derivative_trees(&f, unit)
+            derivative_trees(f.part(), unit)
         };
         let mut certs: Vec<&Certificate> = Vec::new();
         certs.extend(cert_of(&a.domain));
@@ -774,12 +757,12 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let piq = crate::simplify::period::prove_period(&f, unit).map(|p| p.value);
+        let piq = crate::simplify::period::prove_period(f.part(), unit).map(|p| p.value);
         let period = piq.and_then(Ex::from_piq);
         let period_enc = piq
             .and_then(certify::rows::piq_interval)
             .map(|iv| Enc::new(iv.lo(), iv.hi()));
-        let fun = Fun::new(&f, *opts, PANEL_BUDGET, cancel);
+        let fun = Fun::new(&f.part().tree(), *opts, PANEL_BUDGET, cancel);
         let mut cx = Ctx {
             f,
             unit,
@@ -814,11 +797,11 @@ impl<'a> Ctx<'a> {
     /// e at x̂ exactly, within the panel's exact work ([`EXACT_NODES`],
     /// [`EXACT_WORK`]): past it (or once cancelled), not known exactly,
     /// and the panel writes the certifier's enclosure instead.
-    fn eval(&self, e: &Expr, x: Ex) -> Option<Ex> {
+    fn eval(&self, e: Part<'_>, x: Ex) -> Option<Ex> {
         if self.fun.cancelled() {
             return None;
         }
-        let size = e.depth_and_size().1;
+        let size = e.size();
         let work = self.work.get() + size as u64;
         if size > EXACT_NODES || work > EXACT_WORK {
             return None;
@@ -828,7 +811,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// e is defined, finite (and, with `nonzero`, away from 0) on the box.
-    fn finite_on(&self, e: &Expr, x: Enc, nonzero: bool) -> bool {
+    fn finite_on(&self, e: Part<'_>, x: Enc, nonzero: bool) -> bool {
         let Ok(s) = self.fun.ser_of(e, Interval::new(x.lo.0, x.hi.0), 0) else {
             return false;
         };
@@ -842,16 +825,16 @@ impl<'a> Ctx<'a> {
     /// e is 0 at x̂ (inside the box `x`): exactly, or as a product with a
     /// factor exactly 0 and the others finite there (f′ = e⁻ˣ·(1 − x) at
     /// 1).
-    fn zero_at(&self, e: &Expr, at: Ex, x: Enc) -> bool {
-        let rule = |e| {
+    fn zero_at<'e>(&self, e: Part<'e>, at: Ex, x: Enc) -> bool {
+        let rule = |e: Part<'e>| {
             if let Some(v) = self.eval(e, at) {
                 return Ok(Found::Is(v.is_zero()));
             }
-            Ok::<_, Infallible>(match e {
-                Expr::Neg(a) => Found::As(a),
-                Expr::Bin(BinOp::Mul, a, b) => Found::Either(a, b, false),
-                Expr::Bin(BinOp::Div, a, b) => Found::With(a, true, b),
-                Expr::Bin(BinOp::Add | BinOp::Sub, _, _) => {
+            Ok::<_, Infallible>(match e.view() {
+                View::Neg(a) => Found::As(a),
+                View::Bin(BinOp::Mul, a, b) => Found::Either(a, b, false),
+                View::Bin(BinOp::Div, a, b) => Found::With(a, true, b),
+                View::Bin(BinOp::Add | BinOp::Sub, _, _) => {
                     Found::Is(self.common_factor_zero(e, at, x))
                 }
                 _ => Found::Is(false),
@@ -863,17 +846,17 @@ impl<'a> Ctx<'a> {
 
     /// A sum whose terms share a factor c (eˣ·(1 − x) written out as
     /// eˣ − x·eˣ): c finite on the box and the sum of the rest exactly 0.
-    fn common_factor_zero(&self, e: &Expr, at: Ex, x: Enc) -> bool {
+    fn common_factor_zero(&self, e: Part<'_>, at: Ex, x: Enc) -> bool {
         let split = terms(e).into_iter().map(|(subtracted, t)| {
             let (negative, fs) = factors(t);
             (subtracted != negative, fs)
         });
-        let split: Vec<(bool, Vec<&Expr>)> = split.collect();
+        let split: Vec<(bool, Vec<Part<'_>>)> = split.collect();
         let Some((_, first)) = split.first() else {
             return false;
         };
         for c in first.iter().filter(|c| c.contains_x()) {
-            if !split.iter().all(|(_, fs)| fs.contains(c)) || !self.finite_on(c, x, false) {
+            if !split.iter().all(|(_, fs)| fs.contains(c)) || !self.finite_on(*c, x, false) {
                 continue;
             }
             let mut sum = Some(Ex::int(0));
@@ -896,21 +879,16 @@ impl<'a> Ctx<'a> {
 
     /// The side expression a claim's subject names.
     fn side(&self, path: &[u8], via: Via) -> Option<Expr> {
-        let node = at_path(&self.f, path)?;
-        Some(match via {
-            Via::Itself => node.clone(),
-            Via::CosOfArg | Via::SinOfArg => {
-                let Expr::Call(_, args) = node else {
-                    return None;
-                };
-                let func = if via == Via::CosOfArg {
-                    Func::Cos
-                } else {
-                    Func::Sin
-                };
-                Expr::Call(func, vec![args.first()?.clone()])
-            }
-        })
+        let node = at_path(self.f.part(), path)?;
+        let func = match via {
+            Via::Itself => return Some(node.to_expr()),
+            Via::CosOfArg => Func::Cos,
+            Via::SinOfArg => Func::Sin,
+        };
+        let View::Call(_, mut args) = node.view() else {
+            return None;
+        };
+        Some(Expr::call(func, args.next()?))
     }
 
     /// The subject takes the value `c` at x̂ (inside the box `x`), exactly.
@@ -939,9 +917,9 @@ impl<'a> Ctx<'a> {
             },
         };
         if cq.is_zero() {
-            self.zero_at(&tree, at, x)
+            self.zero_at(tree.part(), at, x)
         } else {
-            self.eval(&tree, at).is_some_and(|v| same(v, target))
+            self.eval(tree.part(), at).is_some_and(|v| same(v, target))
         }
     }
 
@@ -957,10 +935,10 @@ impl<'a> Ctx<'a> {
                 let Some(g) = self.side(path, *via) else {
                     return Vec::new();
                 };
-                if !honest_exponents(&g) {
+                if !honest_exponents(g.part()) {
                     return Vec::new();
                 }
-                let (Some(rf), Some(cq)) = (rational_form(&g), Q::from_f64(c)) else {
+                let (Some(rf), Some(cq)) = (rational_form(g.part()), Q::from_f64(c)) else {
                     return Vec::new();
                 };
                 let r = rf.reduced;
@@ -1008,7 +986,7 @@ impl<'a> Ctx<'a> {
     /// f(x̂) exactly, checked against its enclosure `y`.
     fn y_at(&self, x: Option<Ex>, y: Enc) -> Num {
         let exact = x
-            .and_then(|x| self.eval(&self.f, x))
+            .and_then(|x| self.eval(self.f.part(), x))
             .filter(|v| v.agrees(y.lo.0, y.hi.0));
         Num { exact, enc: y }
     }
@@ -1044,7 +1022,8 @@ impl<'a> Ctx<'a> {
             }
         }
         let x = cands.into_iter().find(|&c| {
-            c.within(x0.lo.0, x0.hi.0) == Some(true) && self.eval(&g, c).is_some_and(Ex::is_zero)
+            c.within(x0.lo.0, x0.hi.0) == Some(true)
+                && self.eval(g.part(), c).is_some_and(Ex::is_zero)
         })?;
         Some((x, p))
     }
@@ -1062,17 +1041,12 @@ impl<'a> Ctx<'a> {
             return None;
         };
         let g = self.side(path, *via)?;
-        let mut u = None;
-        g.visit(&mut |n| {
-            if u.is_none()
-                && let Expr::Call(Func::Sin | Func::Cos | Func::Tan | Func::Cot, args) = n
-            {
-                u = args.first().cloned();
-            }
-        });
-        let u = u?;
-        let beta = self.eval(&u, Ex::int(0))?;
-        let alpha = self.eval(&u, Ex::int(1))?.sub(beta)?;
+        let u = g.part().top_down().find_map(|e| match e.view() {
+            View::Call(Func::Sin | Func::Cos | Func::Tan | Func::Cot, mut args) => args.next(),
+            _ => None,
+        })?;
+        let beta = self.eval(u, Ex::int(0))?;
+        let alpha = self.eval(u, Ex::int(1))?.sub(beta)?;
         let abs = if alpha.sign()? < 0 {
             alpha.neg()?
         } else {
@@ -1316,10 +1290,12 @@ impl<'a> Ctx<'a> {
     fn tail_limit(&self, side: Tail, y: Enc) -> Option<Ex> {
         let v = match &self.reduced {
             Some(r) => Ex::q(r.horizontal()?),
-            None => match crate::simplify::limit_at(&self.f, Self::dir(side), &self.settings()) {
-                Limit::Exact(v) => Ex::from_piq(v)?,
-                _ => return None,
-            },
+            None => {
+                match crate::simplify::limit_at(self.f.part(), Self::dir(side), &self.settings()) {
+                    Limit::Exact(v) => Ex::from_piq(v)?,
+                    _ => return None,
+                }
+            }
         };
         v.agrees(y.lo.0, y.hi.0).then_some(v)
     }
@@ -1334,17 +1310,14 @@ impl<'a> Ctx<'a> {
             None => {
                 let s = self.settings();
                 let dir = Self::dir(side);
-                let over = Expr::bin(BinOp::Div, self.f.clone(), Expr::X);
-                let Limit::Exact(mq) = crate::simplify::limit_at(&over, dir, &s) else {
+                let over = Expr::bin(BinOp::Div, self.f.clone(), Expr::x().part());
+                let Limit::Exact(mq) = crate::simplify::limit_at(over.part(), dir, &s) else {
                     return None;
                 };
                 let mx = piq_expr(mq)?;
-                let rest = Expr::bin(
-                    BinOp::Sub,
-                    self.f.clone(),
-                    Expr::bin(BinOp::Mul, mx, Expr::X),
-                );
-                let Limit::Exact(bq) = crate::simplify::limit_at(&rest, dir, &s) else {
+                let line = Expr::bin(BinOp::Mul, mx, Expr::x().part());
+                let rest = Expr::bin(BinOp::Sub, self.f.clone(), line.part());
+                let Limit::Exact(bq) = crate::simplify::limit_at(rest.part(), dir, &s) else {
                     return None;
                 };
                 (Ex::from_piq(mq)?, Ex::from_piq(bq)?)
@@ -1356,14 +1329,14 @@ impl<'a> Ctx<'a> {
 }
 
 /// A sum's terms, with whether each is subtracted.
-fn terms(e: &Expr) -> Vec<(bool, &Expr)> {
+fn terms(e: Part<'_>) -> Vec<(bool, Part<'_>)> {
     let mut out = Vec::new();
     let mut todo = vec![(false, e)];
     while let Some((neg, e)) = todo.pop() {
-        match e {
-            Expr::Bin(BinOp::Add, a, b) => todo.extend([(neg, &**b), (neg, &**a)]),
-            Expr::Bin(BinOp::Sub, a, b) => todo.extend([(!neg, &**b), (neg, &**a)]),
-            Expr::Neg(a) => todo.push((!neg, a)),
+        match e.view() {
+            View::Bin(BinOp::Add, a, b) => todo.extend([(neg, b), (neg, a)]),
+            View::Bin(BinOp::Sub, a, b) => todo.extend([(!neg, b), (neg, a)]),
+            View::Neg(a) => todo.push((!neg, a)),
             _ => out.push((neg, e)),
         }
     }
@@ -1371,13 +1344,13 @@ fn terms(e: &Expr) -> Vec<(bool, &Expr)> {
 }
 
 /// A product's factors, and whether their negations make it negative.
-fn factors(e: &Expr) -> (bool, Vec<&Expr>) {
+fn factors(e: Part<'_>) -> (bool, Vec<Part<'_>>) {
     let (mut neg, mut out) = (false, Vec::new());
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
-        match e {
-            Expr::Bin(BinOp::Mul, a, b) => todo.extend([&**b, &**a]),
-            Expr::Neg(a) => {
+        match e.view() {
+            View::Bin(BinOp::Mul, a, b) => todo.extend([b, a]),
+            View::Neg(a) => {
                 neg = !neg;
                 todo.push(a);
             }
@@ -1389,9 +1362,10 @@ fn factors(e: &Expr) -> (bool, Vec<&Expr>) {
 
 fn piq_expr(v: PiQ) -> Option<Expr> {
     let q = crate::simplify::rational::q_expr(v.q);
+    let pi = Expr::leaf(What::Const(Constant::Pi));
     match v.k {
         0 => Some(q),
-        1 => Some(Expr::bin(BinOp::Mul, q, Expr::Const(Constant::Pi))),
+        1 => Some(Expr::bin(BinOp::Mul, q, pi.part())),
         _ => None,
     }
 }
@@ -1966,12 +1940,12 @@ impl Out {
 
 /// The panel for `f` from its certified analysis.
 pub(super) fn features(
-    f: &Expr,
+    f: &ast::Expr,
     opts: &CompileOptions<'_>,
     a: &Analysis,
     cancel: Option<&AtomicBool>,
 ) -> Option<KeyGraphFeatures> {
-    let cx = Ctx::new(certify::canonical(f), opts, a, cancel);
+    let cx = Ctx::new(certify::canonical(f.flat().part()), opts, a, cancel);
     let mut out = Out {
         k: KeyGraphFeatures::default(),
     };
@@ -2000,8 +1974,8 @@ pub(super) fn features(
     let exact_const: Option<Ex> = rat_const
         .map(Ex::q)
         .or_else(|| {
-            (!cx.f.contains_x())
-                .then(|| cx.eval(&cx.f, Ex::int(0)))
+            (!cx.f.part().contains_x())
+                .then(|| cx.eval(cx.f.part(), Ex::int(0)))
                 .flatten()
         })
         .filter(|_| domain_nonempty)
@@ -2984,7 +2958,7 @@ fn constant_tail(cx: &Ctx<'_>, a: &Analysis, side: Tail, y: Enc) -> Option<Ex> {
     if c.abs() >= 1e15 || c.is_nan() {
         return None;
     }
-    let v = cx.eval(&cx.f, Ex::int(c as i128))?;
+    let v = cx.eval(cx.f.part(), Ex::int(c as i128))?;
     v.agrees(y.lo.0, y.hi.0).then_some(v)
 }
 
@@ -2994,14 +2968,18 @@ fn constant_tail(cx: &Ctx<'_>, a: &Analysis, side: Tail, y: Enc) -> Option<Ex> {
 /// number of its own, with its own exact value (its double, or the
 /// decimal): never a typed literal that shares its double (a = 1 beside a
 /// typed 1.0000000000000001, review 13).
-fn with_values(e: &Expr, vars: &dyn VariableValues) -> Expr {
-    e.map(&|e| {
-        let Expr::Var(name) = e else {
-            return None;
+fn with_values(e: Part<'_>, vars: &dyn VariableValues) -> Expr {
+    e.map(|e| {
+        let View::Var(name) = e.view() else {
+            return Put::Node;
         };
         let (v, lit) = crate::compile::slider(vars, name);
         let whole = lit.is_exact() && v == v.trunc() && v.abs() <= 9007199254740992.0;
-        (whole || lit.digits().is_some()).then_some(Expr::Num(v, lit))
+        if whole || lit.digits().is_some() {
+            Put::Other(Expr::leaf(What::Num(v, lit)))
+        } else {
+            Put::Node
+        }
     })
 }
 

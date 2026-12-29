@@ -323,7 +323,11 @@ fn a_limit_needs_a_tail_of_the_domain() {
     let lim = |src: &str, dir: Dir| {
         let eq = Equation::parse(&format!("y={src}")).unwrap();
         let opts = CompileOptions::default();
-        limit_at(eq.explicit().unwrap().1, dir, &Settings::new(&opts))
+        limit_at(
+            eq.explicit().unwrap().1.flat().part(),
+            dir,
+            &Settings::new(&opts),
+        )
     };
     let one = Limit::Exact(PiQ { q: Q::ONE, k: 0 });
     // Undefined for every x > 0: no limit at +∞ (it was 1); at −∞, where

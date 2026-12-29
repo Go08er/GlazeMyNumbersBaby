@@ -29,6 +29,7 @@
 
 use super::eval::{contains_x, written_rational};
 use super::iv::{self, Iv};
+use super::walk::{Read, operands, up};
 use super::{Fx, series};
 use graphing::ast::{BinOp, Expr, Func};
 use rug::Rational;
@@ -372,16 +373,15 @@ fn inverse(w: Way) -> Way {
 /// a^k for a of one sign, k exact; a negative a only when `odd` (k whole,
 /// or written p/q with q odd).
 fn power_of(a: &Iv, k: &Rational, odd: bool) -> Option<Iv> {
-    if a.gt(0.0) {
-        let v = iv::pow_const(a, &rat(k));
-        return bounded(&v).then_some(v);
-    }
-    if a.lt(0.0) && odd {
-        let m = power_of(&iv::neg(a), k, odd)?;
-        let even = k.numer().is_even();
-        return Some(if even { m } else { iv::neg(&m) });
-    }
-    None
+    let (size, negative) = if a.gt(0.0) {
+        (a.clone(), false)
+    } else if a.lt(0.0) && odd {
+        (iv::neg(a), k.numer().is_odd())
+    } else {
+        return None;
+    };
+    let v = iv::pow_const(&size, &rat(k));
+    bounded(&v).then(|| if negative { iv::neg(&v) } else { v })
 }
 
 fn power(w: Way, k: &Rational, odd: bool) -> Way {
@@ -596,6 +596,35 @@ fn widen(v: &Iv, side: Option<bool>) -> Iv {
     Iv::new(lo, hi)
 }
 
+/// max(a, b), or min(a, b).
+fn extreme(max: bool, a: Way, b: Way) -> Way {
+    match (finite(&a), finite(&b), infinite(&a), infinite(&b)) {
+        (Some((u, _)), Some((v, _)), ..) => Tends {
+            v: if max {
+                iv::max2(&u, &v)
+            } else {
+                iv::min2(&u, &v)
+            },
+            side: None,
+        },
+        (Some(_), None, _, Some(s)) => {
+            if s == max {
+                b
+            } else {
+                a
+            }
+        }
+        (None, Some(_), Some(s), _) => {
+            if s == max {
+                a
+            } else {
+                b
+            }
+        }
+        _ => Lost,
+    }
+}
+
 pub struct Reader<'a> {
     fx: &'a Fx,
     at: At,
@@ -650,41 +679,33 @@ impl Reader<'_> {
     }
 
     /// `e` as a·x + b with a, b exact (typed decimals).
-    fn linear(&self, e: &Expr) -> Option<(Rational, Rational)> {
-        Some(match e {
-            Expr::X => (rq(1, 1), rq(0, 1)),
-            Expr::Num(v, lit) => (rq(0, 1), self.fx.lits.exact(*v, lit)?),
-            Expr::Neg(a) => {
-                let (a, b) = self.linear(a)?;
-                (-a, -b)
+    fn linear<'e>(&self, e: &'e Expr) -> Option<(Rational, Rational)> {
+        let reads = |e: &'e Expr, _: usize| match e {
+            Expr::Neg(_) | Expr::Bin(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, ..) => {
+                Read::Of(operands(e))
             }
-            Expr::Bin(BinOp::Add, l, r) => {
-                let ((a, b), (c, d)) = (self.linear(l)?, self.linear(r)?);
-                (a + c, b + d)
-            }
-            Expr::Bin(BinOp::Sub, l, r) => {
-                let ((a, b), (c, d)) = (self.linear(l)?, self.linear(r)?);
-                (a - c, b - d)
-            }
-            Expr::Bin(BinOp::Mul, l, r) => {
-                let ((a, b), (c, d)) = (self.linear(l)?, self.linear(r)?);
-                if a.cmp0() == Ordering::Equal {
-                    (c * b.clone(), d * b)
-                } else if c.cmp0() == Ordering::Equal {
-                    (a * d.clone(), b * d)
-                } else {
-                    return None;
-                }
-            }
-            Expr::Bin(BinOp::Div, l, r) => {
-                let ((a, b), (c, d)) = (self.linear(l)?, self.linear(r)?);
-                if c.cmp0() != Ordering::Equal || d.cmp0() == Ordering::Equal {
-                    return None;
-                }
-                (a / d.clone(), b / d)
-            }
-            _ => return None,
-        })
+            _ => Read::Of(vec![]),
+        };
+        let node = |e: &Expr, mut of: Vec<(Rational, Rational)>| {
+            let last = of.pop();
+            Some(match (e, of.pop(), last) {
+                (Expr::X, ..) => (rq(1, 1), rq(0, 1)),
+                (Expr::Num(v, lit), ..) => (rq(0, 1), self.fx.lits.exact(*v, lit)?),
+                (Expr::Neg(_), _, Some((a, b))) => (-a, -b),
+                (Expr::Bin(op, ..), Some((a, b)), Some((c, d))) => match op {
+                    BinOp::Add => (a + c, b + d),
+                    BinOp::Sub => (a - c, b - d),
+                    BinOp::Mul if a.cmp0() == Ordering::Equal => (c * b.clone(), d * b),
+                    BinOp::Mul if c.cmp0() == Ordering::Equal => (a * d.clone(), b * d),
+                    BinOp::Div if c.cmp0() == Ordering::Equal && d.cmp0() != Ordering::Equal => {
+                        (a / d.clone(), b / d)
+                    }
+                    _ => return None,
+                },
+                _ => return None,
+            })
+        };
+        up(e, reads, node)
     }
 
     /// a·x + b as x → the point.
@@ -734,33 +755,57 @@ impl Reader<'_> {
     }
 
     fn way(&self, e: &Expr) -> Way {
+        up(e, |e, _| self.reads(e), |e, of| Some(self.node(e, of))).unwrap_or(Lost)
+    }
+
+    /// What a node's way is worked out from.
+    fn reads<'e>(&self, e: &'e Expr) -> Read<'e, Way> {
         if !contains_x(e) {
-            return self.constant(e);
+            return Read::Is(self.constant(e));
         }
         if let Some((a, b)) = self.linear(e) {
-            return self.line(a, b);
+            return Read::Is(self.line(a, b));
         }
         match e {
-            Expr::Neg(a) => negate(self.way(a)),
-            Expr::Bin(op, a, b) => match op {
-                BinOp::Add => plus(self.way(a), self.way(b)),
-                BinOp::Sub => plus(self.way(a), negate(self.way(b))),
-                BinOp::Mul => times(self.way(a), self.way(b)),
-                BinOp::Div => times(self.way(a), inverse(self.way(b))),
-                BinOp::Pow => self.pow(a, b),
+            Expr::Bin(BinOp::Pow, a, k) if !contains_x(k) => Read::Of(vec![a]),
+            Expr::Neg(_) | Expr::Bin(..) => Read::Of(operands(e)),
+            Expr::Call(func, args) => match (func, &args[..]) {
+                (_, [a]) => Read::Of(vec![a]),
+                (Func::Root, [a, n]) if !contains_x(n) => Read::Of(vec![a]),
+                (Func::LogBase, [b, a]) if !contains_x(b) => Read::Of(vec![a]),
+                (Func::Min | Func::Max, [a, b]) => Read::Of(vec![a, b]),
+                _ => Read::Is(Lost),
             },
-            Expr::Call(func, args) => self.call(*func, args),
             // (x itself is a line; y and the rest are not f's.)
+            _ => Read::Is(Lost),
+        }
+    }
+
+    /// The way of a node, from those of what it [`reads`](Reader::reads).
+    fn node(&self, e: &Expr, of: Vec<Way>) -> Way {
+        let mut of = of.into_iter();
+        match (e, of.next(), of.next()) {
+            (Expr::Neg(_), Some(a), _) => negate(a),
+            (Expr::Bin(op, _, k), Some(a), b) => match (op, b) {
+                (BinOp::Add, Some(b)) => plus(a, b),
+                (BinOp::Sub, Some(b)) => plus(a, negate(b)),
+                (BinOp::Mul, Some(b)) => times(a, b),
+                (BinOp::Div, Some(b)) => times(a, inverse(b)),
+                // a^b = e^(b·ln a), a > 0.
+                (BinOp::Pow, Some(b)) => exp_of(times(b, ln_of(a))),
+                (_, None) => self.pow(a, k),
+            },
+            (Expr::Call(func, args), Some(a), b) => match b {
+                Some(b) => extreme(*func == Func::Max, a, b),
+                None if args.len() == 2 => self.call2(*func, args, a),
+                None => self.call(*func, a),
+            },
             _ => Lost,
         }
     }
 
-    fn pow(&self, base: &Expr, k: &Expr) -> Way {
-        if contains_x(k) {
-            // a^b = e^(b·ln a), a > 0.
-            return exp_of(times(self.way(k), ln_of(self.way(base))));
-        }
-        let w = self.way(base);
+    /// A power with a constant exponent k.
+    fn pow(&self, w: Way, k: &Expr) -> Way {
         if let Some((p, q)) = written_rational(k, &self.fx.lits) {
             let odd = q.is_odd();
             return power(w, &Rational::from((p, q)), odd);
@@ -786,74 +831,35 @@ impl Reader<'_> {
         power_iv(w, &kv)
     }
 
-    fn call(&self, func: Func, args: &[Expr]) -> Way {
-        use Func::*;
-        if args.len() == 2 {
-            return match func {
-                Root if !contains_x(&args[1]) => match written_rational(&args[1], &self.fx.lits) {
-                    Some((n, q)) if q == 1 && n != 0 => {
-                        let odd = n.is_odd();
-                        power(
-                            self.way(&args[0]),
-                            &Rational::from((rug::Integer::from(1), n)),
-                            odd,
-                        )
-                    }
-                    _ => Lost,
-                },
-                LogBase if !contains_x(&args[0]) => {
-                    let b = self.fx.series_iv(&args[0], Iv::of(0.0), 0)[0].clone();
-                    if b.empty || !b.def || !b.gt(0.0) {
-                        return Lost;
-                    }
-                    let lb = iv::ln(&b);
-                    if !bounded(&lb) || lb.has0() {
-                        return Lost;
-                    }
-                    times(
-                        ln_of(self.way(&args[1])),
-                        Tends {
-                            v: iv::recip(&lb),
-                            side: None,
-                        },
-                    )
-                }
-                Min | Max => {
-                    let (a, b) = (self.way(&args[0]), self.way(&args[1]));
-                    let max = func == Max;
-                    match (finite(&a), finite(&b), infinite(&a), infinite(&b)) {
-                        (Some((u, _)), Some((v, _)), ..) => Tends {
-                            v: if max {
-                                iv::max2(&u, &v)
-                            } else {
-                                iv::min2(&u, &v)
-                            },
-                            side: None,
-                        },
-                        (Some(_), None, _, Some(s)) => {
-                            if s == max {
-                                b
-                            } else {
-                                a
-                            }
-                        }
-                        (None, Some(_), Some(s), _) => {
-                            if s == max {
-                                a
-                            } else {
-                                b
-                            }
-                        }
-                        _ => Lost,
-                    }
+    /// The root of w of a constant degree, or its logarithm to a constant
+    /// base.
+    fn call2(&self, func: Func, args: &[Expr], w: Way) -> Way {
+        if func == Func::Root {
+            return match written_rational(&args[1], &self.fx.lits) {
+                Some((n, q)) if q == 1 && n != 0 => {
+                    let odd = n.is_odd();
+                    power(w, &Rational::from((rug::Integer::from(1), n)), odd)
                 }
                 _ => Lost,
             };
         }
-        if args.len() != 1 {
+        let b = self.fx.series_iv(&args[0], Iv::of(0.0), 0)[0].clone();
+        if b.empty || !b.def || !b.gt(0.0) {
             return Lost;
         }
-        let w = self.way(&args[0]);
+        let lb = iv::ln(&b);
+        if !bounded(&lb) || lb.has0() {
+            return Lost;
+        }
+        let per_ln = Tends {
+            v: iv::recip(&lb),
+            side: None,
+        };
+        times(ln_of(w), per_ln)
+    }
+
+    fn call(&self, func: Func, w: Way) -> Way {
+        use Func::*;
         match func {
             Sqrt => power(w, &rq(1, 2), false),
             Cbrt => power(w, &rq(1, 3), true),

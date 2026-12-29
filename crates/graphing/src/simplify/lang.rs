@@ -30,9 +30,9 @@ use std::str::FromStr;
 use egg::{Id, Language, RecExpr, Symbol, define_language};
 
 use super::q::Q;
-use crate::ast::{BinOp, Constant, Expr, Func, Lit};
-use crate::compile::{Reading, Written, written};
-use crate::flat::{Asks, Below, Part, View};
+use crate::ast::{BinOp, Constant, Func, Lit};
+use crate::compile::{Reading, Written, written_as};
+use crate::flat::{self, Asks, Below, Expr, New, Part, View, What};
 
 /// A number not known exactly (`ast::Lit::Near`): the double an analysis
 /// wrote, standing for some real within an ulp of it; and which occurrence
@@ -211,10 +211,10 @@ pub enum Unsupported {
 }
 
 /// Converts `e` (a function of x) to an e-graph term.
-pub fn to_rec(e: &Expr) -> Result<RecExpr<Math>, Unsupported> {
+pub fn to_rec(e: Part<'_>) -> Result<RecExpr<Math>, Unsupported> {
     let mut rec = RecExpr::default();
     let add = |e: Part<'_>, below: Below<'_, Id>| add(e, below, &mut rec);
-    e.flat().part().up_by(|e| Ok(asks(e)), add)?;
+    e.up_by(|e| Ok(asks(e)), add)?;
     Ok(rec)
 }
 
@@ -222,9 +222,7 @@ pub fn to_rec(e: &Expr) -> Result<RecExpr<Math>, Unsupported> {
 /// added with its power.
 fn asks(e: Part<'_>) -> Asks<'_, Id> {
     match e.view() {
-        View::Bin(BinOp::Pow, a, b) if written(&b.tree(), Reading::Typed).is_some() => {
-            Asks::Only(a)
-        }
+        View::Bin(BinOp::Pow, a, b) if written_as(b, Reading::Typed).is_some() => Asks::Only(a),
         _ => Asks::Children,
     }
 }
@@ -255,7 +253,7 @@ fn add(e: Part<'_>, mut below: Below<'_, Id>, rec: &mut RecExpr<Math>) -> Result
             // (`^`), never `^c`'s positive-base rule (review 15, R15-M-01:
             // x^(1000001/3) was `^c`); past what a `Q` holds, not put in
             // the e-graph (its parities can't be read off a double).
-            match written(&b.tree(), Reading::Typed) {
+            match written_as(b, Reading::Typed) {
                 // (A whole number past 10⁶ too: `^c`'s interval of a
                 // power past i32 was the positive-base rule's.)
                 Some(Written::Ratio(r)) => {
@@ -317,54 +315,80 @@ fn add(e: Part<'_>, mut below: Below<'_, Id>, rec: &mut RecExpr<Math>) -> Result
 
 /// Converts an e-graph term back to an [`Expr`] (the root is the last
 /// node). Exact rationals become `p/q` (or an integer); powers keep their
-/// meaning: `^` exponents come back as a syntactic rational.
+/// meaning: `^` exponents come back as a syntactic rational. A node that
+/// several others hold is written for each.
 pub fn from_rec(rec: &RecExpr<Math>) -> Expr {
     let nodes = rec.as_ref();
-    let mut built = Vec::with_capacity(nodes.len());
-    // (What a node holds comes before it.)
-    for node in nodes {
-        built.push(build(node, nodes, &built));
-    }
-    built.pop().expect("a term has a node")
+    let root = Place::Term(nodes.last().expect("a term has a node"));
+    flat::write(root, |place| match place {
+        Place::Term(node) => term(node, nodes),
+        Place::Signed(q) if q.signum() < 0 => New::Node(What::Neg, vec![Place::Unsigned(q)]),
+        Place::Signed(q) | Place::Unsigned(q) => unsigned(q),
+        Place::Whole(n) => number(Expr::int(n)),
+        Place::Double(v) => number(Expr::exact(v)),
+        Place::Near(v) => New::Node(What::Num(v, Lit::Near), vec![]),
+        Place::PlusZero(q) => {
+            let zero = Place::Double(0.0);
+            New::Node(What::Bin(BinOp::Add), vec![Place::Signed(q), zero])
+        }
+    })
 }
 
-fn num(q: Q) -> Expr {
-    // (Each part exactly, past 2⁵³ too: `Expr::int`.)
-    let int = |v: i128| -> Expr {
-        let f = Expr::int(v.unsigned_abs());
-        if v < 0 { Expr::Neg(Box::new(f)) } else { f }
-    };
+/// What stands in a place of the expression [`from_rec`] writes.
+enum Place<'a> {
+    Term(&'a Math),
+    /// An exact rational, and one without its sign.
+    Signed(Q),
+    Unsigned(Q),
+    /// `q + 0`.
+    PlusZero(Q),
+    Whole(u128),
+    Double(f64),
+    /// A number not known exactly.
+    Near(f64),
+}
+
+/// |q| as an integer or `p/q`, each part exactly, past 2⁵³ too
+/// (`Expr::int`).
+fn unsigned<'a>(q: Q) -> New<Place<'a>> {
+    let (n, d) = (q.numer().unsigned_abs(), q.denom().unsigned_abs());
     if q.is_int() {
-        return int(q.numer());
+        return number(Expr::int(n));
     }
-    let d = Expr::int(q.denom().unsigned_abs());
-    let n = Expr::int(q.numer().unsigned_abs());
-    let r = Expr::bin(BinOp::Div, n, d);
-    if q.numer() < 0 {
-        Expr::Neg(Box::new(r))
-    } else {
-        r
-    }
+    New::Node(
+        What::Bin(BinOp::Div),
+        vec![Place::Whole(n), Place::Whole(d)],
+    )
 }
 
-/// `node` as an expression; `built` holds those of all the nodes before it.
-fn build(node: &Math, nodes: &[Math], built: &[Expr]) -> Expr {
-    let b = |i: &Id| built[usize::from(*i)].clone();
-    let bin = |op: BinOp, [a, c]: &[Id; 2]| Expr::bin(op, b(a), b(c));
-    let call = |f: Func, args: &[Id]| Expr::Call(f, args.iter().map(b).collect());
+fn number<'a>(e: Expr) -> New<Place<'a>> {
+    let View::Num(v, lit) = e.part().view() else {
+        unreachable!("a number");
+    };
+    New::Node(What::Num(v, lit.clone()), vec![])
+}
+
+/// What `node` is as an expression, `nodes` the term it is in.
+fn term<'a>(node: &'a Math, nodes: &'a [Math]) -> New<Place<'a>> {
+    let at = |i: Id| &nodes[usize::from(i)];
+    let over = |what: What, places: &[Id]| {
+        New::Node(what, places.iter().map(|i| Place::Term(at(*i))).collect())
+    };
+    let bin = |op: BinOp, places: &[Id; 2]| over(What::Bin(op), places);
+    let call = |f: Func, args: &[Id]| over(What::Call(f), args);
     match node {
         // a + (−b) reads as a − b; −1·a as −a.
-        Math::Add([a, c]) => match &nodes[usize::from(*c)] {
-            Math::Neg(d) => Expr::bin(BinOp::Sub, b(a), b(d)),
-            Math::Num(q) if q.signum() < 0 => match q.neg() {
-                Some(m) => Expr::bin(BinOp::Sub, b(a), num(m)),
-                None => Expr::bin(BinOp::Add, b(a), b(c)),
-            },
-            _ => Expr::bin(BinOp::Add, b(a), b(c)),
+        Math::Add([a, c]) => match at(*c) {
+            Math::Neg(d) => bin(BinOp::Sub, &[*a, *d]),
+            Math::Num(q) if q.signum() < 0 && q.neg().is_some() => {
+                let places = vec![Place::Term(at(*a)), Place::Unsigned(*q)];
+                New::Node(What::Bin(BinOp::Sub), places)
+            }
+            _ => bin(BinOp::Add, &[*a, *c]),
         },
         Math::Sub(ab) => bin(BinOp::Sub, ab),
-        Math::Mul([a, c]) if matches!(&nodes[usize::from(*a)], Math::Num(q) if *q == Q::int(-1)) => {
-            Expr::Neg(Box::new(b(c)))
+        Math::Mul([a, c]) if matches!(at(*a), Math::Num(q) if *q == Q::int(-1)) => {
+            over(What::Neg, &[*c])
         }
         Math::Mul(ab) => bin(BinOp::Mul, ab),
         Math::Div(ab) => bin(BinOp::Div, ab),
@@ -374,16 +398,16 @@ fn build(node: &Math, nodes: &[Math], built: &[Expr]) -> Expr {
             // (`compile.rs` would read (−32)^(1/5) as a real root, where
             // (−32)^0.2 is undefined): a non-integer rational is written as
             // the double it is, or kept apart from the fraction syntax.
-            let exponent = match &nodes[usize::from(*k)] {
+            let exponent = match at(*k) {
                 Math::Num(q) if !q.is_int() => match q.exact_f64() {
-                    Some(v) => Expr::exact(v),
-                    None => Expr::bin(BinOp::Add, num(*q), Expr::exact(0.0)),
+                    Some(v) => Place::Double(v),
+                    None => Place::PlusZero(*q),
                 },
-                _ => b(k),
+                k => Place::Term(k),
             };
-            Expr::bin(BinOp::Pow, b(a), exponent)
+            New::Node(What::Bin(BinOp::Pow), vec![Place::Term(at(*a)), exponent])
         }
-        Math::Neg(a) => Expr::Neg(Box::new(b(a))),
+        Math::Neg(a) => over(What::Neg, &[*a]),
         Math::Sin(a) => call(Func::Sin, &[*a]),
         Math::Cos(a) => call(Func::Cos, &[*a]),
         Math::Tan(a) => call(Func::Tan, &[*a]),
@@ -407,21 +431,19 @@ fn build(node: &Math, nodes: &[Math], built: &[Expr]) -> Expr {
         Math::Exp(a) => call(Func::Exp, &[*a]),
         Math::Abs(a) => call(Func::Abs, &[*a]),
         Math::Call(t, args) => call(t.0, args),
-        Math::Num(q) => num(*q),
-        Math::Real(r) => {
-            let v = r.value();
-            if v < 0.0 {
-                Expr::Neg(Box::new(Expr::Num(-v, Lit::Near)))
-            } else {
-                Expr::Num(v, Lit::Near)
-            }
+        Math::Num(q) if q.signum() < 0 => New::Node(What::Neg, vec![Place::Unsigned(*q)]),
+        Math::Num(q) => unsigned(*q),
+        Math::Real(r) if r.value() < 0.0 => New::Node(What::Neg, vec![Place::Near(-r.value())]),
+        Math::Real(r) => New::Node(What::Num(r.value(), Lit::Near), vec![]),
+        Math::Symbol(s) => {
+            let what = match s.as_str() {
+                X => What::X,
+                PI => What::Const(Constant::Pi),
+                E => What::Const(Constant::E),
+                other => What::Var(other.trim_start_matches('$').into()),
+            };
+            New::Node(what, vec![])
         }
-        Math::Symbol(s) => match s.as_str() {
-            X => Expr::X,
-            PI => Expr::Const(Constant::Pi),
-            E => Expr::Const(Constant::E),
-            other => Expr::Var(other.trim_start_matches('$').to_string()),
-        },
     }
 }
 
