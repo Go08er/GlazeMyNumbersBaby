@@ -59,6 +59,9 @@ fn separator_of(name: &CStr) -> Option<char> {
 /// `calcvm` and `unitconv`.
 pub fn pasted(text: &str, language_separator: char) -> String {
     let text: Vec<char> = text.chars().map(plain).collect();
+    if language_separator != ',' && space_group_with_fraction(&text) {
+        return copypaste::PASTE_ERROR_STRING.into();
+    }
     let kept = (0..text.len()).filter(|&at| !groups_digits(&text, at));
     let text = kept.map(|at| text[at]);
     if language_separator != ',' {
@@ -76,6 +79,24 @@ pub fn pasted(text: &str, language_separator: char) -> String {
         }
     }
     read + &with_point(&number)
+}
+
+/// In a point language the paste validator drops spaces and commas.
+/// Reject a decimal-looking tail on a space-grouped operand before
+/// that turns 1 234,5 into 12345. A final group of three can still
+/// be thousands, and a comma on its own keeps its existing meaning.
+fn space_group_with_fraction(text: &[char]) -> bool {
+    text.split(|c| !c.is_ascii_digit() && !matches!(c, ' ' | '.' | ','))
+        .any(|operand| {
+            let Some(at) = operand.iter().position(|&c| c == ',') else {
+                return false;
+            };
+            let (whole, tail) = operand.split_at(at);
+            let digits = tail[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+            !matches!(digits, 0 | 3)
+                && tail[1 + digits..].iter().all(|&c| c == ' ')
+                && matches!(whole, [.., '0'..='9', ' ', '0'..='9', '0'..='9', '0'..='9'])
+        })
 }
 
 /// A digit, decimal point or space of any language as `calcvm` and `unitconv`
@@ -291,6 +312,23 @@ mod tests {
                 ("۱٬۲۳۴٫۵", "1234.5"),
             ],
         );
+    }
+
+    #[test]
+    fn a_comma_after_space_grouped_thousands_never_disappears() {
+        for space in [" ", "\u{a0}", "\u{202f}", "\u{2009}"] {
+            let text = format!("1{space}234,5");
+            reads('.', &[(&text, "Invalid input"), (&format!("1{space}234.5"), "1234.5")]);
+            reads(',', &[(&text, "1234.5")]);
+            assert_eq!(calculated(CalcMode::Programmer, &text, '.'), "Invalid input");
+            assert_eq!(calculated(CalcMode::Standard, &format!("2+{text}"), '.'), "Invalid input");
+        }
+        reads('.', &[
+            ("1 234 567,8", "Invalid input"),
+            ("1,234.5", "1234.5"),
+            ("1,234,567", "1234567"),
+            ("1 234,567", "1234567"),
+        ]);
     }
 
     #[test]
