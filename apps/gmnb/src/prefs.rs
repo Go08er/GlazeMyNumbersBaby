@@ -1275,7 +1275,7 @@ impl ThemeSettings {
             if let Some((def, field)) = fields.iter().find(|(def, _)| def.id == was.id) {
                 // What is typed counts only for the slider it was typed for:
                 // `43` for one in percent is another number in the next one.
-                field.take_over(Some(typed).filter(|_| same_slider(&def.kind, &was.kind)));
+                field.take_over(same_slider(&def.kind, &was.kind).then_some(typed));
             }
             // Its row is gone, or not shown: the first place there is.
             if self.options_box.root().is_some_and(|r| r.focus().is_none()) {
