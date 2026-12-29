@@ -151,6 +151,11 @@ impl Source<'_> {
         let mut changed = String::new();
         let mut pos = 0;
         for (span, edit) in edits {
+            // A shorter edit elsewhere mustn't make an overlong edit look
+            // possible when typed on its own.
+            if self.text.len() - span.len() + edit.chars().count() > super::MAX_EQUATION_CHARS {
+                return false;
+            }
             if span.start < pos {
                 continue; // an enclosing call was already quoted in full
             }
@@ -286,8 +291,16 @@ impl Source<'_> {
             (parts.join(" × ") + suffix, words, digits)
         };
         let reading = format!("Read as {value}");
-        let full = format!("{reading}. {advice} {edit}");
-        edits.push((span, edit));
+        // Two decimal tails can't make a literal. Check this even inside
+        // another suggestion, where validating the outer call wouldn't
+        // try the space edit on its own.
+        let full = if !gap.grouped && raw.matches(['.', ',']).count() > 1 {
+            reading.clone()
+        } else {
+            let full = format!("{reading}. {advice} {edit}");
+            edits.push((span, edit));
+            full
+        };
         Note {
             at,
             short,
@@ -461,6 +474,16 @@ mod tests {
         ] {
             assert_eq!(line(text, '.').full, expected);
         }
+    }
+
+    #[test]
+    fn a_product_of_decimals_has_no_join_suggestion() {
+        let nested = line("min(1.2 3.4,5,6)", ',');
+        assert!(nested.full.contains("Read as 1.2 × 3.4"));
+        assert!(!nested.full.contains("1.23.4"));
+        let beside = line("log(2,8)+1,2 3.4", ',');
+        assert!(beside.full.contains("For 2,8 type log((2,8))"));
+        assert!(!beside.full.contains("1,23.4"));
     }
 
     #[test]
