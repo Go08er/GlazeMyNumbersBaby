@@ -2748,7 +2748,7 @@ mod tests {
         type_value(&mut g, "1000000000");
         assert!(g.step_value(a, 1.0));
         has(&g, "1000000000", 1e9);
-        let eq = eq_field(first(&g));
+        let eq = eq_field(g.rows[0].id);
         assert!(!g.step_value(eq, 1.0) && !g.put_value_back(eq));
     }
 
