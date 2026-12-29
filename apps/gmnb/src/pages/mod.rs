@@ -9,6 +9,7 @@ pub mod variable;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use gmnb_theme::Style;
 use gtk::gdk;
 use gtk::prelude::*;
 
@@ -23,6 +24,17 @@ pub type CompactHook = Box<dyn Fn(bool)>;
 
 /// Give a page's flyout the window's key routing and pointer handling.
 pub type FlyoutHook = Box<dyn Fn(&gtk::Popover)>;
+
+/// How far the slab under a page's text (`plain.background`) reaches past
+/// it, into the `room` px there are to what is next: half of them, at most
+/// 8. Not at all where the style paints no slab, so that a page without one
+/// is laid out as DGMNB's.
+fn slab_reach(style: &Style, room: f32) -> i32 {
+    match style.fill("plain.background").as_color() {
+        Some([.., 0.0]) => 0,
+        _ => (room / 2.0).clamp(0.0, 8.0).round() as i32,
+    }
+}
 
 /// A setting pages follow live: Settings sets it, a page reads it when it
 /// is made and is told of every change after.

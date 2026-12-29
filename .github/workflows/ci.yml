@@ -48,7 +48,8 @@ jobs:
           # It must have run, not skipped. Each display test file's own
           # result: passed, none failed, at least one run. The base look at
           # 300 x 400 on every page, light and dark (least.rs); Settings
-          # (settings.rs); the focus ring (focus.rs); states of the base look
+          # (settings.rs); the focus ring (focus.rs); how deep the bins lie
+          # (nesting.rs); states of the base look
           # (base_states.rs); keys and the layers over the page
           # (layer_keys.rs); saved state (saved_state.rs); *Open themes
           # folder* (themes_folder.rs); and the theme contract in the running app
@@ -57,7 +58,7 @@ jobs:
           # (theme_contract.rs; its two tests while a theme compiles are
           # #[ignore]d, for they depend on the machine's speed). DGMNB's: what
           # has the focus is in view (focus_in_view.rs).
-          for t in least settings focus base_states layer_keys saved_state themes_folder theme_contract focus_in_view; do
+          for t in least settings focus nesting base_states layer_keys saved_state themes_folder theme_contract focus_in_view; do
             awk -v t="Running tests/$t.rs" 'index($0, t) {f = 1; next} f && /^test result:/ {print; exit}' \
               test.log | grep -Eq "^test result: ok\. [1-9][0-9]* passed; 0 failed;" \
               || { echo "::error::tests/$t.rs didn't run"; exit 1; }

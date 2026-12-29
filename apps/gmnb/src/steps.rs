@@ -148,6 +148,17 @@
 //!   across <from> <to> <tooltip>`;
 //! - `debugging`: GtkWindow's `enable-debugging` sent to every window
 //!   showing, as GTK's own Ctrl+Shift+D and Ctrl+Shift+I send it;
+//! - `row:<title>`: the first row with that title in the window or its
+//!   dialog chosen, as a click on it (Settings' About), once it is on
+//!   screen, or, if it isn't in 20 s, a line `GMNB_STEPS: no row <title>`;
+//! - `nested:<css class or type name>`: how GMNB's two bins that measure
+//!   and place their child themselves, `WidthBin` and `MaxWidth`, lie
+//!   inside one another, once a widget of that kind is on screen: a line
+//!   `GMNB_STEPS: nested <kind> in <mode>: <bin> <all> <most> <path> |
+//!   <bin> <all> <most> <path>`, how many there are in every window, the
+//!   most on one way down from the window, and that way (`-`: none); or, if
+//!   there is none on screen in 20 s, `GMNB_STEPS: nested <kind> in <mode>:
+//!   not shown`;
 //! - `size:<w>x<h>`: the window's size asked for, as a drag of its edge
 //!   leaves it;
 //! - `opencalendar`: Date's first calendar (From's) opened, as a click on
@@ -216,6 +227,10 @@ enum Step {
     ClickValue,
     Across(String),
     Debugging,
+    /// The row's title, and until when it is waited for.
+    Row(String, Option<std::time::Instant>),
+    /// What is to be on screen, and until when it is waited for.
+    Nested(String, Option<std::time::Instant>),
     Size(i32, i32),
     OpenCalendar,
     Calendar,
@@ -370,6 +385,8 @@ fn parse(spec: &str) -> VecDeque<Step> {
                     Step::ClickPad(label.to_string(), x.parse().ok()?, y.parse().ok()?)
                 }
                 "across" => Step::Across(arg.trim().to_string()),
+                "row" => Step::Row(arg.trim().to_string(), None),
+                "nested" => Step::Nested(arg.trim().to_string(), None),
                 "size" => {
                     let (w, h) = arg.trim().split_once('x')?;
                     Step::Size(w.parse().ok()?, h.parse().ok()?)
@@ -681,6 +698,45 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     if w.is_visible() {
                         let _: bool = w.emit_by_name("enable-debugging", &[&toggle]);
                     }
+                }
+            }
+        }
+        Step::Row(title, until) => {
+            let until =
+                until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(20));
+            let row = widgets(&win.widget().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<adw::PreferencesRow>().ok())
+                .find(|r| r.is_mapped() && r.title() == title);
+            match row {
+                Some(row) => {
+                    row.activate();
+                }
+                None if std::time::Instant::now() >= until => {
+                    eprintln!("GMNB_STEPS: no row {title}");
+                }
+                None => {
+                    let again = Step::Row(title, Some(until));
+                    steps.borrow_mut().push_front(again);
+                    pause = 100;
+                }
+            }
+        }
+        Step::Nested(kind, until) => {
+            let until =
+                until.unwrap_or_else(|| std::time::Instant::now() + Duration::from_secs(20));
+            match nested(&kind) {
+                Some(bins) => {
+                    eprintln!("GMNB_STEPS: nested {kind} in {}: {bins}", win.mode().key());
+                }
+                None if std::time::Instant::now() >= until => {
+                    let mode = win.mode().key();
+                    eprintln!("GMNB_STEPS: nested {kind} in {mode}: not shown");
+                }
+                None => {
+                    let again = Step::Nested(kind, Some(until));
+                    steps.borrow_mut().push_front(again);
+                    pause = 100;
                 }
             }
         }
@@ -1373,6 +1429,57 @@ fn widgets(root: &gtk::Widget) -> Vec<gtk::Widget> {
         out.push(w);
     }
     out
+}
+
+/// What `nested` says of the two bins, from every window down, or `None`
+/// while no widget of `kind` is on screen.
+fn nested(kind: &str) -> Option<String> {
+    let bins = [
+        crate::widgets::width_bin::WidthBin::static_type(),
+        crate::widgets::fit::MaxWidth::static_type(),
+    ];
+    let mut shown = false;
+    let mut all = [0; 2];
+    // The most on one way down, and the last of them there.
+    let mut most: [(usize, Option<gtk::Widget>); 2] = Default::default();
+    // Each widget with how many of each bin it lies in.
+    let windows = gtk::Window::list_toplevels();
+    let mut todo: Vec<(gtk::Widget, [usize; 2])> =
+        windows.into_iter().map(|w| (w, [0; 2])).collect();
+    while let Some((w, mut inside)) = todo.pop() {
+        shown |= w.is_mapped() && (w.type_().name() == kind || w.has_css_class(kind));
+        for (i, bin) in bins.iter().enumerate() {
+            if w.type_().is_a(*bin) {
+                all[i] += 1;
+                inside[i] += 1;
+                if inside[i] > most[i].0 {
+                    most[i] = (inside[i], Some(w.clone()));
+                }
+            }
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            todo.push((c, inside));
+        }
+    }
+    let said = |i: usize| {
+        let mut way: Vec<String> = std::iter::successors(most[i].1.clone(), |w| w.parent())
+            .map(|w| {
+                let own = w.css_classes().into_iter().find(|c| c.starts_with("wc-"));
+                let own = own.map_or_else(String::new, |c| format!(".{c}"));
+                format!("{}{own}", w.type_().name())
+            })
+            .collect();
+        way.reverse();
+        let way = if way.is_empty() {
+            "-".to_string()
+        } else {
+            way.join(">")
+        };
+        format!("{} {} {} {way}", bins[i].name(), all[i], most[i].0)
+    };
+    shown.then(|| format!("{} | {}", said(0), said(1)))
 }
 
 /// The key value that types `c`.
