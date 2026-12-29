@@ -2,24 +2,19 @@
 //! is what the certifier goes through its trees with: a mistake in it would
 //! be made by both, and go unseen.
 
-use graphing::ast::Expr;
+use super::tree::Part;
 
 /// What the value of a node takes.
 pub enum Read<'e, T> {
     /// Nothing below it: this is its value.
     Is(T),
     /// The values of these parts of it, in this order.
-    Of(Vec<&'e Expr>),
+    Of(Vec<Part<'e>>),
 }
 
 /// The operands of a node, the first one first.
-pub fn operands(e: &Expr) -> Vec<&Expr> {
-    match e {
-        Expr::Num(..) | Expr::Const(_) | Expr::X | Expr::Y | Expr::Var(_) => Vec::new(),
-        Expr::Neg(a) | Expr::Degrees(a) => vec![a],
-        Expr::Bin(_, a, b) => vec![a, b],
-        Expr::Call(_, args) => args.iter().collect(),
-    }
+pub fn operands(e: Part<'_>) -> Vec<Part<'_>> {
+    e.operands()
 }
 
 /// The value of `e`, from the inside out. `reads` says what a node's value
@@ -27,14 +22,14 @@ pub fn operands(e: &Expr) -> Vec<&Expr> {
 /// is read; `node` gives it, from the values of what was read. A `None` is
 /// the whole's.
 pub fn up<'e, T>(
-    e: &'e Expr,
-    mut reads: impl FnMut(&'e Expr, usize) -> Read<'e, T>,
-    mut node: impl FnMut(&'e Expr, Vec<T>) -> Option<T>,
+    e: Part<'e>,
+    mut reads: impl FnMut(Part<'e>, usize) -> Read<'e, T>,
+    mut node: impl FnMut(Part<'e>, Vec<T>) -> Option<T>,
 ) -> Option<T> {
     enum Step<'e> {
-        Read(&'e Expr, usize),
+        Read(Part<'e>, usize),
         /// All of its parts read, so many.
-        Join(&'e Expr, usize),
+        Join(Part<'e>, usize),
     }
     let mut ahead = vec![Step::Read(e, 0)];
     let mut values = Vec::new();
@@ -59,7 +54,7 @@ pub fn up<'e, T>(
 
 /// The nodes of `e`, each before its operands and those in their order.
 /// `into`: whether the walk goes on below a node.
-pub fn down<'e>(e: &'e Expr, mut into: impl FnMut(&'e Expr) -> bool) {
+pub fn down<'e>(e: Part<'e>, mut into: impl FnMut(Part<'e>) -> bool) {
     let mut ahead = vec![e];
     while let Some(e) = ahead.pop() {
         if into(e) {
@@ -69,7 +64,7 @@ pub fn down<'e>(e: &'e Expr, mut into: impl FnMut(&'e Expr) -> bool) {
 }
 
 /// Whether `is` holds of any node of `e`.
-pub fn any(e: &Expr, is: impl Fn(&Expr) -> bool) -> bool {
+pub fn any(e: Part<'_>, is: impl Fn(Part<'_>) -> bool) -> bool {
     let mut found = false;
     down(e, |e| {
         found = found || is(e);
@@ -80,7 +75,7 @@ pub fn any(e: &Expr, is: impl Fn(&Expr) -> bool) -> bool {
 
 /// The operands' places in `e` too: `into` gets each node with its path
 /// (child indices from the root).
-pub fn down_paths<'e>(e: &'e Expr, mut into: impl FnMut(&'e Expr, &[u8]) -> bool) {
+pub fn down_paths<'e>(e: Part<'e>, mut into: impl FnMut(Part<'e>, &[u8]) -> bool) {
     let mut ahead = vec![(e, Vec::new())];
     while let Some((e, path)) = ahead.pop() {
         if !into(e, &path) {

@@ -655,7 +655,7 @@ mod mp {
             let m = at_prec_of(prec, || {
                 let r = radius(bits);
                 let around = iv::Iv::new(beyond(&r, true), beyond(&r, false));
-                fx.series_iv(&fx.f, around, 0).swap_remove(0)
+                fx.series_iv(fx.f.part(), around, 0).swap_remove(0)
             });
             if !m.empty && m.def {
                 return Beside::Defined { bits };
@@ -672,7 +672,7 @@ mod mp {
                     } else {
                         iv::Iv::new(zero, r).strict(true, false)
                     };
-                    fx.series_iv(&fx.f, side, 0).swap_remove(0)
+                    fx.series_iv(fx.f.part(), side, 0).swap_remove(0)
                 });
                 if m.empty {
                     return Beside::Undefined { below };
@@ -683,7 +683,8 @@ mod mp {
         let probe = [true, false].into_iter().find(|&below| {
             at_prec(|| {
                 let p = beyond(&radius(BESIDE[0].0), below);
-                fx.series_iv(&fx.f, iv::Iv::point(p), 0).swap_remove(0)
+                fx.series_iv(fx.f.part(), iv::Iv::point(p), 0)
+                    .swap_remove(0)
             })
             .empty
         });
@@ -753,7 +754,7 @@ mod mp {
         let want_positive = if a.is_some() { !up } else { up };
         let mut g = Vec::new();
         for &x in &xs {
-            let d = at_prec(|| fx.series(&fx.f, x, x, 1)).swap_remove(1);
+            let d = at_prec(|| fx.series(fx.f.part(), x, x, 1)).swap_remove(1);
             if d.empty || !d.def {
                 return None;
             }
@@ -813,7 +814,7 @@ mod mp {
                 _ => return false,
             },
         };
-        let m = at_prec(|| fx.series(&fx.f, lo, hi, 0)).swap_remove(0);
+        let m = at_prec(|| fx.series(fx.f.part(), lo, hi, 0)).swap_remove(0);
         if m.empty {
             return false;
         }
@@ -896,7 +897,7 @@ mod mp {
     /// Whether the replay's evaluator models f (not the counting
     /// functions, nor a degree mark outside degrees mode).
     pub fn models(fx: &Fx) -> bool {
-        !replay::claims::unmodelled(&fx.f) && fx.refused.is_none()
+        !replay::claims::unmodelled(fx.f.part()) && fx.refused.is_none()
     }
 
     /// Whether a value `c` computed at the double x says anything of
@@ -907,7 +908,7 @@ mod mp {
     /// resolve f there (cos(x²) far out, mod(x, 1/x)).
     fn resolved(fx: &Fx, x: f64, c: f64) -> bool {
         let u = checks::ulp(x);
-        let m = at_prec(|| fx.series(&fx.f, x - u, x + u, 0)).swap_remove(0);
+        let m = at_prec(|| fx.series(fx.f.part(), x - u, x + u, 0)).swap_remove(0);
         if m.empty || !m.def {
             return false;
         }
@@ -920,9 +921,9 @@ mod mp {
     /// decide whether f is defined (10⁻⁴⁰⁰ + sin²4 + cos²4 − 1 under a
     /// root: 1280 bits don't place it against 0), at four times it.
     pub fn over(fx: &Fx, lo: f64, hi: f64) -> MpAt {
-        let mut m = at_prec(|| fx.series(&fx.f, lo, hi, 0)).swap_remove(0);
+        let mut m = at_prec(|| fx.series(fx.f.part(), lo, hi, 0)).swap_remove(0);
         if lo == hi && !m.empty && !m.def {
-            m = at_prec_of(4 * PREC + 64, || fx.series(&fx.f, lo, hi, 0)).swap_remove(0);
+            m = at_prec_of(4 * PREC + 64, || fx.series(fx.f.part(), lo, hi, 0)).swap_remove(0);
         }
         MpAt {
             undefined: if m.empty {
@@ -969,7 +970,7 @@ mod mp {
             checked += 1;
             let (v, e) = (&s.vals[i], &s.encs[i]);
             let c = v.c;
-            let m = at_prec(|| fx.series(&fx.f, x, x, 0)).swap_remove(0);
+            let m = at_prec(|| fx.series(fx.f.part(), x, x, 0)).swap_remove(0);
             if m.empty {
                 if !e.is_empty() && e.dec >= Dec::Def {
                     out.fail(
@@ -1092,7 +1093,7 @@ mod mp {
                 continue;
             }
             derivs += 1;
-            let ms = at_prec(|| fx.series(&fx.f, x, x, 2));
+            let ms = at_prec(|| fx.series(fx.f.part(), x, x, 2));
             for k in 1..=2 {
                 if !derivs_valid(&t, k) || ms[k].empty || !ms[k].def {
                     continue;
@@ -1436,7 +1437,7 @@ mod mp {
     /// The certificate through the replay, and what it says onto `out`.
     fn judge(json: &serde_json::Value, fx: &Fx, out: &mut Outcome) {
         use replay::Class;
-        let counting = replay::claims::unmodelled(&fx.f);
+        let counting = replay::claims::unmodelled(fx.f.part());
         let run = |json: &serde_json::Value| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay::replay(json)))
         };

@@ -249,6 +249,28 @@ fn run(fs: Vec<(String, TrigUnit)>) -> Vec<String> {
     fails
 }
 
+/// The replay's own form of an expression holds what the parser read: both
+/// print the same for each function the replay is given.
+#[test]
+fn the_replay_takes_over_what_the_parser_read() {
+    let mut fs = corpus();
+    fs.extend(open_ends(true));
+    fs.extend(pool());
+    let mut read = 0;
+    for (src, _) in &fs {
+        let Ok(eq) = graphing::Equation::parse(&format!("y={src}")) else {
+            continue;
+        };
+        let Some((_, e)) = eq.explicit() else {
+            continue;
+        };
+        let taken = replay::tree::Expr::of(e.part());
+        assert_eq!(taken.part().formula(), e.part().formula(), "{src}");
+        read += 1;
+    }
+    assert!(read * 10 > fs.len() * 9, "only {read} of {} read", fs.len());
+}
+
 #[test]
 fn corpus_certificates_replay() {
     let fs = corpus();
@@ -1285,23 +1307,24 @@ fn digit_limits_replay() {
 /// 13) is refused.
 #[test]
 fn a_tree_taking_a_decimal_for_its_double_is_refused() {
-    use graphing::ast::{BinOp, Expr, Lit};
+    use graphing::ast::{BinOp, Lit};
+    use replay::tree::Expr;
     let text = "y=1.0000000000000001*x-1*x";
     let lits = replay::eval::Lits::of(text);
     let eq = graphing::Equation::parse(text).unwrap();
-    let tree = eq.explicit().unwrap().1.part().tree();
-    assert_eq!(lits.check(&tree), Ok(()));
+    let tree = Expr::of(eq.explicit().unwrap().1.part());
+    assert_eq!(lits.check(tree.part()), Ok(()));
     // Both 1s exactly 1.
-    let mul = |c: Expr| Expr::bin(BinOp::Mul, c, Expr::X);
+    let mul = |c: Expr| Expr::bin(BinOp::Mul, c, Expr::x());
     let aliased = Expr::bin(BinOp::Sub, mul(Expr::exact(1.0)), mul(Expr::exact(1.0)));
-    assert!(lits.check(&aliased).is_err());
+    assert!(lits.check(aliased.part()).is_err());
     // A decimal the source doesn't have.
     let made_up = Expr::bin(
         BinOp::Sub,
-        mul(Expr::Num(1.0, Lit::Decimal("1.00000000000000011".into()))),
+        mul(Expr::num(1.0, Lit::Decimal("1.00000000000000011".into()))),
         mul(Expr::exact(1.0)),
     );
-    assert!(lits.check(&made_up).is_err());
+    assert!(lits.check(made_up.part()).is_err());
 }
 
 // ------------------------------------------------------------ fixed issues
@@ -1578,14 +1601,14 @@ fn a_value_alone_has_no_derivatives_at_a_domain_end() {
     let series = |src: &str, x: f64| {
         let text = format!("y={src}");
         let eq = graphing::Equation::parse(&text).unwrap();
-        let e = &eq.explicit().unwrap().1.part().tree();
+        let e = replay::tree::Expr::of(eq.explicit().unwrap().1.part());
         let lits = replay::eval::Lits::of(&text);
         let ctx = replay::eval::Ctx {
             unit: replay::iv::Unit::Radians,
             lits: &lits,
             vars: &[],
         };
-        replay::eval::series(&replay::eval::canonical(e), x, x, 3, &ctx)
+        replay::eval::series(replay::eval::canonical(e.part()).part(), x, x, 3, &ctx)
     };
     for (src, x) in [
         ("floor(x)^0", 1.0),
@@ -1642,7 +1665,7 @@ fn operands_set_aside_keep_their_definedness() {
     let series = |src: &str, unit: replay::iv::Unit, prec: u32| {
         let text = format!("y={src}");
         let eq = graphing::Equation::parse(&text).unwrap();
-        let e = &eq.explicit().unwrap().1.part().tree();
+        let e = replay::tree::Expr::of(eq.explicit().unwrap().1.part());
         let lits = replay::eval::Lits::of(&text);
         let ctx = replay::eval::Ctx {
             unit,
@@ -1650,7 +1673,7 @@ fn operands_set_aside_keep_their_definedness() {
             vars: &[],
         };
         replay::iv::set_prec(prec);
-        let s = replay::eval::series(&replay::eval::canonical(e), 0.0, 0.0, 2, &ctx);
+        let s = replay::eval::series(replay::eval::canonical(e.part()).part(), 0.0, 0.0, 2, &ctx);
         replay::iv::set_prec(160);
         s
     };
@@ -1702,11 +1725,14 @@ fn operands_set_aside_keep_their_definedness() {
 // ------------------------------------------------------------ review 18
 
 /// The replay's own reading of `src`: its canonical tree and literals.
-fn read(src: &str) -> (graphing::ast::Expr, replay::eval::Lits) {
+fn read(src: &str) -> (replay::tree::Expr, replay::eval::Lits) {
     let text = format!("y={src}");
     let eq = graphing::Equation::parse(&text).unwrap();
-    let e = &eq.explicit().unwrap().1.part().tree();
-    (replay::eval::canonical(e), replay::eval::Lits::of(&text))
+    let e = replay::tree::Expr::of(eq.explicit().unwrap().1.part());
+    (
+        replay::eval::canonical(e.part()),
+        replay::eval::Lits::of(&text),
+    )
 }
 
 /// Review 18, R18-M-02: the exact algebra keeps a root's degree whole. A
@@ -1721,11 +1747,11 @@ fn the_exact_algebra_keeps_degrees_and_exponents_whole() {
     use replay::iv::Unit::Radians;
     let rational = |src: &str| {
         let (e, lits) = read(src);
-        Rat::of(&e, &lits, &[], Radians).map(|r| (r.n.len(), r.d.len()))
+        Rat::of(e.part(), &lits, &[], Radians).map(|r| (r.n.len(), r.d.len()))
     };
     let same = |a: &str, b: &str| {
         let ((ea, lits), (eb, _)) = (read(a), read(b));
-        same_trees(&ea, &eb, false, &lits, &[], Radians)
+        same_trees(ea.part(), eb.part(), false, &lits, &[], Radians)
     };
     // Roots of different degrees are different atoms, however long.
     for (a, b) in [
@@ -1793,11 +1819,11 @@ fn the_least_integer_exponent_replays() {
             lits: &lits,
             vars: &[],
         };
-        let s = replay::eval::series(&e, 0.0, 0.0, 2, &ctx);
+        let s = replay::eval::series(e.part(), 0.0, 0.0, 2, &ctx);
         assert!(s[0].def && s[0].is_exactly(1.0), "{src} at 0: {:?}", s[0]);
         assert!(s[1].def && s[1].bounded(), "{src} at 0: f′ {:?}", s[1]);
         // At −1 the base is 0: a negative power is undefined there.
-        let s = replay::eval::series(&e, -1.0, -1.0, 2, &ctx);
+        let s = replay::eval::series(e.part(), -1.0, -1.0, 2, &ctx);
         assert_eq!(s[0].empty, src.contains('-'), "{src} at −1: {:?}", s[0]);
     }
     // The certificate itself replays in full: the y-intercept 1 is proved
@@ -1881,7 +1907,7 @@ fn tan_at_a_quarter_turn_past_the_doubles() {
         lits: &lits,
         vars: &[],
     };
-    let s = replay::eval::series(&e, 0.0, 0.0, 0, &ctx);
+    let s = replay::eval::series(e.part(), 0.0, 0.0, 0, &ctx);
     assert!(s[0].empty, "tan(90·(2⁵³ + 1)°): {:?}", s[0]);
 }
 
@@ -2556,7 +2582,7 @@ fn a_root_takes_a_negative_number_to_an_odd_whole_degree_alone() {
             lits: &lits,
             vars,
         };
-        replay::eval::series(&e, lo, hi, 1, &ctx)
+        replay::eval::series(e.part(), lo, hi, 1, &ctx)
     };
     // (source, x, f(x): None where f is undefined.)
     let table: &[(&str, f64, Option<f64>)] = &[
@@ -3096,7 +3122,7 @@ fn a_remainder_by_zero_is_undefined() {
             lits: &lits,
             vars: &[],
         };
-        replay::eval::series(&e, x, x, 0, &ctx).swap_remove(0)
+        replay::eval::series(e.part(), x, x, 0, &ctx).swap_remove(0)
     };
     assert!(at("mod(x,x)", 0.0).empty);
     assert!(at("mod(5,x)", 0.0).empty);
@@ -3112,7 +3138,7 @@ fn a_remainder_by_zero_is_undefined() {
         lits: &lits,
         vars: &[],
     };
-    let v = replay::eval::series(&e, -1.0, 1.0, 0, &ctx).swap_remove(0);
+    let v = replay::eval::series(e.part(), -1.0, 1.0, 0, &ctx).swap_remove(0);
     assert!(!v.empty && !v.def, "{v:?}");
     // The certifier's "undefined at 0" is proved.
     let v = certificate("mod(x,x)+x");
@@ -3281,7 +3307,7 @@ fn the_derivatives_own_form_is_the_derivative() {
     let (mut formed, mut compared) = (0, 0);
     for src in srcs {
         let (f, lits) = read(src);
-        let Some(d) = replay::algebra::derivative_tree(&f, &lits, &[], Unit::Radians) else {
+        let Some(d) = replay::algebra::derivative_tree(f.part(), &lits, &[], Unit::Radians) else {
             continue;
         };
         formed += 1;
@@ -3291,8 +3317,8 @@ fn the_derivatives_own_form_is_the_derivative() {
             vars: &[],
         };
         for x in points {
-            let s = replay::eval::eval(&f, &replay::series::var(Iv::of(x), 1), 1, &ctx);
-            let t = replay::eval::eval(&d, &replay::series::var(Iv::of(x), 0), 0, &ctx);
+            let s = replay::eval::eval(f.part(), &replay::series::var(Iv::of(x), 1), 1, &ctx);
+            let t = replay::eval::eval(d.part(), &replay::series::var(Iv::of(x), 0), 0, &ctx);
             if s[1].empty || !s[1].def || t[0].empty || !t[0].def {
                 continue;
             }
@@ -3311,7 +3337,7 @@ fn the_derivatives_own_form_is_the_derivative() {
     assert!(compared >= 60, "only {compared} comparisons");
     // A step has no tree of its own: no form.
     let (f, lits) = read("floor(x)*x");
-    assert!(replay::algebra::derivative_tree(&f, &lits, &[], Unit::Radians).is_none());
+    assert!(replay::algebra::derivative_tree(f.part(), &lits, &[], Unit::Radians).is_none());
 }
 
 /// The first monotone piece of `v`, beside the open end at `end` (from

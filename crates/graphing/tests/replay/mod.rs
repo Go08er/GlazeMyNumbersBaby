@@ -70,13 +70,14 @@ pub mod growth;
 pub mod iv;
 pub mod rows;
 pub mod series;
+pub mod tree;
 pub mod walk;
 
 use eval::Lits;
-use graphing::ast::Expr;
 use iv::Unit;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use tree::{Expr, Part, View};
 
 // ------------------------------------------------------------ certificates
 
@@ -735,13 +736,13 @@ impl Fx {
     }
 
     /// `e`'s Taylor series over `[lo, hi]` to order n.
-    pub fn series(&self, e: &Expr, lo: f64, hi: f64, n: usize) -> series::S {
+    pub fn series(&self, e: Part<'_>, lo: f64, hi: f64, n: usize) -> series::S {
         eval::series(e, lo, hi, n, &self.ctx())
     }
 
     /// The same over an x interval of the replay's own (strictly signed,
     /// say: the reals beside an excluded 0, 0 left out).
-    pub fn series_iv(&self, e: &Expr, x: iv::Iv, n: usize) -> series::S {
+    pub fn series_iv(&self, e: Part<'_>, x: iv::Iv, n: usize) -> series::S {
         let xs = series::var(x, n);
         eval::eval(e, &xs, n, &self.ctx())
     }
@@ -785,23 +786,22 @@ pub fn function(a: &Value) -> Result<Fx, String> {
     let Some((graphing::equation::Axis::X, expr)) = eq.explicit() else {
         return Err("the source is not y = f(x)".into());
     };
-    let expr = &expr.part().tree();
+    let expr = Expr::of(expr.part());
     let lits = Lits::of_with(&text, comma, digits);
     // Each number of the tree is the occurrence the parser read, with its
     // own value; checked against the replay's own reading of the text.
-    lits.check(expr)?;
-    let f = eval::canonical(expr);
-    let mut marked = false;
-    f.visit(&mut |n| marked |= matches!(n, Expr::Degrees(_)));
+    lits.check(expr.part())?;
+    let f = eval::canonical(expr.part());
+    let marked = walk::any(f.part(), |n| matches!(n.view(), View::Degrees(_)));
     let refused = (marked && unit != Unit::Degrees)
         .then(|| format!("° outside degrees mode (in {unit_name})"));
     // The formula names the same tree: its shape and each number's double
     // (its exact value is the source's; a certificate before round 13
     // wrote a typed 1.0000000000000001 as 1).
-    if !eval::parse_formula(formula).is_some_and(|g| same_tree(&f, &g)) {
+    if !eval::parse_formula(formula).is_some_and(|g| same_tree(f.part(), g.part())) {
         return Err(format!(
             "binding: the source's tree {} is not the certificate's formula {formula}",
-            f.formula()
+            f.part().formula()
         ));
     }
     let mut f_eval = None;
@@ -845,13 +845,13 @@ pub fn function(a: &Value) -> Result<Fx, String> {
     // f rearranged by the replay itself: Horner's form, then the small
     // differences 1 − cos u and eᵘ − 1 without their cancellation.
     let f_alt = {
-        let h = eval::horner(&f, &lits);
-        eval::small_differences(h.as_ref().unwrap_or(&f), &lits).or(h)
+        let h = eval::horner(f.part(), &lits);
+        eval::small_differences(h.as_ref().unwrap_or(&f).part(), &lits).or(h)
     };
     let verified = algebra::verify(
-        &f,
-        f_eval.as_ref(),
-        [d[0].as_ref(), d[1].as_ref()],
+        f.part(),
+        f_eval.as_ref().map(Expr::part),
+        [d[0].as_ref().map(Expr::part), d[1].as_ref().map(Expr::part)],
         &lits,
         &vars,
         unit,
@@ -872,15 +872,15 @@ pub fn function(a: &Value) -> Result<Fx, String> {
 }
 
 /// The same tree: the same shape, and the same double for each number.
-fn same_tree(a: &Expr, b: &Expr) -> bool {
+fn same_tree(a: Part<'_>, b: Part<'_>) -> bool {
     let mut pairs = vec![(a, b)];
     while let Some((a, b)) = pairs.pop() {
-        let same = match (a, b) {
-            (Expr::Num(x, _), Expr::Num(y, _)) => x.to_bits() == y.to_bits(),
-            (Expr::Neg(_), Expr::Neg(_)) | (Expr::Degrees(_), Expr::Degrees(_)) => true,
-            (Expr::Bin(o, ..), Expr::Bin(p, ..)) => o == p,
-            (Expr::Call(f, xs), Expr::Call(g, ys)) => f == g && xs.len() == ys.len(),
-            (Expr::Num(..), _) | (_, Expr::Num(..)) => false,
+        let same = match (a.view(), b.view()) {
+            (View::Num(x, _), View::Num(y, _)) => x.to_bits() == y.to_bits(),
+            (View::Neg(_), View::Neg(_)) | (View::Degrees(_), View::Degrees(_)) => true,
+            (View::Bin(o, ..), View::Bin(p, ..)) => o == p,
+            (View::Call(f, xs), View::Call(g, ys)) => f == g && xs.len() == ys.len(),
+            (View::Num(..), _) | (_, View::Num(..)) => false,
             _ => a == b,
         };
         if !same {
@@ -1265,7 +1265,7 @@ fn trees(fx: &Fx, claims: &[Claim], rep: &mut Report) {
         iv::set_prec(160);
         for &x in &xs {
             let (a, valid) = fs.at(x);
-            let b = fx.series(&ts.e, x, x, ts.k)[ts.k].clone();
+            let b = fx.series(ts.e.part(), x, x, ts.k)[ts.k].clone();
             let b = if ts.k > 0 {
                 iv::mul(&b, &iv::Iv::of((1..=ts.k).product::<usize>() as f64))
             } else {

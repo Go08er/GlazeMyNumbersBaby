@@ -21,7 +21,7 @@
 //! (Children are found from the last to the first, so pushed in that order
 //! they come off the list from the first to the last.)
 
-use crate::ast::{self, BinOp, Constant, Func, Lit, fmt_lit};
+use crate::ast::{BinOp, Constant, Func, Lit, fmt_lit};
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::fmt;
@@ -680,11 +680,6 @@ impl<'a> Part<'a> {
         self.0.iter().any(|node| node.what == What::Y)
     }
 
-    /// The same in the old form, for the tests that still read that.
-    pub fn tree(self) -> ast::Expr {
-        self.into()
-    }
-
     /// How closely its outermost node holds what is in it together.
     fn binds(self) -> u8 {
         match self.view() {
@@ -758,52 +753,6 @@ impl<'a> Part<'a> {
         let deepest = |below: Below<'_, usize>| below.max().unwrap_or(0);
         let Ok(depth) = self.up(|_, below| Ok::<_, Infallible>(deepest(below) + 1));
         depth
-    }
-}
-
-/// Until everything reads the flat form: its nodes, from the old one.
-impl From<&ast::Expr> for Expr {
-    fn from(e: &ast::Expr) -> Expr {
-        write(e, New::from)
-    }
-}
-
-/// The outermost node of the old form, over its operands.
-impl<'a> From<&'a ast::Expr> for New<&'a ast::Expr> {
-    fn from(e: &'a ast::Expr) -> New<&'a ast::Expr> {
-        let (what, operands) = match e {
-            ast::Expr::Num(v, lit) => (What::Num(*v, lit.clone()), vec![]),
-            ast::Expr::Const(c) => (What::Const(*c), vec![]),
-            ast::Expr::X => (What::X, vec![]),
-            ast::Expr::Y => (What::Y, vec![]),
-            ast::Expr::Var(name) => (What::Var(name.as_str().into()), vec![]),
-            ast::Expr::Neg(a) => (What::Neg, vec![&**a]),
-            ast::Expr::Degrees(a) => (What::Degrees, vec![&**a]),
-            ast::Expr::Bin(op, a, b) => (What::Bin(*op), vec![&**a, &**b]),
-            ast::Expr::Call(f, args) => (What::Call(*f), args.iter().collect()),
-        };
-        New::Node(what, operands)
-    }
-}
-
-/// Until everything reads the flat form: the old one, for what doesn't yet.
-impl From<Part<'_>> for ast::Expr {
-    fn from(part: Part<'_>) -> ast::Expr {
-        let Ok(e) = part.up(|p, mut below| {
-            let mut child = || Box::new(below.next().expect("a child for each place"));
-            Ok::<_, Infallible>(match p.view() {
-                View::Num(v, lit) => ast::Expr::Num(v, lit.clone()),
-                View::Const(c) => ast::Expr::Const(c),
-                View::X => ast::Expr::X,
-                View::Y => ast::Expr::Y,
-                View::Var(name) => ast::Expr::Var(name.to_string()),
-                View::Neg(_) => ast::Expr::Neg(child()),
-                View::Degrees(_) => ast::Expr::Degrees(child()),
-                View::Bin(op, ..) => ast::Expr::Bin(op, child(), child()),
-                View::Call(f, _) => ast::Expr::Call(f, below.collect()),
-            })
-        });
-        e
     }
 }
 

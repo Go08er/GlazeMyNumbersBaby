@@ -27,6 +27,7 @@
 use super::claims::{self, Subj, Tree, split};
 use super::growth::At;
 use super::iv::{self, Iv};
+use super::tree::{Expr, Part, View};
 use super::walk::{Read, down, down_paths, operands, up};
 use super::{
     B, Claim, ClaimResult, Class, Fx, Region, RowCert, RowResult, Side, Subject, Toward, r,
@@ -731,7 +732,7 @@ fn coverage(rc: &RowCert, all: &[RowCert], boxes: &[B], out: &mut RowResult) {
 /// f has no value at the double x (shown by the replay's own evaluation).
 fn no_value(fx: &Fx, x: f64) -> bool {
     iv::set_prec(160);
-    fx.series(&fx.f, x, x, 0)[0].empty
+    fx.series(fx.f.part(), x, x, 0)[0].empty
 }
 
 /// A gap decides nothing and stands for the reals strictly inside it
@@ -805,11 +806,7 @@ enum Critical {
 /// (π/2 − arctan), arsinh, arcsch, and artanh and arcoth, undefined at
 /// ±1). False: a node the
 /// replay doesn't model (Γ).
-fn kink_nodes(
-    fx: &Fx,
-    e: &graphing::ast::Expr,
-    out: &mut Vec<(graphing::ast::Expr, Critical)>,
-) -> bool {
+fn kink_nodes(fx: &Fx, e: Part<'_>, out: &mut Vec<(Expr, Critical)>) -> bool {
     let mut modelled = true;
     down(e, |e| {
         modelled = modelled && kinks_of(fx, e, out);
@@ -819,16 +816,12 @@ fn kink_nodes(
 }
 
 /// [`kink_nodes`] of the node `e` alone.
-fn kinks_of(
-    fx: &Fx,
-    e: &graphing::ast::Expr,
-    out: &mut Vec<(graphing::ast::Expr, Critical)>,
-) -> bool {
+fn kinks_of(fx: &Fx, e: Part<'_>, out: &mut Vec<(Expr, Critical)>) -> bool {
     use super::eval::{contains_x, written_rational};
-    use graphing::ast::{BinOp, Expr, Func};
-    match e {
-        Expr::Call(f, a) => {
-            let arg = || a[0].clone();
+    use graphing::ast::{BinOp, Func};
+    match e.view() {
+        View::Call(f, a) => {
+            let arg = || a[0].to_expr();
             match f {
                 Func::Abs | Func::Cbrt => out.push((arg(), Critical::Kinked(vec![0.0]))),
                 Func::Sqrt => out.push((arg(), Critical::Edge(vec![0.0]))),
@@ -836,7 +829,7 @@ fn kinks_of(
                 // stricter.)
                 Func::Root => out.push((
                     arg(),
-                    match written_rational(&a[1], &fx.lits) {
+                    match written_rational(a[1], &fx.lits) {
                         Some((n, q)) if q == 1 && n.is_even() => Critical::Edge(vec![0.0]),
                         _ => Critical::Kinked(vec![0.0]),
                     },
@@ -849,18 +842,14 @@ fn kinks_of(
                 Func::Round => out.push((arg(), Critical::Jump(0.5))),
                 Func::Sign => out.push((arg(), Critical::Kinked(vec![0.0]))),
                 Func::Mod if a.len() == 2 => out.push((
-                    Expr::Bin(BinOp::Div, Box::new(a[0].clone()), Box::new(a[1].clone())),
+                    Expr::bin(BinOp::Div, a[0].to_expr(), a[1].to_expr()),
                     Critical::Jump(0.0),
                 )),
                 Func::Min | Func::Max => {
                     for i in 0..a.len() {
                         for j in i + 1..a.len() {
                             out.push((
-                                Expr::Bin(
-                                    BinOp::Sub,
-                                    Box::new(a[i].clone()),
-                                    Box::new(a[j].clone()),
-                                ),
+                                Expr::bin(BinOp::Sub, a[i].to_expr(), a[j].to_expr()),
                                 Critical::Kinked(vec![0.0]),
                             ));
                         }
@@ -872,7 +861,7 @@ fn kinks_of(
                 _ => {}
             }
         }
-        Expr::Bin(BinOp::Pow, a, k) => {
+        View::Bin(BinOp::Pow, a, k) => {
             let q = (!contains_x(k))
                 .then(|| super::exact::eval(k, None, &fx.lits, &fx.vars, fx.unit))
                 .flatten();
@@ -889,7 +878,7 @@ fn kinks_of(
                 None => Some(Critical::Kinked(vec![0.0])),
             };
             if let Some(crit) = crit {
-                out.push(((**a).clone(), crit));
+                out.push((a.to_expr(), crit));
             }
         }
         _ => {}
@@ -902,7 +891,7 @@ fn kinks_of(
 /// `lenient`: enclosed where defined ([`super::series::where_defined`]).
 fn punctured_series(
     fx: &Fx,
-    e: &graphing::ast::Expr,
+    e: Part<'_>,
     p: f64,
     q: f64,
     k: usize,
@@ -913,14 +902,14 @@ fn punctured_series(
     let (lo, hi) = if right { (p, q) } else { (q, p) };
     let ctx = fx.ctx();
     let (e, x) = if p == 0.0 {
-        (e.clone(), Iv::of2(lo, hi).strict(right, !right))
+        (e.to_expr(), Iv::of2(lo, hi).strict(right, !right))
     } else {
         (
             super::eval::recentered(e, p, &ctx),
             iv::sub(&Iv::of2(lo, hi), &Iv::of(p)).strict(right, !right),
         )
     };
-    let run = || super::eval::eval(&e, &super::series::var(x, k), k, &ctx);
+    let run = || super::eval::eval(e.part(), &super::series::var(x, k), k, &ctx);
     if lenient {
         super::series::where_defined(run)
     } else {
@@ -936,29 +925,29 @@ fn punctured_series(
 /// crossing one strictly monotone, an end of f's domain.
 fn smooth_beside(fx: &Fx, k: usize, p: f64, q: f64) -> bool {
     use super::eval::contains_x;
-    let s = punctured_series(fx, &fx.f, p, q, k, false);
+    let s = punctured_series(fx, fx.f.part(), p, q, k, false);
     if s[0].empty || (!s[k].empty && s[k].def) {
         return true;
     }
     let mut nodes = Vec::new();
-    if !kink_nodes(fx, &fx.f, &mut nodes) {
+    if !kink_nodes(fx, fx.f.part(), &mut nodes) {
         return false;
     }
     let off = |v: &Iv, cs: &[f64]| v.empty || cs.iter().all(|&c| v.lt(c) || v.gt(c));
     nodes
         .iter()
-        .filter(|(g, _)| contains_x(g))
+        .filter(|(g, _)| contains_x(g.part()))
         .all(|(g, crit)| match crit {
-            Critical::Kinked(cs) => off(&punctured_series(fx, g, p, q, 0, true)[0], cs),
+            Critical::Kinked(cs) => off(&punctured_series(fx, g.part(), p, q, 0, true)[0], cs),
             Critical::Edge(cs) => {
-                off(&punctured_series(fx, g, p, q, 0, true)[0], cs) || {
-                    let s = punctured_series(fx, g, p, q, 1, false);
+                off(&punctured_series(fx, g.part(), p, q, 0, true)[0], cs) || {
+                    let s = punctured_series(fx, g.part(), p, q, 1, false);
                     !s[1].empty && s[1].def && s[1].ne0()
                 }
             }
             Critical::Jump(at) => {
                 // No whole number (plus `at`) in its argument's enclosure.
-                let v = &punctured_series(fx, g, p, q, 0, true)[0];
+                let v = &punctured_series(fx, g.part(), p, q, 0, true)[0];
                 v.empty
                     || (v.lo.is_finite() && v.hi.is_finite() && {
                         let n = (v.hi.clone() - *at).floor();
@@ -975,10 +964,10 @@ fn smooth_beside(fx: &Fx, k: usize, p: f64, q: f64) -> bool {
 fn flat_on_reals(fx: &Fx, p: f64, q: f64) -> bool {
     let zero = |s: &super::series::S| !s[1].empty && s[1].def && s[1].is_exactly(0.0);
     let lenient = |s: &super::series::S| !s[1].empty && s[1].is_exactly(0.0);
-    lenient(&punctured_series(fx, &fx.f, p, q, 1, true))
-        || locally_constant(fx, &fx.f)
-        || super::algebra::reduced_tree(&fx.f, &fx.lits, &fx.vars, fx.unit)
-            .is_some_and(|g| zero(&punctured_series(fx, &g, p, q, 1, true)))
+    lenient(&punctured_series(fx, fx.f.part(), p, q, 1, true))
+        || locally_constant(fx, fx.f.part())
+        || super::algebra::reduced_tree(fx.f.part(), &fx.lits, &fx.vars, fx.unit)
+            .is_some_and(|g| zero(&punctured_series(fx, g.part(), p, q, 1, true)))
 }
 
 /// No kink of f hides strictly inside the gap `g`: f⁽ᵏ⁾ exists at every
@@ -992,7 +981,7 @@ fn flat_on_reals(fx: &Fx, p: f64, q: f64) -> bool {
 /// on x ≤ 0 for a minimum at its closed end 0, read across a gap beside
 /// it, and for decreasing up to it (review 22's audit).
 fn smooth_in_gap(fx: &Fx, k: usize, g: B) -> bool {
-    if claims::unmodelled(&fx.f) {
+    if claims::unmodelled(fx.f.part()) {
         return false;
     }
     if !(g.0 < g.1 && g.0.is_finite() && g.1.is_finite()) {
@@ -1059,7 +1048,7 @@ fn sides_decided(fx: &Fx, rc: &RowCert, all: &[RowCert], w: &Walk, k: usize, out
             // let a side of a turn at the double before go unasked.)
             let nothing_beside = from.is_finite()
                 && beside.is_finite()
-                && punctured_series(fx, &fx.f, from, beside, 0, true)[0].empty;
+                && punctured_series(fx, fx.f.part(), from, beside, 0, true)[0].empty;
             if sign.is_some() || !asked || flat || nothing_beside {
                 continue;
             }
@@ -1971,7 +1960,7 @@ fn flat_gap_in_region(
             }
             (meets && {
                 iv::set_prec(160);
-                !fx.series(&fx.f, lo, hi, 0)[0].empty
+                !fx.series(fx.f.part(), lo, hi, 0)[0].empty
             })
             .then_some((lo, hi))
         })
@@ -2067,7 +2056,7 @@ fn turns(
     // zeros. A complete row can't pass it by. (Clearness alone says
     // nothing of it: |x − 10⁻⁴⁰⁰|'s f′ has no zero anywhere. Round 20's
     // checker audit.)
-    if complete(rc) && !claims::has_steps(&fx.f) {
+    if complete(rc) && !claims::has_steps(fx.f.part()) {
         for g in &w.gaps {
             let before = w.signs.iter().find(|s| s.1 == g.0).map(|s| s.2);
             let after = w.signs.iter().find(|s| s.0 == g.1).map(|s| s.2);
@@ -2483,27 +2472,14 @@ fn families_clear_between(fx: &Fx, all: &[RowCert], x: B, ends: &[Enc]) -> bool 
 /// left out, as a low open end already was (atan(ln|x|) in degrees, its
 /// piece (−∞, 0) undecided on [−5·10⁻³²⁴, 0] for want of it: round 20).
 fn monotone_bridge(fx: &Fx, all: &[RowCert], x: B, want: Option<bool>, open_hi: bool) -> bool {
-    if claims::unmodelled(&fx.f) {
+    if claims::unmodelled(fx.f.part()) {
         return false;
     }
     iv::set_prec(160);
-    let closed = fx.series(&fx.f, x.0, x.1, 0)[0].clone();
+    let closed = fx.series(fx.f.part(), x.0, x.1, 0)[0].clone();
     let mut continuous = !closed.empty && closed.def && closed.cont;
     if !continuous {
-        let mut steps = false;
-        fx.f.visit(&mut |e| {
-            steps |= matches!(
-                e,
-                graphing::ast::Expr::Call(
-                    graphing::ast::Func::Floor
-                        | graphing::ast::Func::Ceil
-                        | graphing::ast::Func::Round
-                        | graphing::ast::Func::Sign
-                        | graphing::ast::Func::Mod,
-                    _
-                )
-            )
-        });
+        let steps = claims::has_steps(fx.f.part());
         let inside = domain_pieces(all).is_some_and(|ds| {
             ds.iter().any(|p| {
                 let lo = match p.lo {
@@ -2522,7 +2498,7 @@ fn monotone_bridge(fx: &Fx, all: &[RowCert], x: B, want: Option<bool>, open_hi: 
     if !continuous {
         return false;
     }
-    if want.is_none() && locally_constant(fx, &fx.f) {
+    if want.is_none() && locally_constant(fx, fx.f.part()) {
         return true;
     }
     let origin = if open_hi && x.1.is_finite() {
@@ -2535,11 +2511,11 @@ fn monotone_bridge(fx: &Fx, all: &[RowCert], x: B, want: Option<bool>, open_hi: 
         0.0
     };
     let ctx = fx.ctx();
-    let e = super::eval::recentered(&fx.f, origin, &ctx);
+    let e = super::eval::recentered(fx.f.part(), origin, &ctx);
     let dx = iv::sub(&Iv::of2(x.0, x.1), &Iv::of(origin));
     let xb = dx.strict(x.0 == origin && x.1 > origin, x.1 == origin && x.0 < origin);
     let s = super::series::where_defined(|| {
-        super::eval::eval(&e, &super::series::var(xb.clone(), 1), 1, &ctx)
+        super::eval::eval(e.part(), &super::series::var(xb.clone(), 1), 1, &ctx)
     });
     let d = &s[1];
     if !d.empty
@@ -2553,8 +2529,8 @@ fn monotone_bridge(fx: &Fx, all: &[RowCert], x: B, want: Option<bool>, open_hi: 
     // f′'s own exact form, its sign factor by factor, where the series'
     // sum of terms is ∞ − ∞ (beside an open end of the domain).
     want.is_some_and(|up| {
-        super::algebra::derivative_tree(&e, &fx.lits, &fx.vars, fx.unit)
-            .is_some_and(|d| claims::factor_sign_over(fx, &d, &xb, 6) == Some(up))
+        super::algebra::derivative_tree(e.part(), &fx.lits, &fx.vars, fx.unit)
+            .is_some_and(|d| claims::factor_sign_over(fx, d.part(), &xb, 6) == Some(up))
     })
 }
 
@@ -2563,7 +2539,7 @@ fn monotone_bridge(fx: &Fx, all: &[RowCert], x: B, want: Option<bool>, open_hi: 
 /// operation from such parts (a function of numbers locally constant is
 /// locally constant: (x/x)^(2⁵³ + 1), whose power the field doesn't read).
 /// With f continuous on a span (the caller's), f is constant there.
-fn locally_constant(fx: &Fx, e: &graphing::ast::Expr) -> bool {
+fn locally_constant(fx: &Fx, e: Part<'_>) -> bool {
     let shown = |e| {
         !super::eval::contains_x(e)
             || super::algebra::zero_derivative(e, &fx.lits, &fx.vars, fx.unit)
@@ -2628,7 +2604,7 @@ fn monotonicity(
     coverage(rc, all, &w.boxes, out);
     gap_ends(fx, rc, all, &w, 1, out);
     holes(rc, 1, complete(rc), out);
-    let steps = claims::has_steps(&fx.f);
+    let steps = claims::has_steps(fx.f.part());
     // In a complete row, an end the pieces meet at holds one turn: two
     // changes of f′'s sign in one end's enclosure (neither holding the
     // other) have a piece between them that the list leaves out, though
@@ -3010,7 +2986,7 @@ fn monotonicity(
                     .iter()
                     .any(|b| matches!(b, Bound::At { x: e, closed: true } if *e == x))
             });
-            if x.lo < x.hi && domain_end && !claims::has_steps(&fx.f) {
+            if x.lo < x.hi && domain_end && !claims::has_steps(fx.f.part()) {
                 continue;
             }
             let beside = if x.lo < x.hi {
@@ -3204,8 +3180,8 @@ fn domain_symmetric(fx: &Fx, all: &[RowCert]) -> Option<bool> {
                 x0: a,
                 period: p,
             } if a.0 == x0.lo && a.1 == x0.hi && p.0 == per.lo && p.1 == per.hi => {
-                claims::side_tree(&fx.f, path, *via)
-                    .is_some_and(|g| claims::tree_parity(&g, &fx.lits).is_some())
+                claims::side_tree(fx.f.part(), path, *via)
+                    .is_some_and(|g| claims::tree_parity(g.part(), &fx.lits).is_some())
             }
             _ => false,
         });
@@ -3236,7 +3212,7 @@ fn parity(
                 // defined, with what cancels cancelled (ln x − ln x + x²
                 // was "even", on x > 0, its other rows withheld: the third
                 // pass's audit).
-                None if claims::tree_parity(&fx.f, &fx.lits) == Some(p == "Even") => out
+                None if claims::tree_parity(fx.f.part(), &fx.lits) == Some(p == "Even") => out
                     .notes
                     .push("the domain's symmetry: by f's structure, with no domain row".into()),
                 // Else it is not derived. (As far as sample points went, f
@@ -3329,16 +3305,16 @@ fn over_open_gap(fx: &Fx, p: f64, right: bool) -> Iv {
 /// f over the span from p to q, p left out. The far end need not be the
 /// double next to p: a certificate's Gap may be several doubles wide.
 fn over_punctured_span(fx: &Fx, p: f64, q: f64) -> Iv {
-    over_punctured_tree(fx, &fx.f, p, q)
+    over_punctured_tree(fx, fx.f.part(), p, q)
 }
 
-fn over_punctured_tree(fx: &Fx, f: &graphing::ast::Expr, p: f64, q: f64) -> Iv {
+fn over_punctured_tree(fx: &Fx, f: Part<'_>, p: f64, q: f64) -> Iv {
     iv::set_prec(160);
     let right = q > p;
     let (lo, hi) = if right { (p, q) } else { (q, p) };
     let ctx = fx.ctx();
     let (e, x) = if p == 0.0 {
-        (f.clone(), Iv::of2(lo, hi).strict(right, !right))
+        (f.to_expr(), Iv::of2(lo, hi).strict(right, !right))
     } else {
         (
             super::eval::recentered(f, p, &ctx),
@@ -3346,7 +3322,7 @@ fn over_punctured_tree(fx: &Fx, f: &graphing::ast::Expr, p: f64, q: f64) -> Iv {
         )
     };
     super::series::where_defined(|| {
-        super::eval::eval(&e, &super::series::var(x, 0), 0, &ctx)[0].clone()
+        super::eval::eval(e.part(), &super::series::var(x, 0), 0, &ctx)[0].clone()
     })
 }
 
@@ -3373,8 +3349,8 @@ fn open_gap_defined(fx: &Fx, p: f64, right: bool) -> bool {
 /// an undefined double can hide another excluded point before its far
 /// end, even if no double represents that second point.
 fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
-    use graphing::ast::{BinOp, Expr, Func};
-    if claims::unmodelled(&fx.f) {
+    use graphing::ast::{BinOp, Func};
+    if claims::unmodelled(fx.f.part()) {
         return false;
     }
     let v = over_punctured_span(fx, p, q);
@@ -3385,8 +3361,8 @@ fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
     // as 1-cos(u)=2 sin²(u/2), on f's own tree. (f_alt's Horner form read
     // a written u⁰ as 1 and erased its hole at u = 0; it no longer takes
     // a 0th power for a monomial, but this proof keeps to f's tree.)
-    if super::eval::small_differences(&fx.f, &fx.lits).is_some_and(|f| {
-        let v = over_punctured_tree(fx, &f, p, q);
+    if super::eval::small_differences(fx.f.part(), &fx.lits).is_some_and(|f| {
+        let v = over_punctured_tree(fx, f.part(), p, q);
         !v.empty && v.def
     }) {
         return true;
@@ -3396,18 +3372,18 @@ fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
     let (lo, hi) = if right { (p, q) } else { (q, p) };
     // (log(a, b) as ln b / ln a, the same function on the same domain: its
     // a ≠ 1 is then a divisor's.)
-    let f = fx.f.map(&|n| match n {
-        Expr::Call(Func::LogBase, a) if a.len() == 2 => Some(Expr::Bin(
-            BinOp::Div,
-            Box::new(Expr::Call(Func::Ln, vec![a[1].clone()])),
-            Box::new(Expr::Call(Func::Ln, vec![a[0].clone()])),
-        )),
+    let ln = |a: Part<'_>| Expr::call1(Func::Ln, a.to_expr());
+    let f = fx.f.part().map(|n| match n.view() {
+        View::Call(Func::LogBase, a) if a.len() == 2 => {
+            Some(Expr::bin(BinOp::Div, ln(a[1]), ln(a[0])))
+        }
         _ => None,
     });
+    let f = f.part();
     // g − c's sign between p and q: g is c exactly at p and strictly
     // monotone over [lo, hi], so it moves off c the way it slopes. (Not g
     // at q: e^q − 1 at 160 bits is no more than 0, q being 5·10⁻³²⁴.)
-    let off = |g: &Expr, c: f64| -> Option<bool> {
+    let off = |g: Part<'_>, c: f64| -> Option<bool> {
         let at = fx.series(g, p, p, 0)[0].clone();
         if !(at.def && at.is_exactly(c)) {
             return None;
@@ -3420,15 +3396,15 @@ fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
     };
     // (path, stand-in): shortest paths first, none inside another.
     let mut stood: Vec<(Vec<u8>, &'static str)> = Vec::new();
-    let zeros = paths_where(&f, |g, path| {
-        let excluded = divisor(&f, path) || {
-            let zeroed = replace_with(&f, path, Expr::exact(0.0));
-            fx.series(&zeroed, f64::NEG_INFINITY, f64::INFINITY, 0)[0].empty
+    let zeros = paths_where(f, |g, path| {
+        let excluded = divisor(f, path) || {
+            let zeroed = replace_with(f, path, Expr::exact(0.0));
+            fx.series(zeroed.part(), f64::NEG_INFINITY, f64::INFINITY, 0)[0].empty
         };
         excluded && off(g, 0.0).is_some()
     });
     for path in zeros {
-        let Some(g) = super::eval::at_path(&f, &path) else {
+        let Some(g) = super::eval::at_path(f, &path) else {
             continue;
         };
         match off(g, 0.0) {
@@ -3440,18 +3416,18 @@ fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
     // tan/sec exclude cos(u)=0; cot/csc exclude sin(u)=0. Once that
     // argument moves strictly off 0 at p and has no further zero on the
     // span, the call is defined throughout its punctured span.
-    let trig = paths_where(&f, |e, _| match e {
-        Expr::Call(Func::Tan | Func::Sec, a) => {
-            off(&Expr::Call(Func::Cos, a.clone()), 0.0).is_some()
+    let trig = paths_where(f, |e, _| match e.view() {
+        View::Call(Func::Tan | Func::Sec, a) => {
+            off(Expr::call1(Func::Cos, a[0].to_expr()).part(), 0.0).is_some()
         }
-        Expr::Call(Func::Cot | Func::Csc, a) => {
-            off(&Expr::Call(Func::Sin, a.clone()), 0.0).is_some()
+        View::Call(Func::Cot | Func::Csc, a) => {
+            off(Expr::call1(Func::Sin, a[0].to_expr()).part(), 0.0).is_some()
         }
         _ => false,
     });
     stood.extend(trig.into_iter().map(|path| (path, "__any")));
-    for ed in edges(fx, &f) {
-        let Some(g) = super::eval::at_path(&f, &ed.path) else {
+    for ed in edges(fx, f) {
+        let Some(g) = super::eval::at_path(f, &ed.path) else {
             continue;
         };
         if off(g, ed.c) == Some(ed.above) {
@@ -3463,28 +3439,28 @@ fn punctured_span_defined(fx: &Fx, p: f64, q: f64) -> bool {
     }
     stood.sort_by_key(|(path, _)| path.len());
     let mut done: Vec<Vec<u8>> = Vec::new();
-    let mut t = f.clone();
+    let mut t = f.to_expr();
     for (path, stand_in) in stood {
         if done.iter().any(|d| path.starts_with(d)) {
             continue;
         }
-        t = replace(&t, &path, stand_in);
+        t = replace(t.part(), &path, stand_in);
         done.push(path);
     }
-    let v = &fx.series(&t, lo, hi, 0)[0];
+    let v = &fx.series(t.part(), lo, hi, 0)[0];
     !v.empty && v.def
 }
 
 /// f defined throughout the closed box `b`, by its own tree (no rearranged
 /// form): no point of it excluded, and f bounded on it.
 fn closed_defined(fx: &Fx, b: B) -> bool {
-    if claims::unmodelled(&fx.f) || b.0 > b.1 {
+    if claims::unmodelled(fx.f.part()) || b.0 > b.1 {
         return false;
     }
     let v = claims::ladder(|| {
         let mut budget = 200;
         claims::prove(b.0, b.1, &mut budget, &mut |lo, hi| {
-            let v = &fx.series(&fx.f, lo, hi, 0)[0];
+            let v = &fx.series(fx.f.part(), lo, hi, 0)[0];
             if !v.empty && v.def {
                 claims::V::Yes
             } else {
@@ -3662,7 +3638,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
             ))
         })
         .collect::<Result<_, String>>()?;
-    if claims::unmodelled(&fx.f) {
+    if claims::unmodelled(fx.f.part()) {
         // (Noted and passed: a domain for any such f, its claims withheld.)
         out.problems
             .push("not derived: the tree uses a function the replay doesn't model".into());
@@ -3694,7 +3670,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
             ));
             continue;
         };
-        let Some(g) = claims::side_tree(&fx.f, &path, via) else {
+        let Some(g) = claims::side_tree(fx.f.part(), &path, via) else {
             out.problems
                 .push(format!("the family at {:e}: no such node of f", x0.mid()));
             return Ok(());
@@ -3704,10 +3680,10 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
         // or any node f is undefined everywhere with 0 in the place of
         // (tan(x)⁰, a root of a negative degree, the divisor |tan x|).
         let zero_excluded = |at: &[u8]| {
-            divisor(&fx.f, at) || {
+            divisor(fx.f.part(), at) || {
                 iv::set_prec(160);
-                let zeroed = replace_with(&fx.f, at, graphing::ast::Expr::exact(0.0));
-                fx.series(&zeroed, f64::NEG_INFINITY, f64::INFINITY, 0)[0].empty
+                let zeroed = replace_with(fx.f.part(), at, Expr::exact(0.0));
+                fx.series(zeroed.part(), f64::NEG_INFINITY, f64::INFINITY, 0)[0].empty
             }
         };
         if via == super::Via::Itself && !zero_excluded(&path) {
@@ -3720,23 +3696,25 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
             ));
             return Ok(());
         }
-        let signed = paths_where(&fx.f, |e, at| *e == g && zero_excluded(at));
-        let any = paths_where(&fx.f, |e, _| {
-            use graphing::ast::{Expr, Func};
-            let of = |f: Func, a: &Expr| Expr::Call(f, vec![a.clone()]);
-            match e {
-                Expr::Call(Func::Tan | Func::Sec, a) => of(Func::Cos, &a[0]) == g,
-                Expr::Call(Func::Cot | Func::Csc, a) => of(Func::Sin, &a[0]) == g,
+        let signed = paths_where(fx.f.part(), |e, at| e == g.part() && zero_excluded(at));
+        let any = paths_where(fx.f.part(), |e, _| {
+            use graphing::ast::Func;
+            let of = |f: Func, a: Part<'_>| Expr::call1(f, a.to_expr());
+            match e.view() {
+                View::Call(Func::Tan | Func::Sec, a) => of(Func::Cos, a[0]) == g,
+                View::Call(Func::Cot | Func::Csc, a) => of(Func::Sin, a[0]) == g,
                 _ => false,
             }
         });
         stand_ins.push((signed, any));
     }
     // The tree(s) to check definedness on.
-    let mut trees: Vec<graphing::ast::Expr> = vec![fx.f.clone()];
+    let mut trees: Vec<Expr> = vec![fx.f.clone()];
     for (signed, any) in &stand_ins {
-        let all = |t: &graphing::ast::Expr, paths: &[Vec<u8>], name: &str| {
-            paths.iter().fold(t.clone(), |t, at| replace(&t, at, name))
+        let all = |t: &Expr, paths: &[Vec<u8>], name: &str| {
+            paths
+                .iter()
+                .fold(t.clone(), |t, at| replace(t.part(), at, name))
         };
         let mut next = Vec::new();
         for t in &trees {
@@ -3750,7 +3728,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
         }
         trees = next;
     }
-    let defined_on = |t: &graphing::ast::Expr, x: B| -> claims::V {
+    let defined_on = |t: Part<'_>, x: B| -> claims::V {
         claims::ladder(|| {
             let mut budget = 4000;
             claims::prove(x.0, x.1, &mut budget, &mut |lo, hi| {
@@ -3769,7 +3747,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
         claims::ladder(|| {
             let mut budget = 4000;
             claims::prove(x.0, x.1, &mut budget, &mut |lo, hi| {
-                let v = &fx.series(&fx.f, lo, hi, 0)[0];
+                let v = &fx.series(fx.f.part(), lo, hi, 0)[0];
                 if v.empty {
                     claims::V::Yes
                 } else if v.def {
@@ -3811,7 +3789,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
             continue;
         }
         if families.is_empty() {
-            match defined_on(&fx.f, (lo, hi)) {
+            match defined_on(fx.f.part(), (lo, hi)) {
                 claims::V::Yes => {}
                 claims::V::No(w) => out
                     .problems
@@ -3830,7 +3808,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
             }
         } else {
             for t in &trees {
-                match defined_on(t, (lo, hi)) {
+                match defined_on(t.part(), (lo, hi)) {
                     claims::V::Yes => {}
                     // (Not shown is not let through: a piece reaching past
                     // √x's end beside tan's poles was noted and passed.)
@@ -3913,7 +3891,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
                     ));
                 }
             }
-            if x.lo < x.hi && matches!(defined_on(&fx.f, (x.lo, x.hi)), claims::V::Yes) {
+            if x.lo < x.hi && matches!(defined_on(fx.f.part(), (x.lo, x.hi)), claims::V::Yes) {
                 out.problems.push(format!(
                     "no end of the domain in [{:e}, {:e}]: f is defined throughout it",
                     x.lo, x.hi
@@ -3932,7 +3910,7 @@ fn domain(fx: &Fx, rc: &RowCert, out: &mut RowResult) -> Result<(), String> {
             && x == y
             && x.lo < x.hi
             && (c0 || c1)
-            && !matches!(defined_on(&fx.f, (x.lo, x.hi)), claims::V::Yes)
+            && !matches!(defined_on(fx.f.part(), (x.lo, x.hi)), claims::V::Yes)
         {
             out.problems.push(format!(
                 "two pieces meet in [{:e}, {:e}] with an end closed, yet f is not shown \
@@ -4002,7 +3980,7 @@ struct Edge {
 /// < 1); acosh (g ≥ 1); a power with a varying exponent (a positive base,
 /// or 0 to a positive power); 0^b (b > 0). Which side of the edge holds,
 /// at the edge itself, is f's evaluation with g = c.
-fn edges(fx: &Fx, e: &graphing::ast::Expr) -> Vec<Edge> {
+fn edges(fx: &Fx, e: Part<'_>) -> Vec<Edge> {
     let mut out = Vec::new();
     down_paths(e, |e, path| {
         edges_at(fx, e, path, &mut out);
@@ -4012,8 +3990,8 @@ fn edges(fx: &Fx, e: &graphing::ast::Expr) -> Vec<Edge> {
 }
 
 /// [`edges`] of the node `e` alone, at `path`.
-fn edges_at(fx: &Fx, e: &graphing::ast::Expr, path: &[u8], out: &mut Vec<Edge>) {
-    use graphing::ast::{BinOp, Expr, Func};
+fn edges_at(fx: &Fx, e: Part<'_>, path: &[u8], out: &mut Vec<Edge>) {
+    use graphing::ast::{BinOp, Func};
     let mut push = |i: u8, c: f64, above: bool| {
         let stand_in = match (c == 0.0, above) {
             (true, true) => "__pos",
@@ -4028,13 +4006,13 @@ fn edges_at(fx: &Fx, e: &graphing::ast::Expr, path: &[u8], out: &mut Vec<Edge>) 
             stand_in,
         });
     };
-    let even = |k: &Expr| {
+    let even = |k: Part<'_>| {
         super::eval::written_rational(k, &fx.lits).is_some_and(|(p, q)| q == 1 && p.is_even())
     };
-    match e {
-        Expr::Call(f, args) => match f {
+    match e.view() {
+        View::Call(f, args) => match f {
             Func::Sqrt | Func::Ln | Func::Log => push(0, 0.0, true),
-            Func::Root if even(&args[1]) => push(0, 0.0, true),
+            Func::Root if even(args[1]) => push(0, 0.0, true),
             Func::Asin | Func::Acos | Func::Atanh => {
                 push(0, 1.0, false);
                 push(0, -1.0, true);
@@ -4044,11 +4022,11 @@ fn edges_at(fx: &Fx, e: &graphing::ast::Expr, path: &[u8], out: &mut Vec<Edge>) 
         },
         // (f has no value where a divisor is 0: an end of the domain at a
         // pole known only to an enclosure is open, from either side of it.)
-        Expr::Bin(BinOp::Div, _, b) if super::eval::contains_x(b) => {
+        View::Bin(BinOp::Div, _, b) if super::eval::contains_x(b) => {
             push(1, 0.0, true);
             push(1, 0.0, false);
         }
-        Expr::Bin(BinOp::Pow, a, b) => match super::eval::written_rational(b, &fx.lits) {
+        View::Bin(BinOp::Pow, a, b) => match super::eval::written_rational(b, &fx.lits) {
             Some((_, q)) if q.is_even() => push(0, 0.0, true),
             Some((k, _)) if k < 0 && super::eval::contains_x(a) => {
                 push(0, 0.0, true);
@@ -4083,14 +4061,13 @@ fn edges_at(fx: &Fx, e: &graphing::ast::Expr, path: &[u8], out: &mut Vec<Edge>) 
 /// `x`, so f is defined on the near side; f with g = c is defined over `x`
 /// (closed) or nowhere on it (open).
 fn enclosed_end(fx: &Fx, x: B, low: bool) -> Option<bool> {
-    use graphing::ast::Expr;
-    if claims::unmodelled(&fx.f) {
+    if claims::unmodelled(fx.f.part()) {
         return None;
     }
     iv::set_prec(160);
     let (near, far) = if low { (x.1, x.0) } else { (x.0, x.1) };
-    for ed in edges(fx, &fx.f) {
-        let Some(g) = super::eval::at_path(&fx.f, &ed.path) else {
+    for ed in edges(fx, fx.f.part()) {
+        let Some(g) = super::eval::at_path(fx.f.part(), &ed.path) else {
             continue;
         };
         let s = fx.series(g, x.0, x.1, 1);
@@ -4105,12 +4082,17 @@ fn enclosed_end(fx: &Fx, x: B, low: bool) -> Option<bool> {
         if !(allowed(&gn) && inside && beyond(&gf)) {
             continue;
         }
-        let v = &fx.series(&replace(&fx.f, &ed.path, ed.stand_in), x.0, x.1, 0)[0];
+        let v = &fx.series(
+            replace(fx.f.part(), &ed.path, ed.stand_in).part(),
+            x.0,
+            x.1,
+            0,
+        )[0];
         if v.empty || !v.def {
             continue;
         }
-        let edge = replace_with(&fx.f, &ed.path, Expr::exact(ed.c));
-        let v = &fx.series(&edge, x.0, x.1, 0)[0];
+        let edge = replace_with(fx.f.part(), &ed.path, Expr::exact(ed.c));
+        let v = &fx.series(edge.part(), x.0, x.1, 0)[0];
         if v.empty {
             return Some(false);
         }
@@ -4125,13 +4107,13 @@ fn enclosed_end(fx: &Fx, x: B, low: bool) -> Option<bool> {
 /// divisor of `f`, the base of a negative written power (0 to it is 1/0:
 /// cos(x)^(−9007199254740993/1000001) at cos's zeros), or the base of a
 /// positive power (a chain of them) that is one of these.
-fn divisor(f: &graphing::ast::Expr, path: &[u8]) -> bool {
-    use graphing::ast::{BinOp, Expr};
+fn divisor(f: Part<'_>, path: &[u8]) -> bool {
+    use graphing::ast::BinOp;
     let mut path = path;
     while let Some((last, up)) = path.split_last() {
-        match super::eval::at_path(f, up) {
-            Some(Expr::Bin(BinOp::Div, ..)) => return *last == 1,
-            Some(Expr::Bin(BinOp::Pow, _, k)) if *last == 0 => {
+        match super::eval::at_path(f, up).map(Part::view) {
+            Some(View::Bin(BinOp::Div, ..)) => return *last == 1,
+            Some(View::Bin(BinOp::Pow, _, k)) if *last == 0 => {
                 match super::eval::written_rational(k, &super::eval::Lits::default()) {
                     Some((p, _)) if p < 0 => return true,
                     Some((p, _)) if p > 0 => path = up,
@@ -4149,7 +4131,7 @@ type Paths = Vec<Vec<u8>>;
 
 /// The paths of the nodes of `e` that `is` holds of, none inside another
 /// (a path names a child by a byte: those past the 256th are left out).
-fn paths_where(e: &graphing::ast::Expr, is: impl Fn(&graphing::ast::Expr, &[u8]) -> bool) -> Paths {
+fn paths_where(e: Part<'_>, is: impl Fn(Part<'_>, &[u8]) -> bool) -> Paths {
     let mut out = Vec::new();
     down_paths(e, |e, path| {
         let found = is(e, path);
@@ -4162,33 +4144,29 @@ fn paths_where(e: &graphing::ast::Expr, is: impl Fn(&graphing::ast::Expr, &[u8])
 }
 
 /// `t` with the node at `path` replaced by a stand-in variable.
-fn replace(t: &graphing::ast::Expr, path: &[u8], name: &str) -> graphing::ast::Expr {
-    replace_with(t, path, graphing::ast::Expr::Var(name.into()))
+fn replace(t: Part<'_>, path: &[u8], name: &str) -> Expr {
+    replace_with(t, path, Expr::var(name))
 }
 
-/// `t` with the node at `path` replaced by `new`.
-fn replace_with(
-    t: &graphing::ast::Expr,
-    path: &[u8],
-    new: graphing::ast::Expr,
-) -> graphing::ast::Expr {
-    use graphing::ast::Expr;
-    let mut out = t.clone();
-    let mut at = &mut out;
+/// `t` with the node at `path` replaced by `new` (`t` itself if there is
+/// none).
+fn replace_with(t: Part<'_>, path: &[u8], new: Expr) -> Expr {
+    // The nodes on the way there, each with which operand it goes on in.
+    let mut way = Vec::new();
+    let mut at = t;
     for &i in path {
-        let below = match at {
-            Expr::Neg(a) | Expr::Degrees(a) => Some(&mut **a),
-            Expr::Bin(_, a, b) => Some(if i == 0 { &mut **a } else { &mut **b }),
-            Expr::Call(_, args) => args.get_mut(usize::from(i)),
-            _ => None,
+        let i = usize::from(i);
+        let Some(&below) = operands(at).get(i) else {
+            return t.to_expr();
         };
-        let Some(below) = below else {
-            return t.clone();
-        };
+        way.push((at, i));
         at = below;
     }
-    *at = new;
-    out
+    way.into_iter().rev().fold(new, |new, (e, i)| {
+        let mut of: Vec<Expr> = operands(e).into_iter().map(Part::to_expr).collect();
+        of[i] = new;
+        e.with_operands(of)
+    })
 }
 
 // ------------------------------------------------------------ period
@@ -4980,7 +4958,7 @@ fn no_other_asymptote(
             .push("the domain is not decided, yet the row is complete".into());
         return;
     }
-    if claims::unmodelled(&fx.f) {
+    if claims::unmodelled(fx.f.part()) {
         return;
     }
     // Where the claims say f is valid, with a bound if they give one.
@@ -5023,17 +5001,7 @@ fn no_other_asymptote(
     coverage(rc, all, &w.boxes, out);
     gap_ends(fx, rc, all, &w, 0, out);
     // Bounded near each point of a box where f is valid.
-    let mut steps = false;
-    fx.f.visit(&mut |e| {
-        use graphing::ast::{Expr, Func};
-        steps |= matches!(
-            e,
-            Expr::Call(
-                Func::Floor | Func::Ceil | Func::Round | Func::Sign | Func::Mod,
-                _
-            )
-        );
-    });
+    let steps = claims::has_steps(fx.f.part());
     if steps {
         for (b, bounded) in &valid {
             let within = valid.iter().any(|(v, vb)| *vb && v.0 <= b.0 && b.1 <= v.1);
@@ -5078,11 +5046,11 @@ fn no_other_asymptote(
     };
     // (Or f's reduced form, f wherever f is defined, bounded over a box:
     // log(x, 2) − log(x, 2) + x² beside its hole at 1.)
-    let reduced = super::algebra::reduced_tree(&fx.f, &fx.lits, &fx.vars, fx.unit);
+    let reduced = super::algebra::reduced_tree(fx.f.part(), &fx.lits, &fx.vars, fx.unit);
     let reduced_bound = |b: B| {
         reduced.as_ref().is_some_and(|g| {
             iv::set_prec(160);
-            let v = &fx.series(g, b.0, b.1, 0)[0];
+            let v = &fx.series(g.part(), b.0, b.1, 0)[0];
             !v.empty && v.def && v.bounded()
         })
     };
@@ -5100,7 +5068,7 @@ fn no_other_asymptote(
     // asin(x/0.3)'s).
     let bounded_over = |b: B| {
         iv::set_prec(160);
-        let v = super::series::where_defined(|| fx.series(&fx.f, b.0, b.1, 0)[0].clone());
+        let v = super::series::where_defined(|| fx.series(fx.f.part(), b.0, b.1, 0)[0].clone());
         (!v.empty && v.bounded()) || reduced_bound(b)
     };
     for (p, right) in sides {
@@ -5412,7 +5380,7 @@ fn horizontal(fx: &Fx, rc: &RowCert, all: &[RowCert], out: &mut RowResult) -> Re
             // the listing, a limit that is no double was listed as the
             // double beside it (2⁵³ for 2⁵³ + 1, 0.333…3148 for 1/3: review
             // 18's audit).
-            let limit = super::algebra::Rat::of(&fx.f, &fx.lits, &fx.vars, fx.unit)
+            let limit = super::algebra::Rat::of(fx.f.part(), &fx.lits, &fx.vars, fx.unit)
                 .and_then(|r| r.limit(side == Side::Right).ok());
             match &limit {
                 Some(l) if *l >= y.lo && *l <= y.hi => {}
@@ -5897,7 +5865,7 @@ fn tail_recip(a: Tail) -> Option<Tail> {
 /// odd, `true`), or any other constant by its exact value (typed decimals
 /// as typed: a negative base for a whole one only, 0.1 + 0.9 as 1). None
 /// for one with no exact value (left to the dominant terms).
-fn exponent(fx: &Fx, k: &graphing::ast::Expr) -> Option<(rug::Rational, bool)> {
+fn exponent(fx: &Fx, k: Part<'_>) -> Option<(rug::Rational, bool)> {
     if let Some((p, q)) = super::eval::written_rational(k, &fx.lits) {
         let odd = q.is_odd();
         return Some((rug::Rational::from((p, q)), odd));
@@ -6039,7 +6007,7 @@ fn ln_tail(u: Tail) -> Option<Tail> {
 /// comes from a law (arctan or tanh at ±∞, e^(−∞), c/∞, a quotient of
 /// exact coefficients), so overlapping enclosures still prove no
 /// equality.
-fn exact_tail(fx: &Fx, e: &graphing::ast::Expr, right: bool, depth: usize) -> Option<Tail> {
+fn exact_tail(fx: &Fx, e: Part<'_>, right: bool, depth: usize) -> Option<Tail> {
     // (None: a part whose limit neither way gives, which may still leave
     // the whole's to the second.)
     let or_grown = |e, by_laws: Option<Tail>| by_laws.or_else(|| tail_by_growth(fx, e, right));
@@ -6056,7 +6024,7 @@ fn exact_tail(fx: &Fx, e: &graphing::ast::Expr, right: bool, depth: usize) -> Op
 }
 
 /// [`exact_tail`] of a part the laws leave undecided.
-fn tail_by_growth(fx: &Fx, e: &graphing::ast::Expr, right: bool) -> Option<Tail> {
+fn tail_by_growth(fx: &Fx, e: Part<'_>, right: bool) -> Option<Tail> {
     if claims::unmodelled(e) {
         return None;
     }
@@ -6081,30 +6049,30 @@ fn tail_by_growth(fx: &Fx, e: &graphing::ast::Expr, right: bool) -> Option<Tail>
 }
 
 /// The parts of `e` whose limits [`tail_by_laws`] takes, in its order.
-fn tail_parts<'e>(fx: &Fx, e: &'e graphing::ast::Expr) -> Vec<&'e graphing::ast::Expr> {
+fn tail_parts<'e>(fx: &Fx, e: Part<'e>) -> Vec<Part<'e>> {
     use super::eval::contains_x;
-    use graphing::ast::{BinOp, Constant, Expr, Func::*};
-    match e {
-        Expr::Neg(a) => vec![a],
-        Expr::Degrees(a) if fx.unit == iv::Unit::Degrees => vec![a],
-        Expr::Bin(BinOp::Pow, b, u) if **b == Expr::Const(Constant::E) => vec![u],
-        Expr::Bin(BinOp::Pow, b, k) if contains_x(k) => vec![k, b],
-        Expr::Bin(BinOp::Pow, b, _) => vec![b],
-        Expr::Bin(_, a, b) => vec![a, b],
-        Expr::Call(Root, a) if a.len() == 2 && !contains_x(&a[1]) => vec![&a[0]],
-        Expr::Call(LogBase, a) if a.len() == 2 && !contains_x(&a[0]) => vec![&a[1], &a[0]],
-        Expr::Call(
+    use graphing::ast::{BinOp, Constant, Func::*};
+    match e.view() {
+        View::Neg(a) => vec![a],
+        View::Degrees(a) if fx.unit == iv::Unit::Degrees => vec![a],
+        View::Bin(BinOp::Pow, b, u) if b.view() == View::Const(Constant::E) => vec![u],
+        View::Bin(BinOp::Pow, b, k) if contains_x(k) => vec![k, b],
+        View::Bin(BinOp::Pow, b, _) => vec![b],
+        View::Bin(_, a, b) => vec![a, b],
+        View::Call(Root, a) if a.len() == 2 && !contains_x(a[1]) => vec![a[0]],
+        View::Call(LogBase, a) if a.len() == 2 && !contains_x(a[0]) => vec![a[1], a[0]],
+        View::Call(
             Abs | Ln | Log | Atan | Acot | Floor | Ceil | Round | Sign | Exp | Sqrt | Cbrt | Sinh
             | Cosh | Tanh | Sin | Tan | Cos,
             a,
-        ) => vec![&a[0]],
+        ) => vec![a[0]],
         _ => vec![],
     }
 }
 
 /// The limit of `e` by the laws, from those of its [`tail_parts`].
-fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Option<Tail> {
-    use graphing::ast::{BinOp, Constant, Expr, Func};
+fn tail_by_laws(fx: &Fx, e: Part<'_>, of: Vec<Option<Tail>>) -> Option<Tail> {
+    use graphing::ast::{BinOp, Constant, Func};
     use rug::Rational;
     let exact = exact_piq_tail;
     let mut of = of.into_iter();
@@ -6115,12 +6083,12 @@ fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Opti
         iv::Unit::Degrees => (Rational::from(90), 0),
         iv::Unit::Grads => (Rational::from(100), 0),
     };
-    Some(match e {
-        Expr::Const(Constant::Pi) => exact(Rational::from(1), 1),
-        Expr::Neg(_) => tail_neg(next()?),
-        Expr::Degrees(_) if fx.unit == iv::Unit::Degrees => next()?,
-        Expr::Bin(BinOp::Pow, b, u) if **b == Expr::Const(Constant::E) => exp_tail(next()?)?,
-        Expr::Bin(BinOp::Pow, _, k) => {
+    Some(match e.view() {
+        View::Const(Constant::Pi) => exact(Rational::from(1), 1),
+        View::Neg(_) => tail_neg(next()?),
+        View::Degrees(_) if fx.unit == iv::Unit::Degrees => next()?,
+        View::Bin(BinOp::Pow, b, _) if b.view() == View::Const(Constant::E) => exp_tail(next()?)?,
+        View::Bin(BinOp::Pow, _, k) => {
             if super::eval::contains_x(k) {
                 // aᵇ = e^(b·ln a) where a > 0.
                 exp_tail(tail_mul(next()?, ln_tail(next()?)?)?)?
@@ -6131,7 +6099,7 @@ fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Opti
                 pow_tail(next()?, &k, odd)?
             }
         }
-        Expr::Bin(op, ..) => {
+        View::Bin(op, ..) => {
             let (a, b) = (next()?, next()?);
             match op {
                 BinOp::Add => tail_add(a, b)?,
@@ -6141,8 +6109,8 @@ fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Opti
                 BinOp::Pow => return None,
             }
         }
-        Expr::Call(Func::Root, a) if a.len() == 2 && !super::eval::contains_x(&a[1]) => {
-            let (n, q) = super::eval::written_rational(&a[1], &fx.lits)?;
+        View::Call(Func::Root, a) if a.len() == 2 && !super::eval::contains_x(a[1]) => {
+            let (n, q) = super::eval::written_rational(a[1], &fx.lits)?;
             if q != 1 || n == 0 {
                 return None;
             }
@@ -6150,25 +6118,25 @@ fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Opti
             pow_tail(next()?, &Rational::from((rug::Integer::from(1), n)), odd)?
         }
         // log_b u = ln u / ln b, b a constant.
-        Expr::Call(Func::LogBase, a) if a.len() == 2 && !super::eval::contains_x(&a[0]) => {
+        View::Call(Func::LogBase, a) if a.len() == 2 && !super::eval::contains_x(a[0]) => {
             tail_mul(ln_tail(next()?)?, tail_recip(ln_tail(next()?)?)?)?
         }
         // |u| of a part of known sign is ±u: 3x − |x| grows as 2x at +∞
         // and as −4x at −∞ (crossfuzz's seed 1451, case 2535).
-        Expr::Call(Func::Abs, _) => match next()? {
+        View::Call(Func::Abs, _) => match next()? {
             Tail::Exact(q, k) => exact(q.abs(), k),
             Tail::Inf(_) => Tail::Inf(true),
             Tail::Finite(v) => finite(iv::abs(&v))?,
             Tail::Lead(c, q, r) => Tail::Lead(c.abs(), q, r),
         },
-        Expr::Call(Func::Ln, _) => ln_tail(next()?)?,
-        Expr::Call(Func::Log, a) if a.len() == 1 => {
+        View::Call(Func::Ln, _) => ln_tail(next()?)?,
+        View::Call(Func::Log, a) if a.len() == 1 => {
             let ten = finite(iv::recip(&iv::ln(&Iv::of(10.0))))?;
             tail_mul(ln_tail(next()?)?, ten)?
         }
         // arctan → ± a quarter turn at ±∞, 0 at 0; arccot = a quarter turn
         // − arctan, so → 0 at +∞, a half turn at −∞.
-        Expr::Call(f @ (Func::Atan | Func::Acot), _) => {
+        View::Call(f @ (Func::Atan | Func::Acot), _) => {
             let t = next()?;
             let atan = match t.infinite() {
                 Some(true) => quarter.clone(),
@@ -6176,7 +6144,7 @@ fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Opti
                 None if t.vanishes() => Rational::new(),
                 None => return None,
             };
-            if *f == Func::Atan {
+            if f == Func::Atan {
                 exact(atan, qk)
             } else {
                 exact(quarter - atan, qk)
@@ -6186,38 +6154,38 @@ fn tail_by_laws(fx: &Fx, e: &graphing::ast::Expr, of: Vec<Option<Tail>>) -> Opti
         // u < floor u + 1): atan(ceil x)'s ±π/2, which crossfuzz's seed
         // 2081 found refused (round 20); a growing term is the step's
         // leading term too. sign u is ±1 once u is past 0.
-        Expr::Call(Func::Floor | Func::Ceil | Func::Round, _) => {
+        View::Call(Func::Floor | Func::Ceil | Func::Round, _) => {
             let t = next()?;
             t.infinite()?;
             t
         }
-        Expr::Call(Func::Sign, _) => {
+        View::Call(Func::Sign, _) => {
             let t = next()?;
             exact(Rational::from(if t.sign()? { 1 } else { -1 }), 0)
         }
         // eᵘ → 0 as u → −∞, → ∞ as u → ∞, → 1 as u → 0; √ and ∛ are the
         // powers ½ and ⅓; sinh and cosh grow with their argument, tanh →
         // ±1; at 0 they are 0, 1 and 0.
-        Expr::Call(Func::Exp, _) => exp_tail(next()?)?,
-        Expr::Call(Func::Sqrt, _) => pow_tail(next()?, &Rational::from((1, 2)), false)?,
-        Expr::Call(Func::Cbrt, _) => pow_tail(next()?, &Rational::from((1, 3)), true)?,
-        Expr::Call(f @ (Func::Sinh | Func::Cosh | Func::Tanh), _) => {
+        View::Call(Func::Exp, _) => exp_tail(next()?)?,
+        View::Call(Func::Sqrt, _) => pow_tail(next()?, &Rational::from((1, 2)), false)?,
+        View::Call(Func::Cbrt, _) => pow_tail(next()?, &Rational::from((1, 3)), true)?,
+        View::Call(f @ (Func::Sinh | Func::Cosh | Func::Tanh), _) => {
             let t = next()?;
-            match (t.infinite(), *f) {
+            match (t.infinite(), f) {
                 (Some(up), Func::Sinh) => Tail::Inf(up),
                 (Some(_), Func::Cosh) => Tail::Inf(true),
                 (Some(up), _) => exact(Rational::from(if up { 1 } else { -1 }), 0),
-                (None, _) if t.vanishes() => exact(Rational::from(i32::from(*f == Func::Cosh)), 0),
+                (None, _) if t.vanishes() => exact(Rational::from(i32::from(f == Func::Cosh)), 0),
                 (None, _) => return None,
             }
         }
         // Continuous at 0, in any angle unit: sin and tan → 0, cos → 1 as
         // their argument → 0 (cos(1/x) → 1).
-        Expr::Call(f @ (Func::Sin | Func::Tan | Func::Cos), _) => {
+        View::Call(f @ (Func::Sin | Func::Tan | Func::Cos), _) => {
             if !next()?.vanishes() {
                 return None;
             }
-            exact(Rational::from(i32::from(*f == Func::Cos)), 0)
+            exact(Rational::from(i32::from(f == Func::Cos)), 0)
         }
         _ => return None,
     })
@@ -6254,7 +6222,7 @@ fn exact_form(
     };
     iv::set_prec(160);
     let derived = right.is_some_and(|right| {
-        matches!(exact_tail(fx, &fx.f, right, 64),
+        matches!(exact_tail(fx, fx.f.part(), right, 64),
             Some(Tail::Exact(q, k)) if q == exact.0 && k == exact.1)
     });
     let v = claims::pi_q(text.trim());
@@ -6370,7 +6338,7 @@ fn images(fx: &Fx, rc: &RowCert, all: &[RowCert], w: &Walk, pieces: &[Piece], ou
             .push("the range is not derived: no domain row places the stretches of f".into());
         return;
     };
-    if claims::unmodelled(&fx.f) {
+    if claims::unmodelled(fx.f.part()) {
         out.problems
             .push("the range is not derived: f uses a function the replay doesn't model".into());
         return;
@@ -6405,7 +6373,7 @@ fn images(fx: &Fx, rc: &RowCert, all: &[RowCert], w: &Walk, pieces: &[Piece], ou
             _ => None,
         })
         .collect();
-    let steps = claims::has_steps(&fx.f);
+    let steps = claims::has_steps(fx.f.part());
     // Some(true): cut there; Some(false): f is continuous through it.
     let cut_at = |c: B| -> Option<bool> {
         let us = joined_within(c, &undefined);
@@ -6485,13 +6453,13 @@ fn images(fx: &Fx, rc: &RowCert, all: &[RowCert], w: &Walk, pieces: &[Piece], ou
     // its reduced form's (f wherever f is defined: asin x − asin x is 0,
     // its enclosure at a point ±10⁻⁴⁸; FUZZ's seed 1409) and any value
     // claim on that very box.
-    let reduced = super::algebra::reduced_tree(&fx.f, &fx.lits, &fx.vars, fx.unit);
+    let reduced = super::algebra::reduced_tree(fx.f.part(), &fx.lits, &fx.vars, fx.unit);
     let taken = |b: B| -> Option<Seen> {
-        let mut v = super::series::where_defined(|| fx.series(&fx.f, b.0, b.1, 0)[0].clone());
+        let mut v = super::series::where_defined(|| fx.series(fx.f.part(), b.0, b.1, 0)[0].clone());
         if let Some(g) = &reduced
             && !v.empty
         {
-            let w = super::series::where_defined(|| fx.series(g, b.0, b.1, 0)[0].clone());
+            let w = super::series::where_defined(|| fx.series(g.part(), b.0, b.1, 0)[0].clone());
             if !w.empty && w.bounded() && !(w.hi < v.lo || v.hi < w.lo) {
                 v = v.meet(&w);
             }
@@ -6686,7 +6654,7 @@ fn images(fx: &Fx, rc: &RowCert, all: &[RowCert], w: &Walk, pieces: &[Piece], ou
             }
         }
         // A rational f's own limit, exactly.
-        if let Some(r) = super::algebra::Rat::of(&fx.f, &fx.lits, &fx.vars, fx.unit) {
+        if let Some(r) = super::algebra::Rat::of(fx.f.part(), &fx.lits, &fx.vars, fx.unit) {
             match r.limit(right) {
                 Err(up) => return Some(infinite(up)),
                 Ok(q) => return Some(limit(Stated::Exact(q).enc())),
@@ -7226,7 +7194,7 @@ fn source_value(fx: &Fx, rc: &RowCert, src: &Value) -> Result<Stated, String> {
         if rational_at(at) {
             // N/D's limit there, the replay's own, exactly (its fact
             // checked so): not the fact's text read back as doubles.
-            return super::algebra::Rat::of(&fx.f, &fx.lits, &fx.vars, fx.unit)
+            return super::algebra::Rat::of(fx.f.part(), &fx.lits, &fx.vars, fx.unit)
                 .and_then(|r| r.limit(s == Side::Right).ok())
                 .map(Stated::Exact)
                 .ok_or_else(|| {
@@ -7335,7 +7303,7 @@ fn oblique(fx: &Fx, rc: &RowCert, all: &[RowCert], out: &mut RowResult) -> Resul
     let periodic = facts.iter().any(|f| f.starts_with("f is periodic"));
     // N/D − (m·x + b) → 0: the replay's own m and b, exactly.
     let exact_line = rational_line
-        .then(|| super::algebra::Rat::of(&fx.f, &fx.lits, &fx.vars, fx.unit))
+        .then(|| super::algebra::Rat::of(fx.f.part(), &fx.lits, &fx.vars, fx.unit))
         .flatten()
         .and_then(|r| r.line());
     let holds = |y: &Enc, v: &rug::Rational| *v >= y.lo && *v <= y.hi;

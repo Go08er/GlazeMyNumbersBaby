@@ -5,8 +5,9 @@
 
 use super::eval::{Lits, contains_x, written_rational};
 use super::iv::Unit;
+use super::tree::{Part, View};
 use super::walk::{Read, operands, up};
-use graphing::ast::{BinOp, Expr, Func};
+use graphing::ast::{BinOp, Func};
 use rug::{Integer, Rational};
 
 /// A typed decimal (digits and at most one '.') exactly.
@@ -47,7 +48,7 @@ fn sqrt_exact(q: &Rational) -> Option<Rational> {
 /// it in any other unit (review 17, R17-M-02: (x + 1)^(1°) in radians
 /// was read as (x + 1)¹).
 pub fn eval<'e>(
-    e: &'e Expr,
+    e: Part<'e>,
     x: Option<&Rational>,
     lits: &Lits,
     vars: &[(String, f64)],
@@ -55,20 +56,20 @@ pub fn eval<'e>(
 ) -> Option<Rational> {
     // Written as a ratio of integers, or exactly an integer.
     let whole = |k: &Rational| k.is_integer().then(|| k.numer().to_i64()).flatten();
-    let written = |b: &Expr| written_rational(b, lits);
-    let reads = |e: &'e Expr, _: usize| match e {
-        Expr::Bin(BinOp::Pow, a, b) if written(b).is_some() => Read::Of(vec![&**a]),
+    let written = |b: Part<'_>| written_rational(b, lits);
+    let reads = |e: Part<'e>, _: usize| match e.view() {
+        View::Bin(BinOp::Pow, a, b) if written(b).is_some() => Read::Of(vec![a]),
         _ => Read::Of(operands(e)),
     };
-    let node = |e: &Expr, mut of: Vec<Rational>| {
+    let node = |e: Part<'_>, mut of: Vec<Rational>| {
         let last = of.pop();
-        Some(match (e, of.pop(), last) {
-            (Expr::Num(v, lit), ..) => lits.exact(*v, lit)?,
-            (Expr::X, ..) => x?.clone(),
-            (Expr::Var(n), ..) => lits.slider_exact(n, vars.iter().find(|(m, _)| m == n)?.1)?,
-            (Expr::Neg(_), _, Some(a)) => -a,
-            (Expr::Degrees(_), _, Some(a)) if unit == Unit::Degrees => a,
-            (Expr::Bin(BinOp::Pow, _, b), None, Some(base)) => {
+        Some(match (e.view(), of.pop(), last) {
+            (View::Num(v, lit), ..) => lits.exact(v, lit)?,
+            (View::X, ..) => x?.clone(),
+            (View::Var(n), ..) => lits.slider_exact(n, vars.iter().find(|(m, _)| m == n)?.1)?,
+            (View::Neg(_), _, Some(a)) => -a,
+            (View::Degrees(_), _, Some(a)) if unit == Unit::Degrees => a,
+            (View::Bin(BinOp::Pow, _, b), None, Some(base)) => {
                 let (p, q) = written(b)?;
                 match (p.to_i64()?, q.to_i64()?) {
                     (p, 1) => pow_int(&base, p)?,
@@ -76,28 +77,24 @@ pub fn eval<'e>(
                     _ => return None,
                 }
             }
-            (Expr::Bin(BinOp::Pow, _, b), Some(base), Some(k)) if !contains_x(b) => {
+            (View::Bin(BinOp::Pow, _, b), Some(base), Some(k)) if !contains_x(b) => {
                 pow_int(&base, whole(&k)?)?
             }
-            (Expr::Bin(BinOp::Add, ..), Some(a), Some(b)) => a + b,
-            (Expr::Bin(BinOp::Sub, ..), Some(a), Some(b)) => a - b,
-            (Expr::Bin(BinOp::Mul, ..), Some(a), Some(b)) => a * b,
-            (Expr::Bin(BinOp::Div, ..), Some(a), Some(b)) if b != 0 => a / b,
-            (Expr::Call(f @ (Func::Min | Func::Max), _), before, Some(b)) => {
+            (View::Bin(BinOp::Add, ..), Some(a), Some(b)) => a + b,
+            (View::Bin(BinOp::Sub, ..), Some(a), Some(b)) => a - b,
+            (View::Bin(BinOp::Mul, ..), Some(a), Some(b)) => a * b,
+            (View::Bin(BinOp::Div, ..), Some(a), Some(b)) if b != 0 => a / b,
+            (View::Call(f @ (Func::Min | Func::Max), _), before, Some(b)) => {
                 of.extend(before);
                 of.push(b);
                 let all = of.into_iter();
-                (if *f == Func::Min {
-                    all.min()
-                } else {
-                    all.max()
-                })?
+                (if f == Func::Min { all.min() } else { all.max() })?
             }
-            (Expr::Call(Func::Mod, _), Some(a), Some(b)) if of.is_empty() && b != 0 => {
+            (View::Call(Func::Mod, _), Some(a), Some(b)) if of.is_empty() && b != 0 => {
                 let k = Rational::from(&a / &b).floor();
                 a - b * k
             }
-            (Expr::Call(f, _), None, Some(a)) => match f {
+            (View::Call(f, _), None, Some(a)) => match f {
                 Func::Abs => a.abs(),
                 Func::Sqrt => sqrt_exact(&a)?,
                 Func::Floor => a.floor(),
