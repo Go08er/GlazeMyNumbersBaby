@@ -21,8 +21,8 @@ and why.
   currencies) from the keyless [Frankfurter](https://frankfurter.dev) API,
   cache them, and fall back to a bundled snapshot when offline.
 - **A playful value under "About equal to" wider than the whole line**
-  leaves the converter's other values shown, those that fit; Windows keeps
-  the playful one's room even then, and shows the line empty.
+  leaves the converter's other values shown (those that fit); Windows
+  still reserves room for the playful one and shows the line empty.
 - **Graphing uses a new numeric engine.** The original graphing engine is
   proprietary (open-source builds contain only a mock). This engine was
   written against the design's interfaces and reproduces its features:
@@ -69,11 +69,11 @@ and why.
   [docs/ti-conventions.md](ti-conventions.md).
 - **In an equation the point is the decimal sign, in every language,** and
   a comma separates arguments: `log(2,8)` is the logarithm of 8 to base 2.
-  With German or French number settings Windows asks its engine for a
+  With German or French number settings, Windows asks its engine for a
   comma between decimal digits and a semicolon between arguments
-  (`log(2;8)`). Outside the equations the language's own sign counts: a
+  (`log(2;8)`). Outside equations, the language's own sign counts: a
   variable's value and the bounds in Graph options read and show `1,5` in
-  German, and the number fields beside Settings' sliders take either sign.
+  German, and the number fields beside Settings' sliders accept either.
 - **Curves y = f(x) and x = g(y): what is joined is proven.** Two plotted
   points are joined only when interval arithmetic proves f defined and
   continuous between them, and the line between them within about a pixel
@@ -133,12 +133,12 @@ and why.
     sides is left empty. Curves (`=`) have no such exception.
   - **Thin pieces at an edge:** where the edge of an inequality's region
     crosses the same pixel more than once, the plotter looks between the
-    crossings, also where a squared factor is 0 again and again, so a
-    strip there that is longer than a pixel and more than about a third of
-    a pixel from every line is drawn or marked as unknown, not lost.
-    Thinner parts right beside a line can still be missing, or filled
-    where they shouldn't be, without a mark; zoom in to see a very thin
-    strip. Curves (`=`) have no such pieces.
+    crossings (including repeated zeros of squared factors). A strip there
+    longer than a pixel and more than about a third of a pixel from every
+    line is drawn or marked as unknown instead of lost. Thinner parts
+    right beside a line can still be missing, or filled where they
+    shouldn't be, without a mark; zoom in to see a very thin strip. Curves
+    (`=`) have no such pieces.
   - **Single-point graphs:** a graph that is a single point is drawn as
     a dot where the plotter can prove the point. That includes a point
     where an `arcsin` or a quotient has its domain end
@@ -169,12 +169,12 @@ and why.
     but the missing pieces themselves aren't marked, and zoomed in 4 times
     they're back. Gaps narrower than a pixel aren't ruled out either.
   - **Unsettled areas without a mark:** with checking on, an area that
-    neither the proof nor the samples settle is striped, now also where
-    the samples find nothing there. Some still go without a mark: in
-    ordinary graphs, strips up to about 1.25 pixels wide, though such a
-    strip can be hundreds of pixels long; and in very dense graphs, beside
-    a striped area, a band up to about 9 pixels wide where the curve is
-    missing and nothing at the place says so, though the key names *Best
+    neither the proof nor the samples settle is now striped even where
+    the samples find nothing there. Some places still go unmarked. In
+    ordinary graphs, that can be a strip up to about 1.25 pixels wide
+    (though possibly hundreds of pixels long). In very dense graphs, a
+    band up to about 9 pixels wide beside a striped area can miss the
+    curve with nothing at that spot saying so, though the key names *Best
     guess* and *Too fine to draw*
     (`exp(sin(x)+cos(y))=sin(exp(x+y))` in the opening view). With
     checking off, these places are drawn.
@@ -236,10 +236,10 @@ and why.
   guessed line is traced the same way as a proven one. With it off,
   tracing a sampled line marks both coordinates "≈".
 - **The signs on the keys grow with the keys, without Windows' jumps.**
-  Windows Calculator gives its key labels a few fixed sizes, by the size
-  of the keypad or of the window; the figures here are calculated from its
-  source files, not measured on a running Windows, and a share is of a
-  key's height, gaps left out. In Standard, by the keypad's own size:
+  Windows Calculator gives its key labels a few fixed sizes based on the
+  keypad or window size. (The figures below are calculated from its source
+  files rather than measured on a running Windows, and percentages are
+  shares of a key's height without gaps.) In Standard, by the keypad's own size:
   ordinary sizes have 18 px numbers and 14 px functions; from 468×500,
   24 px (29 %) and 20 px (24 %), with +/- at 24 px; from 780×814, 38 px
   (28 %) and 34 px (25 %). In the converters, by the window's size: 18 px
@@ -255,8 +255,8 @@ and why.
   (`keys.grow`, [docs/theming.md](theming.md)).
 - **Keep on top** switches to the design's compact overlay, but Wayland
   has no client-side "always on top": pin it with your compositor (e.g. a
-  niri window rule for the app ID). Leaving it, the window has its size
-  again, the one from before it was maximised if it was.
+  niri window rule for the app ID). On leaving it, the window regains its
+  previous size (the one from before it was maximised, if it was).
 - **The graphing keypad can be used from the keyboard.** The original
   marks every key of its graphing keypad `IsTabStop="False"`: none of them
   can take the keyboard focus, by Tab, the arrows or otherwise, so that
@@ -312,13 +312,13 @@ and why.
   clears.
 - **Escape closes Settings** in GMNB, where Settings is a dialog. In DGMNB
   it is a page, and only its Back button closes it. In a number field
-  beside a slider, Escape first puts back the value an edit replaced.
+  beside a slider, Escape first restores the value before the edit.
 - **Each of Settings' sliders has a number field beside it**, to read the
   value and to type one. Enter, or leaving the field, takes what is
   typed; Up and Down step on from it; Escape discards it. The point and
   the comma are both the decimal sign there, in every language, and
-  nothing groups digits; in a percentage, `40` and `40%` are the same. A
-  text that isn't a number leaves the old value, and a number outside the
+  nothing groups digits; in a percentage, `40` and `40%` are the same.
+  Text that isn't a number leaves the old value, and a number outside the
   slider's range goes to its nearest end. For Number precision, type
   `Off`: `21` gives 20 digits.
 - **Graphing's keys** are the original's: Ctrl with plus and minus zoom,
