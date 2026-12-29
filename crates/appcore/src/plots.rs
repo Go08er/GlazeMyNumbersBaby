@@ -46,7 +46,8 @@ pub struct PlotJobs {
     of: Option<Viewport>,
     /// They are a first picture that a second would tell more than.
     unfinished: bool,
-    /// The next picture after an edit needs its own key.
+    /// The next picture after an edit needs its own key (with verification
+    /// on: without it, all wait for the picture at rest).
     key_due: bool,
 }
 
@@ -58,6 +59,7 @@ struct Job {
     texts: Texts,
     vp: Viewport,
     second: bool,
+    quick: bool,
 }
 
 /// What a worker job plots.
@@ -103,6 +105,19 @@ pub enum Plan {
 }
 
 impl PlotJobs {
+    /// A picture from the other mode would get the wrong colours and key.
+    /// Keep the job number so even a late reply can't bring it back.
+    pub fn set_verification(&mut self, graph: &mut Graph, verify: bool) {
+        graph.set_quick_plot(!verify);
+        self.graph_changed();
+        self.plots.clear();
+        self.texts.clear();
+        self.unfinished = false;
+        // Without verification the note is the old picture's until the graph
+        // is at rest: a short search says too often that it ran out.
+        self.key_due = verify;
+    }
+
     /// The equations, a slider or a setting changed: what the graph took
     /// to plot says nothing of what it takes now, and what is being plotted
     /// is an older graph.
@@ -170,6 +185,9 @@ impl PlotJobs {
 
     /// A new request: `graph` as `vp` shows it.
     pub fn request(&mut self, graph: &Graph, vp: &Viewport) -> Plan {
+        // Without verification the note names no equation, so after an edit
+        // too it can wait for the picture at rest.
+        self.key_due &= !graph.quick_plot();
         let here = self.of == Some(*vp);
         if self.running.as_ref().is_some_and(|job| job.second) {
             if here {
@@ -195,7 +213,7 @@ impl PlotJobs {
             return Plan::Wait;
         }
         let pass = if here {
-            Pass::Second(self.worth_more(vp))
+            Pass::Second(self.worth_more(vp, graph.quick_plot()))
         } else {
             Pass::First
         };
@@ -207,6 +225,7 @@ impl PlotJobs {
             texts: texts(graph),
             vp: *vp,
             second: here,
+            quick: graph.quick_plot(),
         });
         Plan::Worker(self.latest, cancel, pass)
     }
@@ -230,20 +249,23 @@ impl PlotJobs {
         } else if !job.cancel.load(Ordering::Relaxed)
             && let Some(plots) = plots
         {
-            self.too_long = !is_quick(&plots);
             self.plots = plots;
             self.texts = job.texts;
             self.of = Some(job.vp);
-            self.unfinished = !self.worth_more(&job.vp).is_empty();
+            self.unfinished = !self.worth_more(&job.vp, job.quick).is_empty();
+            self.too_long = (job.quick && self.unfinished) || !is_quick(&self.plots);
             self.again |= self.unfinished;
         }
         std::mem::take(&mut self.again)
     }
 
-    /// Relations that ran out of work with some but not nearly all of the
-    /// view open. Samples can miss every isolated point in an open area.
-    fn worth_more(&self, view: &Viewport) -> Vec<EquationId> {
+    /// After a short search even a fully open view can be resolved by
+    /// the next pass. Samples can miss every isolated point there.
+    fn worth_more(&self, view: &Viewport, quick: bool) -> Vec<EquationId> {
         let ran_out = self.plots.iter().filter(|p| {
+            if quick {
+                return p.relation_limited;
+            }
             // (Unknown areas are a relation's alone.)
             let open = &p.plot.unknown;
             p.plot.has_missing_data && has_area(open, view) && share_in(open, view) <= WORTH_MORE
@@ -253,12 +275,17 @@ impl PlotJobs {
 
     /// The plots of which `view` shows something that isn't proven.
     pub fn left_out(&self, view: &Viewport) -> LeftOut {
-        let left = |EquationPlot { id, plot, .. }: &EquationPlot| {
+        let left = |p: &EquationPlot| {
+            let EquationPlot { id, plot, .. } = p;
             let guess = &plot.guess;
-            let guessed = has_line(&guess.curves, view) || has_area(&guess.fill, view);
+            let guessed = has_line(&guess.curves, view)
+                || has_area(&guess.fill, view)
+                || has_area(&guess.missed, view);
             // (A speck says little.)
             let too_fine = plot.leaves_out(view) && has_area(striped(plot), view);
-            if !guessed && !too_fine {
+            // A short search can miss an isolated point without leaving
+            // even a patch to sample. Keep the note until its replacement.
+            if !guessed && !too_fine && !p.relation_limited {
                 return None;
             }
             let (_, text) = self.texts.iter().find(|(of, _)| of == id)?;
@@ -336,6 +363,10 @@ impl Left {
 }
 
 impl LeftOut {
+    pub fn quick_note(&self) -> &'static str {
+        if self.is_empty() { "" } else { "Approximate" }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -743,6 +774,217 @@ mod tests {
         assert_eq!(jobs.key_update(&vp, &key), None);
         first_picture(&mut jobs, &graph);
         assert_eq!(jobs.key_update(&vp, &key), Some(jobs.left_out(&vp)));
+    }
+
+    /// While the replacement is on a worker, the old patch keeps its
+    /// opacity even if the same row now describes a different kind of plot.
+    #[test]
+    fn a_dense_patch_keeps_its_fill_during_an_edit() {
+        use crate::graph::Areas;
+
+        let vp = view();
+        let mut graph = Graph::new();
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        let region = "sin(1000(x+y)) < 0";
+        let curve = "sin(1000(x+y)) = 0";
+        let id = graph.add_equation(region);
+        let (mut job, _) = worker(jobs.request(&graph, &vp));
+        for (replacement, was_region) in [(curve, true), (region, false)] {
+            jobs.finish(job, Some(graph.plot(&vp)));
+            graph.set_equation_text(id, replacement);
+            jobs.graph_changed();
+            (job, _) = worker(jobs.request(&graph, &vp));
+            let areas = Areas::of(graph.quick_plot(), &jobs.plots[0]);
+            assert_eq!(!areas.fill[2].is_empty(), was_region);
+            assert_eq!(areas.dense[0].is_empty(), was_region);
+        }
+    }
+
+    #[test]
+    fn switching_verification_drops_both_kinds_of_late_picture() {
+        let vp = view();
+        let (mut graph, mut plots, [circle, ..]) = circles();
+        let mut jobs = PlotJobs::default();
+        let (old, cancel) = worker(jobs.request(&graph, &vp));
+        jobs.set_verification(&mut graph, false);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Wait));
+        assert!(jobs.finish(old, Some(plots.clone())));
+        assert!(jobs.plots.is_empty());
+
+        let (first, _) = worker(jobs.request(&graph, &vp));
+        ran_out(&mut plots[0].plot, 1.0);
+        plots[0].relation_limited = true;
+        assert!(jobs.finish(first, Some(plots.clone())));
+        let key = jobs.left_out(&vp);
+        assert_eq!(key.quick_note(), "Approximate");
+        let (old, cancel, _) = second(jobs.request(&graph, &vp));
+        jobs.set_verification(&mut graph, true);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(jobs.plots.is_empty());
+        let (new, _) = worker(jobs.request(&graph, &vp));
+        let verified = graph.plot(&vp);
+        assert!(!jobs.finish(new, Some(verified.clone())));
+        assert!(!jobs.finish(old, Some(plots)));
+        assert_eq!(geometry(&jobs.plots), geometry(&verified));
+        // The third equation can have a guess of its own. The circle's
+        // simulated guess must be gone with its picture.
+        let changed = jobs.key_update(&vp, &key).unwrap();
+        assert!(changed.0.iter().all(|left| left.equation.0 != circle));
+        assert_eq!(changed, jobs.left_out(&vp));
+    }
+
+    /// Else each move of it would show the note, and have it spoken, and
+    /// take three searches instead of one.
+    #[test]
+    fn a_light_graph_is_plotted_at_once_without_verification_too() {
+        let vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("x^2=y^2");
+        let normal = graph.plot(&vp);
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        assert_eq!(geometry(&jobs.plots), geometry(&normal));
+        assert!(jobs.is_settled() && jobs.left_out(&vp).is_empty());
+    }
+
+    #[test]
+    fn a_quick_plot_retries_even_a_fully_open_relation() {
+        let vp = view();
+        let (mut graph, mut first, [id, ..]) = circles();
+        graph.set_quick_plot(true);
+        let mut jobs = PlotJobs::default();
+        let (job, _) = worker(jobs.request(&graph, &vp));
+        ran_out(&mut first[0].plot, 1.0);
+        first[0].relation_limited = true;
+        assert!(jobs.finish(job, Some(first)));
+        let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+        assert_eq!(ids, [id]);
+        assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+        assert!(jobs.is_settled());
+    }
+
+    #[test]
+    fn a_quick_plot_retries_a_spent_share_even_without_an_open_polygon() {
+        let vp = Viewport::default_for_size(320.0, 200.0);
+        for text in ["(x^2+y^2)^7=(x^2*y)^2", "(x^2+y^2)^5=(x^4)^2"] {
+            let mut graph = Graph::new();
+            graph.add_equation(text);
+            let normal = graph.plot(&vp);
+            graph.set_quick_plot(true);
+            let mut jobs = PlotJobs::default();
+            let (job, cancel) = worker(jobs.request(&graph, &vp));
+            let first = graph.plot_parallel_cancellable(&vp, &cancel).unwrap();
+            assert!(first[0].plot.unknown.is_empty(), "{text}");
+            assert!(jobs.finish(job, Some(first)), "{text}");
+            let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+            assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+            assert_eq!(geometry(&jobs.plots), geometry(&normal));
+            assert!(jobs.left_out(&vp).is_empty(), "{text}");
+        }
+    }
+
+    /// Nor does the note come at the click, or come and go as the view moves,
+    /// where the picture at rest is certain. Where it isn't, it stays.
+    #[test]
+    fn without_verification_the_note_is_of_the_picture_at_rest() {
+        for (text, lasts) in [
+            ("(x^2+y^2)^7=(x^2*y)^2", false),
+            ("sin(1000(x+y)) < 0", true),
+        ] {
+            let mut graph = Graph::new();
+            graph.add_equation(text);
+            let mut jobs = PlotJobs::default();
+            jobs.set_verification(&mut graph, false);
+            let mut note = LeftOut::default();
+            for step in 0..3 {
+                let mut vp = Viewport::default_for_size(320.0, 200.0);
+                vp.pan_pixels(f64::from(step) * 5.0, 0.0);
+                let (job, cancel) = worker(jobs.request(&graph, &vp));
+                assert!(jobs.finish(job, graph.plot_parallel_cancellable(&vp, &cancel)));
+                assert!(!jobs.left_out(&vp).is_empty(), "{text}");
+                assert_eq!(jobs.key_update(&vp, &note), None, "{text}, moving");
+                let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+                assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+                note = jobs.key_update(&vp, &note).unwrap_or(note);
+                assert_eq!(!note.is_empty(), lasts, "{text}, at rest");
+            }
+        }
+    }
+
+    /// Cells that samples miss a curve in are painted solid: the note says so
+    /// also if nothing else is a guess.
+    #[test]
+    fn the_note_counts_what_samples_miss() {
+        let vp = view();
+        let mut graph = Graph::new();
+        graph.add_equation("y=x");
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        for (x, note) in [(vp.x_max + 1.0, ""), (vp.x_min, "Approximate")] {
+            let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let cell = corners.map(|(u, v)| Point::new(x + u, vp.y_min + v));
+            jobs.plots[0].plot.guess.missed = vec![cell.to_vec()];
+            assert!(!jobs.plots[0].plot.guess.is_empty());
+            assert_eq!(jobs.left_out(&vp).quick_note(), note);
+        }
+    }
+
+    /// An edit's first picture doesn't bring the note either. What is certain
+    /// at once, or no equation at all, takes it away without delay.
+    #[test]
+    fn without_verification_the_note_waits_after_an_edit_too() {
+        let vp = Viewport::default_for_size(320.0, 200.0);
+        let dense = "sin(1000(x+y)) < 0";
+        let mut graph = Graph::new();
+        let mut jobs = PlotJobs::default();
+        jobs.set_verification(&mut graph, false);
+        let id = graph.add_equation("y=x");
+        assert!(matches!(jobs.request(&graph, &vp), Plan::Shown));
+        let mut note = LeftOut::default();
+        for (text, lasts) in [
+            ("(x^2+y^2)^7=(x^2*y)^2", false),
+            (dense, true),
+            ("y=x", false),
+            (dense, true),
+            ("", false),
+        ] {
+            if text.is_empty() {
+                graph.remove_equation(id);
+            } else {
+                graph.set_equation_text(id, text);
+            }
+            jobs.graph_changed();
+            if let Plan::Worker(job, cancel, pass) = jobs.request(&graph, &vp) {
+                assert!(jobs.finish(job, pass.plot(&graph, &vp, &cancel)), "{text}");
+                assert!(!jobs.left_out(&vp).is_empty(), "{text}");
+                assert_eq!(jobs.key_update(&vp, &note), None, "{text}, first");
+                let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+                assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+            }
+            note = jobs.key_update(&vp, &note).unwrap_or(note);
+            assert_eq!(!note.is_empty(), lasts, "{text}, at rest");
+        }
+    }
+
+    #[test]
+    fn a_quick_plot_at_rest_keeps_the_isolated_point_and_the_normal_shares() {
+        let vp = Viewport::new(-0.23, 0.73, 0.18, 0.82, 240.0, 160.0);
+        let mut graph = Graph::new();
+        graph.add_equation("((x-0.25)^2+(y-0.5)^2)^7=((x-0.25)^2+2*(y-0.5)^2)^8");
+        graph.add_equation("x^2+y^2=0.25");
+        let normal = graph.plot(&vp);
+        assert!(normal[0].plot.curves.iter().any(|l| l.len() == 1));
+        graph.set_quick_plot(true);
+        let mut jobs = PlotJobs::default();
+        let (job, cancel) = worker(jobs.request(&graph, &vp));
+        assert!(jobs.finish(job, graph.plot_parallel_cancellable(&vp, &cancel)));
+        let (job, cancel, ids) = second(jobs.request(&graph, &vp));
+        assert!(!jobs.finish(job, graph.plot_again_cancellable(&vp, &ids, &cancel)));
+        assert_eq!(geometry(&jobs.plots), geometry(&normal));
     }
 
     /// A relation that ran out of work is plotted once more, alone, and its

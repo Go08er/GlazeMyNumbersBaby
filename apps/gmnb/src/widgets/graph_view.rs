@@ -29,7 +29,7 @@ use gtk::{gdk, gio, glib, graphene, gsk, pango};
 
 use appcore::color::{guessed, over};
 use appcore::graph::{
-    KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, striped, trace_cursor,
+    Areas, KeyLayout, Known, Stripes, TRACE_TICK, TraceKeys, crisp, guess_width, trace_cursor,
     trace_ticks,
 };
 use appcore::metrics::{graph as mg, shape};
@@ -336,9 +336,41 @@ impl GraphView {
         self.imp().line_width.get()
     }
 
+    fn quick_plot(&self) -> bool {
+        self.imp()
+            .graph
+            .borrow()
+            .as_ref()
+            .is_some_and(|g| g.borrow().quick_plot())
+    }
+
+    pub fn toggle_verification(&self) {
+        let imp = self.imp();
+        let graph = imp.graph.borrow();
+        let Some(g) = graph.as_ref() else { return };
+        let verify = g.borrow().quick_plot();
+        // Change the notice on the click, even while a worker finishes
+        // cancelling. Only the new picture can supply a verified key.
+        let left = match imp.vp.get() {
+            Some(vp) if !verify => imp.jobs.borrow().left_out(&vp),
+            _ => LeftOut::default(),
+        };
+        imp.jobs
+            .borrow_mut()
+            .set_verification(&mut g.borrow_mut(), verify);
+        imp.left_out.take();
+        imp.key.take();
+        self.set_key(left);
+        self.discard_drawing();
+    }
+
     /// Re-sample everything (equations, variables or units changed).
     pub fn invalidate(&self) {
         self.imp().jobs.borrow_mut().graph_changed();
+        self.discard_drawing();
+    }
+
+    fn discard_drawing(&self) {
         self.imp().picture.take();
         self.imp().paths.forget();
         self.imp().trace.take();
@@ -364,7 +396,11 @@ impl GraphView {
             .vp
             .get()
             .is_some_and(|vp| !jobs.left_out(&vp).is_empty());
-        (guess, !jobs.is_settled(), imp.left_out.borrow().spoken())
+        (
+            guess,
+            !jobs.is_settled(),
+            self.plot_description(&imp.left_out.borrow()),
+        )
     }
 
     /// Calls `f` when tracing starts or ends and when the view becomes
@@ -784,6 +820,14 @@ impl GraphView {
         }
     }
 
+    fn plot_description(&self, left: &LeftOut) -> String {
+        if self.quick_plot() {
+            left.quick_note().into()
+        } else {
+            left.spoken()
+        }
+    }
+
     /// When the plots change, refresh their paths, key and description.
     fn plots_changed(&self) {
         let imp = self.imp();
@@ -797,12 +841,19 @@ impl GraphView {
         else {
             return;
         };
-        let before = imp.left_out.replace(left_out.clone());
-        let note = left_out.spoken();
+        self.set_key(left_out);
+    }
+
+    fn set_key(&self, left_out: LeftOut) {
+        let before = self.imp().left_out.replace(left_out.clone());
+        let note = self.plot_description(&left_out);
         self.update_property(&[gtk::accessible::Property::Description(&note)]);
-        if left_out.is_news(&before)
-            && let Some(window) = self.root()
-        {
+        let news = if self.quick_plot() {
+            before.is_empty() && !left_out.is_empty()
+        } else {
+            left_out.is_news(&before)
+        };
+        if news && let Some(window) = self.root() {
             // From the window: GTK drops what a widget says before a screen
             // reader has asked for it, and nobody may have been to the graph.
             crate::a11y::announce(window.upcast_ref::<gtk::Widget>(), &note);
@@ -986,7 +1037,17 @@ impl GraphView {
             self.draw_plots(s, &style, &look, &vp, &paths);
             paths
         };
-        self.draw_key(s, &style, &look, &paths);
+        // The screen's key can wait for the second picture. A copy has the key
+        // to the plots it shows: nothing puts it right later.
+        let left_out = if on_screen {
+            imp.left_out.borrow().clone()
+        } else {
+            imp.jobs.borrow().left_out(&vp)
+        };
+        let key = self.draw_key(s, &style, &look, &paths, &left_out);
+        if on_screen {
+            imp.key.replace(key);
+        }
 
         // Trace.
         if let Some((id, tp)) = imp.trace.borrow().as_ref() {
@@ -1102,6 +1163,7 @@ impl GraphView {
     fn paths(&self, vp: &Viewport) -> Rc<Paths> {
         let imp = self.imp();
         imp.paths.get(
+            self.quick_plot(),
             &imp.jobs.borrow().plots,
             vp,
             imp.line_width.get(),
@@ -1180,28 +1242,36 @@ impl GraphView {
         for (i, p) in paths.of.iter().enumerate() {
             let color = self.plot_color(style, i, p);
             let drawn = self.drawn_in(p.id);
-            for (part, color, opacity) in [
-                (&p.certain, color, look.fill_opacity),
+            let guess = if self.quick_plot() {
+                (&p.guess, color, look.fill_opacity)
+            } else {
                 (
                     &p.guess,
                     look.guessed(color),
                     look.fill_opacity * mg::GUESS_FILL,
-                ),
-            ] {
+                )
+            };
+            for (part, color, opacity) in [(&p.certain, color, look.fill_opacity), guess] {
                 if let Some(fill) = &part.fill {
                     let color = rgba3(color, opacity * drawn);
                     s.append_fill(fill, gsk::FillRule::Winding, &color);
                 }
             }
-            if let Some(area) = &p.striped {
-                if let Some(edge) = look.outline {
-                    s.append_fill(
-                        area,
-                        gsk::FillRule::Winding,
-                        &rgba(alpha(edge.color, 0.5 * drawn)),
-                    );
+            match &p.dense {
+                Some(area) if !self.quick_plot() => {
+                    if let Some(edge) = look.outline {
+                        s.append_fill(
+                            area,
+                            gsk::FillRule::Winding,
+                            &rgba(alpha(edge.color, 0.5 * drawn)),
+                        );
+                    }
+                    append_striped(s, area, &Stripes::of(i, vp), color, drawn);
                 }
-                append_striped(s, area, &Stripes::of(i, vp), color, drawn);
+                Some(area) if look.outline.is_none() => {
+                    s.append_fill(area, gsk::FillRule::Winding, &rgba3(color, drawn));
+                }
+                _ => {}
             }
             if look.outline.is_some() {
                 curves.push((p, color, drawn));
@@ -1214,6 +1284,13 @@ impl GraphView {
         if let Some(edge) = look.outline {
             for outline in [Some(edge), None] {
                 for &(p, color, drawn) in &curves {
+                    // Solid, so that no outline shows inside it.
+                    if outline.is_none()
+                        && self.quick_plot()
+                        && let Some(area) = &p.dense
+                    {
+                        s.append_fill(area, gsk::FillRule::Winding, &rgba3(color, drawn));
+                    }
                     self.draw_curve(s, look, p, color, drawn, outline);
                 }
             }
@@ -1245,10 +1322,12 @@ impl GraphView {
         } else {
             dashes(p.dashed, self.line_style(p.id))
         };
-        for (part, color, width) in [
-            (&p.guess, look.guessed(color), guess_width(width)),
-            (&p.certain, color, width),
-        ] {
+        let guess = if self.quick_plot() {
+            (&p.guess, color, width)
+        } else {
+            (&p.guess, look.guessed(color), guess_width(width))
+        };
+        for (part, color, width) in [guess, (&p.certain, color, width)] {
             if part.curve.is_empty() {
                 continue;
             }
@@ -1287,26 +1366,42 @@ impl GraphView {
         }
     }
 
-    /// The key in the corner of the canvas, while not all it shows is
-    /// certain.
-    fn draw_key(&self, s: &gtk::Snapshot, style: &Style, look: &Look, paths: &Paths) {
-        self.imp().key.replace(None);
-        if paths.of.is_empty() {
-            return;
-        }
+    /// The key to `left_out` in the corner of the canvas, while not all it
+    /// shows is certain: where it is, and what its rows are about.
+    fn draw_key(
+        &self,
+        s: &gtk::Snapshot,
+        style: &Style,
+        look: &Look,
+        paths: &Paths,
+        left_out: &LeftOut,
+    ) -> Option<(KeyLayout, Vec<Known>)> {
         let bubble = &look.key;
-        let rows = self.imp().left_out.borrow().key().into_iter();
+        if self.quick_plot() {
+            let note = left_out.quick_note();
+            if !note.is_empty() {
+                let text = self.label_layout(note, &bubble.font);
+                let canvas = (self.width() as f32, self.height() as f32);
+                if let Some(key) = KeyLayout::new(1, 0, layout_width(&text), canvas) {
+                    let [x, y, w, h] = key.bubble;
+                    bubble.draw(s, &graphene::Rect::new(x, y, w, h));
+                    let base = (key.middle(0) + self.cap(&bubble.font) / 2.0).round();
+                    draw_line(s, &text, key.words, base, &rgba(bubble.color));
+                }
+            }
+            return None;
+        }
+        if paths.of.is_empty() {
+            return None;
+        }
+        let rows = left_out.key().into_iter();
         let rows: Vec<_> = rows
             .map(|(known, of)| (known, of, self.label_layout(known.words(), &bubble.font)))
             .collect();
-        let Some(equations) = rows.first().map(|row| row.1.len()) else {
-            return;
-        };
+        let equations = rows.first()?.1.len();
         let words = rows.iter().map(|r| layout_width(&r.2)).fold(0.0, f32::max);
         let canvas = (self.width() as f32, self.height() as f32);
-        let Some(key) = KeyLayout::new(rows.len(), equations, words, canvas) else {
-            return;
-        };
+        let key = KeyLayout::new(rows.len(), equations, words, canvas)?;
         let [x, y, w, h] = key.bubble;
         bubble.draw(s, &graphene::Rect::new(x, y, w, h));
         let cap = self.cap(&bubble.font);
@@ -1322,7 +1417,7 @@ impl GraphView {
             draw_line(s, words, key.words, base, &rgba(bubble.color));
         }
         let known = rows.iter().map(|row| row.0).collect();
-        self.imp().key.replace(Some((key, known)));
+        Some((key, known))
     }
 
     /// A piece of the `i`th plot as the canvas has it where it is so
@@ -1387,6 +1482,7 @@ impl KeptPaths {
     /// of `most` points.
     fn get(
         &self,
+        quick: bool,
         plots: &[EquationPlot],
         vp: &Viewport,
         line_width: f64,
@@ -1395,7 +1491,7 @@ impl KeptPaths {
         let made_from = (*vp, line_width, most);
         let mut kept = self.0.borrow_mut();
         if kept.as_ref().is_none_or(|p| p.made_from != made_from) {
-            *kept = Some(Rc::new(Paths::new(plots, made_from)));
+            *kept = Some(Rc::new(Paths::new(quick, plots, made_from)));
         }
         kept.clone().unwrap()
     }
@@ -1413,7 +1509,7 @@ struct PlotPaths {
     id: EquationId,
     certain: Part,
     guess: Part,
-    striped: Option<gsk::Path>,
+    dense: Option<gsk::Path>,
     /// The curve's length, once asked for.
     length: OnceCell<f32>,
     /// The relation's points alone, filled, and the curve's holes.
@@ -1432,27 +1528,33 @@ struct Part {
 }
 
 impl Paths {
-    fn new(plots: &[EquationPlot], made_from: (Viewport, f64, usize)) -> Paths {
+    fn new(quick: bool, plots: &[EquationPlot], made_from: (Viewport, f64, usize)) -> Paths {
         let (vp, line_width, most) = &made_from;
         let dot = graphing::graph::trace_point_radius(*line_width) as f32;
-        let part = |fill: &[Polyline], lines: &[Polyline]| Part {
-            fill: path(vp, fill, true),
-            curve: curve(vp, lines, *most),
-        };
-        let of = plots.iter().map(|EquationPlot { id, plot, .. }| PlotPaths {
-            id: *id,
-            certain: part(&plot.fill, &plot.curves),
-            guess: part(&plot.guess.fill, &plot.guess.curves),
-            striped: path(vp, striped(plot), true),
-            length: OnceCell::new(),
-            // A line of one point is a point alone (x² + y² = 0).
-            points: circles(
-                vp,
-                plot.curves.iter().filter(|l| l.len() == 1).map(|l| l[0]),
-                dot,
-            ),
-            holes: circles(vp, plot.holes.iter().copied(), dot + 1.0),
-            dashed: plot.boundary_dashed,
+        let of = plots.iter().map(|p| {
+            let plot = &p.plot;
+            let areas = Areas::of(quick, p);
+            PlotPaths {
+                id: p.id,
+                certain: Part {
+                    fill: path(vp, areas.fill.into_iter().flatten(), true),
+                    curve: curve(vp, &plot.curves, *most),
+                },
+                guess: Part {
+                    fill: path(vp, areas.guess, true),
+                    curve: curve(vp, &plot.guess.curves, *most),
+                },
+                dense: path(vp, areas.dense.into_iter().flatten(), true),
+                length: OnceCell::new(),
+                // A line of one point is a point alone (x² + y² = 0).
+                points: circles(
+                    vp,
+                    plot.curves.iter().filter(|l| l.len() == 1).map(|l| l[0]),
+                    dot,
+                ),
+                holes: circles(vp, plot.holes.iter().copied(), dot + 1.0),
+                dashed: plot.boundary_dashed,
+            }
         });
         let of = of.collect();
         Paths { made_from, of }
@@ -1545,9 +1647,17 @@ fn groups(lines: &[Polyline], most: usize) -> Vec<Group<'_>> {
 }
 
 /// `lines` on the canvas of `vp`, as one path.
-fn path(vp: &Viewport, lines: &[impl AsRef<[graphing::Point]>], closed: bool) -> Option<gsk::Path> {
+fn path(
+    vp: &Viewport,
+    lines: impl IntoIterator<Item = impl AsRef<[graphing::Point]>>,
+    closed: bool,
+) -> Option<gsk::Path> {
     let b = gsk::PathBuilder::new();
-    for line in lines.iter().map(AsRef::as_ref).filter(|l| l.len() > 1) {
+    for line in lines {
+        let line = line.as_ref();
+        if line.len() < 2 {
+            continue;
+        }
         for (k, p) in line.iter().enumerate() {
             let (x, y) = vp.to_screen(p.x, p.y);
             if k == 0 {
@@ -1957,7 +2067,8 @@ mod tests {
         graph.add_equation("y=x");
         let (view, kept) = (canvas(), KeptPaths::default());
         let plots = graph.plot(&view);
-        let get = |vp: &Viewport, width, most| kept.get(&plots, vp, width, most);
+        let get =
+            |vp: &Viewport, width, most| kept.get(graph.quick_plot(), &plots, vp, width, most);
         let first = get(&view, 2.0, 1000);
         assert!(Rc::ptr_eq(&first, &get(&view, 2.0, 1000)));
         let mut moved = view;

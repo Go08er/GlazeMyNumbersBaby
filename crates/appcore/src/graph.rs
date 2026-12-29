@@ -373,6 +373,36 @@ pub fn striped(plot: &Plot) -> &[Polyline] {
     }
 }
 
+/// Polygons to paint together. Without verification the dense part of a
+/// curve gets its full colour, also where samples miss it
+/// ([`graphing::plot::Guess::missed`]). In an inequality it meets the ordinary
+/// fill, so use one translucent path to avoid seams along shared edges.
+pub struct Areas<'a> {
+    pub fill: [&'a [Polyline]; 3],
+    pub guess: &'a [Polyline],
+    pub dense: [&'a [Polyline]; 2],
+}
+
+impl<'a> Areas<'a> {
+    pub fn of(quick: bool, p: &'a graphing::graph::EquationPlot) -> Self {
+        let plot = &p.plot;
+        let dense = striped(plot);
+        if quick && p.is_inequality {
+            Self {
+                fill: [&plot.fill, &plot.guess.fill, dense],
+                guess: &[],
+                dense: [&[], &[]],
+            }
+        } else {
+            Self {
+                fill: [&plot.fill, &[], &[]],
+                guess: &plot.guess.fill,
+                dense: [dense, &plot.guess.missed],
+            }
+        }
+    }
+}
+
 /// How wide a line is where it is a guess, by its width where it is certain:
 /// thinner, which tells the two apart without colours.
 pub fn guess_width(width: f32) -> f32 {

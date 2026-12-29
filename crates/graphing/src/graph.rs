@@ -11,9 +11,10 @@ use crate::lexer::ParseOptions;
 use crate::plot::{
     Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot, plot_with, proven, with_guess,
 };
-use crate::trace::{TracePoint, nearest_point};
+use crate::trace::{TracePoint, nearest_point_in_plot};
 use crate::variable::Variable;
 use crate::viewport::Viewport;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 
@@ -37,6 +38,10 @@ pub const LINE_WIDTHS: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 /// [`PlotOptions::relation_max_work`], which is the most one of them gets.
 pub const MAX_RELATION_WORK: usize = 600_000_000;
 
+/// A shorter first pass, shared in the same way. Samples fill in where
+/// it stopped, as on a full pass.
+const QUICK_RELATION_WORK: usize = 15_000_000;
+
 /// The same for those that ran out of it, plotted once more
 /// ([`Graph::plot_again_cancellable`]).
 pub const MAX_RELATION_WORK_AGAIN: usize = 8 * MAX_RELATION_WORK;
@@ -47,7 +52,9 @@ pub const MAX_RELATION_WORK_AGAIN: usize = 8 * MAX_RELATION_WORK;
 /// everywhere is drawn on a coarser lattice instead of costing the whole
 /// fine one; 14 of them together then cost about what a few did alone.
 /// The guesses at what proven plots leave unknown ([`Plot::guess`]) share it
-/// too: [`MAX_RELATION_WORK`] doesn't count them.
+/// too: [`MAX_RELATION_WORK`] doesn't count them. For those it is the number
+/// of cells that this bounds, not what [`PlotOptions::find_missed`] asks in
+/// each.
 pub const MAX_IMPLICIT_WORK: f64 = 1.2e7;
 
 /// Line width of the selected equation (`Grapher::UpdateGraphOptions`).
@@ -152,10 +159,14 @@ impl VariableValues for Vars<'_> {
 pub struct EquationPlot {
     /// Which equation.
     pub id: EquationId,
+    /// Keep the kind of the plotted equation while an edit is being plotted.
+    pub is_inequality: bool,
     /// Its geometry.
     pub plot: Plot,
     /// The work it took, in the units of [`PlotOptions::max_work`].
     pub work: usize,
+    /// The short search spent at least one share and needs a normal pass.
+    pub relation_limited: bool,
 }
 
 /// An equation's plot under way.
@@ -198,6 +209,7 @@ pub struct Graph {
     trig_unit: TrigUnit,
     parse_options: ParseOptions,
     plot_options: PlotOptions,
+    quick_plot: bool,
     next_id: EquationId,
 }
 
@@ -218,6 +230,7 @@ impl Graph {
             trig_unit: TrigUnit::Radians,
             parse_options: ParseOptions::default(),
             plot_options: PlotOptions::default(),
+            quick_plot: false,
             next_id: 1,
         }
     }
@@ -391,6 +404,24 @@ impl Graph {
     /// Changes plotting settings.
     pub fn set_plot_options(&mut self, opts: PlotOptions) {
         self.plot_options = opts;
+    }
+
+    /// Whether to use a shorter first pass and the usual first pass at rest.
+    pub fn quick_plot(&self) -> bool {
+        self.quick_plot
+    }
+
+    /// Shorten the relation search. Explicit curves keep their checks.
+    pub fn set_quick_plot(&mut self, quick: bool) {
+        self.quick_plot = quick;
+    }
+
+    fn options_for_plot(&self) -> PlotOptions {
+        let mut opts = self.plot_options;
+        if self.quick_plot {
+            opts.relation_max_work = opts.relation_max_work.min(QUICK_RELATION_WORK);
+        }
+        opts
     }
 
     /// The slider variables used by the graphed equations, sorted by name
@@ -581,7 +612,7 @@ impl Graph {
     /// shared between the relations that are contoured, by their cost, so
     /// that each can be drawn in the same detail.
     fn shared_options(&self, work: &[(EquationId, &CompiledEquation)]) -> PlotOptions {
-        let mut shared = self.plot_options;
+        let mut shared = self.options_for_plot();
         let cost: usize = work.iter().filter_map(|(_, c)| contour_cost(c)).sum();
         if cost > 0 {
             shared.implicit_max_refined = shared
@@ -640,7 +671,8 @@ impl Graph {
 
     /// The plots of `ids` alone, from the start, with
     /// [`MAX_RELATION_WORK_AGAIN`] to share instead of [`MAX_RELATION_WORK`]:
-    /// for the relations that ran out of that. Else as
+    /// for the relations that ran out of that. For a quick plot, use the
+    /// normal first pass, including the same division of work. Else as
     /// [`Graph::plot_parallel_cancellable`].
     pub fn plot_again_cancellable(
         &self,
@@ -649,9 +681,18 @@ impl Graph {
         cancel: &AtomicBool,
     ) -> Option<Vec<EquationPlot>> {
         let mut graph = self.clone();
+        if self.quick_plot {
+            // Removing the other equations before plotting would give
+            // these relations a different share of the first pass.
+            graph.quick_plot = false;
+            graph.plot_options.find_missed = true;
+            let mut plots = graph.plot_parallel_cancellable(vp, cancel)?;
+            plots.retain(|p| ids.contains(&p.id));
+            return Some(plots);
+        }
+        let c = Cancel(Some(cancel));
         graph.entries.retain(|e| ids.contains(&e.id));
         graph.plot_options.relation_max_work = MAX_RELATION_WORK_AGAIN;
-        let c = Cancel(Some(cancel));
         let plots = graph.plot_each(vp, MAX_RELATION_WORK_AGAIN, &c, true);
         (!c.is_set()).then_some(plots)
     }
@@ -660,9 +701,16 @@ impl Graph {
     /// once they take more than `work` together ([`INLINE_WORK`]), and
     /// then they belong on a worker. The work is counted, never timed, so
     /// which of the two it is depends on the graph and the view alone.
+    ///
+    /// They are the usual plots for a quick graph too: with this little
+    /// work there is nothing to shorten.
     pub fn plot_parallel_within(&self, vp: &Viewport, work: usize) -> Option<Vec<EquationPlot>> {
         let meter = Meter::new(Cancel(None), work);
-        let plots = self.plot_parallel_with(vp, &Cancel(Some(&meter)));
+        let mut graph = Cow::Borrowed(self);
+        if self.quick_plot {
+            graph.to_mut().quick_plot = false;
+        }
+        let plots = graph.plot_parallel_with(vp, &Cancel(Some(&meter)));
         (meter.spent() <= work).then_some(plots)
     }
 
@@ -687,6 +735,11 @@ impl Graph {
         cancel: &Cancel<'_>,
         parallel: bool,
     ) -> Vec<EquationPlot> {
+        let most = if self.quick_plot {
+            QUICK_RELATION_WORK
+        } else {
+            most
+        };
         let work = self.plot_work();
         let opts = &self.shared_options(&work);
         let meters: Vec<_> = work
@@ -733,25 +786,34 @@ impl Graph {
         };
         let jobs = plots.into_iter().zip(&work).zip(&meters).collect();
         let plots = in_turn_or_parallel(jobs, parallel, |((p, &(_, c)), meter)| match p {
-            Pending::Ready(plot) => plot,
+            Pending::Ready(plot) => (plot, false),
             Pending::Shares(p) => {
                 let budget = p.used().saturating_add(more);
+                let limited = p.limited;
                 let found = p.finish(budget.min(opts.relation_max_work));
-                with_guess(found, c, vp, opts, &Cancel(Some(meter)))
+                let limited = self.quick_plot && (limited || found.has_missing_data);
+                (
+                    with_guess(found, c, vp, opts, &Cancel(Some(meter))),
+                    limited,
+                )
             }
         });
         let done = work.iter().zip(plots).zip(&meters);
-        done.map(|((&(id, _), plot), meter)| EquationPlot {
-            id,
-            plot,
-            work: meter.spent(),
-        })
+        done.map(
+            |((&(id, c), (plot, relation_limited)), meter)| EquationPlot {
+                id,
+                is_inequality: matches!(c.form, CompiledForm::Inequality { .. }),
+                plot,
+                relation_limited,
+                work: meter.spent(),
+            },
+        )
         .collect()
     }
 
     /// Geometry of one equation.
     pub fn plot_equation(&self, id: EquationId, vp: &Viewport) -> Option<Plot> {
-        Some(plot(self.compiled(id)?, vp, &self.plot_options))
+        Some(plot(self.compiled(id)?, vp, &self.options_for_plot()))
     }
 
     /// For `y = f(x)`: f at `x` (and for `x = g(y)`: g at `y`).
@@ -831,7 +893,7 @@ impl Graph {
             .collect();
         let curves: Vec<(&CompiledEquation, &Plot)> =
             pairs.iter().map(|(_, c, p)| (*c, *p)).collect();
-        let t = nearest_point(vp, &curves, px, py, radius_px)?;
+        let t = nearest_point_in_plot(vp, &curves, px, py, radius_px, self.quick_plot)?;
         Some((pairs[t.index].0, t))
     }
 
@@ -1099,6 +1161,24 @@ mod tests {
         );
         g.set_trig_unit(TrigUnit::Degrees);
         assert!(g.error(deg).is_none());
+    }
+
+    #[test]
+    fn a_quick_trace_marks_only_the_sampled_stroke() {
+        use crate::trace::TraceValue;
+        let mut g = Graph::new();
+        g.set_quick_plot(true);
+        g.add_equation("y=x");
+        let vp = Viewport::default_for_size(320.0, 320.0);
+        let mut plots = g.plot(&vp);
+        let (x, y) = vp.to_screen(1.0, 1.0);
+        let trace = |p: &[EquationPlot]| g.trace(&vp, p, x, y, 1.0).unwrap().1;
+        assert_ne!(trace(&plots).value, TraceValue::Approximate);
+        let p = &mut plots[0].plot;
+        p.guess.curves = std::mem::take(&mut p.curves);
+        let sample = trace(&plots);
+        assert_eq!(sample.value, TraceValue::Approximate);
+        assert_eq!(sample.spoken_text().matches("approximately").count(), 2);
     }
 
     #[test]

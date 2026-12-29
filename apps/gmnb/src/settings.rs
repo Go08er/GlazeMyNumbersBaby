@@ -48,6 +48,7 @@ pub struct Settings {
     pub literal_digits: NumberPrecision,
     /// Graphing: the unit of angles.
     pub angle_unit: AngleUnit,
+    pub verify_graph: bool,
     pub mode: String,
     pub width: i32,
     pub height: i32,
@@ -69,6 +70,7 @@ impl Default for Settings {
             vulkan: true,
             literal_digits: NumberPrecision::DEFAULT,
             angle_unit: AngleUnit::default(),
+            verify_graph: true,
             mode: "standard".into(),
             width: appcore::metrics::window::DEFAULT_WIDTH,
             height: appcore::metrics::window::DEFAULT_HEIGHT,
@@ -327,6 +329,7 @@ mod tests {
             assert!(before.as_object_mut().unwrap().remove(old).is_some());
         }
         before["angle_unit"] = "radians".into();
+        before["verify_graph"] = true.into();
         let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(after, before);
         let names: Vec<_> = std::fs::read_dir(&dir)

@@ -28,6 +28,11 @@ pub struct Guess {
     /// make of it would be a pattern of their own; or the area itself is, and
     /// a curve may run along it (`y² = x!`); or samples find nothing in it.
     pub unclear: Vec<Polyline>,
+    /// Closed polygons that a curve passes through and `curves` don't show:
+    /// it is finer there than samples are apart, but covers too little for it
+    /// to be `unclear` (the tips of `y² = 25sin(4/x)`). Only looked for with
+    /// [`PlotOptions::find_missed`].
+    pub missed: Vec<Polyline>,
     /// The work it took, in the units of [`PlotOptions::max_work`]: the
     /// proof's budget doesn't pay for it.
     pub work: usize,
@@ -35,7 +40,8 @@ pub struct Guess {
 
 impl Guess {
     pub fn is_empty(&self) -> bool {
-        self.curves.is_empty() && self.fill.is_empty() && self.unclear.is_empty()
+        let areas = [&self.fill, &self.unclear, &self.missed];
+        self.curves.is_empty() && areas.iter().all(|list| list.is_empty())
     }
 }
 
@@ -44,8 +50,9 @@ impl Guess {
 /// ([`Plot::leaves_out`]). If it is cancelled on the way, there is none.
 ///
 /// Its work is told to `cancel` and to [`Guess::work`], but isn't part of
-/// [`PlotOptions::relation_max_work`]: what bounds it is
-/// [`PlotOptions::implicit_max_refined`].
+/// [`PlotOptions::relation_max_work`]. [`PlotOptions::implicit_max_refined`]
+/// bounds its cells, but not what [`PlotOptions::find_missed`] asks in each:
+/// only `cancel` stops that.
 pub(crate) fn with_guess(
     mut plot: Plot,
     eq: &CompiledEquation,
@@ -134,6 +141,7 @@ fn of_lines(
         out.curves.extend(found.curves);
         out.fill.extend(found.fill);
         out.unclear.extend(found.unclear);
+        out.missed.extend(found.missed);
     }
     out
 }
@@ -347,6 +355,7 @@ impl From<ContourResult> for Guess {
             curves: found.curves,
             fill: found.fill,
             unclear: found.unclear,
+            missed: found.missed,
             work: 0,
         }
     }
@@ -1094,6 +1103,45 @@ mod tests {
         ] {
             let guess = guess_in(text, &[whole()], &opts());
             assert!(area(&guess.unclear) > 0.999 * 256.0, "{text}");
+        }
+    }
+
+    /// Where a curve is finer than samples but covers little, they show scraps
+    /// of it. If asked, the guess has the cells they miss it in. That adds
+    /// nothing to a curve they do show, nor to a region, nor where the field
+    /// only jumps or has a pole, and changes nothing else.
+    #[test]
+    fn a_guess_has_what_samples_miss_of_a_curve_if_asked() {
+        let ask = PlotOptions {
+            find_missed: true,
+            ..opts()
+        };
+        for (text, least, most) in [
+            // (A quarter of the cells have the curve between their corners,
+            // and in three tenths the points asked for miss it as well.)
+            ("sin(997x+1013y)=0.95", 0.4, 0.5),
+            ("x^2+y^2=9", 0.0, 0.0),
+            ("(y-x)*(y+x)=0", 0.0, 0.0),
+            ("sin(997x+1013y)<-0.95", 0.0, 0.0),
+            // (Far larger at every node than at the jump, or the pole.)
+            (
+                "floor(cos(32*pi*x)+0.9)+e^(10*cos(32*pi*x))=y^2/400-0.5",
+                0.0,
+                0.0,
+            ),
+            (
+                "csch(cos(32*pi*x)+0.9)+e^(10*cos(32*pi*x))=y^2/400",
+                0.0,
+                0.0,
+            ),
+        ] {
+            let plain = guess_in(text, &[whole()], &opts());
+            let asked = guess_in(text, &[whole()], &ask);
+            let share = crate::plot::total_area(&asked.missed) / 256.0;
+            assert!((least..=most).contains(&share), "{text}: {share}");
+            assert!(plain.missed.is_empty(), "{text}");
+            let rest = |guess: Guess| (guess.curves, guess.fill, guess.unclear);
+            assert_eq!(rest(plain), rest(asked), "{text}");
         }
     }
 

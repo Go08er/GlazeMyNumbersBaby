@@ -88,7 +88,9 @@ pub struct PlotOptions {
     /// [`crate::Graph`] lowers it to share [`crate::graph::MAX_IMPLICIT_WORK`]
     /// between the relations plotted together. The cells of a guess
     /// ([`Plot::guess`]) are made to fit it too: all those in unknown areas,
-    /// whatever their sign, are about so many.
+    /// whatever their sign, are about so many. That doesn't bound their work
+    /// with [`PlotOptions::find_missed`], which may evaluate the field at up
+    /// to 16 points more in each, and 48 more on the way to a zero.
     pub implicit_max_refined: f64,
     /// How implicit relations and inequality regions without an isolated
     /// side are plotted.
@@ -102,6 +104,9 @@ pub struct PlotOptions {
     /// [`crate::Graph`] share [`crate::graph::MAX_RELATION_WORK`], and none
     /// gets more than this.
     pub relation_max_work: usize,
+    /// Look for what a guess at a curve doesn't show of it
+    /// ([`Guess::missed`]).
+    pub find_missed: bool,
 }
 
 /// How a relation in x and y is plotted.
@@ -126,6 +131,7 @@ impl Default for PlotOptions {
             implicit_max_refined: 4.0e6,
             relations: Relations::Proven,
             relation_max_work: crate::graph::MAX_RELATION_WORK,
+            find_missed: false,
         }
     }
 }

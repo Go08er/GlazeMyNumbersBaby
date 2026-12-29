@@ -924,7 +924,7 @@ pub mod graph {
     pub const TOOLBAR_PAD_Y: f32 = 4.0;
     pub const TOOLBAR_BUTTON: f32 = 34.0;
     pub const TOOLBAR_STEP: f32 = 36.0;
-    pub const TOOLBAR_BUTTONS: f32 = 6.0;
+    pub const TOOLBAR_BUTTONS: f32 = 7.0;
     pub const TOOLBAR_FILL_ALPHA: f32 = 0.94;
     /// The style popup: size, and its padding.
     pub const STYLE_POPUP: (f32, f32) = (264.0, 150.0);

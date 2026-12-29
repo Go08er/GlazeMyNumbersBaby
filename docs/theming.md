@@ -1010,7 +1010,7 @@ calendar sits in a `popover`, and its arrows are `icon_button`s.
 | `graph.analysis.text` | Text | `text.small`, `fg` | |
 | `graph.analysis.note` | Text | `text.caption`, `fg_dim` | |
 | `graph.toolbar` | Surface | background `surface2` at 0.94; radius 10; padding `{ 4, 2, 6, 2 }` | |
-| `graph.toolbar_button` | Control | `icon_button` at 34×34 | |
+| `graph.toolbar_button` | Control | `icon_button` at 34×34 | The seven buttons include the verification shield between Trace and Copy. |
 
 The canvas, drawn on screen and again for *Copy image*:
 
@@ -1036,7 +1036,10 @@ Curve colours are `colors.series`; line width and dashes are the user's
 graph settings. The key in the graph's lower left corner (shown while
 part of the graph in view isn't certain) takes the corners, font and
 shadow of `graph.canvas.trace.bubble`, the canvas's background (the last
-colour if a gradient), `fg` for its text and a 1-pixel `border`.
+colour if a gradient), `fg` for its text and a 1-pixel `border`. With
+verification off, the *Approximate* note uses the same style. Dense
+parts of a curve use its full colour. In an inequality they join the
+ordinary fill.
 
 ---------------------------------------------------------------------------
 

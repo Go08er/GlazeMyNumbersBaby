@@ -1526,13 +1526,16 @@ fn graphings_keys_are_windows_calculators() {
         ["equations 2", "equations 3", "equations 3", "equations 2"]
     );
     let (started, moved, ended) = (&got[6], &got[7], &got[8]);
-    assert_eq!(started[..2], ["focus GmnbGraphView", "on Trace"]);
+    assert_eq!(
+        started[..2],
+        ["focus GmnbGraphView", "on Trace, Stop checking graphs"]
+    );
     assert_ne!(started[3], "traced nothing");
     assert_ne!(moved[3], "traced nothing");
     assert_ne!(moved[3], started[3]);
-    assert_eq!(ended[..2], ["focus Trace", "on "]);
+    assert_eq!(ended[..2], ["focus Trace", "on Stop checking graphs"]);
     assert_eq!(ended[3], "traced nothing");
-    assert_eq!(got[9][1], "on Manual view (Ctrl+0)");
+    assert_eq!(got[9][1], "on Manual view (Ctrl+0), Stop checking graphs");
     assert_eq!(got[11][3], "traced nothing", "its menu open");
     assert_eq!(got[12][0], "focus GtkButton", "Settings closed");
     // The least x, as the graph's options open and after a zoom.
@@ -1542,7 +1545,7 @@ fn graphings_keys_are_windows_calculators() {
     };
     let (opened, zoomed) = (least(&got[13]), least(&got[14]));
     assert!(zoomed.is_some() && zoomed < opened, "{opened:?} {zoomed:?}");
-    assert_eq!(got[10][1], "on ");
+    assert_eq!(got[10][1], "on Stop checking graphs");
 
     // The point traced follows the cursor as the window's size changes.
     // A level line again, which is as near to it in the new size.
@@ -1689,7 +1692,7 @@ fn nothing_announced_crashes_without_an_accessibility_service() {
         (
             "graphing",
             "a11yon;clicktip:Trace;focusdown:{right};wait:300;focusup:{right};state",
-            "on Trace; equations 1; traced (",
+            "on Trace, Stop checking graphs; equations 1; traced (",
         ),
     ];
     for (mode, steps, there) in places {
@@ -1697,6 +1700,41 @@ fn nothing_announced_crashes_without_an_accessibility_service() {
         let said = stepped(&display, "announced", steps, &more);
         assert!(said.contains(there), "{mode}: {steps}: {said}");
     }
+}
+
+/// The shield stays between Trace and Copy during analysis. Its setting
+/// belongs to the graph, including after quitting and opening it again.
+#[test]
+fn graph_verification_survives_a_restart() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no private compositor");
+        return;
+    };
+    let profile = Profile::new("verify");
+    let config = profile.path("config");
+    let more = [
+        ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+        ("GMNB_EQUATIONS", "y=x;y^2=25*sin(4/x)"),
+    ];
+    let steps = "landed;clicktip:Analyze function;wait:300;focus:wc-graph-verify;backtab;state;\
+                 tab;state;clicktip:Stop checking graphs;state;tab;state;guess:on;guess:rest";
+    let said = stepped(&display, "verify-off", steps, &more);
+    let got = states(&said);
+    assert_eq!(got[0][0], "focus Trace");
+    assert_eq!(
+        got[1][..2],
+        ["focus Stop checking graphs", "on Stop checking graphs"]
+    );
+    assert_eq!(got[2][..2], ["focus Check graphs", "on "]);
+    assert_eq!(got[3][0], "focus Copy graph image");
+    assert!(said.contains("; key Approximate"), "{said}");
+    let steps = "landed;state;guess:on;guess:rest;clicktip:Check graphs;state";
+    let said = stepped(&display, "verify-on", steps, &more);
+    let got = states(&said);
+    assert_eq!(got[0][1], "on ");
+    assert_eq!(got[0][2], "equations 2");
+    assert!(said.contains("; key Approximate"), "{said}");
+    assert_eq!(got[1][1], "on Stop checking graphs");
 }
 
 /// The same of the graph's key, news as it appears: a relation drawn whole
@@ -1735,9 +1773,15 @@ fn the_switches_and_the_calendar_take_windows_keys() {
         &[("GMNB_SIZE", "420x640")],
     ));
     assert_eq!(got[0][..2], ["focus Equations", "on Equations"]);
-    assert_eq!(got[1][..2], ["focus Graph", "on Graph"]);
+    assert_eq!(
+        got[1][..2],
+        ["focus Graph", "on Graph, Stop checking graphs"]
+    );
     assert_ne!(got[2][0], "focus Equations");
-    assert_eq!(got[3][..2], ["focus Graph", "on Graph"]);
+    assert_eq!(
+        got[3][..2],
+        ["focus Graph", "on Graph, Stop checking graphs"]
+    );
 
     let steps = "focus:wc-toggle-group;focuskeys:{down};state;focuskeys:{ctrl+home};state;\
                  opencalendar;wait:500;focuskeys:{ctrl+up};state;\

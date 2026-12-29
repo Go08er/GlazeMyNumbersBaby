@@ -186,7 +186,7 @@ and why.
   engine reports missing data too (`hasSomeMissingDataOut`,
   `IGraphRenderer.h:25`), but its app ignores it both when drawing
   (`RenderMain.cpp:257`) and when copying the image (`Grapher.cpp:803`).
-  Here, on any graph, a guessed line is thinner and in a less vivid
+  Here, with verification on, a guessed line is thinner and in a less vivid
   shade of the equation's colour (lighter on a dark graph, darker on a
   light one), a guessed area has a fainter fill, and an area not even
   samples can tell is striped in the equation's colour.
@@ -199,6 +199,17 @@ and why.
   the view, not nearly all of it), a second picture with eight times the
   work is made in the background and replaces it; whatever would start a
   new picture cancels it.
+- **The shield between Trace and Copy** turns verification on or off.
+  Both apps start with it on and remember the choice. With it off, the
+  plotter spends less time checking relations while the graph moves. A
+  point or a narrow band may disappear until the view stops. The plotter
+  then gives unfinished relations the usual first pass. Very dense graphs
+  can still lack detail.
+
+  Where a picture is approximate, *Approximate* replaces the key, also
+  in a copy. Sampled lines have the usual colour and width. Where even
+  samples leave a gap, a curve uses solid colour and an inequality uses
+  its usual fill.
 - **Tracing shows only what is determined.** On y = f(x) the traced x is
   the decimal shown, and y comes from f's interval enclosure there, to the
   digits it fixes: the view's precision, as in Windows; up to three more
@@ -217,8 +228,9 @@ and why.
   runs steep), and the other is proven where the equation changes sign
   along it, to the digits that fixes. Where the line only touches 0,
   crosses itself or has a sharp point, the point is found in floating
-  point, and both coordinates are marked "≈". A guessed line is traced
-  the same way as a proven one.
+  point, and both coordinates are marked "≈". With verification on, a
+  guessed line is traced the same way as a proven one. With it off,
+  tracing a sampled line marks both coordinates "≈".
 - **Keep on top** switches to the design's compact overlay, but Wayland
   has no client-side "always on top": pin it with your compositor (e.g. a
   niri window rule for the app ID).
