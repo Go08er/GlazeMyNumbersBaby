@@ -2782,6 +2782,45 @@ mod tests {
         }
     }
 
+    /// Reject the mixed paste without changing what the calculator keys
+    /// do. The result can have focus when the paste arrives.
+    #[test]
+    fn a_space_group_and_a_decimal_tail_by_key_and_by_paste() {
+        for (text, sep, keys, paste) in [
+            ("1 234,5", '.', "12345", "Invalid input"),
+            ("1 234,5", ',', "1234.5", "1234.5"),
+            ("1 234 567,8", '.', "12345678", "Invalid input"),
+            ("1 234 567,8", ',', "1234567.8", "1234567.8"),
+            ("1 234.5", '.', "1234.5", "1234.5"),
+            ("1,234.5", '.', "1234.5", "1234.5"),
+            ("1,234,567", '.', "1234567", "1234567"),
+            ("2 3", '.', "23", "23"),
+            ("1 23 456", '.', "123456", "123456"),
+            ("1.2 345", '.', "1.2345", "1.2345"),
+        ] {
+            for space in [" ", "\u{a0}", "\u{202f}", "\u{2009}"] {
+                let text = text.replace(' ', space);
+                for mut focus in [None, Some(result())] {
+                    let mut cx = Cx {
+                        toasts: &mut Vec::new(),
+                        clipboard: None,
+                        wide: true,
+                        focus: &mut focus,
+                        language_separator: sep,
+                    };
+                    let mut typed = CalcPage::new(None);
+                    for k in input::parse_key_script(&text) {
+                        typed.key(&k, &mut cx, false);
+                    }
+                    assert_eq!(typed.copy_text(), keys, "{text:?} {sep}");
+                    let mut pasted = CalcPage::new(None);
+                    pasted.pasted(&text, &mut cx);
+                    assert_eq!(pasted.copy_text(), paste, "{text:?} {sep}");
+                }
+            }
+        }
+    }
+
     /// Leaving Programmer for Standard or Scientific turns the bit view
     /// off and shows History, and turning to Programmer shows Memory, as
     /// upstream's (the IsProgrammer setter,

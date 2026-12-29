@@ -969,6 +969,22 @@ fn a_pasted_number_is_read_in_the_language() {
     }
 }
 
+#[test]
+fn a_space_group_with_a_decimal_comma_copied_from_graphing() {
+    let Some(display) = display() else { return };
+    let steps = "landed;rightclick:wc-eq-entry;menuline:Select all;rightclick:wc-eq-entry;\
+                 menuline:Copy;goto:standard;keys:{ctrl+v};PASTED;value";
+    for (text, want) in [
+        ("1 234,5", "Invalid input"),
+        ("1 234.5", "1,234.5"),
+        ("1,234.5", "1,234.5"),
+        ("1,234,567", "1,234,567"),
+    ] {
+        let more = [("LC_ALL", "C"), ("GMNB_EQUATIONS", text)];
+        shown_after_pastes(&display, "mixed-paste", steps, &more, &[want]);
+    }
+}
+
 /// Scientific, `9^99=`: its result, `2.9512665430652752148753480226198e+94`,
 /// is far wider than the History row. DGMNB sets it at 8 px high (ink);
 /// at its full 22 px (17 high) it could only be shown cut at its start.
