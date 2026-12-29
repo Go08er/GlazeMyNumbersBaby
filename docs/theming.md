@@ -1054,13 +1054,13 @@ The canvas, drawn on screen and again for *Copy image*:
 | `graph.canvas.trace.bubble` | `{ background, color, radius, font, border, shadow }` | `surface`; `fg`; 8; `text.small`; `{ 1, border }`; the popover's three rings |
 
 Curve colours are `colors.series`; line width and dashes are the user's
-graph settings. The key in the graph's lower left corner (shown while
-part of the graph in view isn't certain) takes the corners, font and
-shadow of `graph.canvas.trace.bubble`, the canvas's background (the last
-colour if a gradient), `fg` for its text and a 1-pixel `border`. With
-verification off, the *Approximate* note uses the same style. Dense
-parts of a curve use its full colour. In an inequality they join the
-ordinary fill.
+graph settings. The key in the graph's lower left corner (shown while part
+of the graph in view isn't certain) takes the corners, font and shadow of
+`graph.canvas.trace.bubble`, the canvas's background (the last colour if a
+gradient), `fg` for its text and a 1-pixel `border`. With checking off,
+the *Approximate* note uses the same style, guesses have the curve's full
+colour, and where a curve is too fine to draw it is solid in that colour;
+in an inequality such places take the ordinary fill.
 
 ---------------------------------------------------------------------------
 
