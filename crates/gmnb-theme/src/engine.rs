@@ -113,7 +113,15 @@ impl Engine {
     }
 
     /// `print`: its arguments, as `tostring` writes them, tab-separated,
-    /// one line of the log.
+    /// one line of the log. `gmnb.warn` is the same function.
+    ///
+    /// A theme can make it run again from inside itself: a `__tostring`
+    /// that prints. Luau ends that, not GMNB: past its count of nested C
+    /// calls it raises "C stack overflow", an error in the theme that
+    /// `pcall` can catch (about 100 levels deep for `print`). The path
+    /// methods (`path.rs`) and the arithmetic easing functions
+    /// (`library.rs`) can be entered again in the same way, through a
+    /// metamethod of what they are given.
     fn print_function(&self) -> mlua::Result<Function> {
         let shared = Rc::clone(&self.shared);
         let tostring: Function = self.lua.globals().raw_get("tostring")?;
