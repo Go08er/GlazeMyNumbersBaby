@@ -74,16 +74,16 @@
   <releases>
     <release version="0.5.1" date="2026-12-30">
       <description>
-        <p>Checking graphs that can be turned off, a field beside each slider in Settings, and signs that grow with the keys.</p>
+        <p>Graph checking you can turn off, a number field beside every slider in Settings, and signs that grow with large keys.</p>
         <ul>
-          <li>Graphing: the shield between Trace and Copy turns the checking of graphs off and on. With it off, a graph that takes time to draw can move more smoothly, but is only approximate: fine detail can be missing, and a note says "Approximate". Checking is on at the start, and your choice is kept.</li>
-          <li>The plotter now draws or marks thin strips of inequalities, single points at the end of where a function is defined, and lines along a logarithm's edge, which 0.5.0 could leave out without a mark. The angle unit is kept over a restart.</li>
-          <li>Each slider in Settings, a theme's too, has a number field beside it to type its value in.</li>
-          <li>In a large window the signs on the keys grow with the keys.</li>
-          <li>A long value or calculation that is cut shows "…" where something is missing, and a long binary number stands in two lines.</li>
-          <li>Currency keeps the two currencies chosen, and no longer takes rates that lack one of them.</li>
-          <li>On a desktop set to a language read from right to left, the converter's values, Programmer's four values and Date calculation stand on their side, and Tab goes as the keys stand.</li>
-          <li>Dapple's keys are flat slabs, and Dapple and Glaze keep the graph readable on a see-through window.</li>
+          <li>Graphing: the shield between Trace and Copy turns graph checking off and on. With it off, slow graphs can move more smoothly, but the picture is only approximate: fine detail can be missing, and a note says "Approximate". Checking starts on and remembers your choice.</li>
+          <li>Graphing remembers the angle unit across restarts. The plotter also draws or marks thin inequality strips, single points at the end of where a function is defined, and lines along a logarithm's edge, which 0.5.0 could leave out without a mark.</li>
+          <li>Every slider in Settings, including a theme's, now has a number field beside it to type a value.</li>
+          <li>In a large window, the signs on the keys grow with the keys.</li>
+          <li>Long values and calculations that are cut now show "…" where something is missing, and long binary numbers wrap onto two lines.</li>
+          <li>Currency keeps both chosen currencies and ignores rates that are missing either one.</li>
+          <li>In right-to-left desktop languages, the converter's values, Programmer's four values and Date calculation sit on the right side, and Tab follows the order of the keys.</li>
+          <li>Dapple's keys are now flat slabs, and Dapple and Glaze keep graphs readable on a see-through window.</li>
         </ul>
         <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
       </description>
