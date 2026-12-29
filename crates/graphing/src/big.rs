@@ -269,30 +269,38 @@ impl Nat {
         self.mul(&Nat::from_u64(u64::from(m)))
     }
 
-    /// (self div d, self mod d), d > 0, by long division a bit at a time
-    /// (both capped, so at most `MAX_BITS` steps).
+    /// (self div d, self mod d), d > 0, one quotient limb at a time.
     pub(crate) fn div_rem(&self, d: &Nat) -> (Nat, Nat) {
         debug_assert!(!d.is_zero());
         if *self < *d {
             return (Nat::zero(), self.clone());
         }
-        let top = self.bits() - d.bits();
-        let mut q = vec![0u32; (top / 32 + 1) as usize];
-        let mut rem = self.clone();
-        for shift in (0..=top).rev() {
-            let t = d.shl(shift);
-            if rem >= t {
-                rem = rem.sub(&t);
-                q[(shift / 32) as usize] |= 1 << (shift % 32);
+        if let [small] = d.0[..] {
+            if small == 1 {
+                return (self.clone(), Nat::zero());
             }
+            let (q, r) = self.div_rem_small(small);
+            return (q, Nat::from_u64(u64::from(r)));
         }
-        let mut q = Nat(q);
+        // Set the divisor's top bit. It keeps its length, and the
+        // dividend has one spare limb for any carry.
+        let n = d.0.len();
+        let shift = u64::from(d.0[n - 1].leading_zeros());
+        let divisor = d.shl(shift);
+        let mut rem = self.shl(shift);
+        rem.0.resize(self.0.len() + 1, 0);
+        let mut q = Nat(vec![0; self.0.len() - n + 1]);
+        for i in (0..q.0.len()).rev() {
+            q.0[i] = quotient_digit(&mut rem.0[i..=i + n], &divisor.0);
+        }
         q.trim();
-        (q, rem)
+        rem.0.truncate(n);
+        (q, rem.shr(shift))
     }
 
     /// (self div d, self mod d), d > 0.
     pub(crate) fn div_rem_small(&self, d: u32) -> (Nat, u32) {
+        worked(self.0.len());
         let d = u64::from(d);
         let mut out = vec![0u32; self.0.len()];
         let mut rem = 0u64;
@@ -313,19 +321,12 @@ impl Nat {
         debug_assert!(!self.is_zero() && !d.is_zero());
         // (n·2^s)/d lies in [2⁶³, 2⁶⁵).
         let s = 64 + d.bits() as i64 - self.bits() as i64;
-        let (mut rem, den) = if s >= 0 {
-            (self.shl(s as u64), d.clone())
+        let (q, rem) = if s >= 0 {
+            self.shl(s as u64).div_rem(d)
         } else {
-            (self.clone(), d.shl((-s) as u64))
+            self.div_rem(&d.shl((-s) as u64))
         };
-        let mut q: u128 = 0;
-        for b in (0..=64u64).rev() {
-            let t = den.shl(b);
-            if rem >= t {
-                rem = rem.sub(&t);
-                q |= 1 << b;
-            }
-        }
+        let mut q = q.to_u128().expect("at most 65 leading bits");
         let mut inexact = !rem.is_zero();
         let mut e = -s;
         if q >= 1 << 64 {
@@ -350,6 +351,44 @@ impl Nat {
     pub(crate) fn enclose(&self) -> (f64, f64) {
         (self.to_f64(Round::Down), self.to_f64(Round::Up))
     }
+}
+
+/// Divide the previous remainder with one more limb brought down by
+/// the normalized divisor. Leave the new remainder in the same window.
+fn quotient_digit(window: &mut [u32], divisor: &[u32]) -> u32 {
+    let n = divisor.len();
+    let head = (u64::from(window[n]) << 32) | u64::from(window[n - 1]);
+    let top = u64::from(divisor[n - 1]);
+    // Dropping the divisor's low limbs can only overestimate the digit.
+    // Equal leading limbs can even give 2³² or more, but the previous
+    // remainder was strictly smaller than the divisor.
+    let mut digit = (head / top).min(u64::from(u32::MAX)) as u32;
+    worked(n);
+    let mut borrow = 0u64;
+    for (x, &d) in window.iter_mut().zip(divisor) {
+        let product = u64::from(digit) * u64::from(d) + borrow;
+        let (difference, under) = x.overflowing_sub(product as u32);
+        *x = difference;
+        borrow = (product >> 32) + u64::from(under);
+    }
+    // In units of the divisor's top limb, what was dropped is less
+    // than one. Since top ≥ 2³¹ and the digit is below 2³², at most
+    // two additions put back what was subtracted in excess.
+    let mut high = i64::from(window[n]) - borrow as i64;
+    while high < 0 {
+        worked(n);
+        digit -= 1;
+        let mut carry = 0u64;
+        for (x, &d) in window.iter_mut().zip(divisor) {
+            let sum = u64::from(*x) + u64::from(d) + carry;
+            *x = sum as u32;
+            carry = sum >> 32;
+        }
+        high += carry as i64;
+    }
+    debug_assert_eq!(high, 0);
+    window[n] = 0;
+    digit
 }
 
 impl PartialOrd for Nat {
@@ -535,22 +574,7 @@ impl Rat {
         if self.n.is_zero() || self.d == Nat::from_u64(1) {
             return true;
         }
-        self.d <= self.n && self.n_mod_d_is_zero()
-    }
-
-    /// d | n, by long division (n and d are capped).
-    fn n_mod_d_is_zero(&self) -> bool {
-        let mut rem = self.n.clone();
-        let db = self.d.bits();
-        while rem >= self.d {
-            let shift = rem.bits() - db;
-            let mut t = self.d.shl(shift);
-            if t > rem {
-                t = self.d.shl(shift - 1);
-            }
-            rem = rem.sub(&t);
-        }
-        rem.is_zero()
+        self.d <= self.n && self.n.div_rem(&self.d).1.is_zero()
     }
 
     /// (n div d, d | n) when the quotient fits a u64.
@@ -561,23 +585,8 @@ impl Rat {
         if self.n.bits() > self.d.bits() + 64 {
             return None;
         }
-        let mut rem = self.n.clone();
-        let mut q: u64 = 0;
-        let db = self.d.bits();
-        while rem >= self.d {
-            let shift = rem.bits() - db;
-            let (t, s) = {
-                let t = self.d.shl(shift);
-                if t > rem {
-                    (self.d.shl(shift - 1), shift - 1)
-                } else {
-                    (t, shift)
-                }
-            };
-            rem = rem.sub(&t);
-            q = q.checked_add(1u64.checked_shl(s as u32)?)?;
-        }
-        Some((q, rem.is_zero()))
+        let (q, rem) = self.n.div_rem(&self.d);
+        Some((u64::try_from(q.to_u128()?).ok()?, rem.is_zero()))
     }
 
     /// The value as a sign (true: below 0) and a magnitude, if it is an
@@ -843,11 +852,16 @@ impl Rat {
 
     /// The double nearest (or below, or above) the value.
     pub(crate) fn to_f64(&self, mode: Round) -> f64 {
+        self.rounded([mode])[0]
+    }
+
+    /// One division supplies the nearest double and both interval ends.
+    pub(crate) fn rounded<const N: usize>(&self, modes: [Round; N]) -> [f64; N] {
         if self.is_zero() {
-            return 0.0;
+            return [0.0; N];
         }
         let (q, e, inexact) = self.n.leading(&self.d);
-        round_f64(self.neg, q, e, inexact, mode)
+        modes.map(|mode| round_f64(self.neg, q, e, inexact, mode))
     }
 
     /// The value as an extended-range [`Wide`]: the nearest double while it
@@ -857,12 +871,12 @@ impl Rat {
         if self.is_zero() {
             return Wide::new(0.0);
         }
-        let v = self.to_f64(Round::Nearest);
+        let (q, e, inexact) = self.n.leading(&self.d);
+        let v = round_f64(self.neg, q, e, inexact, Round::Nearest);
         if v != 0.0 && v.is_finite() {
             return Wide::new(v);
         }
         // Beyond the doubles: m·2^top with m rounded to 53 bits.
-        let (q, e, inexact) = self.n.leading(&self.d);
         let mut top = e + 63;
         let mut m = q >> 11;
         let rem = q & ((1 << 11) - 1);
@@ -1003,6 +1017,53 @@ mod tests {
         assert_eq!(q.mul(&d).add(&r), n);
         assert_eq!(d.div_rem(&n), (Nat::zero(), d.clone()));
         assert_eq!(n.div_rem(&n), (Nat::from_u64(1), Nat::zero()));
+    }
+
+    #[test]
+    fn long_division_corrects_the_trial_digit() {
+        let (max, high) = (u32::MAX, 1 << 31);
+        let d = Nat(vec![max, high]);
+        let one = Nat::from_u64(1);
+        let less = d.sub(&one);
+        // Subtracting twice overshoots by one.
+        assert_eq!(d.mul_small(2).sub(&one).div_rem(&d), (one, less.clone()));
+        // Equal high limbs give a trial digit larger than a limb.
+        let n = d.shl(32).sub(&Nat::from_u64(1));
+        assert_eq!(n.div_rem(&d), (Nat(vec![max]), less));
+        // In base B, (B−1)B²/2 divided by B²/2+B−1. The trial digit
+        // B−1 needs both corrections, leaving the remainder 4B−3.
+        let n = Nat(vec![0, high, high - 1]);
+        assert_eq!(n.div_rem(&d), (Nat(vec![max - 2]), Nat(vec![max - 2, 3])));
+    }
+
+    #[test]
+    fn long_division_works_through_limbs() {
+        let q = Nat(vec![u32::MAX; 128]);
+        let r = Nat::from_u64(2);
+        for d in [Nat::from_u64(3), Nat(vec![1, 0, 1]), Nat(vec![7; 128])] {
+            let n = q.mul(&d).add(&r);
+            LIMBS.set(0);
+            assert_eq!(n.div_rem(&d), (q.clone(), r.clone()));
+            // One normalization and at most three passes per digit.
+            let passes = 3 * (q.0.len() + 1) * d.0.len();
+            assert!(LIMBS.get() <= passes + n.0.len() + 2 * d.0.len());
+            assert_eq!(Nat::zero().div_rem(&d), (Nat::zero(), Nat::zero()));
+        }
+    }
+
+    #[test]
+    fn signed_steps_use_the_full_remainder() {
+        let d = Nat(vec![u32::MAX, 0, 1]);
+        let n = Rat::nat(d.mul_small(7));
+        assert!(n.div(&Rat::int(0)).is_none());
+        let half = n.div(&Rat::nat(d.mul_small(2))).unwrap();
+        assert_eq!(half.floor(), Rat::int(3));
+        assert_eq!(half.ceil(), Rat::int(4));
+        assert_eq!(half.round(), Rat::int(4));
+        let negative = half.neg();
+        assert_eq!(negative.floor(), Rat::int(4).neg());
+        assert_eq!(negative.ceil(), Rat::int(3).neg());
+        assert_eq!(negative.round(), Rat::int(4).neg());
     }
 
     #[test]

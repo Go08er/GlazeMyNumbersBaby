@@ -1954,18 +1954,10 @@ fn fold_extreme(f: Func, arguments: Below<'_, Fold>) -> Fold {
 /// The number that stands for `r` exactly ([`Lit::Folded`] where no double
 /// is it), under a sign if it is below 0; `None` beyond the doubles.
 pub(crate) fn exact_number(r: Rat) -> Option<Expr> {
-    let v = r.to_f64(crate::big::Round::Nearest);
-    if !v.is_finite() || (v == 0.0 && !r.is_zero()) {
-        return None;
-    }
-    let r = r.abs();
-    let lit = if Rat::from_f64(v.abs()).is_some_and(|d| d == r) {
-        Lit::Exact
-    } else {
-        Lit::Folded(crate::ast::Folded::new(r))
-    };
-    let n = Expr::leaf(What::Num(v.abs(), lit));
-    Some(if v < 0.0 { Expr::minus(n) } else { n })
+    let neg = r.is_negative();
+    let (v, lit) = Lit::folded(r.abs())?;
+    let n = Expr::number(v, lit);
+    Some(if neg { Expr::minus(n) } else { n })
 }
 
 /// For interval evaluation of a typed expression: `e` with each largest

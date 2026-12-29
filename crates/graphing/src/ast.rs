@@ -352,14 +352,6 @@ impl PartialEq for Decimal {
 #[derive(Clone, Debug)]
 pub struct Folded(pub(crate) Arc<crate::big::Rat>, (f64, f64));
 
-impl Folded {
-    pub(crate) fn new(r: crate::big::Rat) -> Folded {
-        use crate::big::Round;
-        let ends = (r.to_f64(Round::Down), r.to_f64(Round::Up));
-        Folded(Arc::new(r), ends)
-    }
-}
-
 impl PartialEq for Folded {
     fn eq(&self, o: &Folded) -> bool {
         Arc::ptr_eq(&self.0, &o.0) || *self.0 == *o.0
@@ -367,6 +359,21 @@ impl PartialEq for Folded {
 }
 
 impl Lit {
+    /// The nearest double and what it stands for, if the value is in range.
+    pub(crate) fn folded(r: crate::big::Rat) -> Option<(f64, Lit)> {
+        use crate::big::Round;
+        let [v, lo, hi] = r.rounded([Round::Nearest, Round::Down, Round::Up]);
+        if !v.is_finite() || (v == 0.0 && !r.is_zero()) {
+            return None;
+        }
+        let lit = if lo == hi {
+            Lit::Exact
+        } else {
+            Lit::Folded(Folded(Arc::new(r), (lo, hi)))
+        };
+        Some((v, lit))
+    }
+
     /// The literal typed as the decimal `digits` (ASCII digits and at most
     /// one `.`), which parsed to the double `v`.
     pub fn typed(v: f64, digits: &str) -> Lit {
@@ -410,7 +417,9 @@ impl Lit {
                 near: -d.near,
                 side: d.side.reverse(),
             }),
-            Lit::Folded(r) => Lit::Folded(Folded::new((*r.0).clone().neg())),
+            Lit::Folded(Folded(r, (lo, hi))) => {
+                Lit::Folded(Folded(Arc::new((**r).clone().neg()), (-hi, -lo)))
+            }
             other => other.clone(),
         }
     }
