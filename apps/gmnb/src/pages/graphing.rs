@@ -1622,7 +1622,7 @@ impl GraphingPage {
                     if (v2.value() - s.value()).abs() > 1e-12 {
                         v2.set_value(s.value());
                     }
-                    p.graph_view.invalidate();
+                    p.graph_view.variable_changed();
                     p.analysis_inputs_changed();
                 }
             });
