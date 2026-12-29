@@ -69,14 +69,16 @@ kill "$weston"
 
 GMNB's app tests run the base look (the least window, 300×400, on every
 page, Settings, the focus ring, states of the base look, keys and the
-layers over the page, saved state, and *Open themes folder*:
+layers over the page, saved state, *Open themes folder*:
 `themes_folder.rs`, which hides the desktop's apps in a mount namespace
-and skips where it can't make one), and the theme contract in the running
-app (`theme_contract.rs`, and nine of `layer_keys.rs`'s 29 tests,
-each with a theme of its own; below). They start GMNB with
-`GTK_A11Y=test`, which gives GTK's stand-in for a missing accessibility
-service. DGMNB's app test checks that what has the focus is scrolled into
-view (`focus_in_view.rs`).
+and skips where it can't make one, and `nesting.rs`, which goes through
+every page in a narrow and a wide window and fails where GMNB's two bins
+that measure their child, `WidthBin` and `MaxWidth`, lie more than two
+deep), and the theme contract in the running app (`theme_contract.rs`, and
+nine of `layer_keys.rs`'s 29 tests, each with a theme of its own; below).
+They start GMNB with `GTK_A11Y=test`, which gives GTK's stand-in for a
+missing accessibility service. DGMNB's app test checks that what has the
+focus is scrolled into view (`focus_in_view.rs`).
 
 CI makes that run with two more things, so that `themes_folder.rs` runs:
 the runner's AppArmor told to let it make the namespace
@@ -134,9 +136,10 @@ nix develop -c cargo test --locked -p graphing --features mpfr-oracle \
 
 - `certify_replay`: the certified analysis of every function in the
   certify corpus goes through JSON to a separate checker
-  (`crates/graphing/tests/replay`) with its own MPFR interval arithmetic,
-  sharing only the parser and expression tree. A claim refuted or left
-  open, or a row that doesn't follow from its claims, fails it.
+  (`crates/graphing/tests/replay`) with its own MPFR interval arithmetic
+  and its own expression tree, sharing only the parser: it takes over what
+  the parser read. A claim refuted or left open, or a row that doesn't
+  follow from its claims, fails it.
 - `certify_mutants`: every row of a fixed few certificates changed every
   way that changes what it says; the replay must refuse each.
 - `replay_fuzz`: true claim sets and true and false rows about functions

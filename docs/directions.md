@@ -154,10 +154,17 @@ owner's rulings after it, which are kept outside this repository.
 
   Handlers and timers don't count if the call that set them up has returned
   by the time they run; a handler that sets off its own signal while it is
-  still running does count. What was already here is listed in
+  still running does count. What is left is listed in
   [`tools/recursion/known.txt`](../tools/recursion/known.txt), and that list
-  only gets shorter: new code follows the rule, 0.5.0 still carries what is
-  listed, and 0.5.1 empties the list.
+  only gets shorter: new code follows the rule. From 0.5.1 it names three
+  places, each of a fixed depth: `Facts::modify`, which the egg library
+  calls back and which ends after one step, and GMNB's `WidthBin` and
+  `MaxWidth`, which GTK measures and places one inside the other, two deep
+  at most (`apps/gmnb/tests/nesting.rs` holds that). The rest of the file
+  names the places where the check sees a way back through a closure (a
+  handler, a timer, a worker) whose calls don't nest, each with its reason,
+  and the few functions a theme can make run again through Luau, which Luau
+  ends.
 - Never add a limit, a lock protocol or a defensive subsystem, or make an
   architectural ruling, without the owner's approval. Ask instead.
 - Run or measure every example and side effect before offering the owner a

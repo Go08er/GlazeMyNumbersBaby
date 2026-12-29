@@ -15,6 +15,14 @@ calls crates/graphing/src/simplify/analysis.rs Facts as Analysis::modify
 # MaxWidth (apps/gmnb/src/widgets/fit.rs): Date's column holds a second
 # one around each date button and the Add or Subtract switch.
 
+# A theme can make a few of the functions GMNB gives it run again from
+# inside themselves, through a metamethod of what it passes them: print,
+# which is also gmnb.warn (crates/gmnb-theme/src/engine.rs, print_function),
+# the path methods (path.rs) and six easing functions (library.rs), 15 in
+# all. The calls go through Luau, so the check doesn't see them. Luau ends
+# them, not GMNB, with an error in the theme that it can catch. No theme
+# that comes with GMNB does it.
+
 # The check sees a way back through a closure. These calls don't nest.
 # After the paint, a timer starts the next step.
 may apps/gmnb/src/bench.rs Bench::next
