@@ -501,6 +501,35 @@ fn rules(e: &Expr, opts: CompileOptions<'_>) -> String {
     with_sliders(letters, opts, |opts| rewriting::rules(e, opts))
 }
 
+/// What the equation is solved for, and the programs its values come from.
+fn form(eq: &Equation, opts: &CompileOptions<'_>) -> String {
+    let mut out = String::new();
+    put(&mut out, eq.explicit());
+    put(&mut out, eq.implicit());
+    for c in eq.conditions().unwrap_or_default() {
+        put(&mut out, (&c.g, c.strict));
+    }
+    if let Some(b) = eq.explicit_bound() {
+        put(&mut out, (b.axis, &b.f, b.greater, b.strict));
+    }
+    match eq.compile(opts).map(|compiled| compiled.form) {
+        Ok(CompiledForm::Explicit { axis, f, .. }) => put(&mut out, (axis, f)),
+        Ok(CompiledForm::Implicit { f, .. }) => put(&mut out, f),
+        Ok(CompiledForm::Inequality {
+            field,
+            conditions,
+            bound,
+            strict,
+            ..
+        }) => {
+            let bound = bound.map(|b| (b.axis, b.f, b.greater));
+            put(&mut out, (field, conditions, bound, strict));
+        }
+        Err(error) => put(&mut out, error),
+    }
+    out
+}
+
 /// What a relation is proven by.
 fn claims(eq: &Equation, opts: CompileOptions<'_>) -> String {
     let letters = !eq.variables().is_empty();
@@ -548,6 +577,11 @@ fn steps(text: &str, unit: TrigUnit) -> Vec<(String, String)> {
         for (name, step) in STEPS.iter().filter(|(name, _)| wanted(name)) {
             out.push((format!("{name}{i}"), come_to(|| step(e, opts))));
         }
+    }
+    if wanted("form") {
+        let letters = !eq.variables().is_empty();
+        let result = || with_sliders(letters, opts, |opts| form(&eq, opts));
+        out.push(("form".into(), come_to(result)));
     }
     if wanted("solved") {
         let letters = !eq.variables().is_empty();
