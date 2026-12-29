@@ -443,9 +443,9 @@ of them, and GMNB with it.) `{}`, no paint at all, shows nothing, as
 ```
 
 - **Shadow**: `color` is required, the rest default to 0 / `false`. In
-  an element's shadow list a later shadow lies over the earlier ones of
-  its kind: the last outer shadow is on top of the other outer ones, the
-  last inset one on top of the other inset ones, and a border lies under
+  an element's shadow list, later shadows lie over earlier ones of the
+  same kind: the last outer shadow sits above the other outer ones, the
+  last inset one above the other inset ones, and a border lies under
   every inset shadow.
 - **Border** `{ width, color }` is drawn inside the element's edge and
   never changes its size. `border = false` removes a base border.
@@ -764,7 +764,7 @@ Control the base states are, unless the row says otherwise:
 | `window.font` | Font | `text.body` | Inherited by every widget, popover and dialog |
 | `window.text_halo` | Shadow list | none; see-through: `{ blur 3, bg 0.9 }, { blur 10, bg 0.75 }` | A text shadow on all text |
 | `window.raised_text_halo` | Shadow list | none | On keys, buttons, fields, the panel, cards, popovers, the sidebar; never on a disabled control |
-| `plain.background` | Fill | `base.text_scrim` | The containers text lies on straight: the memory row, radix list, bit grid, programmer and scientific toolbars, the date column, the converter's values, the graph's equations and analysis. On Date and the converters it reaches past their text into the page's margin, half of it at each edge and at most 8 px, unless it is clear; the text stays where it is |
+| `plain.background` | Fill | `base.text_scrim` | The containers text lies on straight: the memory row, radix list, bit grid, programmer and scientific toolbars, the date column, the converter's values, the graph's equations and analysis. On Date and the converters, unless clear, it reaches past the text by half of the page's margin on each edge (at most 8 px); the text stays where it is |
 | `plain.radius` | Radius | `shape.card_radius` | |
 | `scrim` | Color | black at 0.30 | The shade over what the sidebar or a sheet covers |
 | `focus` | FocusRing | `{ width 2, color accent_text, offset 2 }`; below opacity 1 its colour is moved to 9:1 from `bg`, with `edge { 1, bg }` | Every control but text fields and sliders, which draw their own. The keypad draws `edge` round its focused key |
@@ -879,8 +879,8 @@ falls back to.
 The key classes are Controls without `checked`; a toggle that is on uses
 `keys.on`. A class takes `keys`' shared values (`radius`, `padding`,
 `min_width`, `min_height`, `transition`, `icon`, and the three states)
-unless it gives its own. Of a class's `icon` only the colour counts: the
-keypad's icons take their size and stroke from `keys.icon` and
+unless it gives its own. For a class's `icon`, only the colour counts:
+the keypad's icons take their size and stroke from `keys.icon` and
 `keys.short.icon`. A key's label is drawn in its class's `font`, shrunk
 to the key's width less 8, and to 0.8 of its height; superscripts and
 subscripts are 62% of the label's size, raised 0.36 of it or lowered
@@ -891,19 +891,19 @@ down to 1.2 pixels. On a short keypad (below), labels and icons keep the
 sizes `keys.short` gives them, however low the keys; a label still
 shrinks to the key's width.
 
-On large keys the labels and icons grow, all by one factor for the
-keypad: 0.28 times a key's shorter side over the number keys' own font
+On large keys, labels and icons grow by one factor for the whole keypad:
+0.28 times a key's shorter side divided by the number keys' own font
 size, never below 1 and at most `keys.grow`. With the base look's 24 px
-numbers, growth starts at keys about 90 px on their shorter side and ends
-at about 136 px, with 38 px numbers. A grown number is rounded down to a
-multiple of `keys.grow_step`, so the numbers are held to `keys.grow`
-exactly; the other labels are rounded to the nearest step afterwards,
-and with a large step one of them can come out larger (32 px numbers,
-16 px functions, a step of 16: a C goes from 16 to 32). Icons grow by the
-same factor in whole pixels, their lines in proportion. A keypad without
-number keys never grows, and a short keypad keeps its sizes. The 0.8 of
-the key's height still holds. The built-in themes use the defaults;
-Sprinkles sets `grow_step` to one pixel of its pixel font.
+numbers, growth starts when a key's shorter side reaches about 90 px and
+ends at about 136 px, with 38 px numbers. A grown number is rounded down
+to a multiple of `keys.grow_step`, keeping numbers strictly within
+`keys.grow`; other labels are rounded to the nearest step afterwards, so
+a large step can push one past that factor (with 32 px numbers, 16 px
+functions and a step of 16, C goes from 16 to 32). Icons grow by the
+same factor in whole pixels, with their strokes in proportion. A keypad
+without number keys never grows, and a short keypad keeps its sizes. The
+0.8 of the key's height still holds. The built-in themes use the
+defaults; Sprinkles sets `grow_step` to one pixel of its pixel font.
 
 In the base look, keys have no tiles of their own: the digits share one
 plate, the operators another, and the function keys lie on the window.
@@ -992,7 +992,7 @@ calendar sits in a `popover`, and its arrows are `icon_button`s.
 | Path | Kind | Base | Notes |
 |---|---|---|---|
 | `converter.field` | Control | no background; radius 0; padding 0; `checked` changes nothing | A value's field; `checked`: the one being typed into |
-| `converter.marker` | `{ color, width, height }` or `false` | `{ accent, 36, 3 }` | A bar at the bottom left of the active field, at the bottom right in a language read from right to left |
+| `converter.marker` | `{ color, width, height }` or `false` | `{ accent, 36, 3 }` | A bar at the bottom left of the active field, or the bottom right in right-to-left languages |
 | `converter.value` | `{ size, font, checked_weight, focus }` | 38; `fonts.display` weight 300 with `{ "tnum", "ss01" }`; 500; `focus` | The two values (readouts, `role = "converter"`), shrunk to fit down to 14 |
 | `converter.symbol` | Text | 26 / 400, `fg_dim` | A currency's symbol before a value |
 | `converter.unit` | Control | min_height 34; radius `shape.radius`; background `surface2`; `text.body`; `fg`; `checked = { background accent, color on_accent }` | A unit button; `checked` while its list is open. The list is a `menu` |
@@ -1057,14 +1057,14 @@ Curve colours are `colors.series`; line width and dashes are the user's
 graph settings. The key in the graph's lower left corner (shown while part
 of the graph in view isn't certain) takes the corners, font and shadow of
 `graph.canvas.trace.bubble`, the canvas's background (the last colour if a
-gradient), `fg` for its text and a 1-pixel `border`. With checking off,
-the *Approximate* note uses the same style, guesses have the curve's full
-colour, and where a curve is too fine to draw it is solid in that colour;
-in an inequality such places take the ordinary fill. A copied graph has no
-window behind it: inside the canvas's rounded edge,
-`graph.canvas.background` (each colour of a gradient too) is copied as it
-looks over `colors.bg` taken as opaque, so a see-through canvas comes out
-solid; a solid one is copied in its own colour.
+gradient), `fg` for its text and a 1-pixel `border`. With checking off, the
+*Approximate* note uses the same style, guesses use the curve's full
+colour, and areas where a curve is too fine to draw are filled solid in
+that colour (in an inequality, they take the ordinary fill). A copied
+graph has no window behind it: inside the canvas's rounded edge,
+`graph.canvas.background` (including each colour of a gradient) is drawn
+over opaque `colors.bg`, so a see-through canvas comes out solid while a
+solid one keeps its own colour.
 
 ---------------------------------------------------------------------------
 
@@ -1372,13 +1372,13 @@ paint.
 
 | Field | Meaning |
 |---|---|
-| `text` | The value as shown, whole also where it is cut (below). |
-| `glyphs` | One per character of `text`: `{ index, x, y, w, h }`, `index` from 1. Pass them to `draw:glyph`. Where a value too long for its place is cut, a character left out has a box 0 wide, and the last one left out at each cut has the box of the ellipsis, which `draw:glyph` draws as "…". |
+| `text` | The value as shown, kept whole even where it is cut on screen (below). |
+| `glyphs` | One per character of `text`: `{ index, x, y, w, h }`, `index` from 1. Pass them to `draw:glyph`. When a long value is cut, each omitted character gets a 0-wide box, except the last omitted character at each cut, which gets the ellipsis box that `draw:glyph` draws as "…". |
 | `size` | The fitted font size. |
 | `rect` | The box round the whole value. |
 | `band` | The strip the value sits in, as wide as the readout: `rect` grown by 4 px above and below. Spread vertical gradients over this, so digits don't change colour as the number grows. |
 | `error` | The readout shows an error. |
-| `align` | `"end"` (the calculator, and the converter in a language read from right to left) or `"start"` (otherwise the converter, and the date). |
+| `align` | `"end"` (the calculator, and the converter in right-to-left languages) or `"start"` (the converter otherwise, and the date). |
 | `role` | `"calculator"`, `"converter"` or `"date"`. |
 | `change` | While a change is being shown: `{ kind, age, from }`. `kind` is `"typing"`, `"result"`, `"replace"` or `"error"`; `from` is the first glyph that differs from the old value. |
 | `previous` | The old value's `{ glyphs, size, rect }`, while `change` is there. Its glyphs carry `previous = true`. |
@@ -1434,16 +1434,16 @@ Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
   open, when `ctx` changes (the desktop turning dark, say), before the
   tiles are drawn again. Only `false` hides the option: if the function
   fails or returns anything else, the option is shown.
-- **`fine`** is the smallest change a number typed beside a slider may
-  make: with `step = 0.05, fine = 0.01, format = "percent"` the slider
-  moves by 5 %, and 43 % can be typed. The theme is then told 0.43, so
-  give `fine` only where it draws well between the steps. Without `fine`,
-  a typed number is brought onto the nearest `step`. It is above 0 and at
-  most `step`; anything else is noted, and `step` counts. (GMNB 0.5.0 and
-  older don't know it: they note that, and bring a saved 0.43 onto the
-  step.) In the field beside the slider the point and the comma are both
-  the decimal sign, in every language, and nothing groups digits; in a
-  percentage, `40` and `40%` both mean 40 %.
+- **`fine`** sets the smallest step a number typed beside a slider can
+  take: with `step = 0.05, fine = 0.01, format = "percent"`, the slider
+  moves by 5 %, while 43 % can be typed. The theme then receives 0.43, so
+  set `fine` only when the theme draws well between steps. Without
+  `fine`, typed numbers snap to the nearest `step`. `fine` must be above
+  0 and at most `step`; anything else is noted and `step` is used
+  instead. (GMNB 0.5.0 and older ignore `fine` with a note, snapping a
+  saved 0.43 to `step`.) In the slider's field, both the point and the
+  comma are the decimal sign in every language, nothing groups digits,
+  and for percentages `40` and `40%` both mean 40 %.
 - **`actions`** are small buttons at the end of an option's row. A
   `choice` with a `preview` and a `note` aren't rows: theirs are a line
   of buttons under the grid of tiles or the note, at its end. Any type
@@ -1487,8 +1487,9 @@ and Window (Background opacity, Vulkan acceleration).
 - `theme_options[id]` holds only what the user changed. A saved value that
   no longer fits its option (the wrong type, a choice that is gone, a
   colour that isn't one) is ignored and the default used; a slider's
-  number outside its range is brought to the nearer end, and any onto its
-  step or its `fine`. Options the theme no longer has are kept.
+  number outside its range is brought to the nearer end, and any saved
+  number is brought onto its step or its `fine`. Options the theme no
+  longer has are kept.
 
 ## The `gmnb` library
 
