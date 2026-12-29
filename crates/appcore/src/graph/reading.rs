@@ -159,7 +159,9 @@ impl Source<'_> {
             pos = span.end;
         }
         changed.extend(&self.text[pos..]);
-        Equation::parse_with(&changed, eq.parse_options()).is_ok()
+        Equation::parse_with(&changed, eq.parse_options()).is_ok_and(|parsed| {
+            parsed.reading().calls.iter().all(|c| c.alternative.is_none())
+        })
     }
 
     /// A decimal alternative, preserving even insignificant zeros.
@@ -208,8 +210,19 @@ impl Source<'_> {
             let number = self.number(alt.clone());
             let left = self.quote(call.span.start..alt.start);
             let right = self.quote(alt.end..call.span.end);
+            let end = self.text[..alt.start].iter().rposition(|c| !c.is_whitespace()).map_or(0, |i| i + 1);
             let edit = if !self.comma || right.starts_with(';') {
                 format!("{left}{number}{right}")
+            } else if self.bare_function(end).is_some() {
+                // In min(log 2,8), log (2,8) would *still* take two
+                // inputs. Keep the decimal inside a group of its own.
+                if matches!(right.as_str(), ")" | "}" | "x)" | "x}") {
+                    let (factor, close) = right.split_at(right.len() - 1);
+                    format!("{}(({number}){factor}){close}", left.trim_end())
+                } else {
+                    // The plus keeps a longer bare argument bare.
+                    format!("{left}+({number}){right}")
+                }
             } else {
                 format!("{left}({number}){right}")
             };
@@ -287,43 +300,78 @@ impl Source<'_> {
     ) -> (String, &'static str, String) {
         let before = &self.text[..span.start];
         let product = parts.join("*") + suffix;
-        let mut start = before.len();
-        while start > 0 && before[start - 1].is_whitespace() {
-            start -= 1;
-        }
-        let end = start;
-        while start > 0 && before[start - 1].is_alphabetic() {
-            start -= 1;
-        }
-        let name: String = before[start..end].iter().collect();
-        if graphing::ast::Func::from_name(&name).is_some() {
-            span.start = start;
+        let end = before.iter().rposition(|c| !c.is_whitespace()).map_or(0, |i| i + 1);
+        let simple = self.text.get(span.end).is_none_or(|c| matches!(c, ')' | '}' | '+' | '-' | '−' | '*' | '/' | ',' | ';'));
+        if simple && let Some((at, name)) = self.bare_function(end) {
+            span.start = at;
             return (
                 format!("{name}({digits})"),
                 "Or type",
                 format!("{name}({product})"),
             );
         }
-        if end > 0 && matches!(before[end - 1], '/' | '÷' | '^') {
+        // A space before the parenthesized factor also keeps the old
+        // boundary in a denominator, an exponent or a longer bare call.
+        let mut factors = parts[0].to_string();
+        for part in &parts[1..] {
+            factors.push_str(&format!(" ({part})"));
+        }
+        factors.push_str(suffix);
+        if simple && end > 0 && matches!(before[end - 1], '/' | '÷' | '^') {
             let op = before[end - 1];
-            start = end - 1;
-            while start > 0 && before[start - 1].is_alphanumeric() {
+            let mut start = end - 1;
+            while start > 0 && before[start - 1].is_whitespace() {
                 start -= 1;
             }
-            let prefix: String = before[start..end].iter().collect();
+            let left = start;
+            while start > 0 && (before[start - 1].is_alphanumeric()
+                || before[start - 1] == '.'
+                || self.reading.decimals.binary_search(&(start - 1)).is_ok())
+            {
+                start -= 1;
+            }
+            if left == start {
+                return (digits.into(), "Or type", factors);
+            }
+            let mut prefix: String = before[start..left].iter().collect();
+            prefix.push(op);
             span.start = start;
             let value = if op == '^' {
                 format!("{prefix}{digits}")
             } else {
                 format!("{prefix}({digits})")
             };
-            let mut edit = format!("{prefix}{}", parts[0]);
-            for part in &parts[1..] {
-                edit.push_str(&format!(" ({part})"));
-            }
-            return (value, "Or type", edit + suffix);
+            return (value, "Or type", prefix + &factors);
         }
-        (digits.into(), "For a product type", product)
+        if end == 0 || matches!(before[end - 1], '(' | '{' | ',' | ';' | '=' | '+' | '-' | '−' | '*') {
+            (digits.into(), "For a product type", product)
+        } else {
+            (digits.into(), "Or type", factors)
+        }
+    }
+
+    /// A name just before the first digit. The numeric base in log_2
+    /// belongs to the name here, while infix mod takes two arguments.
+    fn bare_function(&self, end: usize) -> Option<(usize, String)> {
+        let mut start = end;
+        while start > 0 && self.text[start - 1].is_ascii_digit() {
+            start -= 1;
+        }
+        if start < end {
+            start = start.checked_sub(4)?;
+            if self.text[start..start+4] != ['l','o','g','_'] {
+                return None;
+            }
+        } else {
+            while start > 0 && self.text[start - 1].is_alphabetic() {
+                start -= 1;
+            }
+            let name: String = self.text[start..end].iter().collect();
+            if graphing::ast::Func::from_name(&name)?.arity().0 != 1 {
+                return None;
+            }
+        }
+        Some((start, self.text[start..end].iter().collect()))
     }
 }
 
@@ -347,6 +395,8 @@ mod tests {
             ("max(1,5)", "Read as max(1;5). Try max((1,5))"),
             ("min(1,2,3)", "Read as min(1;2;3). Try min(1,2;3)"),
             ("log(2,8x)", "Read as log(2;8x). Try log((2,8)x)"),
+            ("min(log 2,8)", "Read as min(log 2;8). Try min(log((2,8)))"),
+            ("min(sin 1,5x)", "Read as min(sin 1;5x). Try min(sin((1,5)x))"),
             ("max(1,5;log(2,8))", "Log base 2 of 8. For 2,8 type log((2,8))"),
             ("log(2,8)+min(1,5)", "Read as log(2;8) and min(1;5). Try (2,8)"),
             ("root(8,5,3)", "Use root(8,5;3) or root(8;5,3)"),
@@ -359,6 +409,10 @@ mod tests {
             ("log(2 000,8)", "Read as log(2000;8). Try log((2000,8))"),
             ("1/2 500x", "Read as 1/(2500x). Or type 1/2 (500)x"),
             ("sin 2 500", "Read as sin(2500). Or type sin(2*500)"),
+            ("log_2 8 000", "Read as log_2(8000). Or type log_2(8*000)"),
+            ("1.25 / 2 500", "Read as 1.25/(2500). Or type 1.25/2 (500)"),
+            ("sin 2 500x^2", "Read as 2500x. Or type 2 (500)x"),
+            ("8 mod 2 500", "Read as 2500. Or type 2 (500)"),
             ("x^2 500", "Read as x^2500. Or type x^2 (500)"),
             ("log(2,8)+1/0", "Cannot divide by zero"),
         ] {
