@@ -755,10 +755,13 @@ pub mod converter {
     /// `layout.converter.margin`: left and right, top and bottom.
     pub const MARGIN_X: f32 = 12.0;
     pub const MARGIN_Y: f32 = 6.0;
-    /// `layout.converter.keypad_width`.
-    pub const KEYPAD_W: f32 = 300.0;
     /// The wide window's space between the values and the keypad.
     pub const WIDE_GAP: f32 = 20.0;
+    /// `layout.converter.keypad_width = "half"`: two equal columns
+    /// (UnitConverter.xaml:333-334). `page` is the width inside the margins.
+    pub fn keypad_w(page: f32, gap: f32) -> f32 {
+        ((page - gap) / 2.0).round()
+    }
     /// The narrow keypad: its share of the page at most, what [`needed`]
     /// leaves it, and its least and greatest heights.
     pub const PAD_SHARE: f32 = 0.5;

@@ -795,8 +795,14 @@ impl ConverterPage {
         if wide {
             self.layout.set_orientation(gtk::Orientation::Horizontal);
             self.layout.set_spacing(gap_wide.round() as i32 - end);
-            let pad_w = style.number("layout.converter.keypad_width").round() as i32;
-            self.keypad_bin.set_width(pad_w);
+            let pad_w = match style.get("layout.converter.keypad_width") {
+                Some(Value::Number(width)) => (*width as f32).round(),
+                _ => {
+                    let page = w as f32 - m.left.round() - m.right.round();
+                    mc::keypad_w(page, gap_wide.round())
+                }
+            };
+            self.keypad_bin.set_natural_width(pad_w as i32);
             self.keypad_bin.set_vexpand(true);
         } else {
             self.layout.set_orientation(gtk::Orientation::Vertical);

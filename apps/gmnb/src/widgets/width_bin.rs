@@ -2,9 +2,8 @@
 //! between narrow and wide layouts. Layout changes are deferred to an idle
 //! callback so the widget tree is never mutated mid-allocation.
 //!
-//! `FixedBin` — a bin exactly as high, or as wide, as its page says, whatever
-//! its child would ask: the readout is `display.heights` high, the side
-//! panel `layout.calculator.panel_width` wide.
+//! `FixedBin` — a bin whose page sets its height (the readout), width
+//! (the side panel) or natural width (the converter's keypad).
 
 use std::cell::{Cell, RefCell};
 
@@ -16,6 +15,13 @@ type WidthFn = Box<dyn Fn(i32)>;
 /// How much of their widths a [`Strip`]'s sharing slots have, from the
 /// strip's width.
 type ShareOf = fn(f32) -> f32;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Size {
+    Height(i32),
+    Width(i32),
+    NaturalWidth(i32),
+}
 
 mod imp {
     use super::*;
@@ -80,8 +86,7 @@ mod imp {
     #[derive(Default)]
     pub struct FixedBin {
         /// `None`: the child's own.
-        pub width: Cell<Option<i32>>,
-        pub height: Cell<Option<i32>>,
+        pub(super) size: Cell<Option<Size>>,
     }
 
     #[glib::object_subclass]
@@ -101,18 +106,23 @@ mod imp {
 
     impl WidgetImpl for FixedBin {
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            let fixed = match orientation {
-                gtk::Orientation::Horizontal => self.width.get(),
-                _ => self.height.get(),
-            };
-            match (fixed, self.obj().first_child()) {
-                (Some(n), _) => (n, n, -1, -1),
-                (None, Some(child)) => {
-                    let (min, nat, _, _) = child.measure(orientation, for_size);
-                    (min, nat, -1, -1)
-                }
-                (None, None) => (0, 0, -1, -1),
+            let size = self.size.get();
+            match (orientation, size) {
+                (gtk::Orientation::Horizontal, Some(Size::Width(n)))
+                | (gtk::Orientation::Vertical, Some(Size::Height(n))) => return (n, n, -1, -1),
+                _ => {}
             }
+            let Some(child) = self.obj().first_child() else {
+                return (0, 0, -1, -1);
+            };
+            let (min, nat, ..) = child.measure(orientation, for_size);
+            if orientation == gtk::Orientation::Horizontal
+                && let Some(Size::NaturalWidth(w)) = size
+            {
+                // A theme may ask for even less than the child's minimum.
+                return (min.min(w), w, -1, -1);
+            }
+            (min, nat, -1, -1)
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -363,18 +373,23 @@ impl FixedBin {
     /// The bin's height, which its child is given whole; its width is the
     /// child's own.
     pub fn set_height(&self, height: i32) {
-        self.fix(None, Some(height.max(0)));
+        self.fix(Size::Height(height.max(0)));
     }
 
     /// The bin's width, which its child is given whole; its height is the
     /// child's own.
     pub fn set_width(&self, width: i32) {
-        self.fix(Some(width.max(0)), None);
+        self.fix(Size::Width(width.max(0)));
     }
 
-    fn fix(&self, width: Option<i32>, height: Option<i32>) {
-        let imp = self.imp();
-        if (imp.width.replace(width), imp.height.replace(height)) != (width, height) {
+    /// As wide as requested, but able to shrink with the window before
+    /// the page has had a chance to lay itself out again.
+    pub fn set_natural_width(&self, width: i32) {
+        self.fix(Size::NaturalWidth(width.max(0)));
+    }
+
+    fn fix(&self, size: Size) {
+        if self.imp().size.replace(Some(size)) != Some(size) {
             self.queue_resize();
         }
     }

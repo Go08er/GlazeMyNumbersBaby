@@ -598,9 +598,11 @@ pub static ROWS: &[Row] = &[
     row("layout.converter.gap_wide", SIZE, |_| {
         px(metrics::converter::WIDE_GAP)
     }),
-    row("layout.converter.keypad_width", SIZE, |_| {
-        px(metrics::converter::KEYPAD_W)
-    }),
+    row(
+        "layout.converter.keypad_width",
+        Kind::PxOr("half", 0.0, f64::INFINITY),
+        |_| Value::Word("half"),
+    ),
     row("layout.date.margin", Kind::Spacing, |_| {
         use metrics::date::{MARGIN_X, MARGIN_Y};
         spacing(MARGIN_Y, MARGIN_X, MARGIN_Y, MARGIN_X)

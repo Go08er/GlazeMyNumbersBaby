@@ -321,7 +321,8 @@ fn the_values_about_equal_are_in_view() {
     let bg = pixel(&after, 320, 70);
     let bar = (60..80).any(|y| (340..360).any(|x| pixel(&after, x, y) != bg));
     assert!(!bar, "a scroll bar");
-    let wide = bands(&picture("12.5", "760x600"), 22);
+    // A 416 px column fits all the values in five rows.
+    let wide = bands(&picture("12.5", "876x600"), 22);
     assert_eq!(wide.iter().filter(is_value).count(), 5, "{wide:?}");
 }
 
@@ -369,11 +370,11 @@ fn the_values_are_at_the_right_in_a_language_read_that_way() {
     }
     let arabic = [("LC_ALL", "ar_EG.UTF-8")];
     // The first value's line and the marker under it (narrow; the values'
-    // half of a wide window ends at 568).
+    // column of the wide window ends at 440).
     for (mode, size, end) in [
         ("volume", "360x600", 360),
         ("currency", "360x600", 360),
-        ("volume", "900x640", 580),
+        ("volume", "900x640", 452),
     ] {
         let [left, right] =
             [&[][..], &arabic].map(|more| pictured(&display, "rtl", mode, "12.5", size, more));
@@ -1971,6 +1972,36 @@ fn a_function_key_reads_over_a_background_whose_style_failed() {
     ));
 }
 
+/// Equal columns beside one another (UnitConverter.xaml:333-334). The
+/// keypad's share mustn't keep the window from narrowing in one step.
+#[test]
+fn the_converter_keypad_has_half_the_page_and_can_shrink() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    // The two keys of the top row give the keypad's outside edges.
+    let row = "across:Clear entry (Esc);across:Backspace";
+    let steps = format!("laidout;{row};size:360x600;{row}");
+    let more = [("GMNB_MODE", "length"), ("GMNB_SIZE", "1280x768")];
+    let said = stepped(&display, "converter-width", &steps, &more);
+    let edges: Vec<i32> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: across "))
+        .flat_map(|l| l.split_whitespace().take(2))
+        .map(|x| x.parse::<f32>().unwrap().round() as i32)
+        .collect();
+    let [left, _, _, right, narrow_left, _, _, narrow_right] = edges[..] else {
+        panic!("{said}");
+    };
+    // A small compositor may give less than 1280. From the width it
+    // gave, allow the keypad the odd pixel after the margin and gap.
+    let values = left - 12 - 20;
+    let keypad = right - left;
+    assert!((0..=1).contains(&(keypad - values)), "{said}");
+    assert_eq!((narrow_left, narrow_right), (12, 348), "{said}");
+}
+
 /// On large keys the labels and icons are larger, and back at their own size
 /// as the keys are small again: a number, CE and Backspace's icon. (Length's
 /// keypad has large keys in a window that fits a small screen.)
@@ -1995,7 +2026,7 @@ fn labels_grow_with_their_keys() {
         })
         .collect();
     let own = ["24.0", "17.0", "24.0"];
-    assert_eq!(sizes, [own, ["27.0", "19.0", "27.0"], own], "{said}");
+    assert_eq!(sizes, [own, ["29.0", "21.0", "29.0"], own], "{said}");
 }
 
 #[test]

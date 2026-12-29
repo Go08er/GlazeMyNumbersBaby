@@ -414,11 +414,12 @@ impl ConvPage {
 
     // ------------------------------------------------------------ view
 
-    pub fn view(&mut self, f: &mut Frame, area: Rect) {
+    /// The values and the keypad, side by side or one above the other.
+    fn layout(&self, area: Rect) -> (Rect, Rect) {
         let wide = area.w >= WIDE;
         let area = area.inset_xy(mc::MARGIN_X, mc::MARGIN_Y);
-        let (values, pad) = if wide {
-            let (p, v) = area.take_right(mc::KEYPAD_W);
+        if wide {
+            let (p, v) = area.take_right(mc::keypad_w(area.w, mc::WIDE_GAP));
             (v.take_left(v.w - mc::WIDE_GAP).0, p)
         } else {
             // The keypad gives up height (down to a minimum) before the
@@ -433,7 +434,11 @@ impl ConvPage {
                 .clamp(mc::PAD_MIN_H, mc::PAD_MAX_H);
             let (p, v) = area.take_bottom(pad_h);
             (v.take_top(v.h - mc::NARROW_GAP).0, p)
-        };
+        }
+    }
+
+    pub fn view(&mut self, f: &mut Frame, area: Rect) {
+        let (values, pad) = self.layout(area);
         self.values(f, values);
         self.keypad(f, pad);
     }
@@ -1152,6 +1157,15 @@ mod tests {
                 assert_eq!(seen(&mut page, w, h).0, 0.0, "{w}x{h}, {status:?}");
             }
         }
+    }
+
+    /// Two equal columns in a wide window (UnitConverter.xaml:333-334).
+    #[test]
+    fn the_keypad_has_half_the_page_beside_the_values() {
+        let top = appcore::metrics::window::HEADER_H;
+        let (values, pad) = weights().layout(Rect::new(0.0, top, 1280.0, 768.0 - top));
+        assert_eq!((values.w, pad.w), (618.0, 618.0));
+        assert_eq!(pad.x - values.right(), mc::WIDE_GAP);
     }
 
     /// The values are as wide as GMNB's, whose text takes whole pixels: the

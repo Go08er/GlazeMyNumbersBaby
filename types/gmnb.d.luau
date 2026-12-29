@@ -263,7 +263,7 @@ export type IconLines = { stroke: number?, taper: number? }
 -- The space around and between a page's parts, in pixels.
 export type Layout = {
 	calculator: { margin: Spacing?, gap: number?, panel_width: number?, panel_margin: Spacing? }?,
-	converter: { margin: Spacing?, gap: number?, gap_wide: number?, keypad_width: number? }?,
+	converter: { margin: Spacing?, gap: number?, gap_wide: number?, keypad_width: (number | "half")? }?,
 	date: { margin: Spacing?, gap: number?, max_width: number? }?,
 	graph: { margin: Spacing?, gap: number?, side_width: number?, pad_height: number? }?,
 }
