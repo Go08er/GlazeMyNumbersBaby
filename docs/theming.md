@@ -764,7 +764,7 @@ Control the base states are, unless the row says otherwise:
 | `window.font` | Font | `text.body` | Inherited by every widget, popover and dialog |
 | `window.text_halo` | Shadow list | none; see-through: `{ blur 3, bg 0.9 }, { blur 10, bg 0.75 }` | A text shadow on all text |
 | `window.raised_text_halo` | Shadow list | none | On keys, buttons, fields, the panel, cards, popovers, the sidebar; never on a disabled control |
-| `plain.background` | Fill | `base.text_scrim` | The containers text lies on straight: the memory row, radix list, bit grid, programmer and scientific toolbars, the date column, the converter's values, the graph's equations and analysis |
+| `plain.background` | Fill | `base.text_scrim` | The containers text lies on straight: the memory row, radix list, bit grid, programmer and scientific toolbars, the date column, the converter's values, the graph's equations and analysis. On Date and the converters it reaches past their text into the page's margin, half of it at each edge and at most 8 px, unless it is clear; the text stays where it is |
 | `plain.radius` | Radius | `shape.card_radius` | |
 | `scrim` | Color | black at 0.30 | The shade over what the sidebar or a sheet covers |
 | `focus` | FocusRing | `{ width 2, color accent_text, offset 2 }`; below opacity 1 its colour is moved to 9:1 from `bg`, with `edge { 1, bg }` | Every control but text fields and sliders, which draw their own. The keypad draws `edge` round its focused key |
@@ -1044,7 +1044,7 @@ The canvas, drawn on screen and again for *Copy image*:
 | `graph.canvas.grid_major` | Color | `fg` at 0.11 dark / 0.13 light |
 | `graph.canvas.axis` | `{ color, width }` | `fg` at 0.55, 1.3 |
 | `graph.canvas.label` | Text | 11 / 400, `fg_dim` |
-| `graph.canvas.outline` | Border or `false` | `false`. A soft edge under the curves and a fainter one under the axes. The same colour backs the numbers and stripes. All outlines go under all curves. |
+| `graph.canvas.outline` | Border or `false` | `false`. A soft edge under the curves and a fainter one under the axes. The same colour backs the numbers and stripes. All outlines go under all curves. While the graph moves the edge under the curves rests, and it comes back once the graph stops; tracing keeps it, and a copy always has it. |
 | `graph.canvas.fill_opacity` | number | 0.18 (shaded inequalities) |
 | `graph.canvas.glow` | `{ blur, width, opacity }` or `false` | `false`. Under each curve, a copy `width` × as thick, blurred by `blur` px, at `opacity`. |
 | `graph.canvas.trace.hair_opacity` | number | 0.45: the cross-hair, in the curve's colour |
