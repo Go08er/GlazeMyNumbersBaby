@@ -22,7 +22,8 @@ pub(super) enum Bound {
     Sum(Poly),
     /// The least alone of a sum.
     Least(Least),
-    Product(Mono),
+    /// A product, and the atoms in it.
+    Product(Mono, Vec<usize>),
     /// c^u for a c > 1, by its u.
     Exponential(Expr),
     /// This to a constant power with odd numerator and denominator, above
@@ -83,8 +84,8 @@ impl Rewriter<'_> {
                 [low, minus_high, ..] => Is((low.0.take(), negated(std::mem::take(minus_high)).1)),
             },
             Bound::Least(least) => self.least_by_terms(least, ends.pop()),
-            Bound::Product(m) => match m.factors().nth(ends.len()) {
-                Some((n, _)) => Ask(Bound::Atom(n)),
+            Bound::Product(m, atoms) => match atoms.get(ends.len()) {
+                Some(n) => Ask(Bound::Atom(*n)),
                 None => Is(self.ends_of_product(m, std::mem::take(ends))),
             },
             Bound::Exponential(u) => match ends.pop() {
@@ -145,7 +146,8 @@ impl Rewriter<'_> {
         }
         while let Some((m, c)) = l.left.last() {
             if !m.is_one() {
-                return Ask(Bound::Product(m.clone()));
+                let atoms = m.factors().map(|(n, _)| n).collect();
+                return Ask(Bound::Product(m.clone(), atoms));
             }
             let number = End::new(c.clone(), truth(true));
             if number.and_then(|end| l.sum.add(end)).is_none() {
