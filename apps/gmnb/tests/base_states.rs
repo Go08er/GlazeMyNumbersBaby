@@ -1775,12 +1775,12 @@ fn the_switches_and_the_calendar_take_windows_keys() {
     assert_eq!(got[0][..2], ["focus Equations", "on Equations"]);
     assert_eq!(
         got[1][..2],
-        ["focus Graph", "on Graph, Stop checking graphs"]
+        ["focus Graph", "on Stop checking graphs, Graph"]
     );
     assert_ne!(got[2][0], "focus Equations");
     assert_eq!(
         got[3][..2],
-        ["focus Graph", "on Graph, Stop checking graphs"]
+        ["focus Graph", "on Stop checking graphs, Graph"]
     );
 
     let steps = "focus:wc-toggle-group;focuskeys:{down};state;focuskeys:{ctrl+home};state;\
