@@ -1261,6 +1261,25 @@ fn the_variable_field_reads_in_the_language() {
     });
 }
 
+/// Escape in the variable's field puts its value back in place of what is
+/// typed, which leaving the field then doesn't take; Up goes on from what
+/// is typed.
+#[test]
+fn escape_puts_a_variables_value_back() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let steps = "varfocus;vartype:2;varenter;var;\
+                 varfocus;vartype:7;focuskeys:{escape};var;tab;var;\
+                 varfocus;vartype:5;varup;var";
+    let english = [("LANG", "en_US.UTF-8")];
+    assert_eq!(
+        variable_steps(&display, "escape", steps, &english),
+        ["2 2", "2 2", "2 2", "5.1 5.1"]
+    );
+}
+
 /// The bounds in Graph options are read in the language too, and shown in it:
 /// X-Min typed with either point, then read again.
 #[test]

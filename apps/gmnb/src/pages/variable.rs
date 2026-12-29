@@ -6,8 +6,13 @@
 //! (gtkspinbutton.c:1063, :1584 in GTK 4.24.1), so a value with more
 //! decimals than it shows would change then, with nothing typed.
 
+use std::rc::Rc;
+
 use appcore::variable::{committed, shown};
 use gtk::prelude::*;
+use gtk::{gdk, glib};
+
+use crate::undo::FieldUndo;
 
 /// Makes `field` write its value as [`shown`] has it, in place of GTK's
 /// `%.3f` (always `.` in the C numeric locale GMNB runs in). Connected
@@ -23,7 +28,7 @@ pub fn write_in_language(field: &gtk::SpinButton, language_separator: char) {
         if field.text() != text {
             field.set_text(&text);
         }
-        gtk::glib::Propagation::Stop
+        glib::Propagation::Stop
     });
 }
 
@@ -45,4 +50,31 @@ pub fn read_in_language(field: &gtk::SpinButton, language_separator: char) {
     // set one the handler never wrote: gtkspinbutton.c:2527, 2541-2546.)
     field.set_update_policy(gtk::SpinButtonUpdatePolicy::IfValid);
     field.connect_input(move |field| Some(committed(&field.text(), language_separator).ok_or(())));
+}
+
+/// Makes Escape put `field`'s value back in place of what is typed in it.
+/// With nothing typed it stays the page's key. (GTK's spin button knows
+/// Escape only in a table's cell: gtkspinbutton.c:725 in GTK 4.24.1.)
+pub fn escape_puts_back(field: &gtk::SpinButton, undo: &Rc<FieldUndo>, language_separator: char) {
+    let keys = gtk::EventControllerKey::new();
+    // Before what holds the field, whose Escape closes something.
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let undo = undo.clone();
+    keys.connect_key_pressed(move |keys, key, _, mods| {
+        use gdk::ModifierType as M;
+        let held = M::CONTROL_MASK | M::ALT_MASK | M::SHIFT_MASK | M::SUPER_MASK;
+        let field = keys.widget().and_downcast::<gtk::SpinButton>();
+        let Some(field) = field.filter(|_| key == gdk::Key::Escape && !mods.intersects(held))
+        else {
+            return glib::Propagation::Proceed;
+        };
+        let text = shown(field.value(), language_separator);
+        if field.text() == text {
+            return glib::Propagation::Proceed;
+        }
+        undo.write(&text);
+        field.select_region(0, -1);
+        glib::Propagation::Stop
+    });
+    field.add_controller(keys);
 }

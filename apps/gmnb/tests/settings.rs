@@ -65,7 +65,17 @@ fn run(display: &Path, env: &[(&str, &str)], ms: u64) -> String {
 /// where `GMNB_FOCUS` put the focus waited a fixed 3.5 s, which a loaded
 /// machine sometimes needed more than.
 fn run_until(display: &Path, env: &[(&str, &str)], ms: u64, until: Option<&str>) -> String {
-    let profile = Profile::new("run");
+    run_in(&Profile::new("run"), display, env, ms, until)
+}
+
+/// [`run_until`] in `profile`, which another run may have used before.
+fn run_in(
+    profile: &Profile,
+    display: &Path,
+    env: &[(&str, &str)],
+    ms: u64,
+    until: Option<&str>,
+) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gmnb"));
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().to_string();
@@ -312,6 +322,214 @@ fn an_options_texts_show_as_the_theme_wrote_them() {
         "the drop-down shows {:?}",
         rows[1]
     );
+}
+
+/// What the field with the focus showed at each `fieldtext`.
+fn field_texts(err: &str) -> Vec<&str> {
+    err.lines()
+        .filter_map(|l| l.strip_prefix("GMNB_STEPS: fieldtext "))
+        .map(|l| l.split(" | ").next().unwrap_or(l))
+        .collect()
+}
+
+/// The number beside a slider of Settings can be typed. It counts on Enter
+/// and as the focus leaves; until then nothing changes, and Escape puts the
+/// old one back. With its unit or without, comma or dot; out of range it is
+/// the nearest end, and what is no number changes nothing. Up and Down move
+/// it by the slider's step. What is typed is what is saved.
+#[test]
+fn a_number_typed_beside_a_slider() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let typed = |field: &str, keys: &[&str], then: &str| {
+        let mut steps = format!("settings;wait:1500;focus:{field}");
+        for keys in keys {
+            steps += &format!(";focuskeys:{keys};fieldtext");
+        }
+        steps += &format!(";{then};wait:800;quit");
+        let profile = Profile::new("typed");
+        let err = run_in(
+            &profile,
+            &display,
+            &[("GMNB_SIZE", "500x700"), ("GMNB_STEPS", &steps)],
+            60_000,
+            None,
+        );
+        let saved = std::fs::read_to_string(profile.path("config/gmnb/settings.json"));
+        (err, saved.unwrap_or_default())
+    };
+    let saves = |saved: &str, what: &str| {
+        let plain: String = saved.split_whitespace().collect();
+        assert!(plain.contains(what), "no {what} in {saved}");
+    };
+
+    let (err, saved) = typed(
+        "wc-opacity-field",
+        &[
+            "43{enter}",
+            "4",
+            "{escape}",
+            "{up}",
+            "{down}",
+            "60%{enter}",
+            "300{enter}",
+            "4o{enter}",
+            "2,5{enter}",
+            "37.4{enter}",
+            "52",
+        ],
+        "tab",
+    );
+    assert_eq!(
+        field_texts(&err),
+        [
+            "43%", "4", "43%", "48%", "43%", "60%", "100%", "100%", "10%", "37%", "52"
+        ],
+        "{err}"
+    );
+    // The last one by the focus leaving.
+    saves(&saved, "\"background_opacity\":0.52");
+
+    let (err, saved) = typed(
+        "wc-precision-field",
+        &[
+            "20{enter}",
+            "{up}",
+            "25{enter}",
+            "off{enter}",
+            "3{enter}",
+            "9,6{enter}",
+        ],
+        "tab;fieldtext:wc-precision-field",
+    );
+    assert_eq!(
+        field_texts(&err),
+        ["20", "Off", "20", "Off", "5", "10", "10"],
+        "{err}"
+    );
+    // Selected by Enter, and not marked any more once the focus is out.
+    let last = err.lines().rfind(|l| l.contains("STEPS: fieldtext"));
+    assert_eq!(last, Some("GMNB_STEPS: fieldtext 10 | "), "{err}");
+    saves(&saved, "\"literal_digits\":10");
+}
+
+/// A theme's slider with `fine` keeps a number typed between its steps,
+/// after a restart too, and Up and Down go on from it by a step; the slider
+/// itself keeps to its steps. A theme loaded
+/// again meanwhile builds the rows anew: the field typed in keeps its text,
+/// the focus and the caret (43 with the caret before the 3, then Backspace,
+/// was 4), and so does one with nothing typed (a 4 before its 3% was 4%).
+#[test]
+fn a_number_typed_between_the_steps_of_a_themes_slider() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new("fine");
+    let folder = theme.path("theme");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("theme.luau"),
+        r#"return { api = 1, name = "Fine", options = {
+	{ id = "shade", type = "slider", label = "Shade", min = 0, max = 1,
+	  step = 0.05, fine = 0.01, default = 0.6, format = "percent" },
+} }"#,
+    )
+    .unwrap();
+    let profile = Profile::new("between");
+    let run = |steps: &str| {
+        let env = [
+            ("GMNB_THEME", ""),
+            ("GMNB_THEME_DIR", folder.to_str().unwrap()),
+            ("GMNB_SIZE", "500x700"),
+            ("GMNB_STEPS", steps),
+        ];
+        run_in(&profile, &display, &env, 60_000, None)
+    };
+    let shows = |err: &str| -> Vec<String> {
+        err.lines()
+            .filter_map(|l| l.strip_prefix("GMNB_STEPS: optiontext Shade | "))
+            .map(str::to_string)
+            .collect()
+    };
+    let err = run(
+        "settings;wait:1500;optiontext;slide:wc-option-slider:0.44;optiontext;\
+         focus:wc-option-field;focuskeys:43{enter};optiontext;\
+         focuskeys:{up};fieldtext;focuskeys:{down}{down};fieldtext;focuskeys:{up};\
+         focuskeys:7;press:wc-reload-theme;wait:1500;fieldtext;focuskeys:{escape};\
+         focuskeys:43{left};press:wc-reload-theme;wait:1500;\
+         focuskeys:{backspace}{enter};fieldtext;focuskeys:{left};press:wc-reload-theme;\
+         wait:1500;focuskeys:4{enter};fieldtext;wait:800;quit",
+    );
+    assert_eq!(shows(&err), ["60%", "45%", "43%"], "{err}");
+    assert_eq!(field_texts(&err), ["48%", "38%", "7", "3%", "43%"], "{err}");
+    let err = run("settings;wait:1500;optiontext;quit");
+    assert_eq!(shows(&err), ["43%"], "after a restart: {err}");
+}
+
+/// A number half typed as the theme's file changes and is loaded again. For
+/// a slider that is another one now (in percent before, a plain number
+/// after) it is gone, and the field shows its value: 7 meant 7%. In a row
+/// that the theme now hides nothing is typed, nor saved.
+#[test]
+fn a_number_half_typed_as_its_slider_becomes_another() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let theme = Profile::new("changes");
+    let file = theme.path("theme.luau");
+    let write = |file: &Path, more: &str| {
+        let luau = format!(
+            r#"return {{ api = 1, name = "Changes", options = {{
+	{{ id = "shade", type = "slider", label = "Shade", min = 0, max = 1,
+	  step = 0.05, fine = 0.01, default = 0.6{more} }},
+}} }}"#
+        );
+        std::fs::write(file, luau).unwrap();
+    };
+    write(&file, r#", format = "percent""#);
+    let profile = Profile::new("half-typed");
+    let settings = profile.path("config/gmnb/settings.json");
+    let saved = |value: &str| {
+        let text = std::fs::read_to_string(&settings).unwrap_or_default();
+        text.contains(value)
+    };
+    let steps = "settings;wait:1500;focus:wc-option-field;\
+         focuskeys:43{enter};focuskeys:7;wait:2500;press:wc-reload-theme;wait:1500;fieldtext;\
+         focuskeys:0.52{enter};focuskeys:0.7;wait:2500;press:wc-reload-theme;wait:1500;\
+         fieldtext:wc-option-field;focused;wait:800;quit";
+    let env = [
+        ("GMNB_THEME", ""),
+        ("GMNB_THEME_DIR", theme.0.to_str().unwrap()),
+        ("GMNB_SIZE", "500x700"),
+        ("GMNB_STEPS", steps),
+    ];
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let err = std::thread::scope(|s| {
+        // The file changes a second after each number is saved, once the
+        // next one is half typed.
+        s.spawn(|| {
+            for (number, more) in [
+                ("0.43", ""),
+                ("0.52", ", visible = function() return false end"),
+            ] {
+                while !saved(number) && !over.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                std::thread::sleep(Duration::from_secs(1));
+                write(&file, more);
+            }
+        });
+        let err = run_in(&profile, &display, &env, 60_000, None);
+        over.store(true, Ordering::Relaxed);
+        err
+    });
+    assert_eq!(field_texts(&err), ["0.43", "0.52"], "{err}");
+    assert!(!err.contains("GMNB_STEPS: focus none"), "{err}");
+    assert!(saved("0.52"), "{err}");
 }
 
 /// In a narrow window the open History sheet keeps the keyboard's focus:

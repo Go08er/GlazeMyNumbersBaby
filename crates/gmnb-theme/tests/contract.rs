@@ -937,6 +937,75 @@ fn aurora_takes_the_options_saved_for_the_one_before() {
     assert_eq!(default, own.map(|(id, v)| (id.to_string(), v)).into());
 }
 
+/// A slider's saved number is told the theme on a step of `step`; with
+/// `fine`, on one of `fine` where that is nearer, so that a number typed
+/// between two steps survives a restart, and every step of the slider with
+/// it, though `fine` doesn't divide `step`. A `fine` that can't be used is
+/// noted, and `step` counts.
+#[test]
+fn a_sliders_number_is_on_its_step_or_its_fine() {
+    let dir = Dir::new("fine");
+    dir.put(
+        "theme.luau",
+        r#"
+local function slider(id, step, fine)
+	return { id = id, type = "slider", label = id, min = 0, max = 1, step = step, fine = fine }
+end
+return {
+	api = 1,
+	name = "Fine",
+	options = {
+		slider("plain", 0.05),
+		slider("fine", 0.05, 0.01),
+		slider("odd", 0.05, 0.03),
+		slider("any"),
+		slider("zero", 0.05, 0),
+		slider("negative", 0.05, -0.01),
+		slider("large", 0.05, 0.1),
+		slider("word", 0.05, "x"),
+		slider("stepless", nil, 0.01),
+	},
+}
+"#,
+    );
+    let theme = Theme::load_ready(dir.source()).unwrap_or_else(|e| panic!("{e}"));
+    let told = |id: &str, saved: f64| {
+        let saved = BTreeMap::from([(id.to_string(), OptionValue::Number(saved))]);
+        match theme::complete_options(&theme.def.options, &saved)[id] {
+            OptionValue::Number(n) => n,
+            _ => panic!("{id} is no number"),
+        }
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    for (id, saved, want) in [
+        // As it always was.
+        ("plain", 0.43, 0.45),
+        ("plain", 0.42, 0.4),
+        ("plain", 7.0, 1.0),
+        ("any", 0.4321, 0.4321),
+        // Between the steps, and past the ends.
+        ("fine", 0.43, 0.43),
+        ("fine", 0.4321, 0.43),
+        ("fine", -3.0, 0.0),
+        // A step of the slider that isn't one of `fine`, and the other way.
+        ("odd", 0.05, 0.05),
+        ("odd", 0.33, 0.33),
+        // Not to be used.
+        ("zero", 0.43, 0.45),
+        ("negative", 0.43, 0.45),
+        ("large", 0.43, 0.45),
+        ("word", 0.43, 0.45),
+        ("stepless", 0.4321, 0.4321),
+    ] {
+        let n = told(id, saved);
+        assert!(near(n, want), "{id}: {saved} is told as {n}, not {want}");
+        assert_eq!(told(id, n), n, "{id}: {saved} moves at the next start");
+    }
+    let noted: Vec<String> = theme.notes.list.iter().map(|n| n.to_string()).collect();
+    assert_eq!(noted.len(), 5, "{noted:#?}");
+    assert!(noted.iter().all(|n| n.contains("fine")), "{noted:#?}");
+}
+
 // ---- The modules, byte by byte -------------------------------------------------
 
 const I32: u8 = 0x7f;

@@ -18,6 +18,7 @@ use crate::paced::{self, Ask};
 use crate::pages::Ctx;
 use crate::settings::Persist;
 use crate::theme::{parse_hex, rgba, to_hex};
+use crate::widgets::number_field::{Beside, NumberField};
 use crate::window::{Window, apply_backdrop, apply_theme_setting};
 
 /// Shown beside *Open themes folder*: installing a theme is running
@@ -185,16 +186,16 @@ pub fn show(win: &Rc<Window>) {
             gtk::accessible::Property::Label("Background opacity"),
             gtk::accessible::Property::ValueText(&percent(saved)),
         ]);
-        let shown = gtk::Label::new(Some(&percent(saved)));
-        shown.add_css_class("numeric");
-        shown.set_width_chars(4);
-        shown.set_xalign(1.0);
+        let (field, entry, place) =
+            percent_field(&ctx, &scale, "Background opacity", &percent(saved));
+        // (GMNB_STEPS' `focus:` finds each field by a class of its own.)
+        entry.add_css_class("wc-opacity-field");
         let opacity = adw::ActionRow::builder()
             .title("Background opacity")
             .subtitle("Lower lets your desktop show through, frosted if your compositor blurs translucent windows")
             .build();
         opacity.add_suffix(&scale);
-        opacity.add_suffix(&shown);
+        opacity.add_suffix(&place);
         {
             // The window follows the slider once a frame, at the value it
             // has then: the toolkit sends a step for every move it is told
@@ -213,7 +214,7 @@ pub fn show(win: &Rc<Window>) {
                     persist_at_rest(&ctx, &pending);
                 })
             };
-            let (ctx, shown) = (ctx.clone(), shown.clone());
+            let ctx = ctx.clone();
             scale.connect_value_changed(move |s| {
                 if ctx.layers.covers(s) {
                     // Covered, Settings changes nothing (R15-M-02): what
@@ -227,7 +228,7 @@ pub fn show(win: &Rc<Window>) {
                     return;
                 }
                 let v = s.value();
-                shown.set_text(&percent(v));
+                field.show(&percent(v));
                 s.update_property(&[gtk::accessible::Property::ValueText(&percent(v))]);
                 follow.set(s, v);
             });
@@ -406,6 +407,11 @@ struct ThemeSettings {
     options_box: gtk::Box,
     /// Each option row and its option, to show or hide as `visible` says.
     rows: RefCell<Vec<(gtk::Widget, Rc<OptionDef>)>>,
+    /// Each slider's number field and its option, and the theme they are
+    /// of: one being typed in as the rows are built again gives what is
+    /// typed, and the focus, to the one in its place.
+    fields: RefCell<Vec<(Rc<OptionDef>, Rc<NumberField>)>>,
+    fields_of: RefCell<String>,
     /// Each tile a `preview` draws, with its option (the one its row and
     /// its other tiles hold) and its choice: they are drawn again when
     /// `ctx` changes. (Each tile held a copy of the whole option, all its
@@ -526,6 +532,8 @@ impl ThemeSettings {
             options,
             options_box,
             rows: RefCell::default(),
+            fields: RefCell::default(),
+            fields_of: RefCell::default(),
             tiles: RefCell::default(),
             asked_ctx: RefCell::default(),
             turns: paced::Turns::new(),
@@ -1201,7 +1209,23 @@ impl ThemeSettings {
         if self.closed.get() {
             return;
         }
+        // The field being typed in, before its row goes.
+        let theme = self.ctx.hub.shown();
+        let fields = self.fields.take();
+        let same = self.fields_of.replace(theme.clone()) == theme;
+        let typing = fields
+            .iter()
+            .filter(|_| same)
+            .find_map(|(def, field)| Some((def.clone(), field.typing()?)));
         self.building.set(true);
+        // Out of that field first. The window keeps it alive until the next
+        // one has the focus; gone only then, the dialog, which goes by its
+        // own note of the focus, took the focus from the next one.
+        if typing.is_some()
+            && let Some(root) = self.options_box.root()
+        {
+            root.set_focus(gtk::Widget::NONE);
+        }
         while let Some(child) = self.options_box.first_child() {
             self.options_box.remove(&child);
         }
@@ -1246,6 +1270,19 @@ impl ThemeSettings {
         self.want_ctx();
         self.ask();
         self.sync_report();
+        if let Some((was, typed)) = typing {
+            let fields = self.fields.borrow().clone();
+            if let Some((def, field)) = fields.iter().find(|(def, _)| def.id == was.id) {
+                // What is typed counts only for the slider it was typed for:
+                // `43` for one in percent is another number in the next one.
+                field.take_over(same_slider(&def.kind, &was.kind).then_some(typed));
+            }
+            // Its row is gone, or not shown: the first place there is.
+            if self.options_box.root().is_some_and(|r| r.focus().is_none()) {
+                let forward = gtk::DirectionType::TabForward;
+                let _ = self.options.child_focus(forward) || self.group.child_focus(forward);
+            }
+        }
     }
 
     /// The row for one option, by its type.
@@ -1494,9 +1531,11 @@ impl ThemeSettings {
                 min,
                 max,
                 step,
+                fine,
                 percent,
             } => {
                 let (min, max, percent) = (*min, *max, *percent);
+                let any = *step <= 0.0;
                 // A hundredth of the range without one, or the whole range
                 // where a hundredth of it is 0 (a range of a few of the
                 // smallest numbers there are): GTK refuses a step of 0, and
@@ -1510,8 +1549,12 @@ impl ThemeSettings {
                     Some(OptionValue::Number(n)) => *n,
                     _ => min,
                 };
-                let digits = slider_digits(min, max, step, percent);
-                let show = move |v: f64| slider_text(v, digits, percent);
+                // The decimals a typed number may have count as well.
+                let smallest = if *fine > 0.0 { *fine } else { step };
+                let digits = slider_digits(min, max, step, percent)
+                    .max(slider_digits(min, max, smallest, percent));
+                let separator = self.ctx.language_separator;
+                let show = move |v: f64| slider_text(v, digits, percent, separator);
                 let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
                 // (GMNB_STEPS' `slide:` finds it by this.)
                 scale.add_css_class("wc-option-slider");
@@ -1529,49 +1572,104 @@ impl ThemeSettings {
                     gtk::accessible::Property::Label(&def.label),
                     gtk::accessible::Property::ValueText(&show(now)),
                 ]);
-                let shown = gtk::Label::new(Some(&show(now)));
-                shown.add_css_class("numeric");
-                shown.set_width_chars(5);
-                // A range of 1e300 shows 300 digits: never wider than a
-                // row can be.
-                shown.set_max_width_chars(12);
-                shown.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                shown.set_xalign(1.0);
+                // The new value `v`: shown, read out, and, if it is not the
+                // one saved already, saved and told the theme.
+                let shows: Rc<std::cell::OnceCell<std::rc::Weak<NumberField>>> = Rc::default();
+                let apply = {
+                    let (weak, id, shows) = (weak.clone(), id.clone(), shows.clone());
+                    move |s: &gtk::Scale, v: f64, changes: bool| {
+                        let Some(t) = weak.upgrade() else { return };
+                        let text = show(v);
+                        if let Some(field) = shows.get().and_then(|f| f.upgrade()) {
+                            field.show(&text);
+                        }
+                        s.update_property(&[gtk::accessible::Property::ValueText(&text)]);
+                        if changes {
+                            t.changed(built, &id, OptionValue::Number(v), true);
+                        }
+                    }
+                };
+                let saved = {
+                    let (weak, id) = (weak.clone(), id.clone());
+                    move || match weak.upgrade()?.ctx.hub.option_value(&id) {
+                        Some(OptionValue::Number(n)) => Some(n),
+                        _ => Some(min),
+                    }
+                };
+                let (own, own_id) = own_handler();
                 {
-                    let (shown, def) = (shown.clone(), Rc::clone(def));
-                    scale.connect_value_changed(move |s| {
+                    let (def, apply, saved) = (Rc::clone(def), apply.clone(), saved.clone());
+                    own.set(scale.connect_value_changed(move |s| {
                         let Some(t) = weak.upgrade() else { return };
                         if t.building.get() {
                             return;
                         }
-                        let saved = match t.ctx.hub.option_value(&id).as_ref() {
-                            Some(OptionValue::Number(n)) => *n,
-                            _ => min,
-                        };
+                        let Some(saved) = saved() else { return };
                         if t.ctx.layers.covers(s) {
                             if s.value() != saved {
                                 s.set_value(saved);
                             }
                             return;
                         }
-                        // The value the theme would be told, worked out
-                        // once: shown and read out, and saved and told
-                        // only if it is not the one saved already.
+                        // Moved, it goes by its steps; what the theme would
+                        // be told is worked out once.
                         let (v, changes) = slider_moved(&def, s.value(), saved);
-                        let text = show(v);
-                        shown.set_text(&text);
-                        s.update_property(&[gtk::accessible::Property::ValueText(&text)]);
-                        if changes {
-                            t.changed(built, &id, OptionValue::Number(v), true);
-                        }
-                    });
+                        apply(s, v, changes);
+                    }))
+                    .unwrap();
                 }
+                // Room for either end, and for a few digits to be typed.
+                let ends = [min, max].map(show);
+                let building = Rc::downgrade(self);
+                let (field, entry, place) = NumberField::new(
+                    &scale,
+                    Beside {
+                        name: &def.label,
+                        shown: &show(now),
+                        widest: &[&ends[0], &ends[1], "0000"],
+                        layers: self.ctx.layers.clone(),
+                    },
+                    Box::new(move |text| {
+                        let read = |text: &str| {
+                            appcore::variable::parse_beside_slider(text, percent, separator)
+                        };
+                        let v = read(text)?;
+                        // Without a step it is the number as it is shown,
+                        // so that the field says what the theme is told.
+                        if any && v.is_finite() {
+                            read(&show(v))
+                        } else {
+                            Some(v)
+                        }
+                    }),
+                    {
+                        let def = Rc::clone(def);
+                        Box::new(move |s, v| {
+                            // Its rows are being built again: this one goes.
+                            if building.upgrade().is_none_or(|t| t.building.get()) {
+                                return;
+                            }
+                            let (Some(saved), Some(OptionValue::Number(v))) =
+                                (saved(), def.accept(&OptionValue::Number(v)))
+                            else {
+                                return;
+                            };
+                            // The slider's own handler would bring it onto a
+                            // step.
+                            unheard(s, &own_id, || s.set_value(v));
+                            apply(s, v, v != saved);
+                        })
+                    },
+                );
+                entry.add_css_class("wc-option-field");
+                let _ = shows.set(Rc::downgrade(&field));
+                self.fields.borrow_mut().push((def.clone(), field));
                 let row = adw::ActionRow::builder()
                     .title(title)
                     .subtitle(subtitle)
                     .build();
                 row.add_suffix(&scale);
-                row.add_suffix(&shown);
+                row.add_suffix(&place);
                 row.upcast()
             }
         };
@@ -1737,16 +1835,19 @@ fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         gtk::accessible::Property::Label("Volume"),
         gtk::accessible::Property::ValueText(&percent(saved)),
     ]);
-    let shown = gtk::Label::new(Some(&percent(saved)));
-    shown.add_css_class("numeric");
-    shown.set_width_chars(4);
-    shown.set_xalign(1.0);
+    let (field, entry, place) = percent_field(ctx, &scale, "Volume", &percent(saved));
+    entry.add_css_class("wc-sound-volume-field");
+    {
+        // Typed, it plays the key sound once, as letting go of the slider.
+        let ctx = ctx.clone();
+        field.connect_changed(move || ctx.hub.preview_sound());
+    }
     let volume = adw::ActionRow::builder()
         .title("Volume")
         .subtitle("Let go, it plays the theme's key sound")
         .build();
     volume.add_suffix(&scale);
-    volume.add_suffix(&shown);
+    volume.add_suffix(&place);
     volume.set_sensitive(on);
     // (GMNB_FOCUS=wc-sound-volume: Settings scrolled to these rows.)
     volume.add_css_class("wc-sound-volume");
@@ -1772,7 +1873,7 @@ fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         });
     }
     {
-        let (ctx, shown) = (ctx.clone(), shown.clone());
+        let ctx = ctx.clone();
         let pending = Rc::default();
         scale.connect_value_changed(move |s| {
             if ctx.layers.covers(s) {
@@ -1785,7 +1886,7 @@ fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
                 return;
             }
             let v = s.value();
-            shown.set_text(&percent(v));
+            field.show(&percent(v));
             s.update_property(&[gtk::accessible::Property::ValueText(&percent(v))]);
             ctx.hub.set_sound_volume(v as f32);
             ctx.store.data.borrow_mut().sound_volume = v;
@@ -1840,6 +1941,32 @@ fn sound_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         scale.add_controller(watch);
     }
     group
+}
+
+/// The number field beside a slider of GMNB's own that shows a percentage:
+/// whole ones are typed.
+fn percent_field(
+    ctx: &Rc<Ctx>,
+    scale: &gtk::Scale,
+    name: &str,
+    shown: &str,
+) -> (Rc<NumberField>, gtk::Entry, gtk::Widget) {
+    let separator = ctx.language_separator;
+    let beside = Beside {
+        name,
+        shown,
+        widest: &["100%"],
+        layers: ctx.layers.clone(),
+    };
+    NumberField::new(
+        scale,
+        beside,
+        Box::new(move |text| {
+            let v = appcore::variable::parse_beside_slider(text, true, separator)?;
+            Some((v * 100.0).round() / 100.0)
+        }),
+        Box::new(|scale, v| scale.set_value(v)),
+    )
 }
 
 /// Saves `ctx`'s settings once a slider has rested for a moment, not on
@@ -1914,6 +2041,22 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         let label = gtk::glib::markup_escape_text(label);
         scale.add_mark(f64::from(position), side, Some(&label));
     }
+    let separator = ctx.language_separator;
+    let (field, entry, place) = NumberField::new(
+        &scale,
+        Beside {
+            name: "Number precision",
+            shown: &now.shown(),
+            widest: &["20", "Off"],
+            layers: ctx.layers.clone(),
+        },
+        Box::new(move |text| Some(f64::from(P::typed(text, separator)?.position()))),
+        Box::new(|scale, position| scale.set_value(position)),
+    );
+    // (The words under the slider: "14 digits (TI-84 Plus CE)".)
+    entry.update_property(&[gtk::accessible::Property::Description(&now.describe())]);
+    entry.add_css_class("wc-precision-field");
+    title.add_suffix(&place);
     let shown = gtk::Label::new(Some(&now.describe()));
     shown.add_css_class("caption");
     shown.add_css_class("numeric");
@@ -1945,6 +2088,8 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
                 return;
             }
             shown.set_text(&p.describe());
+            field.show(&p.shown());
+            entry.update_property(&[gtk::accessible::Property::Description(&p.describe())]);
             s.update_property(&[gtk::accessible::Property::ValueText(&p.describe())]);
             ctx.precision.set(p);
             ctx.store.data.borrow_mut().literal_digits = p;
@@ -2171,28 +2316,43 @@ fn asks_for_ctx(
         .collect()
 }
 
+/// Whether `a` and `b` are sliders of the same numbers: what is typed for
+/// the one means the same for the other.
+fn same_slider(a: &OptionKind, b: &OptionKind) -> bool {
+    let of = |kind: &OptionKind| match *kind {
+        OptionKind::Slider {
+            min,
+            max,
+            step,
+            fine,
+            percent,
+        } => Some(([min, max, step, fine], percent)),
+        _ => None,
+    };
+    of(a) == of(b)
+}
+
 /// What a theme's slider moved to `raw` does, `saved` being the value the
 /// theme has: the value it would be told of it (brought into range and
-/// onto a step, [`OptionDef::accept`]), which the row shows, and whether
+/// onto a step, [`OptionDef::stepped`]), which the row shows, and whether
 /// that is a change, to save and tell the theme. A drag within one step
 /// is no change: it was saved as it lay and told the theme again at every
 /// move (an `option` event, on which Swirls stirs its background).
 fn slider_moved(def: &OptionDef, raw: f64, saved: f64) -> (f64, bool) {
-    let accepted = match def.accept(&OptionValue::Number(raw)) {
-        Some(OptionValue::Number(n)) => n,
-        _ => raw,
-    };
-    (accepted, accepted != saved)
+    let stepped = def.stepped(raw);
+    (stepped, stepped != saved)
 }
 
 /// A slider's value as Settings shows it and a screen reader reads it,
-/// with `digits` decimals ([`slider_digits`]).
-fn slider_text(v: f64, digits: usize, percent: bool) -> String {
-    match (percent, digits) {
+/// with `digits` decimals ([`slider_digits`]), `separator` being the
+/// language's point.
+fn slider_text(v: f64, digits: usize, percent: bool, separator: char) -> String {
+    let text = match (percent, digits) {
         (true, 0) => format!("{}%", (v * 100.0).round()),
         (true, _) => format!("{:.digits$}%", v * 100.0),
         (false, _) => format!("{v:.digits$}"),
-    }
+    };
+    text.replace('.', separator.encode_utf8(&mut [0; 4]))
 }
 
 #[cfg(test)]
@@ -2209,7 +2369,7 @@ mod tests {
             let digits = slider_digits(min, max, step, percent);
             let steps = ((max - min) / step).round() as u32;
             (0..=steps)
-                .map(|k| slider_text((min + f64::from(k) * step).min(max), digits, percent))
+                .map(|k| slider_text((min + f64::from(k) * step).min(max), digits, percent, '.'))
                 .collect()
         };
         assert_eq!(
@@ -2306,6 +2466,7 @@ mod tests {
                 min: 0.0,
                 max: 4.0,
                 step: 0.25,
+                fine: 0.0,
                 percent: false,
             },
             label: "Flow".into(),
@@ -2325,6 +2486,31 @@ mod tests {
         // The ends.
         assert_eq!(slider_moved(&flow, 4.0, 3.75), (4.0, true));
         assert_eq!(slider_moved(&flow, 0.1, 0.0), (0.0, false));
+    }
+
+    /// A slider moves by its steps whatever its `fine` lets a typed number
+    /// be: from 43 %, typed, it goes to a step.
+    #[test]
+    fn a_slider_moves_by_its_steps_from_a_typed_value() {
+        let shade = OptionDef {
+            id: "shade".into(),
+            kind: OptionKind::Slider {
+                min: 0.0,
+                max: 1.0,
+                step: 0.25,
+                fine: 0.01,
+                percent: true,
+            },
+            label: "Shade".into(),
+            description: None,
+            group: None,
+            default: Some(OptionValue::Number(0.5)),
+            visible: None,
+            actions: Vec::new(),
+        };
+        assert_eq!(slider_moved(&shade, 0.44, 0.43), (0.5, true));
+        assert_eq!(slider_moved(&shade, 0.3, 0.43), (0.25, true));
+        assert_eq!(slider_moved(&shade, 0.44, 0.5), (0.5, false));
     }
 
     /// Legal sections' text is Pango markup, and text that doesn't parse

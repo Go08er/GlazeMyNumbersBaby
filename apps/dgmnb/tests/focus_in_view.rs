@@ -29,17 +29,16 @@ impl Drop for Profile {
 }
 
 /// Graphing with `equations` in a window of `size`, after `keys`, with
-/// `more` in its environment: the top
-/// and the bottom of the equation that then reads `text`, and those of the
-/// room its list has, from under the header down to the keypad.
-fn drawn(
+/// `more` in its environment: the texts drawn, each with its box. `text` is
+/// one to come, for the run's name.
+fn texts(
     display: &Path,
     size: &str,
     equations: &str,
     keys: &str,
     text: &str,
     more: &[(&str, &str)],
-) -> ([f64; 2], [f64; 2]) {
+) -> Vec<serde_json::Value> {
     let named = format!("dgmnb-view-{}-{text}", std::process::id());
     let profile = Profile(std::env::temp_dir().join(named));
     let dir = |sub: &str| profile.0.join(sub);
@@ -80,7 +79,21 @@ fn drawn(
         .expect("dgmnb runs");
     let boxes = std::fs::read(dir("boxes.json"))
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    let boxes: Vec<serde_json::Value> = serde_json::from_slice(&boxes).unwrap();
+    serde_json::from_slice(&boxes).unwrap()
+}
+
+/// [`texts`]: the top and the bottom of the equation that then reads `text`,
+/// and those of the room its list has, from under the header down to the
+/// keypad.
+fn drawn(
+    display: &Path,
+    size: &str,
+    equations: &str,
+    keys: &str,
+    text: &str,
+    more: &[(&str, &str)],
+) -> ([f64; 2], [f64; 2]) {
+    let boxes = texts(display, size, equations, keys, text, more);
     let edges = |text: &str| {
         let found = boxes.iter().find(|b| b["text"] == text);
         let b = found.unwrap_or_else(|| panic!("{text} isn't drawn: {boxes:?}"));
@@ -152,6 +165,90 @@ fn a_composition_stays_with_its_equation() {
     draws("{enter}", "x+1", &[begun]);
     draws("{enter}", "x+1é", &ended);
     draws("{shift+f10}{end}{enter}", "Enter an expression", &ended);
+}
+
+/// The caret an assistive technology puts in a number's field that doesn't
+/// have the focus is where the next text goes: a variable's value, and
+/// Settings' number precision. Both select all their text as they get the
+/// focus, which came after the caret: the 7 took the number's place.
+#[test]
+fn a_caret_put_in_a_numbers_field_stays() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    for (text, prefs) in [("17", "0"), ("174", "1")] {
+        let more = [("DGMNB_CARET", "1"), ("DGMNB_PREFS", prefs)];
+        let boxes = texts(&display, "810x720", "a*x", "7", text, &more);
+        assert!(boxes.iter().any(|b| b["text"] == text), "{text}: {boxes:?}");
+    }
+}
+
+/// A click on the number precision's slider counts, not the number half
+/// typed in its field before it, on the notch the slider is at too: the
+/// setting stays 14, where the 9 was taken as the field lost the focus.
+#[test]
+fn a_click_on_the_sliders_own_notch_drops_what_is_typed() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let settings = [("DGMNB_PREFS", "1"), ("DGMNB_CARET", "0")];
+    let run = |name: &str, more: &[(&str, &str)]| {
+        texts(&display, "810x720", "x", "{ctrl+a}9", name, more)
+    };
+    let typed = run("typed", &settings);
+    let middle = |text: &str| {
+        let found = typed.iter().find(|b| b["text"] == text);
+        let b = found.unwrap_or_else(|| panic!("{text} isn't drawn: {typed:?}"));
+        let at =
+            |from: &str, size: &str| b[from].as_f64().unwrap() + b[size].as_f64().unwrap() / 2.0;
+        (at("x", "w"), at("y", "h"))
+    };
+    middle("9");
+    // The slider is between its labels, one above it and one below.
+    let y = (middle("HP").1 + middle("TI-84").1) / 2.0;
+    let click = format!("{},{y}", middle("TI-84").0);
+    let clicked = run(
+        "clicked",
+        &[settings[0], settings[1], ("DGMNB_CLICK_AFTER", &click)],
+    );
+    let shows = |text: &str| clicked.iter().any(|b| b["text"] == text);
+    assert!(
+        shows("14 digits (TI-84 Plus CE)") && !shows("9"),
+        "{clicked:?}"
+    );
+}
+
+/// The keys of the number precision's field: what is typed counts on Enter,
+/// Up and Down go on from it by a step at once, and Escape puts the old
+/// value back, selected, the focus still there; a second one takes the focus
+/// out, and Settings stays open.
+#[test]
+fn the_keys_of_the_number_precisions_field() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let settings = [("DGMNB_PREFS", "1"), ("DGMNB_CARET", "0")];
+    for (name, keys, field, value) in [
+        ("typed", "{ctrl+a}9", "9", "14 digits"),
+        ("entered", "{ctrl+a}9{enter}", "9", "9 digits"),
+        ("up", "{ctrl+a}16{up}", "17", "17 digits"),
+        ("down", "{ctrl+a}off{down}", "20", "20 digits"),
+        ("put back", "{ctrl+a}9{escape}", "14", "14 digits"),
+        ("typed again", "{ctrl+a}9{escape}8", "8", "14 digits"),
+        ("left", "{ctrl+a}9{escape}{escape}8", "14", "14 digits"),
+    ] {
+        let boxes = texts(&display, "810x720", "x", keys, name, &settings);
+        let shown: Vec<&str> = boxes.iter().filter_map(|b| b["text"].as_str()).collect();
+        assert!(
+            shown.contains(&"Number precision")
+                && shown.contains(&field)
+                && shown.iter().any(|t| t.starts_with(value)),
+            "{name}: {shown:?}"
+        );
+    }
 }
 
 /// A window made smaller keeps the row in use above the keypad: the last

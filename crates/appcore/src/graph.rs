@@ -572,6 +572,23 @@ impl NumberPrecision {
         self.0.unwrap_or(Self::MAX + 1)
     }
 
+    /// What the field beside the slider shows: the digits, or `Off`.
+    pub fn shown(self) -> String {
+        self.0.map_or("Off".into(), |d| d.to_string())
+    }
+
+    /// The setting typed into that field, `None` for a text that is none. A
+    /// number past the last one of digits is that one: Off is a word, not
+    /// the number after it.
+    pub fn typed(text: &str, language_separator: char) -> Option<NumberPrecision> {
+        if text.trim().eq_ignore_ascii_case("off") {
+            return Some(Self::OFF);
+        }
+        let digits = crate::variable::parse_beside_slider(text, false, language_separator)?;
+        let most = f64::from(Self::MAX);
+        Some(Self::at_position(digits.min(most)))
+    }
+
     /// What it does, in words: "14 digits (TI-84 Plus CE)", "9 digits",
     /// "Off: exact as typed".
     pub fn describe(self) -> String {
@@ -660,6 +677,27 @@ pub const NUMBER_PRECISION_HELP: &str = "Each number typed in an equation is rou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the number precision's field shows is read as the setting it
+    /// shows, and a number out of the range as the nearest one of digits.
+    #[test]
+    fn a_number_precision_is_read_as_it_is_shown() {
+        for p in NumberPrecision::POSITIONS {
+            let p = NumberPrecision::at_position(f64::from(p));
+            assert_eq!(NumberPrecision::typed(&p.shown(), '.'), Some(p));
+        }
+        for (text, digits) in [("3", 5), ("-7", 5), ("21", 20), ("1e999", 20), ("9,4", 9)] {
+            let typed = NumberPrecision::typed(text, '.').and_then(NumberPrecision::digits);
+            assert_eq!(typed, Some(digits), "{text}");
+        }
+        assert_eq!(
+            NumberPrecision::typed(" OFF ", '.'),
+            Some(NumberPrecision::OFF)
+        );
+        for text in ["", "of", "14 digits"] {
+            assert_eq!(NumberPrecision::typed(text, '.'), None, "{text}");
+        }
+    }
 
     // Graphs can move to worker threads: checked as the tests compile.
     const _: () = {

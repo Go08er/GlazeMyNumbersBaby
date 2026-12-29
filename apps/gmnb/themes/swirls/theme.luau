@@ -2508,6 +2508,7 @@ local options: { Option } = {
 		min = 0,
 		max = 4,
 		step = 0.25,
+		fine = 0.01,
 		default = 1,
 	},
 	{

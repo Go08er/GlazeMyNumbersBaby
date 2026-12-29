@@ -512,7 +512,7 @@ local options: { Option } = {
 		choices = { { id = "birch", label = "Birch" }, { id = "olive", label = "Olive" }, { id = "ginkgo", label = "Ginkgo" }, { id = "plum", label = "Plum in flower" } },
 		visible = own,
 	},
-	{ id = "strength", type = "slider", group = "Shade", label = "Shade", description = "How dark the tree's shadow is", min = 0, max = 1, step = 0.05, default = 0.6, format = "percent" },
+	{ id = "strength", type = "slider", group = "Shade", label = "Shade", description = "How dark the tree's shadow is", min = 0, max = 1, step = 0.05, fine = 0.01, default = 0.6, format = "percent" },
 	{ id = "breeze", type = "toggle", group = "Shade", label = "Breeze", description = "A gentle breeze in the leaves; keys stir them, and a result shakes one loose", default = true },
 }
 

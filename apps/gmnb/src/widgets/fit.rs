@@ -955,8 +955,9 @@ pub fn rest_line(
     };
     show(text);
     text.connect_text_notify(show);
-    // A variable keeps its usual select-all on entry.
-    if !field.has_css_class("wc-var-value") {
+    // A variable and a number of Settings' keep their select-all on entry.
+    let selects = ["wc-var-value", super::number_field::CLASS];
+    if !selects.iter().any(|class| field.has_css_class(class)) {
         first_click(text, &line);
     }
     RestLine { overlay, line }
@@ -1039,7 +1040,8 @@ fn field_position(layout: &pango::Layout, full: &str, align: Align, width: f32, 
     full[..byte].chars().count() as i32
 }
 
-/// A graph bound or variable. Leave a fitting value to GTK.
+/// A graph bound or variable, or a number of Settings'. Leave a fitting
+/// value to GTK.
 pub fn value_field(field: &(impl IsA<gtk::Widget> + IsA<gtk::Editable>)) -> gtk::Widget {
     let Some(text) = field.delegate().and_downcast::<gtk::Text>() else {
         return field.upcast_ref::<gtk::Widget>().clone();

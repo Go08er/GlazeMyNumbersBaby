@@ -1397,7 +1397,7 @@ options = {
 | `"choice"` | one of the `choices`' ids (a string) | With `preview`: a grid of 96×56 tiles, each captioned and named for screen readers by its label. Without: a dropdown row. |
 | `"color"` | `"#rrggbb"` | A row with a colour button that opens the colour chooser (no opacity). |
 | `"toggle"` | boolean | A switch row. |
-| `"slider"` | a number from `min` to `max` in steps of `step` | A row with a slider and its value, as a number or (`format = "percent"`) a percentage, with the decimals `step`, `min` and `max` are written with. |
+| `"slider"` | a number from `min` to `max` in steps of `step` | A row with a slider and its value in a field to type in, as a number or (`format = "percent"`) a percentage, with the decimals `step`, `fine`, `min` and `max` are written with. |
 | `"note"` | none | The `label` as small dimmed text. For explanations. |
 
 Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
@@ -1409,6 +1409,14 @@ Common fields: `id` (letters, digits, `_`; unique in the theme), `label`,
   open, when `ctx` changes (the desktop turning dark, say), before the
   tiles are drawn again. Only `false` hides the option: if the function
   fails or returns anything else, the option is shown.
+- **`fine`** is the smallest change a number typed beside a slider may
+  make: with `step = 0.05, fine = 0.01, format = "percent"` the slider
+  moves by 5 %, and 43 % can be typed. The theme is then told 0.43, so
+  give `fine` only where it draws well between the steps. Without `fine`,
+  a typed number is brought onto the nearest `step`. It is above 0 and at
+  most `step`; anything else is noted, and `step` counts. (GMNB 0.5.0 and
+  older don't know it: they note that, and bring a saved 0.43 onto the
+  step.)
 - **`actions`** are small buttons at the end of an option's row. A
   `choice` with a `preview` and a `note` aren't rows: theirs are a line
   of buttons under the grid of tiles or the note, at its end. Any type
@@ -1452,8 +1460,8 @@ and Window (Background opacity, Vulkan acceleration).
 - `theme_options[id]` holds only what the user changed. A saved value that
   no longer fits its option (the wrong type, a choice that is gone, a
   colour that isn't one) is ignored and the default used; a slider's
-  number outside its range is brought to the nearer end and onto its
-  step. Options the theme no longer has are kept.
+  number outside its range is brought to the nearer end, and any onto its
+  step or its `fine`. Options the theme no longer has are kept.
 
 ## The `gmnb` library
 

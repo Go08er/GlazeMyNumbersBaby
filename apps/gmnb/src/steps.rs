@@ -106,7 +106,8 @@
 //!   the same with Ctrl and the key that types `<character>`, where a US
 //!   layout has `<letter>` (`фa`: a Russian layout's A key); `fieldtext`: a
 //!   line `GMNB_STEPS: fieldtext <text> | <selected>` of the field that
-//!   has the focus;
+//!   has the focus, `fieldtext:<css class>`: of the field of that kind, the
+//!   focus in it or not;
 //!   `menu`: the open menu's lines, a line `GMNB_STEPS: menu <line> |
 //!   <line>` (one that is off in brackets; `none` if none is open);
 //!   `menuline:<line>`: that line chosen, as a click on it;
@@ -253,7 +254,7 @@ enum Step {
     FocusKeys(String, bool, bool),
     /// Ctrl and the key that types the one and is the other on a US layout.
     CtrlKey(char, char),
-    FieldText,
+    FieldText(Option<String>),
     Menu,
     MenuLine(String),
     RightClick(String),
@@ -316,7 +317,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "value" => return Some(Step::Value),
                 "state" => return Some(Step::State),
                 "focusedrow" => return Some(Step::FocusedRow),
-                "fieldtext" => return Some(Step::FieldText),
+                "fieldtext" => return Some(Step::FieldText(None)),
                 "sidebar" => return Some(Step::Sidebar),
                 "mode" => return Some(Step::Mode),
                 "paneltab" => return Some(Step::PanelTab),
@@ -348,6 +349,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "goto" => Step::Goto(arg.trim().to_string()),
                 "focus" => Step::Focus(arg.trim().to_string()),
                 "focuskeys" => Step::FocusKeys(arg.to_string(), true, true),
+                "fieldtext" => Step::FieldText(Some(arg.trim().to_string())),
                 "focusdown" => Step::FocusKeys(arg.to_string(), true, false),
                 "focusup" => Step::FocusKeys(arg.to_string(), false, true),
                 "ctrlkey" => {
@@ -519,8 +521,14 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             press_focused(&win, &kp, false);
             press_focused(&win, &kp, true);
         }
-        Step::FieldText => {
-            let text = focus(&win).and_downcast::<gtk::Text>();
+        Step::FieldText(class) => {
+            let text = match class {
+                None => focus(&win).and_downcast::<gtk::Text>(),
+                Some(class) => widgets(&win.widget().upcast())
+                    .into_iter()
+                    .filter(|w| w.parent().is_some_and(|p| p.has_css_class(&class)))
+                    .find_map(|w| w.downcast::<gtk::Text>().ok()),
+            };
             let (all, selected) = text.map_or_else(Default::default, |t| {
                 let (from, to) = t.selection_bounds().unwrap_or_default();
                 (t.text(), gtk::prelude::EditableExt::chars(&t, from, to))
@@ -1223,8 +1231,11 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 let texts: Vec<String> = widgets(&row)
                     .into_iter()
                     .filter(|w| w.is_mapped())
-                    .filter_map(|w| w.downcast::<gtk::Label>().ok())
-                    .map(|label| label.text().to_string())
+                    .filter_map(|w| match w.downcast::<gtk::Label>() {
+                        Ok(label) => Some(label.text().to_string()),
+                        // (A slider's value: the text of its number field.)
+                        Err(w) => Some(w.downcast::<gtk::Entry>().ok()?.text().to_string()),
+                    })
                     .filter(|text| !text.is_empty())
                     .collect();
                 eprintln!("GMNB_STEPS: optiontext {}", texts.join(" | "));

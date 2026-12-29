@@ -1223,6 +1223,9 @@ export type Option = {
 	min: number?,
 	max: number?,
 	step: number?,
+	-- slider: the smallest change a number typed beside it may make, at most
+	-- `step` (which counts without it). The slider itself moves by `step`.
+	fine: number?,
 	-- slider: how the value is shown.
 	format: ("number" | "percent")?,
 	-- Hidden when this returns false; shown otherwise (also if it fails).

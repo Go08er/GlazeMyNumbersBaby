@@ -12,6 +12,7 @@ mod edit;
 mod gfx;
 mod graph;
 mod menu;
+mod number_field;
 mod svgpath;
 mod text;
 mod theme;

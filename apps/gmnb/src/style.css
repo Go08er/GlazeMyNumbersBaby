@@ -5158,6 +5158,30 @@ window.gmnb.own-field entry:focus-within {
   outline-color: transparent;
 }
 
+/* The number beside a slider in Settings: no wider than its text needs,
+   for the slider has the rest of the row. Its widest texts are measured
+   with it, never drawn, in its font, with room for the caret
+   (widgets/number_field.rs `with_room`). */
+window.gmnb entry.wc-number-field,
+window.gmnb.own-field entry.wc-number-field {
+  min-width: 0;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+window.gmnb .wc-number-width {
+  padding-left: 6px;
+  padding-right: 8px;
+}
+window.gmnb.own-field .wc-number-width {
+  font-family: var(--gmnb-field-font-family);
+  font-size: var(--gmnb-field-font-size);
+  font-weight: var(--gmnb-field-font-weight);
+  font-style: var(--gmnb-field-font-style);
+  letter-spacing: var(--gmnb-field-letter-spacing);
+  font-feature-settings: var(--gmnb-field-font-features);
+  font-variation-settings: var(--gmnb-field-font-variations);
+}
+
 /* Sliders: a thin track, the part before the knob in the accent, a round
    knob that grows a halo under the pointer. */
 window.gmnb.own-slider scale > trough {

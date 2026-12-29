@@ -99,6 +99,7 @@ enum Kind<'a> {
         max: f64,
         step: f64,
         default: f64,
+        fine: Option<f64>,
         percent: bool,
     },
     Note,
@@ -256,7 +257,6 @@ impl<'a> Opt<'a> {
         step: f64,
         default: f64,
     ) -> Opt<'a> {
-        let percent = false;
         Opt::of(
             id,
             label,
@@ -265,7 +265,8 @@ impl<'a> Opt<'a> {
                 max,
                 step,
                 default,
-                percent,
+                fine: None,
+                percent: false,
             },
         )
     }
@@ -295,6 +296,17 @@ impl<'a> Opt<'a> {
     pub const fn percent(mut self) -> Opt<'a> {
         if let Kind::Slider { percent, .. } = &mut self.kind {
             *percent = true;
+        }
+        self
+    }
+
+    /// A slider's `fine`: the smallest change a number typed beside it may
+    /// make, at most its `step`, which counts without it (no effect on
+    /// another type).
+    #[inline]
+    pub const fn fine(mut self, smallest: f64) -> Opt<'a> {
+        if let Kind::Slider { fine, .. } = &mut self.kind {
+            *fine = Some(smallest);
         }
         self
     }
@@ -703,12 +715,16 @@ impl Opt<'_> {
                 max,
                 step,
                 default,
+                fine,
                 percent,
             } => {
                 e.key("default").number(default);
                 e.key("min").number(min);
                 e.key("max").number(max);
                 e.key("step").number(step);
+                if let Some(fine) = fine {
+                    e.key("fine").number(fine);
+                }
                 if percent {
                     e.key("format").str("percent");
                 }
@@ -793,6 +809,7 @@ impl Opt<'_> {
                 max,
                 step,
                 default,
+                fine,
                 percent,
             } => {
                 n += 4;
@@ -804,6 +821,11 @@ impl Opt<'_> {
                 out.number(max);
                 out.key("step");
                 out.number(step);
+                if let Some(fine) = fine {
+                    n += 1;
+                    out.key("fine");
+                    out.number(fine);
+                }
                 if percent {
                     n += 1;
                     out.key("format");
@@ -1004,6 +1026,7 @@ mod tests {
                 ]),
             Opt::toggle("living", "Living", true),
             Opt::slider("grain", "Grain", 0.0, 1.0, 0.05, 0.5).percent(),
+            Opt::slider("shade", "Shade", 0.0, 1.0, 0.05, 0.5).fine(0.01),
             Opt::note("about", "A note"),
         ])
         .background(Layer::new().fade(false))
@@ -1037,6 +1060,6 @@ mod tests {
         assert_eq!(palette.choice_id(2), None);
         assert_eq!(palette.choice_id(-1), None);
         assert_eq!(ALL.option(1).and_then(|o| o.choice_id(0)), None);
-        assert!(ALL.option(5).is_none() && ALL.option(-1).is_none());
+        assert!(ALL.option(6).is_none() && ALL.option(-1).is_none());
     }
 }
