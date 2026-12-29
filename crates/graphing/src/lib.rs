@@ -96,6 +96,8 @@ pub mod lexer;
 #[cfg(test)]
 mod old;
 pub mod parser;
+#[cfg(test)]
+mod parser_cases;
 pub mod plot;
 pub mod simplify;
 #[cfg(test)]
