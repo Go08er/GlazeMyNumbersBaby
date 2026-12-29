@@ -343,6 +343,12 @@ pub mod controls {
         step: f32,
     }
 
+    /// `size` as a multiple of `step`, in f64: a size over a tiny step may be
+    /// more than an f32 holds.
+    fn rounded(size: f32, step: f32, to_whole: fn(f64) -> f64) -> f32 {
+        (to_whole(f64::from(size) / f64::from(step)) * f64::from(step)) as f32
+    }
+
     impl KeyGrowth {
         /// None: a keypad without numbers, as a flyout's.
         pub const NONE: Self = Self {
@@ -356,7 +362,7 @@ pub mod controls {
         pub fn new(side: f32, number: f32, most: f32, step: f32) -> Self {
             let room = (NUMBER_SHARE * side).min(number * most);
             let size = if step > 0.0 {
-                (room / step).floor() * step
+                rounded(room, step, f64::floor)
             } else {
                 room
             };
@@ -379,7 +385,7 @@ pub mod controls {
         fn size(&self, own: f32, step: f32) -> f32 {
             let grown = own * self.factor;
             if step > 0.0 && self.factor > 1.0 {
-                own.max((grown / step).round() * step)
+                own.max(rounded(grown, step, f64::round))
             } else {
                 grown
             }
@@ -1044,6 +1050,10 @@ mod tests {
         }
 
         assert_eq!(KeyGrowth::new(200.0, 24.0, 1.0, 1.0).label(24.0), 24.0);
+        // A step so small that a size has more of them than an f32 can count.
+        assert_eq!(KeyGrowth::new(200.0, 24.0, 1.0, 5e-38).label(24.0), 24.0);
+        let grown = KeyGrowth::new(200.0, 24.0, KEY_GROW, 5e-38).label(17.0);
+        assert!((grown - 17.0 * KEY_GROW).abs() < 0.001, "{grown}");
         // A pixel font, sharp at whole multiples of 16.
         let pixels = |side| KeyGrowth::new(side, 32.0, KEY_GROW, 16.0);
         assert_eq!(pixels(170.0).label(32.0), 32.0);
