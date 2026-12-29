@@ -3441,7 +3441,11 @@ mod tests {
             let entry = nodes.iter().find(|n| n.id == eq_field(log)).unwrap();
             assert_eq!(entry.value.as_deref(), Some("log(2,8)"));
             assert_eq!(entry.description.as_ref().unwrap().0, note);
-            for label in [note, "Read as 2500. For a product type 2*500", "Use root(8,5;3) or root(8;5,3)"] {
+            for label in [
+                note,
+                "Read as 2500. For a product type 2*500",
+                "Use root(8,5;3) or root(8;5,3)",
+            ] {
                 assert!(nodes.iter().any(|n| n.label == label), "{label}");
             }
         }

@@ -231,20 +231,28 @@ fn graph_readings_survive_a_restart_without_rewriting_equations() {
     let data = serde_json::json!({"pages":{"graphing":rows}});
     std::fs::write(&settings, data.to_string()).unwrap();
     for size in ["360x640", "900x700"] {
-        let app = Running::start(&display, &profile, &[
-            ("GMNB_MODE", "graphing"),
-            ("GMNB_SIZE", size),
-            ("GMNB_STILL", "1"),
-            ("LC_ALL", "C"),
-            ("GMNB_STEPS", "landed;laidout;eqlines;quit"),
-        ]);
+        let app = Running::start(
+            &display,
+            &profile,
+            &[
+                ("GMNB_MODE", "graphing"),
+                ("GMNB_SIZE", size),
+                ("GMNB_STILL", "1"),
+                ("LC_ALL", "C"),
+                ("GMNB_STEPS", "landed;laidout;eqlines;quit"),
+            ],
+        );
         let err = app.finish();
-        assert!(err.contains("GMNB_STEPS: reading Read as 2500. For a product type 2*500"), "{err}");
+        assert!(
+            err.contains("GMNB_STEPS: reading Read as 2500. For a product type 2*500"),
+            "{err}"
+        );
         assert!(err.contains("(+1 more)"), "{err}");
         assert!(!err.contains("GMNB_STEPS: cut "), "{err}");
         assert_eq!(err.matches("GMNB_STEPS: error ").count(), 1, "{err}");
         assert_eq!(err.matches("GMNB_STEPS: reading ").count(), 2, "{err}");
-        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
         assert_eq!(saved["pages"]["graphing"], rows);
     }
 }

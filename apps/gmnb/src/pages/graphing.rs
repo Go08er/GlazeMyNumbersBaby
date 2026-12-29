@@ -65,14 +65,18 @@ impl Row {
         let full = line.as_ref().map(|l| l.full.as_str());
         self.message.set_visible(full.is_some());
         self.message.set_tooltip_text(full);
-        self.entry.update_property(&[
-            gtk::accessible::Property::Description(full.unwrap_or_default()),
+        self.entry
+            .update_property(&[gtk::accessible::Property::Description(
+                full.unwrap_or_default(),
+            )]);
+        self.message.set_css_classes(&[
+            "wc-eq-message",
+            if graph.error(self.id).is_some() {
+                "wc-eq-error"
+            } else {
+                "wc-kgf-note"
+            },
         ]);
-        self.message.set_css_classes(&["wc-eq-message", if graph.error(self.id).is_some() {
-            "wc-eq-error"
-        } else {
-            "wc-kgf-note"
-        }]);
         self.line.replace(line);
         self.fit_line();
     }
@@ -93,7 +97,8 @@ impl Row {
             layout.pixel_size().0 <= self.message.width()
         });
         self.message.set_text(&shown);
-        self.message.update_property(&[gtk::accessible::Property::Label(&line.full)]);
+        self.message
+            .update_property(&[gtk::accessible::Property::Label(&line.full)]);
     }
 }
 

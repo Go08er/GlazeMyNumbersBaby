@@ -547,12 +547,24 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
         }
         Step::EquationLines => {
             for w in widgets(&win.widget().upcast()) {
-                if w.has_css_class("wc-eq-message") && w.is_mapped()
+                if w.has_css_class("wc-eq-message")
+                    && w.is_mapped()
                     && let Some(label) = w.downcast_ref::<gtk::Label>()
                 {
-                    let kind = if label.has_css_class("wc-eq-error") { "error" } else { "reading" };
-                    let cut = if label.layout().is_ellipsized() { "cut " } else { "" };
-                    let full = label.tooltip_text().unwrap_or_default().replace('\n', " | ");
+                    let kind = if label.has_css_class("wc-eq-error") {
+                        "error"
+                    } else {
+                        "reading"
+                    };
+                    let cut = if label.layout().is_ellipsized() {
+                        "cut "
+                    } else {
+                        ""
+                    };
+                    let full = label
+                        .tooltip_text()
+                        .unwrap_or_default()
+                        .replace('\n', " | ");
                     eprintln!("GMNB_STEPS: {cut}{kind} {} | {full}", label.text());
                 }
             }

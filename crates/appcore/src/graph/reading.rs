@@ -160,7 +160,11 @@ impl Source<'_> {
         }
         changed.extend(&self.text[pos..]);
         Equation::parse_with(&changed, eq.parse_options()).is_ok_and(|parsed| {
-            parsed.reading().calls.iter().all(|c| c.alternative.is_none())
+            parsed
+                .reading()
+                .calls
+                .iter()
+                .all(|c| c.alternative.is_none())
         })
     }
 
@@ -210,7 +214,10 @@ impl Source<'_> {
             let number = self.number(alt.clone());
             let left = self.quote(call.span.start..alt.start);
             let right = self.quote(alt.end..call.span.end);
-            let end = self.text[..alt.start].iter().rposition(|c| !c.is_whitespace()).map_or(0, |i| i + 1);
+            let end = self.text[..alt.start]
+                .iter()
+                .rposition(|c| !c.is_whitespace())
+                .map_or(0, |i| i + 1);
             let edit = if !self.comma || right.starts_with(';') {
                 format!("{left}{number}{right}")
             } else if self.bare_function(end).is_some() {
@@ -300,8 +307,14 @@ impl Source<'_> {
     ) -> (String, &'static str, String) {
         let before = &self.text[..span.start];
         let product = parts.join("*") + suffix;
-        let end = before.iter().rposition(|c| !c.is_whitespace()).map_or(0, |i| i + 1);
-        let simple = self.text.get(span.end).is_none_or(|c| matches!(c, ')' | '}' | '+' | '-' | '−' | '*' | '/' | ',' | ';'));
+        let end = before
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .map_or(0, |i| i + 1);
+        let simple = self
+            .text
+            .get(span.end)
+            .is_none_or(|c| matches!(c, ')' | '}' | '+' | '-' | '−' | '*' | '/' | ',' | ';'));
         if simple && let Some((at, name)) = self.bare_function(end) {
             span.start = at;
             return (
@@ -324,9 +337,10 @@ impl Source<'_> {
                 start -= 1;
             }
             let left = start;
-            while start > 0 && (before[start - 1].is_alphanumeric()
-                || before[start - 1] == '.'
-                || self.reading.decimals.binary_search(&(start - 1)).is_ok())
+            while start > 0
+                && (before[start - 1].is_alphanumeric()
+                    || before[start - 1] == '.'
+                    || self.reading.decimals.binary_search(&(start - 1)).is_ok())
             {
                 start -= 1;
             }
@@ -343,7 +357,12 @@ impl Source<'_> {
             };
             return (value, "Or type", prefix + &factors);
         }
-        if end == 0 || matches!(before[end - 1], '(' | '{' | ',' | ';' | '=' | '+' | '-' | '−' | '*') {
+        if end == 0
+            || matches!(
+                before[end - 1],
+                '(' | '{' | ',' | ';' | '=' | '+' | '-' | '−' | '*'
+            )
+        {
             (digits.into(), "For a product type", product)
         } else {
             (digits.into(), "Or type", factors)
@@ -359,7 +378,7 @@ impl Source<'_> {
         }
         if start < end {
             start = start.checked_sub(4)?;
-            if self.text[start..start+4] != ['l','o','g','_'] {
+            if self.text[start..start + 4] != ['l', 'o', 'g', '_'] {
                 return None;
             }
         } else {
@@ -396,9 +415,18 @@ mod tests {
             ("min(1,2,3)", "Read as min(1;2;3). Try min(1,2;3)"),
             ("log(2,8x)", "Read as log(2;8x). Try log((2,8)x)"),
             ("min(log 2,8)", "Read as min(log 2;8). Try min(log((2,8)))"),
-            ("min(sin 1,5x)", "Read as min(sin 1;5x). Try min(sin((1,5)x))"),
-            ("max(1,5;log(2,8))", "Log base 2 of 8. For 2,8 type log((2,8))"),
-            ("log(2,8)+min(1,5)", "Read as log(2;8) and min(1;5). Try (2,8)"),
+            (
+                "min(sin 1,5x)",
+                "Read as min(sin 1;5x). Try min(sin((1,5)x))",
+            ),
+            (
+                "max(1,5;log(2,8))",
+                "Log base 2 of 8. For 2,8 type log((2,8))",
+            ),
+            (
+                "log(2,8)+min(1,5)",
+                "Read as log(2;8) and min(1;5). Try (2,8)",
+            ),
             ("root(8,5,3)", "Use root(8,5;3) or root(8;5,3)"),
             ("root(8,5,3,2)", "Read as root(8,5;3,2)"),
             ("1 000x", "Read as 1000x. For a product type 1*000x"),
@@ -440,7 +468,14 @@ mod tests {
         for separator in [',', '.'] {
             let mut graph = new_graph(separator);
             graph.set_literal_digits(Some(14));
-            for text in ["1.5x", "sin(1.5x)", "log(2.8)", "min(1.5,2)", "root(8.5,3)", "log(2;8)"] {
+            for text in [
+                "1.5x",
+                "sin(1.5x)",
+                "log(2.8)",
+                "min(1.5,2)",
+                "root(8.5,3)",
+                "log(2;8)",
+            ] {
                 let id = graph.add_equation(&crate::input::single_line(text));
                 assert_eq!(graph.text(id), Some(text));
                 assert!(graph.error(id).is_none());
@@ -453,7 +488,10 @@ mod tests {
             assert_eq!(graph.text(id), Some("2 500"));
             assert_eq!(graph.evaluate(id, 0.0), Some(2500.0));
             graph.set_line_enabled(id, false);
-            assert_eq!(EquationLine::new(&graph, id).unwrap().full, "Read as 2500. For a product type 2*500");
+            assert_eq!(
+                EquationLine::new(&graph, id).unwrap().full,
+                "Read as 2500. For a product type 2*500"
+            );
             graph.set_equation_text(id, "x");
             assert!(EquationLine::new(&graph, id).is_none());
         }

@@ -2016,16 +2016,41 @@ fn graphing_explains_list_and_space_readings_without_marking_them_invalid() {
         }
         let more = [
             ("LANG", name),
-            ("GMNB_EQUATIONS", "log(2,8);2 500;log(2;8);1.5x;sin(1.5x);log(2.8);min(1.5,2);root(8.5,3)"),
+            (
+                "GMNB_EQUATIONS",
+                "log(2,8);2 500;log(2;8);1.5x;sin(1.5x);log(2.8);min(1.5,2);root(8.5,3)",
+            ),
             ("GMNB_SIZE", "360x640"),
         ];
-        let said = stepped(&display, "reading", "landed;laidout;eqlines;size:900x700;wait:300;eqlines", &more);
+        let said = stepped(
+            &display,
+            "reading",
+            "landed;laidout;eqlines;size:900x700;wait:300;eqlines",
+            &more,
+        );
         let log = "Log base 2 of 8. For 2,8 type log((2,8))";
         let group = "Read as 2500. For a product type 2*500";
-        assert_eq!(said.matches(&format!("GMNB_STEPS: reading {group} | {group}")).count(), 2, "{said}");
-        assert_eq!(said.matches(&format!("GMNB_STEPS: reading {log} | {log}")).count(), if comma { 2 } else { 0 }, "{said}");
-        assert_eq!(said.matches("GMNB_STEPS: reading ").count(), if comma { 4 } else { 2 }, "{said}");
-        assert!(!said.contains("GMNB_STEPS: error ") && !said.contains("GMNB_STEPS: cut "), "{said}");
+        assert_eq!(
+            said.matches(&format!("GMNB_STEPS: reading {group} | {group}"))
+                .count(),
+            2,
+            "{said}"
+        );
+        assert_eq!(
+            said.matches(&format!("GMNB_STEPS: reading {log} | {log}"))
+                .count(),
+            if comma { 2 } else { 0 },
+            "{said}"
+        );
+        assert_eq!(
+            said.matches("GMNB_STEPS: reading ").count(),
+            if comma { 4 } else { 2 },
+            "{said}"
+        );
+        assert!(
+            !said.contains("GMNB_STEPS: error ") && !said.contains("GMNB_STEPS: cut "),
+            "{said}"
+        );
     }
 }
 
@@ -2033,10 +2058,24 @@ fn graphing_explains_list_and_space_readings_without_marking_them_invalid() {
 fn an_equation_reading_goes_away_and_returns_with_undo() {
     let Some(display) = display() else { return };
     let more = [("LANG", "C"), ("GMNB_EQUATIONS", "x")];
-    let said = stepped(&display, "undo-reading",
+    let said = stepped(
+        &display,
+        "undo-reading",
         "landed;focus:wc-eq-entry;focuskeys:{enter}2 500;fieldtext;eqlines;focuskeys:{backspace};eqlines;focuskeys:{ctrl+z};eqlines;fieldtext",
-        &more);
-    assert_eq!(said.matches("GMNB_STEPS: fieldtext 2 500 |").count(), 2, "{said}");
-    assert_eq!(said.matches("GMNB_STEPS: reading Read as 2500.").count(), 2, "{said}");
-    assert!(said.contains("GMNB_STEPS: reading Read as 2 × 50."), "{said}");
+        &more,
+    );
+    assert_eq!(
+        said.matches("GMNB_STEPS: fieldtext 2 500 |").count(),
+        2,
+        "{said}"
+    );
+    assert_eq!(
+        said.matches("GMNB_STEPS: reading Read as 2500.").count(),
+        2,
+        "{said}"
+    );
+    assert!(
+        said.contains("GMNB_STEPS: reading Read as 2 × 50."),
+        "{said}"
+    );
 }

@@ -318,17 +318,32 @@ mod tests {
     fn a_comma_after_space_grouped_thousands_never_disappears() {
         for space in [" ", "\u{a0}", "\u{202f}", "\u{2009}"] {
             let text = format!("1{space}234,5");
-            reads('.', &[(&text, "Invalid input"), (&format!("1{space}234.5"), "1234.5")]);
+            reads(
+                '.',
+                &[
+                    (&text, "Invalid input"),
+                    (&format!("1{space}234.5"), "1234.5"),
+                ],
+            );
             reads(',', &[(&text, "1234.5")]);
-            assert_eq!(calculated(CalcMode::Programmer, &text, '.'), "Invalid input");
-            assert_eq!(calculated(CalcMode::Standard, &format!("2+{text}"), '.'), "Invalid input");
+            assert_eq!(
+                calculated(CalcMode::Programmer, &text, '.'),
+                "Invalid input"
+            );
+            assert_eq!(
+                calculated(CalcMode::Standard, &format!("2+{text}"), '.'),
+                "Invalid input"
+            );
         }
-        reads('.', &[
-            ("1 234 567,8", "Invalid input"),
-            ("1,234.5", "1234.5"),
-            ("1,234,567", "1234567"),
-            ("1 234,567", "1234567"),
-        ]);
+        reads(
+            '.',
+            &[
+                ("1 234 567,8", "Invalid input"),
+                ("1,234.5", "1234.5"),
+                ("1,234,567", "1234567"),
+                ("1 234,567", "1234567"),
+            ],
+        );
     }
 
     #[test]
