@@ -13,7 +13,7 @@ use crate::compile::{CompileOptions, Program};
 use crate::error::{EquationError, ErrorCode, SyntaxErrorCode};
 use crate::flat::{self, Asks, Expr, View, What};
 use crate::lexer::{ParseOptions, RelOp};
-use crate::parser::{ParsedInput, parse_input};
+use crate::parser::{ParsedInput, Reading, parse_input};
 use crate::plot::{IntervalFn, RelationFn};
 use crate::simplify::build::sub;
 use std::sync::Arc;
@@ -98,6 +98,7 @@ pub struct Equation {
     text: String,
     /// How `text` was tokenized (its literals are read back the same way).
     parse: ParseOptions,
+    reading: Reading,
     form: Form,
     variables: Vec<String>,
     function_name: Option<String>,
@@ -126,6 +127,7 @@ impl Equation {
         Ok(Equation {
             text: text.to_string(),
             parse: opts,
+            reading: parsed.reading,
             form,
             variables,
             function_name: parsed.function_name.clone(),
@@ -136,6 +138,11 @@ impl Equation {
     /// The original text.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The number boundaries chosen in the original text.
+    pub fn reading(&self) -> &Reading {
+        &self.reading
     }
 
     /// The options `text` was parsed with.

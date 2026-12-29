@@ -399,15 +399,23 @@ fn number(
     if typed == "." {
         return error(SyntaxErrorCode::DecimalPointWithoutDigits);
     }
+    literal(typed, digits_kept, start..*i)
+}
+
+pub(crate) fn literal(
+    typed: String,
+    digits_kept: Option<u8>,
+    span: Range<usize>,
+) -> Result<Tok, EquationError> {
     // Rounded on entry, under a digit limit: from here on the number is the
     // rounded decimal.
     let digits = match digits_kept {
         Some(n) => round_decimal(&typed, n),
-        None => typed.clone(),
+        None => typed,
     };
     match digits.parse() {
         Ok(v) => Ok(Tok::Num(v, Lit::typed(v, &digits))),
-        Err(_) => error(SyntaxErrorCode::InvalidToken),
+        Err(_) => Err(EquationError::syntax(SyntaxErrorCode::InvalidToken, span)),
     }
 }
 

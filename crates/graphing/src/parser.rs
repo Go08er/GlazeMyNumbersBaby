@@ -41,6 +41,9 @@
 //! `parser_cases.rs` checks each text in `parser.tsv` four ways. Each
 //! must give the recorded expression or the same error at the same place.
 
+mod numbers;
+pub use numbers::{Reading, SpaceRun};
+
 use crate::ast::{BinOp, Func, Lit};
 use crate::error::{EquationError, EvaluationErrorCode, SyntaxErrorCode};
 use crate::flat::{Expr, Node, Part, View, What, cover};
@@ -51,6 +54,8 @@ use std::ops::Range;
 /// relation operators.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParsedInput {
+    /// How the numbers in the original text were read.
+    pub reading: Reading,
     /// The sides, left to right (`sides.len() == rels.len() + 1`).
     pub sides: Vec<Expr>,
     /// Character spans of the sides.
@@ -104,7 +109,9 @@ pub fn parse_input(input: &str, opts: ParseOptions) -> Result<ParsedInput, Equat
         return err(SyntaxErrorCode::EmptyExpression, 0..text.len());
     }
     let function_name = take_function_head(&mut toks);
+    let reading = numbers::resolve(&text, &mut toks, opts)?;
     let mut parsed = Parser::new(&text, &toks).input()?;
+    parsed.reading = reading;
     parsed.function_name = function_name;
     // Sums, products and postfix operators make a deep expression without
     // nesting, so the limit on nesting alone does not bound its depth.
@@ -237,6 +244,7 @@ struct Parser<'a> {
     text: &'a [char],
     toks: &'a [Token],
     pos: usize,
+    scan: Option<numbers::Scan>,
     /// The side being read, as far as it is written.
     nodes: Vec<Node>,
     /// The innermost last.
@@ -305,6 +313,7 @@ impl<'a> Parser<'a> {
             text,
             toks,
             pos: 0,
+            scan: None,
             nodes: Vec::new(),
             waiting: Vec::new(),
         }
@@ -338,7 +347,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn input(mut self) -> PResult<ParsedInput> {
+    fn input(&mut self) -> PResult<ParsedInput> {
         if let Some(t) = self.peek()
             && let Tok::Rel(op) = t.tok
         {
@@ -366,6 +375,7 @@ impl<'a> Parser<'a> {
             rels.push((op, t.span.clone()));
         }
         Ok(ParsedInput {
+            reading: Reading::default(),
             sides,
             side_spans,
             rels,
@@ -561,6 +571,7 @@ impl<'a> Parser<'a> {
             return self.signs(op.factors);
         }
         if self.factor_follows(takes) {
+            self.gap();
             // In a product, these are factors left over after a denominator
             // that ended at a space: `1/2 x y` is (1/2)·(x·y).
             let right = if takes >= Takes::Product {
