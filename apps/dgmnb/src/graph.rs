@@ -1606,9 +1606,15 @@ impl GraphPage {
                                 mg::ANALYSIS_VALUE_STEP,
                             );
                             let (a, b) = row.take_left(row.w * mg::ANALYSIS_GRID_SHARE);
-                            f.label_fit(a, &g.expression, BODY, 9.0, t.fg, Align::Start);
                             f.label_fit(b, &g.direction, SMALL, 9.0, t.fg_dim, Align::Start);
-                            y += mg::ANALYSIS_VALUE_STEP;
+                            // Over as many lines as it needs, the word beside
+                            // the first.
+                            let room = a.w - mg::ANALYSIS_CARD_X;
+                            for l in f.wrap(&g.expression, room, BODY) {
+                                let line = Rect::new(a.x, y, room, a.h);
+                                f.label_fit(line, &l, BODY, 9.0, t.fg, Align::Start);
+                                y += mg::ANALYSIS_VALUE_STEP;
+                            }
                         }
                         // A list proven correct but maybe not complete
                         // says so.
@@ -3236,8 +3242,9 @@ mod tests {
         draw_into(g, &mut tiny_skia::Pixmap::new(760, 700).unwrap())
     }
 
-    /// The page drawn into `pm`, 760x700, and its accessible nodes.
+    /// The page drawn into `pm`, a window's, and its accessible nodes.
     fn draw_into(g: &mut GraphPage, pm: &mut tiny_skia::Pixmap) -> Vec<ui::Node> {
+        let (w, h) = (pm.width() as f32, pm.height() as f32);
         let (mut text, mut icons, input) = (
             crate::text::Text::new(),
             ui::Icons::default(),
@@ -3253,7 +3260,7 @@ mod tests {
             &mut scrolls,
             true,
         );
-        g.view(&mut f, Rect::new(0.0, 46.0, 760.0, 654.0));
+        g.view(&mut f, Rect::new(0.0, 46.0, w, h - 46.0));
         f.nodes.take().unwrap()
     }
 
@@ -3565,6 +3572,53 @@ mod tests {
             labels.iter().any(|l| l.contains("Increasing")),
             "{labels:?}"
         );
+    }
+
+    /// The interval of tan(x/π), 48 characters, takes more than one line and
+    /// stays clear of the "Increasing" beside it, in a narrow window and in the
+    /// panel of a wide one.
+    #[test]
+    fn a_long_interval_stays_clear_of_its_direction() {
+        for width in [360, 760] {
+            let mut g = GraphPage::for_test(session::from_list("y=tan(x/pi)"));
+            let eq = g.rows[0].id;
+            let (mut toasts, mut focus) = (Vec::new(), None);
+            let mut cx = Cx {
+                toasts: &mut toasts,
+                clipboard: None,
+                wide: width == 760,
+                focus: &mut focus,
+                language_separator: '.',
+            };
+            g.update(Msg::Analyze(eq), &mut cx);
+            let features = g.graph.analyze(eq);
+            g.analysis_done(g.analysis_seq, features);
+
+            let mut pm = tiny_skia::Pixmap::new(width, 1600).unwrap();
+            let nodes = draw_into(&mut g, &mut pm);
+            let card = nodes.iter().find(|n| n.label == "Monotonicity");
+            let card = card.expect("the card").rect;
+
+            // Rows of the card with ink from `from` on, `wide` px.
+            let inked = |from: f32, wide: f32| -> Vec<u32> {
+                let paper = pm.pixel(card.x as u32 + 3, card.cy() as u32).unwrap();
+                let top = card.y + mg::ANALYSIS_CARD_TITLE_STEP;
+                (top as u32..card.bottom() as u32 - 2)
+                    .filter(|y| {
+                        (from as u32..(from + wide) as u32)
+                            .any(|x| pm.pixel(x, *y).unwrap() != paper)
+                    })
+                    .collect()
+            };
+            let x = card.x + mg::ANALYSIS_CARD_X - mg::ANALYSIS_CARD_INSET;
+            let word = x
+                + (card.right() - mg::ANALYSIS_CARD_X + mg::ANALYSIS_CARD_INSET - x)
+                    * mg::ANALYSIS_GRID_SHARE;
+            assert_eq!(inked(word - 8.0, 7.0), [0; 0], "{width}: before the word");
+            let last = *inked(x, word - 8.0 - x).last().expect("the interval");
+            let word = *inked(word, 60.0).last().expect("the word");
+            assert!(last > word + 10, "{width}: {last}, {word}: one line");
+        }
     }
 
     /// A row that takes too much work to plot inline, on a page that holds
