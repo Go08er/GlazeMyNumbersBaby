@@ -5,7 +5,7 @@
 //! areas end. So its lines go on where the proven ones stop, and it stays the
 //! same as the view is moved.
 
-use super::implicit::{ContourResult, Look, PX_EACH, Sampled, contour_within};
+use super::implicit::{ContourResult, LEAST_PX, Look, PX_EACH, Sampled, contour_within};
 use super::relation::{RelationFn, smallest_cell};
 use super::{
     Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, UNNOTICED_PX, signed_area,
@@ -146,7 +146,8 @@ fn of_lines(
         out.missed.extend(found.missed);
         crowded.extend(found.crowded);
     }
-    let too_many = |outlines: &[Polyline]| outlines.len() as f64 * PX_EACH > vp.width * vp.height;
+    let most = (vp.width * vp.height).max(LEAST_PX) / PX_EACH;
+    let too_many = |outlines: &[Polyline]| outlines.len() as f64 > most;
     if too_many(&out.missed) {
         out.missed = crowded;
     }
@@ -1183,16 +1184,20 @@ mod tests {
         for text in [line, "sin(997x+1013y)=0.97"] {
             for px in [40.0, 30.0, 20.0, 17.0, 10.0] {
                 let n = shapes(text, 400.0, px, square(200.0 / px));
-                assert!((1..=1250).contains(&n), "{text}, {px}: {n}");
+                assert!((1..=8134).contains(&n), "{text}, {px}: {n}");
             }
         }
-        // The same cells of 64 blocks, in a view of 200 pixels and one of 800.
-        let (many, few) = (
-            shapes(line, 200.0, 20.0, square(2.0)),
-            shapes(line, 800.0, 20.0, square(2.0)),
-        );
-        assert!((1..=64).contains(&many), "{many}");
-        assert!((313..=5000).contains(&few), "{few}");
+        // The same cells of 1024 blocks: too many for a view of 1000 pixels, but
+        // not for one of 1600.
+        for (size, least, most) in [(1000.0, 1, 1024), (1600.0, 8135, 20000)] {
+            let n = shapes(line, size, 20.0, square(8.0));
+            assert!((least..=most).contains(&n), "{size}: {n}");
+        }
+        // Nor does a small view leave out the cells of an ordinary graph, for
+        // which it would have to be larger: 240x240 pixels are two to a square
+        // of 16 for 450.
+        let n = shapes("abs(sin(x^2+2x*y))=sin(x-2y)", 240.0, 12.0, square(10.0));
+        assert!((451..=8134).contains(&n), "{n}");
         assert_eq!(missed("floor(sin(997x+1013y))=-0.5").len(), 0);
         let ends = missed("sin(997x+1013y)=0.95+0*sqrt(x+y)");
         assert!(!ends.is_empty());
@@ -1217,7 +1222,7 @@ mod tests {
         for line in ["cos(32*pi*x)+0.9=y^2/16", "sin(997x+1013y)=0.95"] {
             let text = format!("{line}+0*sqrt((16x-4)^2-1)");
             let missed = guess_in(&text, &[whole()], &ask).missed;
-            assert!((1..=1250).contains(&missed.len()), "{line}");
+            assert!((1..=8134).contains(&missed.len()), "{line}");
             let over = |shape: &&Polyline| {
                 shape.iter().any(|p| p.x < 5.0 / 16.0) && shape.iter().any(|p| p.x > 3.0 / 16.0)
             };
@@ -1234,7 +1239,10 @@ mod tests {
             ..opts()
         };
         let text = "cos(32*pi*x)+0.9=y^2/400+0*sqrt(cos(4*pi*x)+0.8)";
-        let guess = guess_in(text, &[whole()], &ask);
+        let vp = Viewport::default_for_size(1276.0, 816.0);
+        let (x, y) = (vp.x_max, vp.y_max);
+        let all = vec![at(-x, -y), at(x, -y), at(x, y), at(-x, y)];
+        let guess = guess_at(text, &vp, &[all], &ask);
         assert_eq!(guess.missed.len(), 0);
         assert!(!guess.is_empty());
     }

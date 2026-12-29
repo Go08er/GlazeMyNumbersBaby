@@ -938,9 +938,9 @@ mod tests {
     #[test]
     fn the_note_stays_without_what_samples_miss() {
         let text = "cos(32*pi*x)+0.9=y^2/400+0*sqrt(cos(4*pi*x)+0.8)";
-        for px in [40.0, 30.0, 20.0, 10.0] {
-            let (x, y) = (200.0 / px, 125.0 / px);
-            let vp = Viewport::new(-x, x, -y, y, 400.0, 250.0);
+        for px in [40.0, 20.0] {
+            let (x, y) = (638.0 / px, 408.0 / px);
+            let vp = Viewport::new(-x, x, -y, y, 1276.0, 816.0);
             let mut graph = Graph::new();
             graph.add_equation(text);
             let mut jobs = PlotJobs::default();

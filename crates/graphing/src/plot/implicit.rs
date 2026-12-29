@@ -101,6 +101,10 @@ const DOUBTFUL: f64 = 1.0 / 16.0;
 /// of the 100 that a frame may.
 pub(crate) const PX_EACH: f64 = 128.0;
 
+/// A smaller view may have as many as one of this size. A curve needs about as
+/// many there, joined or not, and they take no longer to paint.
+pub(crate) const LEAST_PX: f64 = 1276.0 * 816.0;
+
 /// Points of a cell at which [`Lattice::missed`] asks for the field.
 const CELL_PROBES: usize = 16;
 
