@@ -1060,7 +1060,11 @@ of the graph in view isn't certain) takes the corners, font and shadow of
 gradient), `fg` for its text and a 1-pixel `border`. With checking off,
 the *Approximate* note uses the same style, guesses have the curve's full
 colour, and where a curve is too fine to draw it is solid in that colour;
-in an inequality such places take the ordinary fill.
+in an inequality such places take the ordinary fill. A copied graph has no
+window behind it: inside the canvas's rounded edge,
+`graph.canvas.background` (each colour of a gradient too) is copied as it
+looks over `colors.bg` taken as opaque, so a see-through canvas comes out
+solid; a solid one is copied in its own colour.
 
 ---------------------------------------------------------------------------
 
