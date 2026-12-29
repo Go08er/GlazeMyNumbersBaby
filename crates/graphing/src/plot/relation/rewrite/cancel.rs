@@ -50,7 +50,7 @@ impl Rewriter<'_> {
         let over = p.over(&m)?;
         let mut f = Fraction { over, m };
         // (x²/x is x as soon as it is read.)
-        let mut changed = f.under().is_one() && is_divided(e, false);
+        let mut changed = f.under().is_one() && is_divided(e);
         for q in self.divisors(&f)? {
             while let Some(mut less) = self.divided_above(&f, &q) {
                 let below = self.divide_below(&mut less, &q)?;
@@ -296,16 +296,21 @@ pub(super) fn with(e: Part<'_>, v: Axis, there: &Expr) -> Expr {
 }
 
 /// Whether `e` as a polynomial has a denominator with x or y in it. (In a
-/// `factor` that is a sum it doesn't count: that is one atom.)
-fn is_divided(e: Part<'_>, factor: bool) -> bool {
-    match e.view() {
-        View::Neg(a) => is_divided(a, factor),
-        View::Bin(BinOp::Add | BinOp::Sub, a, b) => {
-            !factor && (is_divided(a, false) || is_divided(b, false))
+/// factor that is a sum it doesn't count: that is one atom.)
+fn is_divided(e: Part<'_>) -> bool {
+    // Each part with whether it is a factor.
+    let mut todo = vec![(e, false)];
+    while let Some((e, is_factor)) = todo.pop() {
+        match e.view() {
+            View::Neg(a) => todo.push((a, is_factor)),
+            View::Bin(BinOp::Add | BinOp::Sub, a, b) if !is_factor => {
+                todo.extend([(a, false), (b, false)]);
+            }
+            View::Bin(BinOp::Div, _, b) if Rewriter::varies(b) => return true,
+            View::Bin(BinOp::Mul | BinOp::Div, a, b) => todo.extend([(a, true), (b, true)]),
+            View::Bin(BinOp::Pow, a, _) => todo.push((a, true)),
+            _ => {}
         }
-        View::Bin(BinOp::Div, _, b) if Rewriter::varies(b) => true,
-        View::Bin(BinOp::Mul | BinOp::Div, a, b) => is_divided(a, true) || is_divided(b, true),
-        View::Bin(BinOp::Pow, a, _) => is_divided(a, true),
-        _ => false,
     }
+    false
 }

@@ -11,40 +11,36 @@ use crate::simplify::build::{call, neg, sub};
 
 impl Rewriter<'_> {
     /// The conditions for `e` to be defined, one for each of its operations
-    /// that isn't defined everywhere (`functions.rs`).
+    /// that isn't defined everywhere (`functions.rs`): first those of what
+    /// it is made of.
     pub(super) fn domain(&mut self, e: Part<'_>, out: &mut All) {
-        self.spend_copy(e);
-        if !Self::varies(e) {
-            if self.rational(e).is_none() && self.enclosed(e).dec < Dec::Def {
+        // Each part with whether those it is made of are done.
+        let mut todo = vec![(e, false)];
+        while let Some((e, is_ready)) = todo.pop() {
+            if is_ready {
+                self.own_domain(e, out);
+                continue;
+            }
+            self.spend_copy(e);
+            if Self::varies(e) {
+                todo.push((e, true));
+                todo.extend(e.children().map(|part| (part, false)));
+            } else if self.rational(e).is_none() && self.enclosed(e).dec < Dec::Def {
                 out.push(Claim::Defined(e.to_expr()));
             }
-            return;
         }
+    }
+
+    /// The conditions of the last operation of `e` alone.
+    fn own_domain(&mut self, e: Part<'_>, out: &mut All) {
         match e.view() {
-            View::Num(..) | View::Const(_) | View::X | View::Y | View::Var(_) => {}
-            View::Neg(a) => self.domain(a, out),
-            View::Degrees(a) => {
-                self.domain(a, out);
-                if self.opts.trig_unit != TrigUnit::Degrees {
-                    out.push(Claim::Defined(e.to_expr()));
-                }
+            View::Degrees(_) if self.opts.trig_unit != TrigUnit::Degrees => {
+                out.push(Claim::Defined(e.to_expr()));
             }
-            View::Bin(op, a, b) => {
-                self.domain(a, out);
-                self.domain(b, out);
-                match op {
-                    BinOp::Div => out.push(Claim::NonZero(b.to_expr(), false)),
-                    BinOp::Pow => self.power_domain(e, a, b, out),
-                    _ => {}
-                }
-            }
-            View::Call(f, args) => {
-                let args = args.in_order();
-                for &a in &args {
-                    self.domain(a, out);
-                }
-                self.call_domain(f, &args, e, out);
-            }
+            View::Bin(BinOp::Div, _, b) => out.push(Claim::NonZero(b.to_expr(), false)),
+            View::Bin(BinOp::Pow, a, b) => self.power_domain(e, a, b, out),
+            View::Call(f, args) => self.call_domain(f, &args.in_order(), e, out),
+            _ => {}
         }
     }
 
