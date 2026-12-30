@@ -1016,9 +1016,10 @@ mod tests {
 
     #[test]
     fn enter_without_a_match_leaves_the_search_editable() {
-        let mut page = weights();
+        let mut page = ConvPage::new(None);
+        page.vm.set_current_mode(ConverterMode::Volume);
         let (_, mut focus) = typed_at(&mut page, unit_button(1), "f4");
-        page.search.set_text("zzzz");
+        page.search.set_text("cupp");
         page.field_changed(search_id());
         page.activate_search(&mut focus);
         assert_eq!(focus, Some(search_id()));
@@ -1029,8 +1030,12 @@ mod tests {
                 .iter()
                 .any(|(r, t, _)| *r == accesskit::Role::Label && t == "No matching units")
         );
-        page.field(focus.unwrap()).unwrap().backspace(false);
-        assert_eq!(page.search.text, "zzz");
+        let search = page.field(focus.unwrap()).unwrap();
+        search.backspace(false);
+        search.type_in("s");
+        page.field_changed(search_id());
+        page.activate_search(&mut focus);
+        assert_eq!(page.vm.unit1().unwrap().name, "Cups (US)");
     }
 
     /// Rates arrive between drawing the search results and pressing Enter.
