@@ -1339,7 +1339,7 @@ impl CalcPage {
             let (name, val) = row
                 .inset_xy(mpg::RADIX_PAD_X, 0.0)
                 .take_left(mpg::RADIX_NAME_W);
-            f.label(
+            f.cell_label(
                 name,
                 radix.label(),
                 STRONG,
@@ -1350,10 +1350,14 @@ impl CalcPage {
                 },
                 Align::Start,
             );
+            let mut digits = f.reading(ui::style(txt::RADIX_VALUE).tabular());
+            if f.text_scale > 1.0 {
+                digits.size = digits.size.min(ctl::key_label_most(row.h));
+            }
             f.number_fit(
                 val,
                 &value,
-                ui::style(txt::RADIX_VALUE).tabular(),
+                digits,
                 txt::RADIX_VALUE_MIN_SIZE,
                 t.fg,
                 Align::Start,
