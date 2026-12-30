@@ -286,9 +286,27 @@ pub extern "C" fn style() -> i32 {
 /// `style(ctx)`'s value, for the scheme `s`.
 fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
     let dark = s.dark;
+    let rtl = ctx::rtl();
+    let start = |px| {
+        if rtl {
+            [0.0, px, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, 0.0, px]
+        }
+    };
     let (fg, accent, accent_ink) = (s.fg, s.accent, s.accent_ink);
     let (strong, soft, dim) = (s.strong, s.soft, s.dim);
     let tint = s.tint;
+    // The chosen page and the active converter field start with a stripe
+    // and fade away from it. The number bases always start on the left.
+    let stripe = if rtl { -3.0 } else { 3.0 };
+    let wash = |near, far| {
+        Paint::Linear(
+            if rtl { 270.0 } else { 90.0 },
+            alpha(tint, near),
+            alpha(tint, far),
+        )
+    };
     let base = s.sky_bottom;
 
     let see = opacity < 1.0;
@@ -708,7 +726,7 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .key("shadow")
         .shadows(&[Shadow {
             inset: true,
-            x: -1.0,
+            x: if rtl { 1.0 } else { -1.0 },
             color: alpha(fg, 0.08),
             ..SHADOW
         }])
@@ -749,11 +767,11 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .end()
         .kt("checked")
         .key("background")
-        .paint(across(alpha(tint, 0.24), alpha(tint, 0.06)))
+        .paint(wash(0.24, 0.06))
         .key("shadow")
         .shadows(&[Shadow {
             inset: true,
-            x: 3.0,
+            x: stripe,
             color: accent,
             ..SHADOW
         }])
@@ -1304,11 +1322,11 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .end()
         .kt("checked")
         .key("background")
-        .paint(across(alpha(tint, 0.14), alpha(tint, 0.02)))
+        .paint(wash(0.14, 0.02))
         .key("shadow")
         .shadows(&[Shadow {
             inset: true,
-            x: 3.0,
+            x: stripe,
             color: accent,
             ..SHADOW
         }])
@@ -1334,11 +1352,11 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .outfit(26.0, 300.0, 0.0)
         .kc("color", dim)
         .key("margin")
-        .nums(&[0.0, 0.0, 0.0, 14.0])
+        .nums(&start(14.0))
         .end()
         .kt("unit")
         .key("margin")
-        .nums(&[0.0, 0.0, 0.0, 8.0])
+        .nums(&start(8.0))
         .kn("radius", 12.0)
         .key("padding")
         .nums(&[2.0, 10.0])
@@ -1359,7 +1377,7 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .end()
         .kt("swap")
         .key("margin")
-        .nums(&[0.0, 0.0, 0.0, 12.0])
+        .nums(&start(12.0))
         .kn("min_width", 36.0)
         .kn("min_height", 36.0)
         .kn("radius", 999.0)
@@ -1421,7 +1439,7 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .end()
         .kc("color", dim)
         .key("margin")
-        .nums(&[0.0, 0.0, 0.0, 14.0])
+        .nums(&start(14.0))
         .end()
         .kt("link")
         .kt("font")
@@ -1461,7 +1479,7 @@ fn write(e: &mut W, s: &Scheme, family: &str, system_size: f64, opacity: f64) {
         .end()
         .kc("color", s.danger)
         .key("margin")
-        .nums(&[0.0, 0.0, 0.0, 40.0])
+        .nums(&start(40.0))
         .end()
         .kt("entry")
         .kn("min_height", 38.0)

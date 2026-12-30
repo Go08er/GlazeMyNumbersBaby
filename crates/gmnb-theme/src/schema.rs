@@ -723,10 +723,14 @@ pub static ROWS: &[Row] = &[
     row("nav.background", Kind::Fill, |s| {
         Value::Fill(Fill::color(s.t.colors.bg))
     }),
-    // A line down the right edge.
+    // A line where the drawer meets the page.
     row("nav.shadow", Kind::Shadows, |s| {
         Value::Shadows(vec![Shadow {
-            x: -metrics::nav::EDGE,
+            x: if s.ctx.rtl {
+                metrics::nav::EDGE
+            } else {
+                -metrics::nav::EDGE
+            },
             y: 0.0,
             blur: 0.0,
             spread: 0.0,
@@ -742,7 +746,11 @@ pub static ROWS: &[Row] = &[
     row("nav.header", Kind::Text, |s| {
         let mut header = s.raised_text(&s.t.text.caption, s.t.colors.fg_dim);
         if let Value::Text(t) = &mut header {
-            t.margin.left = metrics::nav::HEADER_X;
+            if s.ctx.rtl {
+                t.margin.right = metrics::nav::HEADER_X;
+            } else {
+                t.margin.left = metrics::nav::HEADER_X;
+            }
         }
         header
     }),

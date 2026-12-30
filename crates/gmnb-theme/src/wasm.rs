@@ -1314,6 +1314,7 @@ pub(crate) fn linker(engine: &Engine) -> wasmtime::Result<Linker<Data>> {
                 5 => accent(1),
                 6 => accent(2),
                 7 => f64::from(ctx.font.1),
+                8 => flag(ctx.rtl),
                 _ => f64::NAN,
             })
         },

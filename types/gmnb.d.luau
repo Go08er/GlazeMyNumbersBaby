@@ -677,6 +677,8 @@ export type OptionValue = string | number | boolean
 
 export type Ctx = {
 	dark: boolean,
+	-- True when the desktop language reads from right to left.
+	rtl: boolean,
 	-- The desktop's accent colour: nil if it shares none, or if the user
 	-- turned "Use the desktop's accent colour" off.
 	accent: Rgba?,

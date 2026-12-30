@@ -2247,7 +2247,7 @@ window.gmnb.own-segmented .wc-inert toggle-group.wc-panel-tabs>toggle:checked:di
 
 /* ------------------------------------------------------------ sidebar */
 
-/* DGMNB's drawer: the window's colour with a line down its right edge,
+/* DGMNB's drawer: the window's colour with a line along the page,
    over a shade of what it covers, and no shadow beside it. */
 .wc-sidebar {
   background-color: var(--gmnb-nav-background-color);

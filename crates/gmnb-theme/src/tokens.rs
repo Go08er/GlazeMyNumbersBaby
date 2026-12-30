@@ -28,6 +28,8 @@ pub enum OptionValue {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ctx {
     pub dark: bool,
+    /// The desktop language reads from right to left.
+    pub rtl: bool,
     /// The desktop's accent colour, if it shares one and the user lets the
     /// app use it.
     pub accent: Option<[f32; 3]>,
@@ -45,6 +47,7 @@ impl Default for Ctx {
     fn default() -> Self {
         Ctx {
             dark: false,
+            rtl: false,
             accent: None,
             opacity: 1.0,
             options: BTreeMap::new(),

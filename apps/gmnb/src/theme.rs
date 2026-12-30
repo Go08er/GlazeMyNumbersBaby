@@ -544,6 +544,7 @@ impl Hub {
         let settings = gtk::Settings::default();
         Ctx {
             dark: adw::StyleManager::default().is_dark(),
+            rtl: gtk::Widget::default_direction() == gtk::TextDirection::Rtl,
             accent: self.accent(),
             opacity: self.opacity.get(),
             options: self.option_values(),

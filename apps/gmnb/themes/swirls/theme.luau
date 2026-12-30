@@ -600,7 +600,7 @@ local function style(ctx: Ctx): Style
 	-- Something chosen from a list: a wash of the warm band and a bar of it.
 	local chosen: State = {
 		background = alpha(a, 0.13),
-		shadow = { { inset = true, x = 3, color = a } },
+		shadow = { { inset = true, x = if ctx.rtl then -3 else 3, color = a } },
 		color = fg,
 		icon = { color = a_ink },
 	}
@@ -762,7 +762,7 @@ local function style(ctx: Ctx): Style
 		},
 		nav = {
 			background = alpha(ground, 0.95),
-			shadow = { { inset = true, x = -1, color = line } },
+			shadow = { { inset = true, x = if ctx.rtl then 1 else -1, color = line } },
 			width = 290,
 			title = { font = sans(17, 600), color = fg },
 			header = { font = sans(12, 600, 0.1), color = dim, margin = { 10, 18, 2, 18 } },
@@ -988,7 +988,7 @@ local function style(ctx: Ctx): Style
 		date = {
 			-- (A pane has no padding of its own: what lies on one steps in
 			-- from its edge by its own margin.)
-			label = { font = sans(12, 600, 0.04), color = dim, margin = { 8, 0, 2, 10 } },
+			label = { font = sans(12, 600, 0.04), color = dim, margin = if ctx.rtl then { 8, 10, 2, 0 } else { 8, 0, 2, 10 } },
 			field = {
 				min_height = 40,
 				padding = { 0, 12 },
@@ -1058,7 +1058,7 @@ local function style(ctx: Ctx): Style
 			},
 			-- The swap button turns the values over, and itself.
 			swap = {
-				margin = { 0, 0, 0, 10 },
+				margin = if ctx.rtl then { 0, 10, 0, 0 } else { 0, 0, 0, 10 },
 				min_width = 36,
 				min_height = 36,
 				radius = 999,
@@ -1082,7 +1082,7 @@ local function style(ctx: Ctx): Style
 			whimsy = { background = a, color = on_a, border = false },
 			whimsy_icon = true,
 			ratio = { font = sans(14), color = fg, margin = { 6, 12, 0, 12 } },
-			timestamp = { font = sans(12), color = dim, margin = { 0, 0, 10, 12 } },
+			timestamp = { font = sans(12), color = dim, margin = if ctx.rtl then { 0, 12, 10, 0 } else { 0, 0, 10, 12 } },
 			link = { font = sans(12), padding = { 0, 6 }, min_height = 22, color = b_ink, hover = wash, active = wash_more },
 		},
 
@@ -2892,6 +2892,7 @@ local theme: Theme = {
 	name = "Swirls",
 	description = "Flowing paint inspired by ly's ColorMix, under a calculator of dark glass. Keys stir it.",
 	author = "GMNB contributors",
+	version = "0.5.2",
 	license = "MIT",
 	credits = { { title = "The swirl (ColorMix, from ly)", file = "credits/ColorMix.txt" } },
 	options = options,

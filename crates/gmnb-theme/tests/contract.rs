@@ -70,22 +70,25 @@ fn widths(theme: &Theme, ctx: &Ctx) -> Vec<f32> {
         .collect()
 }
 
-/// A theme is loaded, styled light and dark and drawn; then what Reload
-/// does: its file changed, loaded again, and what it gives is the new one's.
+/// A theme is loaded, styled light and dark in both directions and drawn;
+/// then what Reload does: its file changed, loaded again, and what it gives
+/// is the new one's.
 fn lifecycle(dir: &Dir, write: impl Fn(&Dir, &str, f32)) {
     for (name, width) in [("First", 30.0), ("Second", 70.0)] {
         write(dir, name, width);
         let mut theme = Theme::load_ready(dir.source()).unwrap_or_else(|e| panic!("{e}"));
         assert!(theme.notes.is_empty(), "{name}: {:#?}", theme.notes);
         assert_eq!(theme.def.meta.name, name);
-        for dark in [false, true] {
+        for (dark, rtl) in [(false, false), (false, true), (true, true), (true, false)] {
             let ctx = Ctx {
                 dark,
+                rtl,
                 ..Ctx::default()
             };
             let resolved = theme.style(&ctx).unwrap();
             assert!(resolved.notes.is_empty(), "{name}: {:#?}", resolved.notes);
-            assert_eq!(resolved.style.number("keys.gap"), width / 10.0, "{name}");
+            let gap = width / 10.0 + if rtl { 1.0 } else { 0.0 };
+            assert_eq!(resolved.style.number("keys.gap"), gap, "{name}, rtl={rtl}");
             assert_eq!(widths(&theme, &ctx), [width], "{name}");
         }
         assert!(theme.take_draw_notes().is_empty(), "{name}");
@@ -100,7 +103,10 @@ fn a_luau_theme_loads_styles_draws_and_reloads() {
             "theme.luau",
             format!(
                 "return {{ api = 1, name = '{name}',
-                   style = function(ctx) return {{ keys = {{ gap = {gap} }} }} end,
+                   style = function(ctx)
+                     assert(type(ctx.rtl) == 'boolean')
+                     return {{ keys = {{ gap = {gap} + (if ctx.rtl then 1 else 0) }} }}
+                   end,
                    layers = {{ background = {{ draw = function(draw, frame)
                      draw:rect(0, 0, {width}, 1, '#ffffff')
                    end }} }} }}",
@@ -1132,7 +1138,7 @@ fn theme_section(name: &str) -> (u8, Vec<u8>) {
 }
 
 /// A theme that is its module alone, `{ api = 1, name = name }`: its
-/// `style` gives `{ keys = { gap = width / 10 } }`, and its background
+/// `style` gives `{ keys = { gap = width / 10 + ctx_number(8) } }`, and its background
 /// draws a white rectangle `width` wide through the import `rect`
 /// (`("gmnb", "rect")`, what the host offers; another, what it refuses).
 fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
@@ -1144,9 +1150,16 @@ fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
         &[TABLE, 1, 0, 0, 0],
         &text("gap"),
         &[NUMBER],
-        &(f64::from(width) / 10.0).to_le_bytes(),
+        &0f64.to_le_bytes(),
     ]
     .concat();
+    // Store width / 10 + ctx_number(8) in the last eight bytes of the
+    // frame (gap), then return the frame's address.
+    let mut write = vec![0, 0x41, 16];
+    write.extend(number(f64::from(width) / 10.0));
+    write.extend([0x41, 8, 0x10, 2, 0xa0, 0x39, 0]);
+    write.extend(leb(framed(&style).len() - 8));
+    write.extend([0x41, 16, END]);
     // draw_background: paint_color(1, 1, 1, 1), then rect(0, 0, width, 1,
     // that paint); gives NaN (nil).
     let mut draw = vec![1, 1, I32];
@@ -1172,11 +1185,16 @@ fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
                 vec![0x60, 5, F64, F64, F64, F64, I32, 0],
                 vec![0x60, 0, 1, F64],
                 vec![0x60, 0, 1, I32],
+                vec![0x60, 1, I32, 1, F64],
             ]),
         ),
         (
             2,
-            vector(&[import("gmnb", "paint_color", 0), import(rect.0, rect.1, 1)]),
+            vector(&[
+                import("gmnb", "paint_color", 0),
+                import(rect.0, rect.1, 1),
+                import("gmnb", "ctx_number", 4),
+            ]),
         ),
         (3, vector(&[vec![2], vec![3]])),
         (5, vector(&[vec![0, 1]])),
@@ -1184,11 +1202,11 @@ fn theme_module(name: &str, width: f32, rect: (&str, &str)) -> Vec<u8> {
             7,
             vector(&[
                 [counted(b"memory"), vec![2, 0]].concat(),
-                [counted(b"draw_background"), vec![0, 2]].concat(),
-                [counted(b"style"), vec![0, 3]].concat(),
+                [counted(b"draw_background"), vec![0, 3]].concat(),
+                [counted(b"style"), vec![0, 4]].concat(),
             ]),
         ),
-        (10, vector(&[counted(&draw), counted(&[0, 0x41, 16, END])])),
+        (10, vector(&[counted(&draw), counted(&write)])),
         (
             11,
             vector(&[[vec![0, 0x41, 16, END], counted(&framed(&style))].concat()]),

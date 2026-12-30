@@ -593,7 +593,7 @@ local function style(ctx: Ctx): Style
 		},
 		nav = {
 			background = s.card,
-			shadow = { { inset = true, x = -2, color = line } },
+			shadow = { { inset = true, x = if ctx.rtl then 2 else -2, color = line } },
 			title = { font = jersey(2), color = ink },
 			header = { font = jersey(1), color = dim },
 			uppercase_headers = true,
@@ -2119,6 +2119,7 @@ local theme: Theme = {
 	name = "Sprinkles",
 	description = "An 8-bit doughnut shop. Press = and your number comes out glazed, with sprinkles.",
 	author = "GMNB contributors",
+	version = "0.5.2",
 	license = "MIT",
 	fonts = { "fonts/Jersey10-Regular.ttf" },
 	credits = { { title = "Jersey 10 typeface", file = "fonts/OFL-Jersey10.txt" } },

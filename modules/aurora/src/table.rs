@@ -829,6 +829,7 @@ pub fn theme(e: &mut Encoder) {
          keys, in seven palettes.",
     );
     e.key("author").str("GMNB contributors");
+    e.key("version").str("0.5.2");
     e.key("license").str("MIT");
     e.key("fonts").list().str("fonts/Outfit-Variable.ttf").end();
     e.key("credits")

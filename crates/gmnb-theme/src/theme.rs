@@ -1622,6 +1622,7 @@ impl Theme {
         self.engine.fill(&self.ctx, |t| {
             let base = Tokens::base(ctx);
             t.raw_set("dark", ctx.dark)?;
+            t.raw_set("rtl", ctx.rtl)?;
             match ctx.accent {
                 Some([r, g, b]) => t.raw_set("accent", frozen(rgba(lua, [r, g, b, 1.0])?))?,
                 None => t.raw_set("accent", Value::Nil)?,

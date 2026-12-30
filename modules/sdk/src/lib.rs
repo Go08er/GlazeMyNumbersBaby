@@ -830,6 +830,11 @@ pub mod ctx {
     pub fn dark() -> bool {
         number(0) != 0.0
     }
+    /// Whether the desktop language reads from right to left.
+    pub fn rtl() -> bool {
+        // Older hosts return NaN for an unknown field.
+        number(8) == 1.0
+    }
     /// `ctx.opacity`.
     pub fn opacity() -> f64 {
         number(1)

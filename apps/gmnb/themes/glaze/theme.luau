@@ -957,7 +957,7 @@ local function style(ctx: Ctx): Style
 		},
 		nav = {
 			background = if see <= 0 then clay else alpha(clay, 0.94),
-			shadow = { { inset = true, x = -1, color = seam } },
+			shadow = { { inset = true, x = if ctx.rtl then 1 else -1, color = seam } },
 			row = { checked = picked, radius = 9 },
 		},
 		text_button = {
@@ -1222,7 +1222,7 @@ return {
 	name = "Glaze",
 	description = "Your numbers in wet ceramic glaze, thick as syrup. It gathers along the lip, draws a thread and lets it go, a little sooner while you type.",
 	author = "GMNB",
-	version = "4.3",
+	version = "4.4",
 	fonts = { "fonts/ZenMaruGothic-Medium.ttf", "fonts/ZenMaruGothic-Bold.ttf" },
 	credits = { { title = "Zen Maru Gothic typeface", file = "fonts/OFL-ZenMaruGothic.txt" } },
 	options = options,
