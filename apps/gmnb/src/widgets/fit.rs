@@ -1386,17 +1386,9 @@ fn set_style(
         && (matches!(path, "converter.ratio" | "converter.timestamp")
             || label.has_css_class("wc-status"));
     let scaled = style.text_scale != 1.0
-        && matches!(
-            path,
-            "header.title"
-                | "converter.unit"
-                | "converter.link"
-                | "flyout_button"
-                | "text_button"
-                | "graph.add"
-                | "date.field"
-                | "segmented.item"
-        );
+        && (matches!(path, "header.title" | "graph.add" | "date.field")
+            || matches!(path, "converter.unit" | "converter.link")
+            || matches!(path, "flyout_button" | "text_button" | "segmented.item"));
     if label.imp().scaled.replace(scaled) != scaled {
         label.set_tooltip_text(scaled.then(|| label.text()).as_deref());
     }
@@ -1409,9 +1401,11 @@ fn set_style(
             t.shadow.as_slice()
         }
         Some(Value::Control(c)) => {
-            let room = (large && path == "converter.unit").then(|| {
-                appcore::metrics::converter::UNIT_ARROW - c.padding.left - c.padding.right
-            });
+            let room = if large && path == "converter.unit" {
+                Some(appcore::metrics::converter::UNIT_ARROW - c.padding.left - c.padding.right)
+            } else {
+                None
+            };
             if label.imp().unit_room.replace(room) != room {
                 label.queue_resize();
             }
