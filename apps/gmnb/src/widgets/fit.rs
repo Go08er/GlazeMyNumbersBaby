@@ -449,9 +449,15 @@ mod imp {
             // DGMNB's quarters and whole pixels are the window's: a label
             // placed to the fraction of a pixel (a row's cells, a strip)
             // sets its glyphs on those, not on its own.
-            let (fx, fy) = obj
+            // Keys are allocated on whole pixels within their grid. A
+            // press can scale the key about its centre. Snapping to the
+            // moving corner would leave the label at the fraction seen
+            // when GTK cached it, even after the key springs back.
+            let grid = self.cell.borrow().as_ref().and_then(|c| c.grid.upgrade());
+            let anchor = grid.as_ref().unwrap_or_else(|| obj.upcast_ref());
+            let (fx, fy) = anchor
                 .root()
-                .and_then(|r| obj.compute_point(&r, &gtk::graphene::Point::new(0.0, 0.0)))
+                .and_then(|r| anchor.compute_point(&r, &gtk::graphene::Point::new(0.0, 0.0)))
                 .map_or((0.0, 0.0), |p| {
                     (p.x() - p.x().floor(), p.y() - p.y().floor())
                 });
