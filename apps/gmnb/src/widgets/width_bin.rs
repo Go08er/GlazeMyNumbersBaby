@@ -119,8 +119,8 @@ mod imp {
             if orientation == gtk::Orientation::Horizontal
                 && let Some(Size::NaturalWidth(w)) = size
             {
-                // A theme may ask for even less than the child's minimum.
-                return (min.min(w), w, -1, -1);
+                // The theme's minimum and padding can exceed the label.
+                return (min, w.max(min), -1, -1);
             }
             (min, nat, -1, -1)
         }

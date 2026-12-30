@@ -970,11 +970,8 @@ impl ConverterPage {
             if let (Some(u), Some(font)) = (unit, &unit_font) {
                 let text = text_width(&f.dropdown, &u.name, font);
                 let width = (text + mc::UNIT_ARROW).ceil() as i32;
-                if fixed {
-                    f.unit_bin.set_width(width);
-                } else {
-                    f.unit_bin.set_natural_width(width);
-                }
+                f.dropdown.set_width_request(if fixed { width } else { -1 });
+                f.unit_bin.set_natural_width(width);
             }
             if let Some(u) = unit
                 && let Some(pos) = ids.iter().position(|&id| id == u.id)
@@ -1239,24 +1236,29 @@ mod tests {
         (window, page)
     }
 
+    fn fixed_keypad() -> (adw::ApplicationWindow, Rc<ConverterPage>) {
+        let (window, page) = shown_page();
+        let mut vm = UnitConverterViewModel::new(Default::default());
+        vm.set_current_mode(ConverterMode::Currency);
+        page.vm.replace(vm);
+        page.rebuild_units();
+        let source = "return { layout = { converter = { keypad_width = 600 } } }";
+        let engine = gmnb_theme::Engine::new().unwrap();
+        let theme = engine.load("width", source).unwrap();
+        let style = gmnb_theme::resolve(&Default::default(), &theme).style;
+        page.style.replace(Some(Rc::new(style)));
+        page.sync(Change::None, Change::None);
+        window.set_default_size(1000, 600);
+        wait_until("wide converter", || page.root.width() >= 700);
+        page.lay_out();
+        (window, page)
+    }
+
     #[test]
     fn a_keypad_width_in_pixels_is_fixed() {
         let name = "pages::converter::tests::a_keypad_width_in_pixels_is_fixed";
         testing::on_its_own(name, || {
-            let (window, page) = shown_page();
-            let mut vm = UnitConverterViewModel::new(Default::default());
-            vm.set_current_mode(ConverterMode::Currency);
-            page.vm.replace(vm);
-            page.rebuild_units();
-            let source = "return { layout = { converter = { keypad_width = 600 } } }";
-            let engine = gmnb_theme::Engine::new().unwrap();
-            let theme = engine.load("width", source).unwrap();
-            let style = gmnb_theme::resolve(&Default::default(), &theme).style;
-            page.style.replace(Some(Rc::new(style)));
-            page.sync(Change::None, Change::None);
-            window.set_default_size(1000, 600);
-            wait_until("wide converter", || page.root.width() >= 700);
-            page.lay_out();
+            let (_window, page) = fixed_keypad();
             let horizontal = gtk::Orientation::Horizontal;
             let (min, nat, ..) = page.keypad_bin.measure(horizontal, -1);
             assert_eq!((min, nat), (600, 600));
@@ -1265,6 +1267,29 @@ mod tests {
             let (min, unit, ..) = page.f1.unit_bin.measure(horizontal, -1);
             assert_eq!(min, unit);
             assert!(page.root.measure(horizontal, -1).0 >= 600 + 44 + unit);
+        });
+    }
+
+    #[test]
+    fn both_unit_buttons_keep_the_theme_minimum() {
+        let name = "pages::converter::tests::both_unit_buttons_keep_the_theme_minimum";
+        testing::on_its_own(name, || {
+            let (window, page) = fixed_keypad();
+            let css = gtk::CssProvider::new();
+            css.load_from_string("window.gmnb { --gmnb-converter-unit-min-width: 300px; }");
+            gtk::style_context_add_provider_for_display(
+                &WidgetExt::display(&window),
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_USER + 4,
+            );
+            gtk::test_widget_wait_for_draw(&window);
+            let horizontal = gtk::Orientation::Horizontal;
+            for field in [&page.f1, &page.f2] {
+                let min = field.dropdown.measure(horizontal, -1).0;
+                assert_eq!(min, 312); // 300 and the padding on both sides.
+                assert_eq!(field.unit_bin.measure(horizontal, -1).0, min);
+            }
+            assert_eq!(page.root.measure(horizontal, -1).0, 312 + 44 + 600);
         });
     }
 
