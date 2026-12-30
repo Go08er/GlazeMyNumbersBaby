@@ -328,7 +328,7 @@ pub struct App {
     /// date (an overlay opened since, say).
     hits_stale: std::cell::Cell<bool>,
     mods: ModifiersState,
-    last_click: Option<(Instant, ui::Id)>,
+    last_click: Option<(Instant, ui::Id, u8)>,
     drag: Option<Drag>,
     /// Touch contacts and the pinch gesture.
     touches: touch::Touches,
@@ -1413,8 +1413,8 @@ impl App {
                 let now = Instant::now();
                 let double = self
                     .last_click
-                    .is_some_and(|(t, i)| i == 0 && now - t < Duration::from_millis(400));
-                self.last_click = Some((now, 0));
+                    .is_some_and(|(t, i, _)| i == 0 && now - t < Duration::from_millis(400));
+                self.last_click = Some((now, 0, 1));
                 if double {
                     self.update(el, Msg::Maximize);
                 } else if let Some(g) = &self.gfx {
@@ -1430,10 +1430,11 @@ impl App {
         };
         self.input.pressed = Some(hit.id);
         let now = Instant::now();
-        let double = self
+        let clicks = self
             .last_click
-            .is_some_and(|(t, i)| i == hit.id && now - t < Duration::from_millis(400));
-        self.last_click = Some((now, hit.id));
+            .filter(|&(t, i, _)| i == hit.id && now - t < Duration::from_millis(400))
+            .map_or(1, |(_, _, count)| count + 1);
+        self.last_click = (clicks < 3).then_some((now, hit.id, clicks));
         // A clicked control has the focus, as in GTK and upstream (its
         // ring hidden: focus_visible is off above): Enter after clicking 2
         // is "=", which the key ignores; after clicking DEG, DEG's. The
@@ -1450,10 +1451,13 @@ impl App {
             Sense::Text => {
                 let shift = self.mods.shift_key();
                 let first = before != Some(hit.id);
-                if first && let Some(e) = self.field(hit.id).filter(|e| e.number) {
+                if let Some(e) = self
+                    .field(hit.id)
+                    .filter(|e| clicks == 3 || (first && e.number))
+                {
                     e.select_all();
                 } else {
-                    self.click_field(hit.id, x, hit.rect, shift, double, first);
+                    self.click_field(hit.id, x, hit.rect, shift, clicks == 2, first);
                     self.drag = Some(Drag::Control(hit.id, x, y));
                 }
             }
@@ -3019,6 +3023,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
                 if pressed {
+                    self.last_click = None;
                     self.dismiss_toasts(None);
                 }
                 if event.logical_key == WKey::Named(NamedKey::Alt) {

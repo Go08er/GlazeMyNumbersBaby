@@ -135,6 +135,16 @@ fn a_click_on_the_copy_message_does_not_key_zero() {
     assert!(!boxes.iter().any(|b| b["text"] == "Copied to clipboard"));
 }
 
+#[test]
+fn three_clicks_select_the_whole_equation() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let more = [("DGMNB_CLICKS", "62,74;62,74;62,74")];
+    drawn(&display, "810x720", "sin(x)+12345", "987", "987", &more);
+}
+
 /// Click below the thumb in the drawer, then take the last mode. The
 /// track used to ignore the click and the row there was a different one.
 #[test]
