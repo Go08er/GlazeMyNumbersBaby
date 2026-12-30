@@ -8,9 +8,10 @@
 use crate::ast::{BinOp, Constant, Func, Lit};
 use crate::big::{Nat, Rat};
 use crate::error::{EquationError, EvaluationErrorCode};
-use crate::flat::{self, Asks, Below, Expr, FromLast, Part, Put, View, What};
+use crate::flat::{self, Asks, Below, Expr, Part, Put, View, What};
 use crate::functions::{self as fns, TrigUnit};
 use crate::wide::{self, Wide};
+use std::rc::Rc;
 
 /// Values for parameter variables used while compiling. A name has the same
 /// value throughout one call: it may be asked for more than once.
@@ -2063,13 +2064,15 @@ fn rounds_onto(value: &Fold) -> Option<(&Rat, f64)> {
 }
 
 enum Rewrite {
+    /// A formula in X and Y, the first and second prepared arguments.
+    /// The arguments themselves (including any actual x or y) are never
+    /// part of the formula.
     Replace(Expr),
     /// Keep the original argument for the numerator, including its
     /// slider flag. Every denominator factor can use its value alone.
-    Pole {
-        n: u32,
-        value: Expr,
-    },
+    Pole(u32),
+    /// n − k was already computed to check for a pole.
+    Count { combination: bool, rest: Rat },
 }
 
 /// A function of an argument known exactly ([`fold`]: a typed decimal,
@@ -2095,10 +2098,11 @@ enum Rewrite {
 /// its double, or a double the function doesn't turn on. There the
 /// function of the double is the function of the value to rounding, as it
 /// always was, and nothing moves.
-fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> Option<Rewrite> {
+fn exact_call(f: Func, values: &[Fold], unit: TrigUnit) -> Option<Rewrite> {
     use Func::*;
     let replace = |e| Some(Rewrite::Replace(e));
-    let args = args.in_order();
+    let first = Expr::x;
+    let second = || Expr::leaf(What::Y);
     let signed = |s: f64, e: Expr| if s < 0.0 { Expr::minus(e) } else { e };
     let num = |v: f64| {
         if v < 0.0 {
@@ -2137,7 +2141,7 @@ fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> O
                 (Csc, false) => (Csc, c),
                 _ => unreachable!("a trigonometric function"),
             };
-            let delta = bin(BinOp::Sub, args[0].to_expr(), num(d));
+            let delta = bin(BinOp::Sub, first(), num(d));
             replace(signed(sign, call(g, delta)))
         }
         // A logarithm turns at 1, its zero: off, ln(1.00000000000000000001)
@@ -2149,11 +2153,10 @@ fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> O
             if d != 1.0 {
                 return None;
             }
-            let a = args[0].to_expr();
             let z = bin(
                 BinOp::Div,
-                bin(BinOp::Sub, a.clone(), num(1.0)),
-                bin(BinOp::Add, a.clone(), num(1.0)),
+                bin(BinOp::Sub, first(), num(1.0)),
+                bin(BinOp::Add, first(), num(1.0)),
             );
             let ln = bin(BinOp::Mul, num(2.0), call(Atanh, z));
             replace(if f == Ln {
@@ -2163,21 +2166,19 @@ fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> O
             })
         }
         // log(b, t) = ln t/ln b: undefined at a base of 1, 0 at a t of 1.
-        LogBase if args.len() == 2 => {
+        LogBase if values.len() == 2 => {
             let turns = |a| rounds_onto(a).is_some_and(|(_, d)| d == 1.0);
-            let (b, t) = (args[0], args[1]);
-            let ln = |a: Part<'_>| call(Ln, a.to_expr());
             if turns(&values[0]) {
                 // (The base's logarithm, written as above, is not 0.)
-                replace(bin(BinOp::Div, ln(t), ln(b)))
+                replace(bin(BinOp::Div, call(Ln, second()), call(Ln, first())))
             } else if turns(&values[1]) {
                 // ln t times 1/ln b, which is log(b, e): the logarithm
                 // itself keeps the base's rules (b > 0 and not 1).
                 let per = Expr::over(
                     What::Call(LogBase),
-                    [b.to_expr(), Expr::leaf(What::Const(Constant::E))],
+                    [first(), Expr::leaf(What::Const(Constant::E))],
                 );
-                replace(bin(BinOp::Mul, ln(t), per))
+                replace(bin(BinOp::Mul, call(Ln, second()), per))
             } else {
                 None
             }
@@ -2203,7 +2204,7 @@ fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> O
                 return None;
             }
             let inside = r.clone().abs().cmp(&Rat::int(1)) == std::cmp::Ordering::Less;
-            let u = signed(if neg { -1.0 } else { 1.0 }, args[0].to_expr());
+            let u = signed(if neg { -1.0 } else { 1.0 }, first());
             let (one, two) = (|| num(1.0), || num(2.0));
             // 1 − u inside the ends, u − 1 outside: above 0.
             let off = if inside {
@@ -2267,18 +2268,7 @@ fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> O
             if !(d <= -1.0 && d == d.trunc()) || -d > POLE_FACTORS {
                 return None;
             }
-            // Keep the unreduced fraction, even if the product
-            // eventually runs out of bits. A leaf stays as written
-            // where the last distance is too small for a double.
-            let value = if is_leaf(args[0]) {
-                args[0].to_expr()
-            } else {
-                exact_number(r.clone()).expect("beside a finite negative integer")
-            };
-            Some(Rewrite::Pole {
-                n: -d as u32,
-                value,
-            })
+            Some(Rewrite::Pole(-d as u32))
         }
         // n!! is of whole numbers alone: a noninteger has none, even
         // when its double has overflowed and lost that distinction.
@@ -2300,7 +2290,7 @@ fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> O
         // then taken as above. (The doubles' count, C(5, 6) = 0, is an
         // exact 0 for a value that isn't; and nCr(−1.00000000000000000001,
         // 2), which is 1, was undefined as nCr(−1, 2) is.)
-        NCr | NPr if args.len() == 2 => {
+        NCr | NPr if values.len() == 2 => {
             let (n, k) = (values[0].number()?, values[1].number()?);
             let rest = n.sub(k)?;
             let beside_pole = |r: &Rat| {
@@ -2310,44 +2300,101 @@ fn exact_call(f: Func, args: FromLast<'_>, values: &[Fold], unit: TrigUnit) -> O
             if !(beside_pole(n) || beside_pole(k) || beside_pole(&rest)) {
                 return None;
             }
-            let fact = |e: Expr| call(Factorial, e);
-            let (a, b) = (args[0].to_expr(), args[1].to_expr());
-            let rest = fact(bin(BinOp::Sub, a.clone(), b.clone()));
-            let below = if f == NCr {
-                bin(BinOp::Mul, fact(b), rest)
-            } else {
-                rest
-            };
-            replace(bin(BinOp::Div, fact(a), below))
+            Some(Rewrite::Count {
+                combination: f == NCr,
+                rest,
+            })
         }
         _ => None,
     }
 }
 
-/// Push the operations in reverse so (a+n)! is first and the product
-/// ((a+1)(a+2))…(a+n) is still associated to the left. The argument a
-/// is already on the stack.
-fn shift_factorial(todo: &mut Vec<(What, usize)>, n: u32, value: &Expr) {
-    let number = |j: u32| (What::Num(f64::from(j), Lit::Exact), 0);
-    let add = || (What::Bin(BinOp::Add), 2);
-    todo.push((What::Bin(BinOp::Div), 2));
-    for j in (1..=n).rev() {
-        if j > 1 {
-            todo.push((What::Bin(BinOp::Mul), 2));
-        }
-        todo.extend([add(), number(j)]);
-        todo.extend(value.part().all().rev().map(operation));
-    }
-    todo.extend([(What::Call(Func::Factorial), 1), add(), number(n)]);
+enum Pending {
+    Apply(What, usize),
+    /// Splice in the whole argument, including the results at every
+    /// node below its root. Only new operations go through folding.
+    Ready(Rc<Prepared>),
 }
 
-fn operation(e: Part<'_>) -> (What, usize) {
-    (e.what().clone(), e.children().count())
+fn operation(e: Part<'_>) -> Pending {
+    Pending::Apply(e.what().clone(), e.children().count())
+}
+
+/// Bind only the variables of the formula. Real x and y in an argument
+/// come across untouched, even when one replacement leads to another.
+fn substitute(todo: &mut Vec<Pending>, formula: &Expr, args: &[Rc<Prepared>]) {
+    todo.extend(formula.part().all().rev().map(|e| match e.view() {
+        View::X => Pending::Ready(args[0].clone()),
+        View::Y => Pending::Ready(args[1].clone()),
+        _ => operation(e),
+    }));
+}
+
+/// n! / (k! · (n − k)!), omitting k! for a permutation.
+fn count_factorials(todo: &mut Vec<Pending>, args: &[Rc<Prepared>], combination: bool, rest: Rat) {
+    use Pending::*;
+    let fact = || Apply(What::Call(Func::Factorial), 1);
+    let difference = (*args[0]).clone().sum(BinOp::Sub, &args[1], Some(rest));
+    todo.push(Apply(What::Bin(BinOp::Div), 2));
+    if combination {
+        todo.push(Apply(What::Bin(BinOp::Mul), 2));
+    }
+    todo.extend([fact(), Ready(Rc::new(difference))]);
+    if combination {
+        todo.extend([fact(), Ready(args[1].clone())]);
+    }
+    todo.extend([fact(), Ready(args[0].clone())]);
+}
+
+/// Push the operations in reverse so (a+n)! is first and the product
+/// ((a+1)(a+2))…(a+n) is still associated to the left.
+fn shift_factorial(todo: &mut Vec<Pending>, n: u32, a: Rc<Prepared>) {
+    use Pending::*;
+    let r = a.root().number().expect("beside a pole");
+    // A leaf stays as written, even when the last distance is smaller
+    // than any double. Otherwise write the same unreduced fraction under
+    // its sign once. The original above the line keeps the slider flag.
+    let value = if is_leaf(a.expr.part()) {
+        a.clone()
+    } else {
+        let expr = exact_number(r.clone()).expect("beside a finite negative integer");
+        let values = vec![
+            Fold::Value(r.clone().abs(), false),
+            Fold::Value(r.clone(), false),
+        ];
+        Rc::new(Prepared { expr, values })
+    };
+    // The last factor and the argument of the new factorial have the
+    // same exact distance, even if they are written differently.
+    let integer = Rat::int(u64::from(n));
+    let distance = r.add(&integer);
+    let pole = Prepared {
+        expr: Expr::exact(f64::from(n)),
+        values: vec![Fold::Value(integer, false)],
+    };
+    let last = (*value).clone().sum(BinOp::Add, &pole, distance.clone());
+    let above = Rc::unwrap_or_clone(a).sum(BinOp::Add, &pole, distance);
+    todo.push(Apply(What::Bin(BinOp::Div), 2));
+    if n > 1 {
+        todo.push(Apply(What::Bin(BinOp::Mul), 2));
+    }
+    todo.push(Ready(Rc::new(last)));
+    for j in (1..n).rev() {
+        if j > 1 {
+            todo.push(Apply(What::Bin(BinOp::Mul), 2));
+        }
+        todo.push(Apply(What::Bin(BinOp::Add), 2));
+        todo.push(Apply(What::Num(f64::from(j), Lit::Exact), 0));
+        todo.push(Ready(value.clone()));
+    }
+    todo.push(Apply(What::Call(Func::Factorial), 1));
+    todo.push(Ready(Rc::new(above)));
 }
 
 /// The typed expression after call rewrites, with each node's exact
 /// value beside it. A parent that doesn't fold (or whose value lies
 /// beyond the doubles) leaves all its children's results available.
+#[derive(Clone)]
 pub(crate) struct Prepared {
     pub(crate) expr: Expr,
     values: Vec<Fold>,
@@ -2364,30 +2411,42 @@ impl Prepared {
         // The start and value of each operand still waiting for its parent.
         let mut starts = Vec::new();
         let mut stack = Vec::new();
-        while let Some((what, count)) = todo.pop() {
+        while let Some(next) = todo.pop() {
+            let (what, count) = match next {
+                Pending::Apply(what, count) => (what, count),
+                Pending::Ready(arg) => {
+                    starts.push(nodes.len());
+                    stack.push(arg.root().clone());
+                    arg.append_to(&mut nodes, &mut values);
+                    continue;
+                }
+            };
             let from = stack.len() - count;
             let start = starts.get(from).copied().unwrap_or(nodes.len());
-            flat::cover(&mut nodes, what, start);
-            let e = Part(&nodes[start..]);
             let operands = &stack[from..];
-            if let View::Call(f, args) = e.view()
-                && let Some(other) = exact_call(f, args, operands, opts.trig_unit)
+            if let What::Call(f) = what
+                && let Some(other) = exact_call(f, operands, opts.trig_unit)
             {
+                let mut args = Vec::new();
+                for i in starts.drain(from..).rev() {
+                    args.push(Self::take_from(i, &mut nodes, &mut values));
+                }
+                stack.truncate(from);
+                args.reverse();
                 match other {
-                    Rewrite::Replace(expr) => {
-                        nodes.truncate(start);
-                        values.truncate(start);
-                        stack.truncate(from);
-                        starts.truncate(from);
-                        todo.extend(expr.part().all().rev().map(operation));
+                    Rewrite::Replace(formula) => substitute(&mut todo, &formula, &args),
+                    Rewrite::Pole(n) => {
+                        let a = args.pop().expect("a factorial has one argument");
+                        shift_factorial(&mut todo, n, a);
                     }
-                    Rewrite::Pole { n, value } => {
-                        nodes.pop();
-                        shift_factorial(&mut todo, n, &value);
+                    Rewrite::Count { combination, rest } => {
+                        count_factorials(&mut todo, &args, combination, rest)
                     }
                 }
                 continue;
             }
+            flat::cover(&mut nodes, what, start);
+            let e = Part(&nodes[start..]);
             let value = if folds(e, opts) && !operands.iter().any(|v| matches!(v, Fold::No)) {
                 fold_operation(e, Below::new(&mut stack, from), opts)
             } else {
@@ -2407,6 +2466,49 @@ impl Prepared {
 
     fn at(&self, e: Part<'_>) -> &Fold {
         &self.values[e.root_in(self.expr.part())]
+    }
+
+    fn root(&self) -> &Fold {
+        self.values.last().expect("a value for each node")
+    }
+
+    /// Detach the last operand with all the values that belong to it.
+    fn take_from(i: usize, nodes: &mut Vec<flat::Node>, values: &mut Vec<Fold>) -> Rc<Self> {
+        let expr = Expr {
+            nodes: nodes.split_off(i),
+        };
+        Rc::new(Prepared {
+            expr,
+            values: values.split_off(i),
+        })
+    }
+
+    /// Move the last use. For earlier uses copy directly into the
+    /// output, in particular at every pole factor.
+    fn append_to(self: Rc<Self>, nodes: &mut Vec<flat::Node>, values: &mut Vec<Fold>) {
+        match Rc::try_unwrap(self) {
+            Ok(arg) => {
+                nodes.extend(arg.expr.nodes);
+                values.extend(arg.values);
+            }
+            Err(arg) => {
+                nodes.extend_from_slice(&arg.expr.nodes);
+                values.extend_from_slice(&arg.values);
+            }
+        }
+    }
+
+    /// Join two known numbers with their already computed sum or
+    /// difference. As in fold_arithmetic, too long means Big for either.
+    fn sum(mut self, op: BinOp, b: &Self, result: Option<Rat>) -> Self {
+        let var = self.root().var() || b.root().var();
+        self.expr = Expr::bin(op, self.expr, b.expr.part());
+        self.values.extend_from_slice(&b.values);
+        self.values.push(match result {
+            Some(r) => Fold::Value(r, var),
+            None => Fold::Big(var),
+        });
+        self
     }
 
     fn literals(&self) -> Expr {
@@ -2541,7 +2643,11 @@ fn lower(
     opts: &CompileOptions<'_>,
     prepared: Option<&Prepared>,
 ) -> Result<Program, EquationError> {
-    let lowering = Lowering { opts, prepared };
+    let lowering = Lowering {
+        opts,
+        prepared,
+        pending: std::cell::RefCell::new(Vec::new()),
+    };
     let combine = |e, below: Below<'_, Piece>| lowering.combine(e, below);
     let piece = e.up_by(|e| lowering.asks(e), combine)?;
     Ok(Program::from_ops(piece.into_code()))
@@ -2550,6 +2656,16 @@ fn lower(
 struct Lowering<'o> {
     opts: &'o CompileOptions<'o>,
     prepared: Option<&'o Prepared>,
+    /// Each request for children has one matching combine, innermost
+    /// first. Keep what decided the request until its children are ready.
+    pending: std::cell::RefCell<Vec<LowerAs>>,
+}
+
+enum LowerAs {
+    Written,
+    Power(PowKind),
+    Root(RootPower),
+    TimesInverse { p: i32, q: i32, inverse: Fold },
 }
 
 impl Lowering<'_> {
@@ -2573,41 +2689,72 @@ impl Lowering<'_> {
         {
             return Ok(Asks::Nothing(known));
         }
-        Ok(match e.view() {
+        let mut how = LowerAs::Written;
+        let ask = match e.view() {
             View::Degrees(_) if self.opts.trig_unit != TrigUnit::Degrees => {
                 let code = EvaluationErrorCode::RequireDegreesMode;
                 return Err(EquationError::eval(code, 0..0));
             }
-            View::Bin(BinOp::Pow, a, b) => match pow_kind(b, self.prepared) {
-                PowKind::Rational(..) | PowKind::Ratio(_) => Asks::Only(a),
-                _ => Asks::Children,
-            },
+            View::Bin(BinOp::Pow, a, b) => {
+                let kind = pow_kind(b, self.prepared);
+                let ask = match kind {
+                    PowKind::Rational(..) | PowKind::Ratio(_) => Asks::Only(a),
+                    _ => Asks::Children,
+                };
+                how = LowerAs::Power(kind);
+                ask
+            }
             View::Bin(BinOp::Div, a, b) => match self.over_power(b) {
                 Some(over) => {
+                    let inverse = self.prepared.map_or(Fold::No, |p| over.inverse(p));
                     if let Some(p) = self.prepared {
-                        let factors = (p.at(a).clone(), over.inverse(p));
+                        let factors = (p.at(a).clone(), inverse.clone());
                         let product = fold_arithmetic(BinOp::Mul, factors);
                         if let Some(known) = Self::folded(&product)? {
                             return Ok(Asks::Nothing(known));
                         }
                     }
+                    how = LowerAs::TimesInverse {
+                        p: over.p,
+                        q: over.q,
+                        inverse,
+                    };
                     Asks::Both(a, over.base)
                 }
                 None => Asks::Children,
             },
             View::Call(Func::Root, mut args) => match self.root_power(args.next()) {
-                Some(_) => Asks::Only(args.next().expect("what the root is of")),
+                Some(power) => {
+                    how = LowerAs::Root(power);
+                    Asks::Only(args.next().expect("what the root is of"))
+                }
                 None => Asks::Children,
             },
             _ if self.prepared.is_some_and(|p| p.past_pole_factors(e)) => {
                 let var = e.any(|n| matches!(n.view(), View::Var(_)));
-                Asks::Nothing(Piece::Const(Wide::Unknown, var))
+                return Ok(Asks::Nothing(Piece::Const(Wide::Unknown, var)));
             }
             _ => Asks::Children,
-        })
+        };
+        self.pending.borrow_mut().push(how);
+        Ok(ask)
     }
 
     fn combine(&self, e: Part<'_>, below: Below<'_, Piece>) -> Result<Piece, EquationError> {
+        let how = self.pending.borrow_mut().pop().expect("a pending request");
+        match how {
+            LowerAs::Power(kind) => return lower_power(kind, below),
+            LowerAs::Root(power) => return Ok(power.of(below.one())),
+            LowerAs::TimesInverse { p, q, inverse } => {
+                let (a, base) = below.two();
+                let inverse = match Self::folded(&inverse)? {
+                    Some(known) => known,
+                    None => rational_power(base, -p, q)?,
+                };
+                return Ok(a.with(inverse, Op::Mul, Wide::mul));
+            }
+            LowerAs::Written => {}
+        }
         Ok(match e.view() {
             View::Num(v, _) => Piece::Const(Wide::new(v), false),
             View::Const(c) => Piece::Const(Wide::new(c.value()), false),
@@ -2619,39 +2766,15 @@ impl Lowering<'_> {
             }
             View::Degrees(_) => below.one(),
             View::Neg(_) => below.one().then(Op::Neg, Wide::neg),
-            View::Bin(BinOp::Pow, _, b) => match pow_kind(b, self.prepared) {
-                PowKind::Rational(p, q) => rational_power(below.one(), p, q)?,
-                PowKind::Ratio(r) => {
-                    let base = below.one();
-                    if r.neg && base.is_typed_zero() {
-                        return Err(divide_by_zero());
-                    }
-                    base.then(Op::PowRatio(r), |v| wide::pow_ratio(v, r))
+            View::Bin(BinOp::Pow, ..) => unreachable!("a power is lowered by its kind"),
+            View::Bin(BinOp::Div, _, b) => {
+                let (a, d) = below.two();
+                if d.is_typed_zero() {
+                    return Err(divide_by_zero());
                 }
-                kind => power(below.two(), &kind)?,
-            },
-            View::Bin(BinOp::Div, _, b) => match self.over_power(b) {
-                Some(over) => {
-                    let (a, base) = below.two();
-                    let inverse = match self.prepared {
-                        Some(p) => Self::folded(&over.inverse(p))?,
-                        None => None,
-                    };
-                    let inverse = match inverse {
-                        Some(known) => known,
-                        None => rational_power(base, -over.p, over.q)?,
-                    };
-                    a.with(inverse, Op::Mul, Wide::mul)
-                }
-                None => {
-                    let (a, d) = below.two();
-                    if d.is_typed_zero() {
-                        return Err(divide_by_zero());
-                    }
-                    let op = if never_zero(b) { Op::DivNz } else { Op::Div };
-                    a.with(d, op, Wide::div)
-                }
-            },
+                let op = if never_zero(b) { Op::DivNz } else { Op::Div };
+                a.with(d, op, Wide::div)
+            }
             View::Bin(op, ..) => {
                 let (a, b) = below.two();
                 match op {
@@ -2660,14 +2783,7 @@ impl Lowering<'_> {
                     _ => a.with(b, Op::Mul, Wide::mul),
                 }
             }
-            View::Call(f, mut args) => {
-                if f == Func::Root
-                    && let Some(power) = self.root_power(args.next())
-                {
-                    return Ok(power.of(below.one()));
-                }
-                call(f, self.opts.trig_unit, below)
-            }
+            View::Call(f, _) => call(f, self.opts.trig_unit, below),
         })
     }
 
@@ -2757,6 +2873,20 @@ impl RootPower {
 
 fn divide_by_zero() -> EquationError {
     EquationError::eval(EvaluationErrorCode::DivideByZero, 0..0)
+}
+
+fn lower_power(kind: PowKind, below: Below<'_, Piece>) -> Result<Piece, EquationError> {
+    match kind {
+        PowKind::Rational(p, q) => rational_power(below.one(), p, q),
+        PowKind::Ratio(r) => {
+            let base = below.one();
+            if r.neg && base.is_typed_zero() {
+                return Err(divide_by_zero());
+            }
+            Ok(base.then(Op::PowRatio(r), |v| wide::pow_ratio(v, r)))
+        }
+        kind => power(below.two(), &kind),
+    }
 }
 
 /// A power to p/q, as written.
@@ -3055,29 +3185,96 @@ mod tests {
         assert_eq!((at(1.0), at(-1.0), at(2.5)), (num(2.0), num(0.0), num(3.0)));
     }
 
-    /// Count evaluations without a clock. Both a product that runs out of
-    /// bits and a sum beyond the doubles need their shorter parts too.
-    #[test]
-    fn a_pole_product_and_its_prefixes_read_the_argument_once() {
-        struct Reads(std::cell::Cell<usize>);
+    /// Count evaluations of the one occurrence of a, without a clock.
+    fn fold_reading_once(text: &str, digits: &str) -> Expr {
+        struct Reads {
+            a: f64,
+            lit: Lit,
+            calls: std::cell::Cell<usize>,
+        }
         impl VariableValues for Reads {
-            fn value(&self, _: &str) -> Option<f64> {
-                self.0.set(self.0.get() + 1);
-                Some(1.0)
+            fn value(&self, name: &str) -> Option<f64> {
+                assert_eq!(name, "a");
+                self.calls.set(self.calls.get() + 1);
+                Some(self.a)
+            }
+            fn lit(&self, _: &str) -> Lit {
+                self.lit.clone()
             }
         }
-        let reads = Reads(std::cell::Cell::new(0));
+        let a = digits.parse().unwrap();
+        let reads = Reads {
+            a,
+            lit: Lit::typed(a, digits),
+            calls: std::cell::Cell::new(0),
+        };
         let opts = CompileOptions {
             variables: &reads,
-            ..CompileOptions::default()
+            trig_unit: TrigUnit::Degrees,
         };
-        let fold = |text| {
-            let input = crate::parser::parse_expression(text).unwrap();
-            let result = fold_literals(input.part(), &opts);
-            assert_eq!(reads.0.replace(0), 1, "{text}");
-            result
+        let input = crate::parser::parse_expression(text).unwrap();
+        let result = fold_literals(input.part(), &opts);
+        assert_eq!(reads.calls.get(), 1, "{text}");
+        result
+    }
+
+    #[test]
+    fn nested_logarithms_keep_the_prepared_target() {
+        let e = fold_reading_once("log(1+2^-54,log(1+2^-54,x+a!))", "2000");
+        let View::Bin(BinOp::Div, top, _) = e.part().view() else {
+            panic!("the outer logarithm as a quotient")
         };
-        let e = fold("(-40-a*15^-400)!");
+        let inner = top.children().next().unwrap();
+        assert!(matches!(inner.view(), View::Bin(BinOp::Div, ..)));
+    }
+
+    #[test]
+    fn rewrites_reuse_arguments_even_when_they_appear_twice() {
+        for text in [
+            "tan(90+a*2^-54)",
+            "ln(a+2^-54)",
+            "log(x+a,1+2^-54)",
+            "atanh(a-2^-55)",
+            "nCr(a,2+2^-54)",
+            "nPr(a,2+2^-54)",
+        ] {
+            fold_reading_once(text, "1");
+        }
+        fold_reading_once("a!", "-3.00000000000000000001");
+    }
+
+    #[test]
+    fn the_target_keeps_its_axes_and_written_root() {
+        let e = fold_reading_once("log(1+2^-54,x^(1/3)+root(y,a mod 3))", "1");
+        let View::Bin(BinOp::Div, top, _) = e.part().view() else {
+            panic!("the logarithm as a quotient")
+        };
+        let want = crate::parser::parse_expression("ln(x^(1/3)+root(y,1))").unwrap();
+        assert_eq!(top, want.part());
+    }
+
+    #[test]
+    fn lowering_keeps_the_inverse_power_while_it_lowers_the_numerator() {
+        use crate::big::LIMBS;
+        let opts = CompileOptions::default();
+        let input = crate::parser::parse_expression("root(x^2,0.5)/(1+2)^8192").unwrap();
+        let prepared = Prepared::new(input.part(), &opts);
+        // Forming the inverse dominates the work. The rest, including
+        // rounding it, costs less than forming a second copy.
+        LIMBS.set(0);
+        Rat::int(3).powi(-8192).unwrap();
+        let once = LIMBS.get();
+        LIMBS.set(0);
+        lower(prepared.expr.part(), &opts, Some(&prepared)).unwrap();
+        assert!(LIMBS.get() < 2 * once);
+        assert!(close(ev("root(x^2,0.5)/(1+2)^2", 3.0), 9.0));
+    }
+
+    /// Both a product that runs out of bits and a sum beyond the doubles
+    /// need their shorter parts too.
+    #[test]
+    fn a_pole_product_and_its_prefixes_read_the_argument_once() {
+        let e = fold_reading_once("(-40-a*15^-400)!", "1");
         let View::Bin(BinOp::Div, top, product) = e.part().view() else {
             panic!("the shifted factorial over its product")
         };
@@ -3086,7 +3283,7 @@ mod tests {
         let distance = top.children().next().unwrap();
         assert!(matches!(distance.view(), View::Bin(BinOp::Add, ..)));
         assert_eq!(product.children().next(), Some(distance));
-        fold("a*15^400+1+2+3+4");
+        fold_reading_once("a*15^400+1+2+3+4", "1");
     }
 
     #[test]
