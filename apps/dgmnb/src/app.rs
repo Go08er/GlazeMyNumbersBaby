@@ -1367,8 +1367,8 @@ impl App {
         })
     }
 
-    /// A press on a message closes just that message and stops there.
-    /// Only a copy confirmation goes away on the next action elsewhere.
+    /// Swallow a press on any message. Only a copy confirmation goes away
+    /// early, whether the next action is on the message or elsewhere.
     fn dismiss_toasts(&mut self, press: Option<(f32, f32)>) -> bool {
         let Some(shown) = self.toasts.last() else {
             return false;
@@ -1378,7 +1378,7 @@ impl App {
             .last()
             .zip(press)
             .is_some_and(|(h, (x, y))| h.id == id("toast") && h.rect.contains(x, y));
-        if on_message || shown.copied {
+        if shown.copied {
             self.toasts.pop();
             // Drop its hit now too, before the next frame.
             self.hits.pop_if(|h| h.id == id("toast"));
