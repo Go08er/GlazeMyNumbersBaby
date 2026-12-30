@@ -251,16 +251,22 @@ fn name_units(field: &Field, spoken: &Rc<RefCell<HashMap<String, String>>>) {
             // Undo from appcore's history, as DGMNB's unit search
             // (crate::undo).
             search = Some(crate::undo::attach(entry));
-            // GTK's single-click mode also selects on hover. While typing,
-            // scrolling under the pointer must not change the match. A
-            // press gives the row focus before release activates it.
+            // GTK's single-click mode selects on hover too. Enable it
+            // only on a press so the pointer can't overrule the keys.
+            let click = gtk::GestureClick::new();
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            click.connect_pressed(|c, _, _, _| {
+                if let Some(view) = c.widget().and_downcast::<gtk::ListView>() {
+                    view.set_single_click_activate(true);
+                }
+            });
+            field.rows.add_controller(click);
             let focus = gtk::EventControllerFocus::new();
             let (button, view) = (dropdown.downgrade(), field.rows.downgrade());
-            focus.connect_contains_focus_notify(move |focus| {
+            focus.connect_enter(move |_| {
                 let Some(view) = view.upgrade() else { return };
-                view.set_single_click_activate(!focus.contains_focus());
-                if focus.contains_focus()
-                    && let Some(button) = button.upgrade()
+                view.set_single_click_activate(false);
+                if let Some(button) = button.upgrade()
                     && let Some(rows) = view.model().and_downcast::<gtk::SingleSelection>()
                 {
                     mark_match(&button, &rows);
