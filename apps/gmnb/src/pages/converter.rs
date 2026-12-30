@@ -609,11 +609,8 @@ impl ConverterPage {
             });
         });
         ctx.hub.subscribe_style(&refresh, |button, style| {
-            button.set_width_request(if style.text_scale > 1.0 {
-                -1
-            } else {
-                mc::REFRESH_W as i32
-            });
+            let fixed = mc::REFRESH_W as i32;
+            button.set_width_request(if style.text_scale > 1.0 { -1 } else { fixed });
         });
         ts_row.set_margin_bottom((mc::TIMESTAMP_STEP - mc::TIMESTAMP_H) as i32);
         let currency_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -710,7 +707,9 @@ impl ConverterPage {
                     // The drop-downs still have the old font's height until
                     // GTK has applied the new CSS, including on return to 1×.
                     if old.is_some_and(|s| s.text_scale != style.text_scale) {
-                        p.root.remeasure();
+                        // A label's centre depends on the entire keypad,
+                        // even if its own key kept the same rounded height.
+                        p.root.remeasure(&p.keypad);
                     }
                 }
             });

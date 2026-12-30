@@ -1130,7 +1130,7 @@ mod size_imp {
     #[derive(Default)]
     pub struct SizeBin {
         pub last: Cell<(i32, i32)>,
-        pub remeasure: Cell<bool>,
+        pub redraw: RefCell<Option<gtk::Widget>>,
         pub pending: Cell<bool>,
         pub callback: RefCell<Option<SizeFn>>,
     }
@@ -1163,7 +1163,7 @@ mod size_imp {
             if let Some(child) = self.obj().first_child() {
                 child.allocate(width, height, baseline, None);
             }
-            if self.remeasure.replace(false) || (width, height) != self.last.get() {
+            if self.redraw.borrow().is_some() || (width, height) != self.last.get() {
                 self.last.set((width, height));
                 // Told on an idle: the tree isn't changed mid-allocation.
                 if !self.pending.replace(true) {
@@ -1175,6 +1175,11 @@ mod size_imp {
                             let (w, h) = imp.last.get();
                             if let Some(f) = imp.callback.borrow().as_ref() {
                                 f(w, h);
+                            }
+                            if let Some(root) = imp.redraw.take() {
+                                for child in crate::inert::tree(&root) {
+                                    child.queue_draw();
+                                }
                             }
                         }
                     });
@@ -1199,9 +1204,9 @@ impl SizeBin {
         bin
     }
 
-    /// Notify after the next allocation even if only the contents changed.
-    pub fn remeasure(&self) {
-        self.imp().remeasure.set(true);
+    /// Recalculate after allocation and refresh the affected subtree.
+    pub fn remeasure(&self, redraw: &impl IsA<gtk::Widget>) {
+        self.imp().redraw.replace(Some(redraw.clone().upcast()));
         self.queue_allocate();
     }
 
