@@ -58,8 +58,23 @@ fn separator_of(name: &CStr) -> Option<char> {
 /// ([`decimal_separator`]), and groups digits elsewhere, as it does in
 /// `calcvm` and `unitconv`.
 pub fn pasted(text: &str, language_separator: char) -> String {
+    normalized(text, language_separator, true)
+}
+
+/// Only decimal inputs can have a fractional tail. Keep Programmer's
+/// other bases on their original path through the paste validator.
+pub fn paste_calculator(
+    vm: &mut calcvm::CalculatorViewModel,
+    text: &str,
+    language_separator: char,
+) -> bool {
+    let decimal = vm.mode() != calcvm::CalcMode::Programmer || vm.radix() == calcvm::Radix::Dec;
+    vm.paste(&normalized(text, language_separator, decimal))
+}
+
+fn normalized(text: &str, language_separator: char, decimal: bool) -> String {
     let text: Vec<char> = text.chars().map(plain).collect();
-    if language_separator != ',' && space_group_with_fraction(&text) {
+    if decimal && language_separator != ',' && space_group_with_fraction(&text) {
         return copypaste::PASTE_ERROR_STRING.into();
     }
     let kept = (0..text.len()).filter(|&at| !groups_digits(&text, at));
@@ -212,7 +227,7 @@ mod tests {
         let mut vm = CalculatorViewModel::new();
         vm.set_mode(mode);
         // Equals would clear "Invalid input".
-        if vm.paste(&pasted(text, separator)) {
+        if paste_calculator(&mut vm, text, separator) {
             vm.press(Button::Equals);
         }
         vm.copy_text()
@@ -371,6 +386,23 @@ mod tests {
         assert_eq!(programmer("1,234", '.'), "1234");
     }
 
+    #[test]
+    fn the_space_and_comma_check_is_for_decimal_input_only() {
+        for (radix, text, want) in [
+            (Radix::Hex, "A1 234,5", "A12345"),
+            (Radix::Hex, "1 234,5", "12345"),
+            (Radix::Oct, "1 234,5", "12345"),
+            (Radix::Bin, "1 010,1", "10101"),
+            (Radix::Dec, "1 234,5", "Invalid input"),
+        ] {
+            let mut vm = CalculatorViewModel::new();
+            vm.set_mode(CalcMode::Programmer);
+            vm.set_radix(radix);
+            paste_calculator(&mut vm, text, '.');
+            assert_eq!(vm.copy_text(), want, "{radix:?} {text}");
+        }
+    }
+
     /// Digits are read in every script or not at all, never some of them, and
     /// an apostrophe that doesn't stand between them is an error.
     #[test]
@@ -385,7 +417,7 @@ mod tests {
                 let mut vm = CalculatorViewModel::new();
                 vm.set_mode(CalcMode::Programmer);
                 vm.set_radix(radix);
-                vm.paste(&pasted(text, separator));
+                paste_calculator(&mut vm, text, separator);
                 assert_eq!(vm.copy_text(), want, "{text}");
             }
             for text in ["१२", "1२", "１２", "1２", "5²", "1''2", "'123", "123'"] {

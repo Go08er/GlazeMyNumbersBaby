@@ -808,8 +808,7 @@ impl CalcPage {
 
     pub fn paste(&mut self, text: &str, language_separator: char) {
         // The view model shows upstream's "Invalid input" itself on rejection.
-        self.vm
-            .paste(&appcore::locale::pasted(text, language_separator));
+        appcore::locale::paste_calculator(&mut self.vm, text, language_separator);
         self.after_press();
     }
 

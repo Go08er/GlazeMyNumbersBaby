@@ -2357,8 +2357,11 @@ impl Page for CalculatorHandle {
 
     fn paste(&self, text: &str) {
         // The view model shows upstream's "Invalid input" itself on rejection.
-        let text = appcore::locale::pasted(text, self.0.ctx.language_separator);
-        let _accepted = self.0.vm.borrow_mut().paste(&text);
+        appcore::locale::paste_calculator(
+            &mut self.0.vm.borrow_mut(),
+            text,
+            self.0.ctx.language_separator,
+        );
         self.0.sync(None);
     }
 
