@@ -45,44 +45,24 @@ impl Style {
         let mut host = self.clone();
         host.text_scale = scale;
         for (&path, value) in &mut host.values {
-            if !matches!(
-                path,
-                "window.font"
-                    | "card.heading"
-                    | "graph.error"
-                    | "nav.row"
-                    | "nav.settings"
-                    | "nav.header"
-                    | "nav.title"
-                    | "row"
-                    | "section"
-                    | "panel.tabs.item"
-                    | "panel.empty"
-                    | "panel.expression"
-                    | "panel.result"
-                    | "panel.memory_button"
-                    | "header.title"
-                    | "text_button"
-                    | "flyout_button"
-                    | "button"
-                    | "converter.unit"
-                    | "converter.caption"
-                    | "converter.ratio"
-                    | "converter.timestamp"
-                    | "converter.link"
-                    | "graph.add"
-                    | "graph.variable"
-                    | "graph.variables"
-                    | "date.label"
-                    | "date.field"
-                    | "segmented.item"
-                    | "date.calendar.title"
-                    | "date.calendar.weekday"
-                    | "date.calendar.day"
-                    | "programmer.radix.name"
-                    | "programmer.radix.value"
-            ) && !path.starts_with("graph.analysis.")
-            {
+            let panel_button = matches!(path, "panel.tabs.item" | "panel.memory_button");
+            let reading = panel_button
+                || matches!(path, "window.font" | "card.heading" | "header.title")
+                || matches!(path, "row" | "section" | "button" | "segmented.item")
+                || matches!(path, "text_button" | "flyout_button")
+                || matches!(path, "nav.row" | "nav.settings")
+                || matches!(path, "nav.header" | "nav.title")
+                || matches!(path, "panel.empty" | "panel.expression" | "panel.result")
+                || matches!(path, "converter.unit" | "converter.caption")
+                || matches!(path, "converter.ratio" | "converter.timestamp")
+                || path == "converter.link"
+                || matches!(path, "graph.error" | "graph.add")
+                || matches!(path, "graph.variable" | "graph.variables")
+                || path.starts_with("graph.analysis.")
+                || matches!(path, "date.label" | "date.field" | "date.calendar.title")
+                || matches!(path, "date.calendar.weekday" | "date.calendar.day")
+                || matches!(path, "programmer.radix.name" | "programmer.radix.value");
+            if !reading {
                 continue;
             }
             match value {
@@ -93,7 +73,13 @@ impl Style {
                     text.font.size = (text.font.size * scale).min(room.max(text.font.size));
                 }
                 Value::Text(text) => text.font.size *= scale,
-                Value::Control(control) => control.font.size *= scale,
+                Value::Control(control) => {
+                    control.font.size *= scale;
+                    if panel_button {
+                        control.min_height =
+                            appcore::metrics::panel::line_height(control.min_height, scale);
+                    }
+                }
                 _ => {}
             }
         }

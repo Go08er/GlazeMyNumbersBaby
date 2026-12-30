@@ -142,6 +142,17 @@ fn desktop_and_explicit_sizes_grow_once_but_canvas_units_stay_put() {
     let host = raw.reading_style(1.5);
     assert_eq!(host.font("window.font").unwrap().size, 24.0);
     assert_eq!(host.text("panel.result").unwrap().font.size, 30.0);
+    for path in ["panel.tabs.item", "panel.memory_button"] {
+        let height = raw.control(path).unwrap().min_height;
+        assert_eq!(
+            host.control(path).unwrap().min_height,
+            (1.5 * height).ceil()
+        );
+        assert_eq!(
+            raw.reading_style(2.0).control(path).unwrap().min_height,
+            2.0 * height
+        );
+    }
     assert_eq!(theme.style(&ctx).unwrap().style, raw);
     // The headless measure gives two characters one em.
     assert_eq!(widths(&theme, &ctx), [16.0]);
