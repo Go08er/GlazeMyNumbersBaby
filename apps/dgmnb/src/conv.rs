@@ -62,13 +62,23 @@ impl Picker {
         id(("unit", self.which, unit))
     }
 
-    fn matches(&self, search: &str) -> impl Iterator<Item = &UnitInfo> {
+    fn matches(&self, search: &str) -> Vec<&UnitInfo> {
         let q = search.trim().to_lowercase();
-        self.units.iter().filter(move |u| {
-            q.is_empty()
-                || u.name.to_lowercase().contains(&q)
-                || u.abbreviation.to_lowercase().contains(&q)
-        })
+        self.units
+            .iter()
+            .filter(|u| {
+                q.is_empty()
+                    || u.name.to_lowercase().contains(&q)
+                    || u.abbreviation.to_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    /// The row Enter takes and Down focuses from the search field.
+    fn preferred(&self, rows: &[&UnitInfo]) -> usize {
+        rows.iter()
+            .position(|u| Some(u.id) == self.chosen)
+            .unwrap_or(0)
     }
 }
 
@@ -310,16 +320,12 @@ impl ConvPage {
         if kp.ctrl || kp.alt {
             return false;
         }
-        let rows: Vec<i32> = picker.matches(&self.search.text).map(|u| u.id).collect();
-        let at = rows.iter().position(|&u| focus == Some(picker.row(u)));
+        let rows = picker.matches(&self.search.text);
+        let at = rows.iter().position(|u| focus == Some(picker.row(u.id)));
         let searching = focus == Some(search_id());
         let to = match (key, at) {
             (Named::Down, Some(at)) => at + 1,
-            // Into the list: at the chosen unit, or the first found.
-            (Named::Down, None) if searching => {
-                let chosen = rows.iter().position(|&u| Some(u) == picker.chosen);
-                chosen.unwrap_or(0)
-            }
+            (Named::Down, None) if searching => picker.preferred(&rows),
             (Named::Up, Some(0)) => {
                 *cx.focus = Some(search_id());
                 return true;
@@ -329,8 +335,8 @@ impl ConvPage {
             (Named::End, Some(_)) => rows.len() - 1,
             _ => return false,
         };
-        if let Some(&u) = rows.get(to) {
-            *cx.focus = Some(picker.row(u));
+        if let Some(u) = rows.get(to) {
+            *cx.focus = Some(picker.row(u.id));
             self.to_show = Some(to);
         }
         true
@@ -782,7 +788,13 @@ impl ConvPage {
             "Search units",
         );
         let list = list.take_top(list.h).0.inset_xy(0.0, mc::LIST_INNER_PAD_Y);
-        let items: Vec<_> = picker.matches(&self.search.text).collect();
+        let items = picker.matches(&self.search.text);
+        let marked = f
+            .input
+            .focus
+            .filter(|&on| on != search_id())
+            .and_then(|on| items.iter().position(|u| picker.row(u.id) == on))
+            .unwrap_or_else(|| picker.preferred(&items));
         let sid = id(("unit-scroll", which));
         let row_h = mc::UNIT_ROW_STEP;
         let content = items.len() as f32 * row_h;
@@ -806,7 +818,7 @@ impl ConvPage {
                 list.w,
                 row_h - mc::UNIT_ROW_GAP,
             );
-            let sel = Some(unit.id) == picker.chosen;
+            let sel = i == marked;
             f.row(
                 picker.row(unit.id),
                 row,
@@ -846,12 +858,13 @@ impl ConvPage {
         f.scroll_end(sid, list, content);
     }
 
-    /// Enter keeps the chosen unit on an empty search. With text, pick
-    /// the first match, or keep editing if there are none.
+    /// Keep the chosen unit if it matches. Otherwise take the first
+    /// match, or keep editing if there are none.
     pub fn activate_search(&mut self, focus: &mut Option<ui::Id>) {
         let Some(picker) = &self.picker else { return };
         if !self.search.text.trim().is_empty() {
-            let Some(unit) = picker.matches(&self.search.text).next() else {
+            let rows = picker.matches(&self.search.text);
+            let Some(unit) = rows.get(picker.preferred(&rows)) else {
                 return;
             };
             // The view model ignores a currency missing from the new rates.
@@ -1038,19 +1051,47 @@ mod tests {
         assert_eq!(page.vm.unit1().unwrap().name, "Cups (US)");
     }
 
+    #[test]
+    fn enter_keeps_the_highlighted_gallon() {
+        let mut page = ConvPage::new(None);
+        page.vm.set_current_mode(ConverterMode::Volume);
+        let uk = page
+            .vm
+            .units()
+            .iter()
+            .find(|u| u.name == "Gallons (UK)")
+            .unwrap()
+            .id;
+        page.vm.set_unit1(uk);
+        let (_, mut focus) = typed_at(&mut page, unit_button(1), "f4");
+        page.search.set_text("gallon");
+        page.field_changed(search_id());
+        let nodes = drawn(&mut page, 300, 400).1;
+        let marked = nodes.iter().find(|n| n.selected == Some(true)).unwrap();
+        assert_eq!(marked.id, id(("unit", 1u8, uk)));
+        page.activate_search(&mut focus);
+        assert_eq!(page.unit_of(1), Some(uk));
+        assert!(!page.picker_open());
+    }
+
     /// Rates arrive between drawing the search results and pressing Enter.
     /// Australia goes away, then comes back above the Bahamas on reopening.
     #[test]
     fn enter_in_search_takes_the_first_match_shown() {
         let mut page = currencies_open();
+        page.close_popup();
+        typed_at(&mut page, unit_button(2), "f4");
         let mut scrolls = std::collections::HashMap::new();
-        let sid = id(("unit-scroll", 1u8));
-        // Open at USD and let the list scroll there before typing.
+        let sid = id(("unit-scroll", 2u8));
+        // Open at EUR and let the list scroll there before typing.
         drawn_with(&mut page, 300, 400, &mut scrolls);
         drawn_with(&mut page, 300, 400, &mut scrolls);
         assert!(scrolls[&sid].drawn > 0.0);
-        let mut first =
-            |page: &mut ConvPage| first_row(drawn_with(page, 300, 400, &mut scrolls).1).label;
+        let mut first = |page: &mut ConvPage| {
+            let row = first_row(drawn_with(page, 300, 400, &mut scrolls).1);
+            assert_eq!(row.selected, Some(true));
+            row.label
+        };
         page.search.set_text("dollar");
         page.field_changed(search_id());
         assert_eq!(first(&mut page), "Australia Dollar");
@@ -1061,9 +1102,9 @@ mod tests {
         page.activate_search(&mut focus);
         assert_eq!(focus, None);
         assert!(!page.picker_open());
-        assert_eq!(page.vm.unit1().unwrap().abbreviation, "USD");
+        assert_eq!(page.vm.unit2().unwrap().abbreviation, "EUR");
 
-        let (_, mut focus) = typed_at(&mut page, unit_button(1), "f4");
+        let (_, mut focus) = typed_at(&mut page, unit_button(2), "f4");
         page.search.set_text("dollar");
         page.field_changed(search_id());
         assert_eq!(first(&mut page), "Bahamas Dollar");
@@ -1071,7 +1112,7 @@ mod tests {
         page.currency_fetched(Ok(unitconv::CurrencySnapshot::bundled()), &mut focus);
         page.activate_search(&mut focus);
         assert!(!page.picker_open());
-        assert_eq!(page.vm.unit1().unwrap().abbreviation, "BSD");
+        assert_eq!(page.vm.unit2().unwrap().abbreviation, "BSD");
     }
 
     #[test]
@@ -1102,7 +1143,7 @@ mod tests {
             page.search.set_text("aud");
             page.field_changed(search_id());
             let picker = page.picker.as_ref().unwrap();
-            let australia = picker.matches(&page.search.text).next().unwrap().id;
+            let australia = picker.matches(&page.search.text)[0].id;
             let row = id(("unit", 1u8, australia));
             let (_, mut focus) = typed_at(&mut page, search_id(), "down");
             assert_eq!(focus, Some(row));
