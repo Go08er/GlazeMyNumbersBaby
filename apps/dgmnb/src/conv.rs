@@ -832,16 +832,19 @@ impl ConvPage {
         f.scroll_end(sid, list, items.len() as f32 * row_h);
     }
 
-    /// Enter picks the first match. With none, keep editing the search.
+    /// Enter keeps the chosen unit on an empty search. With text, pick
+    /// the first match, or keep editing if there are none.
     pub fn activate_search(&mut self, focus: &mut Option<ui::Id>) {
         let Some(picker) = &self.picker else { return };
-        let first = picker.matches(&self.search.text).next();
-        if let Some(unit) = first {
+        if !self.search.text.trim().is_empty() {
+            let Some(unit) = picker.matches(&self.search.text).next() else {
+                return;
+            };
             // The view model ignores a currency missing from the new rates.
             self.set_unit(picker.which, unit.id);
-            self.set_picker(None);
-            *focus = None;
         }
+        self.set_picker(None);
+        *focus = None;
     }
 }
 
@@ -985,6 +988,16 @@ mod tests {
             .into_iter()
             .find(|n| n.role == accesskit::Role::ListBoxOption)
             .unwrap()
+    }
+
+    #[test]
+    fn enter_in_an_empty_search_keeps_the_chosen_currency() {
+        let mut page = currencies_open();
+        let mut focus = Some(search_id());
+        page.activate_search(&mut focus);
+        assert!(!page.picker_open());
+        assert_eq!(focus, None);
+        assert_eq!(page.vm.unit1().unwrap().abbreviation, "USD");
     }
 
     #[test]
