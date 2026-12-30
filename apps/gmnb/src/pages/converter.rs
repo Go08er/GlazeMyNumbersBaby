@@ -795,14 +795,16 @@ impl ConverterPage {
         if wide {
             self.layout.set_orientation(gtk::Orientation::Horizontal);
             self.layout.set_spacing(gap_wide.round() as i32 - end);
-            let pad_w = match style.get("layout.converter.keypad_width") {
-                Some(Value::Number(width)) => (*width as f32).round(),
+            match style.get("layout.converter.keypad_width") {
+                Some(Value::Number(width)) => {
+                    self.keypad_bin.set_width((*width as f32).round() as i32);
+                }
                 _ => {
                     let page = w as f32 - m.left.round() - m.right.round();
-                    mc::keypad_w(page, gap_wide.round())
+                    let pad_w = mc::keypad_w(page, gap_wide.round());
+                    self.keypad_bin.set_natural_width(pad_w as i32);
                 }
-            };
-            self.keypad_bin.set_natural_width(pad_w as i32);
+            }
             self.keypad_bin.set_vexpand(true);
         } else {
             self.layout.set_orientation(gtk::Orientation::Vertical);
@@ -1216,6 +1218,33 @@ mod tests {
         window.present();
         gtk::test_widget_wait_for_draw(&window);
         (window, page)
+    }
+
+    #[test]
+    fn a_keypad_width_in_pixels_is_fixed() {
+        let name = "pages::converter::tests::a_keypad_width_in_pixels_is_fixed";
+        testing::on_its_own(name, || {
+            let (window, page) = shown_page();
+            let mut vm = UnitConverterViewModel::new(Default::default());
+            vm.set_current_mode(ConverterMode::Currency);
+            page.vm.replace(vm);
+            page.rebuild_units();
+            page.sync(Change::None, Change::None);
+            let source = "return { layout = { converter = { keypad_width = 600 } } }";
+            let engine = gmnb_theme::Engine::new().unwrap();
+            let theme = engine.load("width", source).unwrap();
+            let style = gmnb_theme::resolve(&Default::default(), &theme).style;
+            page.style.replace(Some(Rc::new(style)));
+            window.set_default_size(1000, 600);
+            wait_until("wide converter", || page.root.width() >= 700);
+            page.lay_out();
+            let horizontal = gtk::Orientation::Horizontal;
+            let (min, nat, ..) = page.keypad_bin.measure(horizontal, -1);
+            assert_eq!((min, nat), (600, 600));
+            // At 700 only 56 px would remain for the values. Even the
+            // Update rates button needs more, so the window stops wider.
+            assert!(page.root.measure(horizontal, -1).0 > 700);
+        });
     }
 
     /// The page on Currency with every currency but Afghanistan's, from US
