@@ -794,7 +794,7 @@ impl GraphingPage {
         if let (Some(tex), Some(display)) = (self.graph_view.to_texture(), gdk::Display::default())
         {
             display.clipboard().set_texture(&tex);
-            self.ctx.toast("Graph copied to clipboard");
+            self.ctx.copied("Graph copied to clipboard");
         }
     }
 

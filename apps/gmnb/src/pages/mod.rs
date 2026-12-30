@@ -75,6 +75,8 @@ pub struct Ctx {
     pub hub: Rc<Hub>,
     pub backdrop: Backdrop,
     pub toasts: adw::ToastOverlay,
+    /// Only the copy confirmation goes away on the next press.
+    pub copy_toast: gtk::glib::WeakRef<adw::Toast>,
     pub store: Rc<Store>,
     /// Set by the window: enter/leave the compact "keep on top" chrome.
     pub compact: std::cell::RefCell<Option<CompactHook>>,
@@ -124,18 +126,30 @@ impl Ctx {
         }
     }
 
-    pub fn toast(&self, text: &str) {
+    pub fn toast(&self, text: &str) -> adw::Toast {
         let toast = adw::Toast::new(text);
         // Text, not markup (a folder's name may have `&` in it).
         toast.set_use_markup(false);
         toast.set_timeout(2);
-        self.toasts.add_toast(toast);
+        self.toasts.add_toast(toast.clone());
+        toast
+    }
+
+    pub fn copied(&self, text: &str) {
+        self.dismiss_copy();
+        self.copy_toast.set(Some(&self.toast(text)));
+    }
+
+    pub fn dismiss_copy(&self) {
+        if let Some(toast) = self.copy_toast.upgrade() {
+            toast.dismiss();
+        }
     }
 
     pub fn copy_to_clipboard(&self, text: &str) {
         if let Some(display) = gdk::Display::default() {
             display.clipboard().set_text(text);
-            self.toast("Copied to clipboard");
+            self.copied("Copied to clipboard");
         }
     }
 }
@@ -287,6 +301,7 @@ pub(crate) mod testing {
             }),
             backdrop: Default::default(),
             toasts: adw::ToastOverlay::new(),
+            copy_toast: Default::default(),
             store,
             compact: Default::default(),
             flyouts: Default::default(),

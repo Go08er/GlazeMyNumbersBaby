@@ -352,22 +352,34 @@ fn is_control(w: &gtk::Widget) -> bool {
 /// and for each popover whose keys take the focus on a click: an
 /// autohide popover holds a grab, so presses in it never reach the
 /// window's controllers.
-fn hide_ring_on_press(widget: &impl IsA<gtk::Widget>, pressed: impl Fn() + 'static) {
+fn hide_ring_on_press(
+    widget: &impl IsA<gtk::Widget>,
+    ctx: &Rc<Ctx>,
+    pressed: impl Fn() + 'static,
+) {
     let pointer = gtk::EventControllerLegacy::new();
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
     // See presses inside a dialog too, just as the Escape controller does.
     pointer.set_propagation_limit(gtk::PropagationLimit::None);
+    let weak = Rc::downgrade(ctx);
     pointer.connect_event(move |c, event| {
         if matches!(
             event.event_type(),
             gdk::EventType::ButtonPress | gdk::EventType::TouchBegin
-        ) && let Some(win) = c
-            .widget()
-            .and_then(|w| w.root())
-            .and_downcast::<gtk::Window>()
-        {
-            pressed();
-            win.set_focus_visible(false);
+        ) {
+            // GTK has picked the target. A press on the toast stays there,
+            // one elsewhere reaches its control. The next can hit underneath.
+            if let Some(ctx) = weak.upgrade() {
+                ctx.dismiss_copy();
+            }
+            if let Some(win) = c
+                .widget()
+                .and_then(|w| w.root())
+                .and_downcast::<gtk::Window>()
+            {
+                pressed();
+                win.set_focus_visible(false);
+            }
         }
         glib::Propagation::Proceed
     });
@@ -860,6 +872,7 @@ impl Window {
             hub: hub.clone(),
             backdrop: backdrop.clone(),
             toasts: toasts.clone(),
+            copy_toast: Default::default(),
             store: store.clone(),
             compact: Default::default(),
             flyouts: Default::default(),
@@ -1573,7 +1586,7 @@ impl Window {
         // Escape, even if the user pauses before or inside the dialog.
         let pointer = Rc::new(Cell::new(false));
         let click = pointer.clone();
-        hide_ring_on_press(&self.win, move || click.set(true));
+        hide_ring_on_press(&self.win, &self.ctx, move || click.set(true));
         // Escape returns focus from a dialog. GTK sees a different focus
         // on release and shows the ring (gtkwindow.c:5035-5062), even if
         // we got here entirely by pointer. Keep a keyboard ring, but don't
@@ -1611,8 +1624,8 @@ impl Window {
         *self.ctx.flyouts.borrow_mut() = Some(Box::new(move |flyout| {
             if let Some(w) = weak.upgrade() {
                 flyout.add_controller(w.key_router(true));
+                hide_ring_on_press(flyout, &w.ctx, || {});
             }
-            hide_ring_on_press(flyout, || {});
             // A flyout the keys open has the focus on its first key; one
             // the pointer opens has it nowhere, as DGMNB's: GTK would
             // give the first key a focus no ring shows, which a first Tab
@@ -1706,6 +1719,7 @@ impl Window {
             let Some(w) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            w.ctx.dismiss_copy();
             // The access keys come first, but not in a flyout, which has
             // none.
             if !flyout {
