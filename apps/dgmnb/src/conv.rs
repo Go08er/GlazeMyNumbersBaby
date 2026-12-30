@@ -55,6 +55,7 @@ struct Picker {
     which: u8,
     chosen: Option<i32>,
     units: Vec<UnitInfo>,
+    currency: bool,
 }
 
 impl Picker {
@@ -64,14 +65,19 @@ impl Picker {
 
     fn matches(&self, search: &str) -> Vec<&UnitInfo> {
         let q = search.trim().to_lowercase();
-        self.units
-            .iter()
-            .filter(|u| {
-                q.is_empty()
-                    || u.name.to_lowercase().contains(&q)
-                    || u.abbreviation.to_lowercase().contains(&q)
-            })
-            .collect()
+        let (mut names, mut codes) = (Vec::new(), Vec::new());
+        for unit in &self.units {
+            if q.is_empty()
+                || unit.name.to_lowercase().contains(&q)
+                || (!self.currency && unit.abbreviation.to_lowercase().contains(&q))
+            {
+                names.push(unit);
+            } else if self.currency && unit.abbreviation.to_ascii_lowercase().starts_with(&q) {
+                codes.push(unit);
+            }
+        }
+        names.extend(codes);
+        names
     }
 
     /// The row Enter takes and Down focuses from the search field.
@@ -266,6 +272,7 @@ impl ConvPage {
             which,
             chosen: self.unit_of(which),
             units: self.vm.units().to_vec(),
+            currency: self.vm.is_currency_current_category(),
         });
         self.to_show = self
             .picker
@@ -1015,6 +1022,25 @@ mod tests {
             .into_iter()
             .find(|n| n.role == accesskit::Role::ListBoxOption)
             .unwrap()
+    }
+
+    #[test]
+    fn currency_codes_match_from_the_start_after_names() {
+        let page = currencies_open();
+        let picker = page.picker.as_ref().unwrap();
+        let codes = |q| {
+            picker
+                .matches(q)
+                .into_iter()
+                .map(|u| u.abbreviation.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codes("gbp"), ["GBP"]);
+        assert_eq!(codes("GB"), ["GBP"]);
+        assert!(!codes("bp").contains(&"GBP"));
+        let found = codes("kr");
+        let at = |code| found.iter().position(|&c| c == code).unwrap();
+        assert!(at("UAH") < at("KRW"));
     }
 
     #[test]

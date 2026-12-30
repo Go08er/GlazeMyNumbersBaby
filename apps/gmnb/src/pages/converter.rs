@@ -293,7 +293,7 @@ fn name_units(field: &Field, spoken: &Rc<RefCell<HashMap<String, String>>>) {
 
 /// GTK can keep a previous search's selection as the list changes.
 /// Mark the chosen unit if it still matches, otherwise the first match.
-fn search_units(field: &Field) {
+fn search_units(field: &Field, codes: Rc<[String]>) {
     let Some(rows) = field.rows.model().and_downcast::<gtk::SingleSelection>() else {
         return;
     };
@@ -304,13 +304,38 @@ fn search_units(field: &Field) {
         return;
     };
     let (dropdown, rows) = (field.dropdown.downgrade(), rows.downgrade());
+    let names = names.downgrade();
     filter.connect_search_notify(move |filter| {
-        let (Some(dropdown), Some(rows)) = (dropdown.upgrade(), rows.upgrade()) else {
+        let (Some(dropdown), Some(rows), Some(names)) =
+            (dropdown.upgrade(), rows.upgrade(), names.upgrade())
+        else {
             return;
         };
-        // GTK clears the filter to find an activated row's original
-        // position. Leave its selection alone then.
-        if filter.search().is_none_or(|s| s.is_empty()) || rows.n_items() == 0 {
+        let query = filter.search().unwrap_or_default().to_ascii_uppercase();
+        if !codes.is_empty() {
+            // Keep GTK's name matches in order. Append only new matches,
+            // using the very same objects so GTK follows the selected one
+            // back to its original position as it clears the filter.
+            let Some(all) = names.model() else { return };
+            let mut extra = codes
+                .iter()
+                .enumerate()
+                .filter(|(_, code)| !query.is_empty() && code.starts_with(&query))
+                .filter_map(|(i, _)| all.item(i as u32).and_downcast::<gtk::StringObject>())
+                .filter(|item| !filter.match_(item))
+                .peekable();
+            if extra.peek().is_some() {
+                let matches = gio::ListStore::new::<gtk::StringObject>();
+                for item in names.iter::<gtk::StringObject>().flatten().chain(extra) {
+                    matches.append(&item);
+                }
+                rows.set_model(Some(&matches));
+            } else {
+                rows.set_model(Some(&names));
+            }
+        }
+        // Leave GTK's selection alone as it clears the search on close.
+        if query.is_empty() || rows.n_items() == 0 {
             return;
         }
         let chosen = dropdown.selected_item();
@@ -936,10 +961,18 @@ impl ConverterPage {
                 .map(|u| (u.name.clone(), u.accessible_name.clone()))
                 .collect(),
         );
+        let codes: Rc<[String]> = if vm.is_currency_current_category() {
+            units
+                .iter()
+                .map(|u| u.abbreviation.to_ascii_uppercase())
+                .collect()
+        } else {
+            Rc::default()
+        };
         self.syncing.set(true);
         for f in [&self.f1, &self.f2] {
             f.dropdown.set_model(Some(&gtk::StringList::new(&refs)));
-            search_units(f);
+            search_units(f, codes.clone());
         }
         self.syncing.set(false);
     }
@@ -1402,6 +1435,34 @@ mod tests {
             search.emit_activate();
             assert!(!f.list.get_visible());
             assert_eq!(page.vm.borrow().unit1().unwrap().name, "Cups (US)");
+        });
+    }
+
+    #[test]
+    fn currency_codes_follow_name_matches_in_the_list() {
+        let name = "pages::converter::tests::currency_codes_follow_name_matches_in_the_list";
+        testing::on_its_own(name, || {
+            let (_window, page) = shown_page();
+            let f = &page.f2;
+            let (list, _) = search_open(&page, f);
+            let search: gtk::SearchEntry = within(&f.list);
+            let matches = |text| {
+                search.set_text(text);
+                search.emit_by_name::<()>("search-changed", &[]);
+                list.model()
+                    .unwrap()
+                    .iter::<gtk::StringObject>()
+                    .flatten()
+                    .map(|u| u.string().to_string())
+                    .collect::<Vec<_>>()
+            };
+            let found = matches("kr");
+            let at = |part: &str| found.iter().position(|n| n.contains(part)).unwrap();
+            assert!(at("Ukraine") < at("Korea"));
+            assert_eq!(matches("gB"), ["United Kingdom - Pound"]);
+            assert_eq!(matches("GBP"), ["United Kingdom - Pound"]);
+            search.emit_activate();
+            assert_eq!(chosen(&page), ["USD", "GBP"]);
         });
     }
 
