@@ -707,7 +707,7 @@ The space around and between a page's parts.
 | `layout.calculator.panel_margin` | `{ 4, 8, 8, 0 }` | `{ 0, 10, 10, 0 }` |
 | `layout.converter.margin` | `{ 6, 12, 6, 12 }` | `{ 0, 12, 10, 12 }` |
 | `layout.converter.gap`, `.gap_wide` | 6, 20 (between the values and the keypad: under them, and beside them in a wide window) | 10, 24 |
-| `layout.converter.keypad_width` | 300 | 300 |
+| `layout.converter.keypad_width` | `"half"` | `"half"` |
 | `layout.date.margin` | `{ 8, 16, 8, 16 }` | `{ 4, 16, 16, 16 }` |
 | `layout.date.gap` | 8 | 14 |
 | `layout.date.max_width` | 480 | 480 |
@@ -715,6 +715,10 @@ The space around and between a page's parts.
 | `layout.graph.gap` | 8 | 10 |
 | `layout.graph.side_width` | 340 | 340 |
 | `layout.graph.pad_height` | 214 | natural |
+
+From 700 px wide, the converter's keypad takes half the width left after
+the margins and `gap_wide`, including any odd pixel. A number specifies
+a width in pixels.
 
 Not themable: a new window is 360×600, the smallest is 300×400, and the
 calculator goes wide at 620 px, the converter at 700 and graphing at 760.
