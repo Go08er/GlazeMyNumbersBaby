@@ -1515,7 +1515,7 @@ impl CalcPage {
         f.cv.rounded(r, shape::CARD_RADIUS, t.surface);
         let r = r.inset(mp::PADDING);
         let programmer = self.vm.mode() == CalcMode::Programmer;
-        let (tabs, body) = r.take_top(mp::TAB_H);
+        let (tabs, body) = r.take_top(f.leading(mp::TAB_H));
         let (h, m) = tabs.take_left(tabs.w / 2.0);
         // (Upstream's are a Pivot's headers, Calculator.xaml:1173, which
         // ignore Enter: it is "=". The sheet, over the keys, draws its own.)
@@ -1551,7 +1551,7 @@ impl CalcPage {
             Tab::History => {
                 let items = self.vm.history();
                 if items.is_empty() {
-                    f.label(
+                    f.row_label(
                         list,
                         "There's no history yet",
                         SMALL,
@@ -1627,7 +1627,7 @@ impl CalcPage {
             Tab::Memory => {
                 let items = self.vm.memory();
                 if items.is_empty() {
-                    f.label(
+                    f.row_label(
                         list,
                         "There's nothing saved in memory",
                         SMALL,
@@ -1757,22 +1757,33 @@ impl CalcPage {
                     .unwrap_or(area);
                 f.scrim(close, false);
                 let w = mc::SHIFT_W;
+                let mut row_h = ctl::ROW_H;
+                if f.text_scale > 1.0 {
+                    for (_, label) in SHIFT_MODES {
+                        let width = w - 2.0 * (ctl::LIST_POPUP_PAD + ctl::MENU_LABEL_X);
+                        let lines = f.wrap(label, width, f.reading(SMALL));
+                        row_h = row_h.max(lines.len() as f32 * f.leading(19.0) + 6.0);
+                    }
+                }
                 let x = anchor.right().min(area.right() - mc::FLYOUT_EDGE) - w;
-                let r = Rect::new(
+                let mut r = Rect::new(
                     x.max(area.x + mc::FLYOUT_EDGE),
                     anchor.bottom() + mc::FLYOUT_GAP,
                     w,
-                    4.0 * ctl::ROW_H + ctl::LIST_POPUP_PAD * 2.0,
+                    4.0 * row_h + ctl::LIST_POPUP_PAD * 2.0,
                 );
+                if f.text_scale > 1.0 {
+                    r.y = r.y.min(area.bottom() - r.h).max(area.y);
+                }
                 f.card(r, shape::POPUP_RADIUS);
                 let cur = self.vm.shift_mode();
                 f.arrows(Some(Arrows::Radio(id("shift-modes"))));
                 for (i, (mode, label)) in SHIFT_MODES.into_iter().enumerate() {
                     let row = Rect::new(
                         r.x + ctl::LIST_POPUP_PAD,
-                        r.y + ctl::LIST_POPUP_PAD + i as f32 * ctl::ROW_H,
+                        r.y + ctl::LIST_POPUP_PAD + i as f32 * row_h,
                         r.w - ctl::LIST_POPUP_PAD * 2.0,
-                        ctl::ROW_H,
+                        row_h,
                     );
                     f.row(
                         id(("shift", i)),
@@ -1783,7 +1794,7 @@ impl CalcPage {
                     );
                     f.calculator_key(id(("shift", i)));
                     let t = f.t;
-                    f.label(
+                    f.row_label(
                         row.inset_xy(ctl::MENU_LABEL_X, 0.0),
                         label,
                         SMALL,
@@ -1807,7 +1818,7 @@ impl CalcPage {
                 f.card(r, shape::SHEET_RADIUS);
                 let programmer = self.vm.mode() == CalcMode::Programmer;
                 let inner = r.inset(mp::PADDING);
-                let (tabs, body) = inner.take_top(mp::TAB_H);
+                let (tabs, body) = inner.take_top(f.leading(mp::TAB_H));
                 let (hh, mm) = tabs.take_left(tabs.w / 2.0);
                 if !programmer {
                     f.tab(

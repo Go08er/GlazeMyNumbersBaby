@@ -2894,6 +2894,9 @@ impl ApplicationHandler<UserEvent> for App {
                 accesskit_winit::WindowEvent::AccessibilityDeactivated => self.a11y = false,
             },
             UserEvent::Desktop(d) => {
+                if self.desktop.text_scale != d.text_scale {
+                    self.shown_focus = None;
+                }
                 self.desktop = d;
                 self.retheme();
                 self.redraw();
@@ -3294,11 +3297,11 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
             ctl::ICON_BUTTON,
         ),
         APP_NAME,
-        TITLE,
+        f.reading(TITLE),
         t.fg,
         Align::Start,
     );
-    let (list, foot) = rest.take_bottom(mnav::FOOT_H);
+    let (list, foot) = rest.take_bottom(f.leading(mnav::FOOT_H));
     let (foot, list) = (list, foot);
     let sid = id("nav-scroll");
     let off = f.scroll_begin(sid, list, "Modes");
@@ -3313,8 +3316,13 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
                 Group::Calculator => "Calculator",
                 Group::Converter => "Converter",
             };
-            let header = Rect::new(list.x + mnav::HEADER_X, y, mnav::HEADER_W, mnav::HEADER_H);
-            f.label(header, label, CAPTION, t.fg_dim, Align::Start);
+            let header = Rect::new(
+                list.x + mnav::HEADER_X,
+                y,
+                mnav::HEADER_W,
+                f.leading(mnav::HEADER_H),
+            );
+            f.label(header, label, f.reading(CAPTION), t.fg_dim, Align::Start);
             // Named as upstream's NavCategoryGroup, as GMNB's.
             f.node(
                 id(("nav-group", label)),
@@ -3325,14 +3333,18 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
                 },
                 header,
             );
-            y += mnav::HEADER_H;
+            y += header.h;
         }
-        let row = Rect::new(
+        let mut row = Rect::new(
             list.x + mnav::ROW_MARGIN_X,
             y,
             list.w - mnav::ROW_MARGIN_X - end,
             mnav::ROW_H,
         );
+        if f.text_scale > 1.0 {
+            let lines = f.wrap(m.title(), row.w - mnav::ROW_LABEL_TRIM, f.reading(BODY));
+            row.h = row.h.max(lines.len() as f32 * f.leading(21.0) + 12.0);
+        }
         let sel = m == mode && !settings;
         // Named as upstream's NavCategory, the mode and its group
         // ("Standard Calculator"), with its shortcut, as GMNB's.
@@ -3358,7 +3370,7 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
             mnav::ROW_ICON,
             if sel { t.accent_text } else { t.fg },
         );
-        f.label(
+        f.row_label(
             Rect::new(
                 row.x + mnav::ROW_LABEL_X,
                 row.y,
@@ -3370,7 +3382,7 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
             if sel { t.accent_text } else { t.fg },
             Align::Start,
         );
-        y += mnav::ROW_STEP;
+        y += mnav::ROW_STEP + (row.h - mnav::ROW_H);
     }
     let content = y + off - list.y + mnav::LIST_PAD;
     f.scroll_end(sid, list, content);
@@ -3399,7 +3411,7 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
             row.h,
         ),
         "Settings",
-        BODY,
+        f.reading(BODY),
         t.fg,
         Align::Start,
     );

@@ -824,7 +824,18 @@ impl ConvPage {
             .and_then(|on| items.iter().position(|u| picker.row(u.id) == on))
             .unwrap_or_else(|| picker.preferred(&items));
         let sid = id(("unit-scroll", which));
-        let row_h = mc::UNIT_ROW_STEP;
+        let (normal, small) = (f.reading(BODY), f.reading(SMALL));
+        let mut row_h = mc::UNIT_ROW_STEP;
+        let mut names = Vec::new();
+        if f.text_scale > 1.0 {
+            // Keep the same stride for keyboard reveal and the visible range.
+            let room = list.w - ctl::SCROLLBAR_TRACK - 2.0 * mc::UNIT_ROW_PAD_X;
+            for unit in &items {
+                let lines = f.wrap(&unit.name, room, normal);
+                row_h = row_h.max(lines.len() as f32 * f.leading(21.0) + f.leading(19.0) + 8.0);
+                names.push(lines);
+            }
+        }
         let content = items.len() as f32 * row_h;
         // Bring the new focus into view before collecting this frame's
         // rows. Otherwise a jump to Home or End looks like a lost row.
@@ -855,13 +866,37 @@ impl ConvPage {
                 sel,
                 &unit.accessible_name,
             );
-            let (a, n) = row
-                .inset_xy(mc::UNIT_ROW_PAD_X, 0.0)
-                .take_right(mc::UNIT_ABBR_W);
+            let inner = row.inset_xy(mc::UNIT_ROW_PAD_X, 0.0);
+            if let Some(lines) = names.get(i) {
+                let lh = f.leading(21.0);
+                let h = f.leading(19.0);
+                let mut y = inner.cy() - (lines.len() as f32 * lh + h) / 2.0;
+                let color = if sel { t.accent_text } else { t.fg };
+                for line in lines {
+                    f.label(
+                        Rect::new(inner.x, y, inner.w, lh),
+                        line,
+                        normal,
+                        color,
+                        Align::Start,
+                    );
+                    y += lh;
+                }
+                f.value_fit(
+                    Rect::new(inner.x, y, inner.w, h),
+                    &unit.abbreviation,
+                    small,
+                    txt::UNIT_ABBR_MIN_SIZE,
+                    t.fg_dim,
+                    Align::Start,
+                );
+                continue;
+            }
+            let (a, n) = inner.take_right(mc::UNIT_ABBR_W);
             f.label_fit(
                 n,
                 &unit.name,
-                BODY,
+                normal,
                 txt::UNIT_ROW_MIN_SIZE,
                 if sel { t.accent_text } else { t.fg },
                 Align::Start,
@@ -869,7 +904,7 @@ impl ConvPage {
             f.label_fit(
                 a,
                 &unit.abbreviation,
-                SMALL,
+                small,
                 txt::UNIT_ABBR_MIN_SIZE,
                 t.fg_dim,
                 Align::End,
@@ -877,9 +912,9 @@ impl ConvPage {
         }
         f.arrows(None);
         if items.is_empty() {
-            let line = list.take_top(mc::EMPTY_H).0;
+            let line = list.take_top(f.leading(mc::EMPTY_H)).0;
             let text = "No matching units";
-            f.label(line, text, SMALL, t.fg_dim, Align::Center);
+            f.row_label(line, text, SMALL, t.fg_dim, Align::Center);
             if let Some(n) = f.node(id("unit-empty"), accesskit::Role::Label, text, line) {
                 n.live = true;
             }

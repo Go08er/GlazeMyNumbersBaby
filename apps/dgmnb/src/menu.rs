@@ -48,14 +48,21 @@ impl Menu {
     /// Draws it over everything in `area`.
     pub fn draw(&self, f: &mut Frame, area: Rect) {
         let t = f.t;
+        let body = f.reading(BODY);
+        let row_h = f.leading(ctl::ROW_H);
         let label_w = self
             .items
             .iter()
-            .map(|(label, _)| f.text.width(label, BODY))
+            .map(|(label, _)| f.text.width(label, body))
             .fold(0.0, f32::max);
         let pad = ctl::MENU_PAD * 2.0;
-        let w = (label_w + ctl::MENU_LABEL_X * 2.0 + pad).max(mc::DISPLAY_MENU.0);
-        let h = self.items.len() as f32 * ctl::ROW_H + pad;
+        let mut w = (label_w + ctl::MENU_LABEL_X * 2.0 + pad).max(mc::DISPLAY_MENU.0);
+        let content = self.items.len() as f32 * row_h;
+        let mut h = content + pad;
+        if f.text_scale != 1.0 {
+            w = w.min(area.w);
+            h = h.min(area.h);
+        }
         // Kept inside the window, as far from its edges as ever.
         let (gap_x, gap_y) = (
             mc::DISPLAY_MENU_EDGE.0 - mc::DISPLAY_MENU.0,
@@ -69,13 +76,21 @@ impl Menu {
             h,
         );
         f.card(r, shape::MENU_RADIUS);
+        let view = r.inset(ctl::MENU_PAD);
+        let sid = id("menu-scroll");
+        let scroll = content > view.h && f.text_scale != 1.0;
+        let off = if scroll {
+            f.scroll_begin(sid, view, "Menu")
+        } else {
+            0.0
+        };
         f.arrows(Some(Arrows::List(id("menu"))));
         for (i, (label, msg)) in self.items.iter().enumerate() {
             let row = Rect::new(
                 r.x + ctl::MENU_PAD,
-                r.y + ctl::MENU_PAD + i as f32 * ctl::ROW_H,
+                r.y + ctl::MENU_PAD + i as f32 * row_h - off,
                 r.w - pad,
-                ctl::ROW_H,
+                row_h,
             );
             let color = match msg {
                 Some(m) => {
@@ -89,7 +104,7 @@ impl Menu {
                     t.fg_faint
                 }
             };
-            f.label(
+            f.row_label(
                 row.inset_xy(ctl::MENU_LABEL_X, 0.0),
                 label,
                 BODY,
@@ -98,6 +113,9 @@ impl Menu {
             );
         }
         f.arrows(None);
+        if scroll {
+            f.scroll_end(sid, view, content);
+        }
     }
 }
 

@@ -928,6 +928,9 @@ impl<'a, 'p> Frame<'a, 'p> {
 
     /// Word-wrap `text` to `w`; returns the lines.
     pub fn wrap(&mut self, text: &str, w: f32, st: Style) -> Vec<String> {
+        if self.text_scale != 1.0 && !text.contains('\n') && self.text.width(text, st) <= w {
+            return vec![text.to_string()];
+        }
         let mut out = Vec::new();
         for para in text.split('\n') {
             let mut line = String::new();
@@ -950,6 +953,22 @@ impl<'a, 'p> Frame<'a, 'p> {
             return break_long_lines(self.text, out, w, st);
         }
         out
+    }
+
+    /// A label centred vertically in its row, with room for several lines.
+    pub fn row_label(&mut self, r: Rect, s: &str, st: Style, color: Color, align: Align) {
+        if self.text_scale == 1.0 {
+            self.label(r, s, st, color, align);
+            return;
+        }
+        let st = self.reading(st);
+        let lines = self.wrap(s, r.w, st);
+        let h = (st.size * txt::PARAGRAPH_LINE).round();
+        let mut y = r.cy() - lines.len() as f32 * h / 2.0;
+        for line in lines {
+            self.label(Rect::new(r.x, y, r.w, h), &line, st, color, align);
+            y += h;
+        }
     }
 
     /// Draw wrapped text from (x, y); returns the height used.
@@ -1172,7 +1191,7 @@ impl<'a, 'p> Frame<'a, 'p> {
 
     /// A panel's tab: the chosen one on a quiet fill.
     pub fn tab(&mut self, id: Id, r: Rect, label: &str, msg: Msg, on: bool) {
-        self.button(id, r, label, STRONG, msg, true, None, on);
+        self.button(id, r, label, self.reading(STRONG), msg, true, None, on);
         // The quiet fill is no accent, but the tab is the chosen one.
         if let Some(h) = self.hits.last_mut().filter(|h| h.id == id) {
             h.chosen = on;
