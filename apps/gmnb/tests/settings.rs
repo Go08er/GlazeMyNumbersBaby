@@ -459,6 +459,10 @@ fn a_number_typed_beside_a_slider() {
     // The last one by the focus leaving.
     saves(&saved, "\"background_opacity\":0.52");
 
+    let (_, saved) = typed("wc-opacity-field", &["65{up}"], "tab");
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["background_opacity"], 0.7);
+
     let (err, saved) = typed(
         "wc-precision-field",
         &[

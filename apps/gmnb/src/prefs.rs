@@ -1675,6 +1675,13 @@ impl ThemeSettings {
                             if building.upgrade().is_none_or(|t| t.building.get()) {
                                 return;
                             }
+                            // An arrow can add a step after the field was read.
+                            let v = if any {
+                                appcore::variable::parse_beside_slider(&show(v), percent, separator)
+                                    .unwrap_or(v)
+                            } else {
+                                v
+                            };
                             let (Some(saved), Some(OptionValue::Number(v))) =
                                 (saved(), def.accept(&OptionValue::Number(v)))
                             else {
@@ -1985,7 +1992,8 @@ fn percent_field(
             let v = appcore::variable::parse_beside_slider(text, true, separator)?;
             Some((v * 100.0).round() / 100.0)
         }),
-        Box::new(|scale, v| scale.set_value(v)),
+        // The field's arrows add their step after reading (65% + 5%).
+        Box::new(|scale, v| scale.set_value((v * 100.0).round() / 100.0)),
     )
 }
 
@@ -2526,6 +2534,8 @@ mod tests {
         assert_eq!(slider_moved(&shade, 0.44, 0.43), (0.5, true));
         assert_eq!(slider_moved(&shade, 0.3, 0.43), (0.25, true));
         assert_eq!(slider_moved(&shade, 0.44, 0.5), (0.5, false));
+        let typed = OptionValue::Number(0.7);
+        assert_eq!(shade.accept(&typed), Some(typed));
     }
 
     /// Legal sections' text is Pango markup, and text that doesn't parse

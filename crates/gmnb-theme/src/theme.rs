@@ -596,7 +596,15 @@ impl OptionDef {
 fn snapped(n: f64, min: f64, max: f64, step: f64) -> f64 {
     let q = (n - min) / step;
     if step > 0.0 && q.is_finite() {
-        (min + q.round() * step).clamp(min, max)
+        // A whole number of decimal steps needs no more places than
+        // the start and the step (70 × 0.01 is 0.7 in the saved file).
+        let places = |x: f64| x.to_string().split_once('.').map_or(0, |(_, s)| s.len());
+        let digits = places(min).max(places(step));
+        let value = min + q.round() * step;
+        format!("{value:.digits$}")
+            .parse::<f64>()
+            .unwrap_or(value)
+            .clamp(min, max)
     } else {
         n
     }
