@@ -44,6 +44,8 @@ pub struct CallReading {
     pub span: Range<usize>,
     /// A comma separating arguments.
     pub separator: usize,
+    /// Other ambiguous separators of this same call, in source order.
+    pub others: Vec<usize>,
     /// The point in a mixed spelling such as 1,234.5. The comma still
     /// separates the inputs, including in a fixed pair.
     pub mixed_point: Option<usize>,
@@ -137,12 +139,13 @@ impl Parser<'_> {
                     continue;
                 }
                 scan.calls.push(CallReading {
-                    span,
+                    span: span.clone(),
                     separator: at(i),
+                    others: Vec::new(),
                     mixed_point,
-                    alternative: (min < max).then(|| self.toks[i - 1].span.start..self.toks[i + 1].span.end),
+                    alternative: (min < max)
+                        .then(|| self.toks[i - 1].span.start..self.toks[i + 1].span.end),
                 });
-                break;
             }
             return Ok(());
         }
@@ -161,6 +164,7 @@ impl Parser<'_> {
                     scan.calls.push(CallReading {
                         span,
                         separator: at(i),
+                        others: Vec::new(),
                         mixed_point: None,
                         alternative: None,
                     });
@@ -294,7 +298,15 @@ pub(crate) fn resolve(
                 continue;
             }
         }
-        reading.calls.push(call);
+        // The direct marks of one call arrive together when it closes.
+        // Keep one quote and one correction, but every caret position.
+        if let Some(previous) = reading.calls.last_mut()
+            && previous.span == call.span
+        {
+            previous.others.push(call.separator);
+        } else {
+            reading.calls.push(call);
+        }
     }
     reading.calls.sort_by_key(|c| c.span.start);
     Ok(reading)

@@ -13,6 +13,8 @@ struct Note {
     reading: String,
     full: String,
     summary_edit: Option<String>,
+    /// Other separators covered by this note, as (offset, comma number).
+    others: Vec<(usize, usize)>,
 }
 
 impl Note {
@@ -23,6 +25,7 @@ impl Note {
             reading: short.clone(),
             short,
             summary_edit: None,
+            others: Vec::new(),
         }
     }
 }
@@ -116,6 +119,7 @@ impl EquationLine {
                     reading: short,
                     full: full.clone(),
                     summary_edit: None,
+                    others: Vec::new(),
                 }],
                 full,
                 together: None,
@@ -133,8 +137,14 @@ impl EquationLine {
             comma: eq.parse_options().decimal_comma,
         };
         let mut notes = Vec::new();
+        let commas: Vec<_> = source.text.iter().enumerate()
+            .filter_map(|(i, &c)| (c == ',').then_some(i))
+            .collect();
         for call in &r.calls {
-            notes.push(source.call(call));
+            let ordinal = |at| 1 + commas.partition_point(|&i| i < at);
+            let mut note = source.call(call, ordinal(call.separator));
+            note.others = call.others.iter().map(|&at| (at, ordinal(at))).collect();
+            notes.push(note);
         }
         for gap in &r.spaces {
             // "Read as max(1000;5)" explains both marks at once.
@@ -180,22 +190,43 @@ impl EquationLine {
         {
             return s.clone();
         }
-        let n = self
+        let (n, _, comma) = self
             .notes
             .iter()
-            .min_by_key(|n| n.at.abs_diff(caret))
+            .flat_map(|n| {
+                std::iter::once((n, n.at, None))
+                    .chain(n.others.iter().map(move |&(at, index)| (n, at, Some(index))))
+            })
+            .min_by_key(|(_, at, _)| at.abs_diff(caret))
             .unwrap();
         let more = match self.notes.len() {
             1 => String::new(),
             count => format!(" (+{} more)", count - 1),
         };
-        for s in [&n.full, &n.reading, &n.short] {
+        for s in [&n.full, &n.reading] {
+            if s == &n.short && !n.others.is_empty() {
+                continue;
+            }
             let line = format!("{s}{more}");
             if fits(&line) {
                 return line;
             }
         }
-        n.short.clone()
+        let short = comma.map_or_else(|| n.short.clone(), |i| format!("Comma {i} separates inputs"));
+        let count = self.notes.iter().map(|n| 1 + n.others.len()).sum::<usize>();
+        if count > 1 {
+            let counted = format!("{short} (+{} more)", count - 1);
+            if fits(&counted) {
+                return counted;
+            }
+            if let Some(mark) = short.strip_suffix(" separates inputs") {
+                let counted = format!("{mark} (+{} more)", count - 1);
+                if fits(&counted) {
+                    return counted;
+                }
+            }
+        }
+        short
     }
 }
 
@@ -271,9 +302,8 @@ impl Source<'_> {
         s
     }
 
-    fn call(&self, call: &CallReading) -> Note {
+    fn call(&self, call: &CallReading, index: usize) -> Note {
         let at = call.separator;
-        let index = self.text[..=at].iter().filter(|&&c| c == ',').count();
         let short = format!("Comma {index} separates inputs");
         let quoted = self.quote(call.span.clone());
         if !self.valid(call.span.clone(), &quoted, Meaning::Original(self.eq)) {
@@ -339,6 +369,7 @@ impl Source<'_> {
             reading,
             full,
             summary_edit,
+            others: Vec::new(),
         }
     }
 
@@ -400,6 +431,7 @@ impl Source<'_> {
             reading,
             full,
             summary_edit: None,
+            others: Vec::new(),
         }
     }
 
@@ -691,6 +723,20 @@ mod tests {
             graph.set_equation_text(id, "x");
             assert!(EquationLine::new(&graph, id).is_none());
         }
+    }
+
+    #[test]
+    fn long_lists_follow_the_nearest_comma_without_reparsing() {
+        let input = format!("max({}1)", "1,".repeat(497));
+        let note = line(&input, ',');
+        for i in [1, 2, 250, 497] {
+            let at = 3 + 2 * i;
+            assert_eq!(
+                note.fit(at, |s| s.len() <= 45),
+                format!("Comma {i} separates inputs (+496 more)")
+            );
+        }
+        assert_eq!(note.fit(997, |s| s.len() <= 25), "Comma 497 (+496 more)");
     }
 
     #[test]

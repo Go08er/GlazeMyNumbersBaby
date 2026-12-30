@@ -44,6 +44,7 @@ fn every_callable_spelling() {
         let note = CallReading {
             span: 0..text.len(),
             separator: name.len() + 2,
+            others: Vec::new(),
             mixed_point: None,
             alternative: Some(name.len() + 1..name.len() + 4),
         };
@@ -92,6 +93,7 @@ fn every_callable_spelling() {
                     [CallReading {
                         span: 0..s.len(),
                         separator: name.len() + 4,
+                        others: Vec::new(),
                         mixed_point: None,
                         alternative: None,
                     }]
@@ -382,7 +384,10 @@ fn positions_count_original_characters() {
 fn many_commas_and_existing_limits() {
     let list = format!("max({}1)", "1,".repeat(497));
     assert_eq!(list.len(), MAX_EXPRESSION_LEN);
-    assert_eq!(read_as(&list, true).unwrap().reading.calls.len(), 1);
+    let calls = read_as(&list, true).unwrap().reading.calls;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].others.len(), 496);
+    assert_eq!(calls[0].others.last(), Some(&997));
     assert!(read_as(&(list + " "), true).is_err());
     let sum = format!("sin({}1,5)", "1,5+".repeat(200));
     assert_eq!(read_as(&sum, true).unwrap().reading.decimals.len(), 201);
