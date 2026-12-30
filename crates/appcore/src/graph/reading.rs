@@ -393,11 +393,16 @@ impl Source<'_> {
             .is_none_or(|c| matches!(c, ')' | '}' | '+' | '-' | '−' | '*' | '/' | ',' | ';'));
         if simple && let Some((at, name)) = self.bare_function(end) {
             span.start = at;
-            return (
-                format!("{name}({digits})"),
-                "Or type",
-                format!("{name}({product})"),
-            );
+            // A decimal in the bare argument must stay inside a group
+            // when the function acquires argument brackets.
+            let call = |arg: &str| {
+                if arg.contains(',') {
+                    format!("{name}(({arg}))")
+                } else {
+                    format!("{name}({arg})")
+                }
+            };
+            return (call(digits), "Or type", call(&product));
         }
         // A space before the parenthesized factor also keeps the old
         // boundary in a denominator, an exponent or a longer bare call.
@@ -539,6 +544,8 @@ mod tests {
             ("log(2 000,8)", "Read as log(2000;8). Try log((2000,8))"),
             ("1/2 500x", "Read as 1/(2500x). Or type 1/2 (500)x"),
             ("sin 2 500", "Read as sin(2500). Or type sin(2*500)"),
+            ("min 1 000,5", "Read as min((1000,5)). Or type min((1*000,5))"),
+            ("log 2 500,8", "Read as log((2500,8)). Or type log((2*500,8))"),
             ("log_2 8 000", "Read as log_2(8000). Or type log_2(8*000)"),
             ("1.25 / 2 500", "Read as 1.25/(2500). Or type 1.25/2 (500)"),
             ("sin 2 500x^2", "Read as 2500x. Or type 2 (500)x"),
