@@ -299,16 +299,14 @@ pub fn trace_bubble<T>(
     // A wide label must go below the tools and clear the point.
     // If it would cover the key there, fit it beside the tools instead.
     let below = if y + mg::BUBBLE_OFFSET > bottom && y - mg::BUBBLE_OFFSET < bottom + bh {
-        (y + mg::BUBBLE_OFFSET).min(last)
+        y + mg::BUBBLE_OFFSET
     } else {
         bottom
     };
-    let above_key = key.is_none_or(|[_, top, _, _]| below + bh + mg::BUBBLE_EDGE <= top);
-    let room = if last < bottom || !above_key {
-        beside
-    } else {
-        w
-    };
+    let clear = key.is_none_or(|[_, top, _, height]| {
+        below >= top + height || below + bh + mg::BUBBLE_EDGE <= top
+    });
+    let room = if below <= last && clear { w } else { beside };
     let (line, text) = layout(room - mg::BUBBLE_PAD);
     let bw = (text + mg::BUBBLE_PAD).min(room);
     let mut left = x + mg::BUBBLE_OFFSET;
@@ -359,6 +357,7 @@ pub fn trace_bubble<T>(
                 (left, above),
                 (beside_tools, above),
                 (key_x + key_w + mg::BUBBLE_EDGE, top),
+                (left, y + mg::BUBBLE_OFFSET),
             ];
             (left, top) = places.into_iter().find(is_free).unwrap_or((left, top));
         }
@@ -561,7 +560,10 @@ impl KeyLayout {
         };
         let key = layout(canvas.1 - mg::BUBBLE_EDGE - height)?;
         let [x, y, w, _] = key.bubble;
-        let gap = mg::BUBBLE_OFFSET;
+        // Only the dot and its halo need to clear the key.
+        let gap = graphing::graph::trace_point_radius(graphing::graph::LINE_WIDTHS[3]) as f32
+            + mg::TRACE_DOT_ADD
+            + mg::TRACE_HALO_GROW;
         if let Some((sx, sy)) = point
             && sx + gap > x
             && sx < x + w + gap
@@ -1099,21 +1101,27 @@ mod tests {
         let w = 284.0;
         let edge = w - mg::TOOLBAR_RIGHT;
         let tools = Some((edge, 268.0, false));
-        // To the right of the key, on its words and just above a single row.
-        for (h, rows, x, y) in [
-            (300.0, 3, 212.0, 252.0),
-            (300.0, 3, 84.0, 252.0),
-            (346.0, 1, 49.0, 286.0),
+        for (h, rows, x, y, text) in [
+            (300.0, 3, 212.0, 252.0, 462.0_f32),
+            (300.0, 3, 84.0, 252.0, 462.0),
+            (346.0, 1, 49.0, 286.0, 462.0),
+            // Just above the key, then close enough to move it.
+            (190.0, 3, 46.0, 103.0, 111.0),
+            (190.0, 3, 46.0, 109.0, 111.0),
+            // A full label fits below the toolbar and the raised key.
+            (546.0, 1, 16.0, 515.0, 241.0),
         ] {
             let point = (x, y);
             let key = KeyLayout::new(rows, 2, 104.0, (w, h), tools, Some(point)).unwrap();
             let (_, [l, t, bw, bh]) =
-                trace_bubble(point, (w, h), tools, Some(key.bubble), |room| {
-                    ((), 462.0_f32.min(room))
-                });
+                trace_bubble(point, (w, h), tools, Some(key.bubble), |room| ((), text.min(room)));
             let [_, y, _, height] = key.bubble;
             assert!(t + bh <= y || t >= y + height, "{x}: {t} {y}");
-            assert!(t >= 0.0 && t + bh <= h && l >= 0.0 && l + bw <= edge);
+            assert!(t >= 0.0 && t + bh <= h && l >= 0.0 && l + bw <= w);
+            assert!(t >= 268.0 || l + bw <= edge);
+            if text + mg::BUBBLE_PAD <= w {
+                assert_eq!(bw, text + mg::BUBBLE_PAD);
+            }
             assert_eq!(key.row_at(x, point.1), None);
         }
     }
