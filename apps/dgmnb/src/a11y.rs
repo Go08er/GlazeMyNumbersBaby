@@ -1012,6 +1012,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn large_text_moves_the_visible_line_and_its_target_together() {
+        use crate::app::{Desktop, Settings, draw_settings};
+        let precision = crate::edit::TextEdit::new("14", 0);
+        let mut scrolls = HashMap::new();
+        let mut first = None;
+        for scale in [1.0, 1.25, 1.5, 2.0, 1.0] {
+            let (nodes, hits) = frame_sized(360, &mut scrolls, |f, area| {
+                f.text_scale = scale;
+                f.text.record_boxes(true);
+                draw_settings(
+                    f,
+                    area,
+                    &Settings::default(),
+                    Desktop::default(),
+                    &precision,
+                );
+                let ink = f.text.take_boxes();
+                let name = ink.iter().find(|b| b.text == "Appearance").unwrap();
+                if scale == 1.0 {
+                    assert_eq!(*first.get_or_insert(name.h), name.h);
+                } else {
+                    assert!(name.h > first.unwrap());
+                }
+            });
+            let rect = |name: &str| nodes.iter().find(|n| n.label == name).unwrap().rect;
+            let full = rect("Don't Glaze My Numbers, Baby");
+            assert!(full.bottom() <= rect(&format!("Version {}", env!("CARGO_PKG_VERSION"))).y);
+            for label in ["System", "Light", "Dark", "Licences"] {
+                let node = nodes.iter().find(|n| n.label == label).unwrap();
+                let hit = hits.iter().find(|h| h.id == node.id).unwrap();
+                assert_eq!(hit.full, node.rect);
+                assert!(hit.full.x >= 0.0 && hit.full.right() <= 360.0);
+            }
+            if scale >= 1.5 {
+                assert!(full.h > 22.0 * scale);
+                assert!(rect("System").bottom() <= rect("Light").y);
+                assert!(rect("Light").bottom() <= rect("Dark").y);
+            }
+        }
+    }
+
     /// R13-L-06: Settings exports what it shows: its headings, the About
     /// card's name, version and description, and, when the desktop shares
     /// no accent colour, why the accent switch is greyed out (as text, and
