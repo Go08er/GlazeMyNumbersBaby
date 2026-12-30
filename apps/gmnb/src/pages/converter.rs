@@ -47,6 +47,7 @@ struct Field {
     unit_bin: FixedBin,
     /// What the drop-down opens: its search field and the units.
     list: gtk::Popover,
+    rows: gtk::ListView,
 }
 
 pub struct ConverterPage {
@@ -140,12 +141,14 @@ fn field() -> Field {
     let list = std::iter::successors(dropdown.first_child(), |w| w.next_sibling())
         .find_map(|w| w.downcast::<gtk::Popover>().ok())
         .expect("a drop-down's popover");
+    let rows = crate::inert::descendant(list.upcast_ref()).expect("a drop-down's list");
     Field {
         frame,
         value,
         dropdown,
         unit_bin,
         list,
+        rows,
     }
 }
 
@@ -209,7 +212,8 @@ fn unit_button(dropdown: &gtk::DropDown) {
 
 /// Names each unit in `dropdown`'s list as upstream's does, by its spoken
 /// name (`spoken`): GTK's own list items have none. And its search field.
-fn name_units(dropdown: &gtk::DropDown, spoken: &Rc<RefCell<HashMap<String, String>>>) {
+fn name_units(field: &Field, spoken: &Rc<RefCell<HashMap<String, String>>>) {
+    let dropdown = &field.dropdown;
     // GTK's own factory, which shows the unit and marks the chosen one
     // (the list's: `unit_button`); this runs after it binds each row.
     if let Some(factory) = dropdown
@@ -247,6 +251,24 @@ fn name_units(dropdown: &gtk::DropDown, spoken: &Rc<RefCell<HashMap<String, Stri
             // Undo from appcore's history, as DGMNB's unit search
             // (crate::undo).
             search = Some(crate::undo::attach(entry));
+            let (popup, rows) = (field.list.downgrade(), field.rows.downgrade());
+            entry.connect_activate(move |entry| {
+                let (Some(popup), Some(rows)) = (popup.upgrade(), rows.upgrade()) else {
+                    return;
+                };
+                if entry.text().is_empty() {
+                    popup.popdown();
+                    return;
+                }
+                // Enter can beat the delayed search-changed signal.
+                entry.emit_by_name::<()>("search-changed", &[]);
+                if let Some(model) = rows.model().and_downcast::<gtk::SingleSelection>()
+                    && model.selected_item().is_some()
+                {
+                    // The same path as Enter on the row itself.
+                    rows.emit_by_name::<()>("activate", &[&model.selected()]);
+                }
+            });
         }
         if let Some(popover) = w.downcast_ref::<gtk::Popover>() {
             popover.set_has_arrow(false);
@@ -267,6 +289,34 @@ fn name_units(dropdown: &gtk::DropDown, spoken: &Rc<RefCell<HashMap<String, Stri
             popover.connect_closed(move |_| search.forget());
         }
     }
+}
+
+/// GTK can keep a previous search's selection as the list changes.
+/// Mark the chosen unit if it still matches, otherwise the first match.
+fn search_units(field: &Field) {
+    let Some(rows) = field.rows.model().and_downcast::<gtk::SingleSelection>() else {
+        return;
+    };
+    let Some(names) = rows.model().and_downcast::<gtk::FilterListModel>() else {
+        return;
+    };
+    let Some(filter) = names.filter().and_downcast::<gtk::StringFilter>() else {
+        return;
+    };
+    let (dropdown, rows) = (field.dropdown.downgrade(), rows.downgrade());
+    filter.connect_search_notify(move |filter| {
+        let (Some(dropdown), Some(rows)) = (dropdown.upgrade(), rows.upgrade()) else {
+            return;
+        };
+        // GTK clears the filter to find an activated row's original
+        // position. Leave its selection alone then.
+        if filter.search().is_none_or(|s| s.is_empty()) || rows.n_items() == 0 {
+            return;
+        }
+        let chosen = dropdown.selected_item();
+        let at = (0..rows.n_items()).find(|&i| rows.item(i) == chosen);
+        rows.set_selected(at.unwrap_or(0));
+    });
 }
 
 /// Gives `dropdown` a Windows combo box's keys, where GTK's differ
@@ -577,7 +627,7 @@ impl ConverterPage {
         });
         for (which, f) in [(1, &page.f1), (2, &page.f2)] {
             ctx.layers.hold_list(&f.dropdown);
-            name_units(&f.dropdown, &page.spoken);
+            name_units(f, &page.spoken);
             // The view model is told, as upstream's
             // (UnitConverter.xaml.cs:166-170): nothing clears the value
             // while a list is open.
@@ -889,6 +939,7 @@ impl ConverterPage {
         self.syncing.set(true);
         for f in [&self.f1, &self.f2] {
             f.dropdown.set_model(Some(&gtk::StringList::new(&refs)));
+            search_units(f);
         }
         self.syncing.set(false);
     }
@@ -1186,18 +1237,7 @@ mod tests {
     }
 
     fn within<W: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> W {
-        let mut todo = vec![root.clone().upcast::<gtk::Widget>()];
-        while let Some(w) = todo.pop() {
-            let mut child = w.first_child();
-            while let Some(c) = child {
-                child = c.next_sibling();
-                todo.push(c);
-            }
-            if let Ok(found) = w.downcast::<W>() {
-                return found;
-            }
-        }
-        panic!("no {}", W::static_type());
+        crate::inert::descendant(root.as_ref()).unwrap_or_else(|| panic!("no {}", W::static_type()))
     }
 
     fn wait_until(what: &str, done: impl Fn() -> bool) {
@@ -1343,6 +1383,25 @@ mod tests {
                     assert!((1..=values).contains(&page.f1.dropdown.width()), "{case}");
                 }
             }
+        });
+    }
+
+    #[test]
+    fn enter_in_unit_search_takes_the_highlighted_match() {
+        let name = "pages::converter::tests::enter_in_unit_search_takes_the_highlighted_match";
+        testing::on_its_own(name, || {
+            let (_window, page) = shown_page();
+            ConverterHandle(page.clone()).activate(ViewMode::Volume);
+            let f = &page.f1;
+            f.dropdown.emit_activate();
+            let list: gtk::ListView = within(&f.list);
+            let search: gtk::SearchEntry = within(&f.list);
+            wait_until("open", || list.is_mapped());
+            search.set_text("cup");
+            wait_until("one match", || rows(&list) == 1);
+            search.emit_activate();
+            assert!(!f.list.get_visible());
+            assert_eq!(page.vm.borrow().unit1().unwrap().name, "Cups (US)");
         });
     }
 

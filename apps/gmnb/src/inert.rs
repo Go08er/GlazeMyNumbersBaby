@@ -389,7 +389,7 @@ pub fn tree(root: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
 }
 
 /// The first `T` in `root`'s tree, `root` included.
-fn descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
+pub(crate) fn descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
     tree(root).find_map(|w| w.downcast().ok())
 }
 
