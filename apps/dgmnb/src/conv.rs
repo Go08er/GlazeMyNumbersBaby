@@ -45,8 +45,8 @@ pub struct ConvPage {
     proxy: Option<EventLoopProxy<UserEvent>>,
     /// The keypad's key typed last, and when, while it is lit up.
     lit: Option<(u32, Instant)>,
-    /// The row of the open unit list to scroll to: the keys moved the
-    /// focus there.
+    /// Reveal the chosen unit on opening, the first match on editing
+    /// the search, or the row the arrow keys moved to.
     to_show: Option<usize>,
 }
 
@@ -245,7 +245,10 @@ impl ConvPage {
             chosen: self.unit_of(which),
             units: self.vm.units().to_vec(),
         });
-        self.to_show = None;
+        self.to_show = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.units.iter().position(|u| Some(u.id) == p.chosen));
         self.vm.set_drop_down_open(which.is_some());
     }
 
@@ -397,7 +400,11 @@ impl ConvPage {
         (self.picker.is_some() && fid == search_id()).then_some(&mut self.search)
     }
 
-    pub fn field_changed(&mut self, _id: ui::Id) {}
+    pub fn field_changed(&mut self, fid: ui::Id) {
+        if fid == search_id() {
+            self.to_show = Some(0);
+        }
+    }
 
     /// Whether a unit picker is open.
     pub fn picker_open(&self) -> bool {
@@ -769,14 +776,13 @@ impl ConvPage {
         let list = list.take_top(list.h).0.inset_xy(0.0, mc::LIST_INNER_PAD_Y);
         let items: Vec<_> = picker.matches(&self.search.text).collect();
         let sid = id(("unit-scroll", which));
+        // Draw the first match in this frame, even if the old list was
+        // scrolled to the end. Enter already takes it.
+        if self.to_show == Some(0) {
+            f.scrolls.entry(sid).or_default().offset = 0.0;
+        }
         let off = f.scroll_begin(sid, list, "Units");
         let row_h = mc::UNIT_ROW_STEP;
-        if let Some(pos) = items.iter().position(|u| Some(u.id) == picker.chosen)
-            && self.search.text.is_empty()
-            && f.scrolls.get(&sid).is_none_or(|s| s.content == 0.0)
-        {
-            f.reveal(sid, pos as f32 * row_h, (pos as f32 + 1.0) * row_h);
-        }
         if let Some(pos) = self.to_show.take() {
             f.reveal(sid, pos as f32 * row_h, (pos as f32 + 1.0) * row_h);
         }
@@ -946,9 +952,8 @@ mod tests {
         page
     }
 
-    fn first_row(page: &mut ConvPage) -> ui::Node {
-        drawn(page, 760, 700)
-            .1
+    fn first_row(nodes: Vec<ui::Node>) -> ui::Node {
+        nodes
             .into_iter()
             .find(|n| n.role == accesskit::Role::ListBoxOption)
             .unwrap()
@@ -959,17 +964,28 @@ mod tests {
     #[test]
     fn enter_in_search_takes_the_first_match_shown() {
         let mut page = currencies_open();
+        let mut scrolls = std::collections::HashMap::new();
+        let sid = id(("unit-scroll", 1u8));
+        // Open at USD and let the list scroll there before typing.
+        drawn_with(&mut page, 300, 400, &mut scrolls);
+        drawn_with(&mut page, 300, 400, &mut scrolls);
+        assert!(scrolls[&sid].drawn > 0.0);
+        let mut first =
+            |page: &mut ConvPage| first_row(drawn_with(page, 300, 400, &mut scrolls).1).label;
         page.search.set_text("dollar");
-        assert_eq!(first_row(&mut page).label, "Australia Dollar");
+        page.field_changed(search_id());
+        assert_eq!(first(&mut page), "Australia Dollar");
         assert!(page.vm.start_currency_refresh());
         page.currency_fetched(Ok(rates_without("AUD")));
+        assert_eq!(first(&mut page), "Australia Dollar");
         page.activate_search();
         assert!(!page.picker_open());
         assert_eq!(page.vm.unit1().unwrap().abbreviation, "USD");
 
         typed_at(&mut page, unit_button(1), "f4");
         page.search.set_text("dollar");
-        assert_eq!(first_row(&mut page).label, "Bahamas Dollar");
+        page.field_changed(search_id());
+        assert_eq!(first(&mut page), "Bahamas Dollar");
         assert!(page.vm.start_currency_refresh());
         page.currency_fetched(Ok(unitconv::CurrencySnapshot::bundled()));
         page.activate_search();
@@ -984,13 +1000,14 @@ mod tests {
         for (new, chosen) in [("XXX", "AUD"), ("AUD", "USD")] {
             let mut page = currencies_open();
             page.search.set_text("aud");
+            page.field_changed(search_id());
             let picker = page.picker.as_ref().unwrap();
             let australia = picker.matches(&page.search.text).next().unwrap().id;
             let row = id(("unit", 1u8, australia));
             assert_eq!(typed_at(&mut page, search_id(), "down"), (true, Some(row)));
             assert!(page.vm.start_currency_refresh());
             page.currency_fetched(Ok(rates_without(new)));
-            assert_eq!(first_row(&mut page).id, row);
+            assert_eq!(first_row(drawn(&mut page, 760, 700).1).id, row);
             assert_eq!(typed_at(&mut page, row, "up"), (true, Some(search_id())));
 
             let (mut toasts, mut focus) = (Vec::new(), Some(row));
@@ -1137,17 +1154,25 @@ mod tests {
     }
 
     fn drawn(page: &mut ConvPage, w: u32, h: u32) -> (f32, Vec<ui::Node>) {
+        drawn_with(page, w, h, &mut std::collections::HashMap::new())
+    }
+
+    fn drawn_with(
+        page: &mut ConvPage,
+        w: u32,
+        h: u32,
+        scrolls: &mut std::collections::HashMap<ui::Id, ui::Scroll>,
+    ) -> (f32, Vec<ui::Node>) {
         let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
         let (mut text, mut icons, input) =
             (crate::text::Text::new(), Icons::default(), Input::default());
-        let mut scrolls = std::collections::HashMap::new();
         let mut f = Frame::new(
             crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
             &mut text,
             &mut icons,
             crate::theme::Theme::new(false, None),
             &input,
-            &mut scrolls,
+            scrolls,
             true,
         );
         let body = Rect::new(0.0, 46.0, w as f32, h as f32 - 46.0);
