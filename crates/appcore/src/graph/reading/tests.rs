@@ -14,7 +14,9 @@ fn all_notes_on_a_relation_keep_the_head_and_each_side() {
     let opts = new_graph(',').parse_options();
     let text = "f(x)=min(1,5)x+log(2,8)";
     let eq = Equation::parse_with(text, opts).unwrap();
+    READS.set(0);
     let source = Source::new(&eq);
+    assert_eq!(READS.get(), 0, "the graph already read both sides");
     for (shown, ok) in [
         ("f(x)=min(1;5)x+log(2;8)", true),
         ("g(x)=min(1;5)x+log(2;8)", false),
@@ -435,31 +437,25 @@ fn short_lines_follow_the_caret_without_cutting_an_edit() {
 fn only_the_selected_note_is_read_and_only_once() {
     let sums = ["max(1,2)"; 111].join("+");
     let groups = format!("y=   {}", ["1 000"; 166].join("+"));
-    for (lang, text, notes, first, moved) in [
-        ('.', groups.clone(), 166, 6, 5),
-        (',', groups, 166, 6, 5),
-        (',', sums.clone(), 111, 5, 5),
-        (',', "max(1,2,3)".repeat(100), 100, 5, 5),
-        (',', format!("y={sums}"), 111, 6, 5),
-        (
-            ',',
-            format!("{:1000}", "y=min(sin 1,5x)+min(sin 1,5x)"),
-            2,
-            8,
-            7,
-        ),
+    for (lang, text, notes, reads) in [
+        ('.', groups.clone(), 166, 5),
+        (',', groups, 166, 5),
+        (',', sums.clone(), 111, 5),
+        (',', "max(1,2,3)".repeat(100), 100, 5),
+        (',', format!("y={sums}"), 111, 5),
+        (',', format!("{:1000}", "y=min(sin 1,5x)+min(sin 1,5x)"), 2, 7),
     ] {
         let mut graph = new_graph(lang);
         let id = graph.add_equation(&text);
         READS.set(0);
         let mut line = EquationLine::new(&graph, id).unwrap();
         line.fit(text.len(), |_| true);
-        assert_eq!(READS.replace(0), first, "{text}");
+        assert_eq!(READS.replace(0), reads, "{text}");
         assert_eq!(line.full.lines().count(), notes);
         assert_eq!(line.full.matches("Read as ").count(), 1);
         assert!(line.full.lines().last().unwrap().starts_with("Read as "));
         line.fit(0, |_| true);
-        assert_eq!(READS.replace(0), moved, "{text}");
+        assert_eq!(READS.replace(0), reads, "{text}");
         assert_eq!(line.full.matches("Read as ").count(), 2);
         line.fit(text.len(), |_| false);
         line.fit(0, |_| true);

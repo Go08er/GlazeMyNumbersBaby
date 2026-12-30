@@ -93,17 +93,7 @@ fn checked(
         // The parser already determined which direct separator can
         // stay. A semicolon there forces every other direct join.
         Meaning::Split(at) => changed == replace(text, at..at + 1, ";") && got.is_equation(),
-        Meaning::Original(source) => {
-            if let Some(original) = &source.relation {
-                return same_tree(&got, original);
-            }
-            // A bare equation keeps its original expression verbatim.
-            got.rels.is_empty()
-                && source
-                    .eq
-                    .explicit()
-                    .is_some_and(|(_, tree)| got.sides.as_slice() == std::slice::from_ref(tree))
-        }
+        Meaning::Original(source) => same_tree(&got, source.eq.input()),
         Meaning::Alternative(wanted) => same_tree(&got, wanted),
     }
 }
@@ -349,24 +339,14 @@ struct Source {
     eq: Equation,
     text: Vec<char>,
     comma: bool,
-    relation: Option<ParsedInput>,
 }
 
 impl Source {
     fn new(eq: &Equation) -> Self {
-        // Classification can rearrange the sides of a relation. Recover
-        // its original trees once per edit and share them across notes.
-        let opts = eq.parse_options();
-        let relation = if eq.relations().is_empty() {
-            None
-        } else {
-            read(eq.text(), opts, None)
-        };
         Self {
             eq: eq.clone(),
             text: eq.text().chars().collect(),
-            comma: opts.decimal_comma,
-            relation,
+            comma: eq.parse_options().decimal_comma,
         }
     }
 

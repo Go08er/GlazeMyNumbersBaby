@@ -98,10 +98,9 @@ pub struct Equation {
     text: String,
     /// How `text` was tokenized (its literals are read back the same way).
     parse: ParseOptions,
-    reading: Reading,
+    input: Arc<ParsedInput>,
     form: Form,
     variables: Vec<String>,
-    function_name: Option<String>,
     relations: Vec<RelOp>,
 }
 
@@ -141,11 +140,10 @@ impl Equation {
         Ok(Equation {
             text: text.to_string(),
             parse: opts,
-            reading: parsed.reading,
             form,
             variables,
-            function_name: parsed.function_name.clone(),
             relations: parsed.rels.iter().map(|r| r.0).collect(),
+            input: Arc::new(parsed),
         })
     }
 
@@ -154,9 +152,15 @@ impl Equation {
         &self.text
     }
 
+    /// The original sides and function head, before classification can
+    /// rearrange them. An editor can check a quotation against this tree.
+    pub fn input(&self) -> &ParsedInput {
+        &self.input
+    }
+
     /// The number boundaries chosen in the original text.
     pub fn reading(&self) -> &Reading {
-        &self.reading
+        &self.input.reading
     }
 
     /// The options `text` was parsed with.
@@ -212,7 +216,7 @@ impl Equation {
 
     /// `Some("f")` for input like `f(x) = x^2`.
     pub fn function_name(&self) -> Option<&str> {
-        self.function_name.as_deref()
+        self.input.function_name.as_deref()
     }
 
     /// For explicit curves: the axis of the independent variable and the
