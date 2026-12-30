@@ -1,10 +1,15 @@
 //! The rules for e < 0 and e ≤ 0.
 
-use super::poly::Poly;
-use super::{Any, Bounds, Claim, Rewriter, Sign, none_of, number, truth, zero_at};
+use std::cmp::Ordering;
+
+use super::poly::{Mono, Poly};
+use super::{
+    Any, Bounds, Claim, Head, MOST_POWER, Parity, Rewriter, Sign, none_of, number, truth, zero_at,
+};
+use crate::ast::{BinOp, Func};
 use crate::big::Rat;
-use crate::flat::Part;
-use crate::simplify::build::{mul, neg};
+use crate::flat::{Expr, Part, View};
+use crate::simplify::build::{add, mul, neg, pow_rat};
 
 impl Rewriter<'_> {
     /// e < 0 or e ≤ 0 by one rule, or `None` where none applies.
@@ -18,7 +23,7 @@ impl Rewriter<'_> {
         }
         if s.line
             && let Some(any) = self
-                .sign_of_powers(&p, s)
+                .sign_of_powers(&p, s, bounds)
                 .or_else(|| self.sign_of_quotient(e, &p, s, bounds))
         {
             return Some(any);
@@ -79,10 +84,14 @@ impl Rewriter<'_> {
     /// just the part of that line outside the area already filled. (O can be
     /// a sum: x²y² − x³ is y² − x times x², and x³/y − x² is x/y − 1 times
     /// x².)
-    fn sign_of_powers(&mut self, p: &Poly, s: Sign) -> Option<Any> {
+    fn sign_of_powers(&mut self, p: &Poly, s: Sign, bounds: Bounds) -> Option<Any> {
         let m = p.common();
         if !m.factors().any(|(_, k)| k > 1) {
-            return None;
+            if bounds != Bounds::Single || p.len() < 2 {
+                return None;
+            }
+            let (rest, base) = self.common_power(p, &m)?;
+            return self.with_zeros(rest, base, s);
         }
         let (odd, even) = if let Some((m, c)) = p.only_term() {
             if !m.negative().is_one() {
@@ -103,20 +112,110 @@ impl Rewriter<'_> {
             };
             (odd, even)
         };
-        let area = Claim::Sign(odd.clone(), s);
         if even.is_one() {
-            return Some(vec![vec![area]]);
+            return Some(vec![vec![Claim::Sign(odd, s)]]);
         }
-        let even = self.term(Rat::int(1), &even)?;
+        self.with_zeros(odd, self.term(Rat::int(1), &even)?, s)
+    }
+
+    /// Take out a positive power of b that cannot be negative and
+    /// vanishes exactly at b = 0. The domain of the original condition
+    /// still applies to both the remainder and the line.
+    fn common_power(&self, p: &Poly, m: &Mono) -> Option<(Expr, Expr)> {
+        if let Some(n) = m.single() {
+            let factor = self.atoms[n].e.part();
+            // √b·y − √b, or b·√b·y − b where √b requires b ≥ 0.
+            let base = if let Some((Func::Sqrt, b)) = self.atoms[n].call() {
+                b.to_expr()
+            } else if let Some((b, _, power)) = self.power(factor) {
+                if power.sign != Ordering::Greater
+                    || !matches!(power.parity, Parity::Base | Parity::Even)
+                {
+                    return None;
+                }
+                b
+            } else {
+                let needs_base = |(i, _): (usize, i32)| matches!(self.atoms[i].call(), Some((Func::Sqrt, b)) if b == factor);
+                if !p.terms().any(|(t, _)| t.factors().any(needs_base)) {
+                    return None;
+                }
+                factor.to_expr()
+            };
+            return Some((self.expr(&p.over(m)?)?, base));
+        }
+
+        // b^r·u − b^(r+k)·v. Non-integral powers are separate atoms.
+        // Only a whole k permits writing the second as b^r times b^k.
+        if !m.is_one() || p.len() != 2 {
+            return None;
+        }
+        let mut terms = p.terms();
+        let a = self.power_term(terms.next()?)?;
+        let b = self.power_term(terms.next()?)?;
+        if a.base != b.base {
+            return None;
+        }
+        self.work.spend_steps(a.value.bits().max(b.value.bits()))?;
+        let (small, large) = if a.value.cmp(&b.value).is_gt() {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        let k = large.value.sub(&small.value)?.as_int()?;
+        if !(1..=MOST_POWER).contains(&k) || small.value.is_zero() || small.value.is_negative() {
+            return None;
+        }
+        // An odd root also takes negative bases. There the smaller
+        // power must be even and the larger have the parity of k.
+        let first = self.exponent(small.exponent)?.parity;
+        let second = self.exponent(large.exponent)?.parity;
+        let expected = if k % 2 == 0 {
+            Parity::Even
+        } else {
+            Parity::Odd
+        };
+        if first != Parity::Base
+            && second != Parity::Base
+            && (first != Parity::Even || second != expected)
+        {
+            return None;
+        }
+        let base = small.base.to_expr();
+        let power = pow_rat(base.clone(), k.into(), 1);
+        let rest = add(small.rest(self)?, mul(power, large.rest(self)?));
+        Some((rest, base))
+    }
+
+    fn power_term<'a>(&'a self, (m, c): (&'a Mono, &'a Rat)) -> Option<PowerTerm<'a>> {
+        let (i, _) = m
+            .factors()
+            .find(|&(i, k)| k == 1 && self.atoms[i].head == Head::Pow)?;
+        let atom = &self.atoms[i];
+        let View::Bin(BinOp::Pow, base, exponent) = atom.e.part().view() else {
+            return None;
+        };
+        Some(PowerTerm {
+            base,
+            exponent,
+            value: atom.args[1].as_constant()?,
+            i,
+            m,
+            c,
+        })
+    }
+
+    /// A factor of fixed sign matters only at its zeros.
+    fn with_zeros(&mut self, rest: Expr, base: Expr, s: Sign) -> Option<Any> {
+        let area = Claim::Sign(rest.clone(), s);
         if s.strict {
-            Some(vec![vec![area, Claim::NonZero(even, true)]])
-        } else if self.may_fill(even.part()) {
-            // The odd part's edge could then run through the fill.
+            Some(vec![vec![area, Claim::NonZero(base, true)]])
+        } else if self.may_fill(base.part()) {
+            // The remainder's edge could then run through the fill.
             None
         } else {
             Some(vec![
                 vec![area],
-                vec![Claim::Zero(even), Claim::bound(neg(odd), true)],
+                vec![Claim::Zero(base), Claim::bound(neg(rest), true)],
             ])
         }
     }
@@ -173,5 +272,22 @@ impl Rewriter<'_> {
             [w] => Some(vec![vec![Claim::Sign(self.expr(w)?, s)]]),
             _ => None,
         }
+    }
+}
+
+/// One term containing a power, with both the exponent as written (for
+/// negative bases) and its exact rational value (for the difference).
+struct PowerTerm<'a> {
+    base: Part<'a>,
+    exponent: Part<'a>,
+    value: Rat,
+    i: usize,
+    m: &'a Mono,
+    c: &'a Rat,
+}
+
+impl PowerTerm<'_> {
+    fn rest(&self, r: &Rewriter<'_>) -> Option<Expr> {
+        r.term(self.c.clone(), &self.m.over(&Mono::atom(self.i))?)
     }
 }

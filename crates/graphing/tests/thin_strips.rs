@@ -308,3 +308,98 @@ fn a_steep_line_bounds_its_fill() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Every piece of the requested vertical must be in the proven curves.
+/// In particular a strip of unknown cells on the axis does not count.
+fn covers_vertical(p: &Plot, x: f64, span: Range<f64>) -> bool {
+    let mut pieces: Vec<_> = p
+        .curves
+        .iter()
+        .flat_map(|l| l.windows(2))
+        .filter(|w| w.iter().all(|q| (q.x - x).abs() < 1e-6))
+        .map(|w| (w[0].y.min(w[1].y), w[0].y.max(w[1].y)))
+        .collect();
+    pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut end = span.start;
+    for (lo, hi) in pieces {
+        if lo > end + 1e-6 {
+            break;
+        }
+        end = end.max(hi);
+    }
+    end >= span.end
+}
+
+/// In 0.5.1 each of these lines became an almost invisible mark on the
+/// axis. At x = 0 both sides vanish, even away from the area of solutions.
+#[test]
+fn a_common_power_keeps_its_line_at_the_domain_edge() {
+    let mut missing = Vec::new();
+    for (text, w, h, from, to) in [
+        ("x^(3/2)*y<=x^(5/2)", 640., 400., 0.1, 9.9),
+        ("x^(5/2)*y<=x^(7/2)", 640., 400., 0.1, 9.9),
+        ("x*sqrt(x)*y>=x", 640., 400., -9.9, 9.9),
+        ("sqrt(x)*y>=sqrt(x)", 1280., 800., -9.9, 0.9),
+        ("sqrt(x)*y>=sqrt(x)", 360., 740., -9.9, 0.9),
+    ] {
+        let p = plot(text, &Viewport::default_for_size(w, h));
+        if !covers_vertical(&p, 0., from..to) {
+            missing.push((text, w));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// Guards on taking out a common power. No extra line where a strict
+/// comparison fails, where one side is undefined or where they differ.
+#[test]
+fn a_zero_line_must_belong_to_the_original_comparison() {
+    let vp = Viewport::default_for_size(640., 400.);
+    for (text, y) in [
+        ("x^(3/2)*y<x^(5/2)", 3.),
+        ("sqrt(x)*y>sqrt(x)", -3.),
+        ("sqrt(x)*y/x<=sqrt(x)/x", 3.),
+        ("sqrt(x)*y<=sqrt(x)-1", 3.),
+    ] {
+        let p = plot(text, &vp);
+        let q = Point::new(0., y);
+        assert!(
+            distance(&p.curves, q, [vp.x_per_px(), vp.y_per_px()]) > 1.,
+            "{text}"
+        );
+        assert_eq!(winding(&p.fill, q), 0, "{text}");
+    }
+
+    // Both ends of the forbidden interval are zeros.
+    let p = plot("sqrt(x^2-1)*y<=sqrt(x^2-1)", &vp);
+    for x in [-1., 1.] {
+        assert!(covers_vertical(&p, x, 2.0..7.0), "{x}");
+    }
+    assert_eq!(winding(&p.fill, Point::new(0., -2.)), 0);
+}
+
+/// On negative bases the odd root reverses the comparison, the even
+/// numerator preserves it and a decimal exponent can forbid it altogether.
+#[test]
+fn a_common_power_keeps_the_sign_and_domain_of_the_typed_exponent() {
+    let vp = Viewport::default_for_size(640., 400.);
+    for (text, below, above) in [
+        ("root(x,3)*y<=root(x,3)", false, true),
+        ("root(x,4)*y<=root(x,4)", false, false),
+        ("x^(1/3)*y<=x^(4/3)", false, true),
+        ("x^(2/3)*y<=x^(5/3)", true, false),
+        ("x^0.666*y<=x^1.666", false, false),
+    ] {
+        let p = plot(text, &vp);
+        for (x, y, inside) in [
+            (-2., -4., below),
+            (-2., 3., above),
+            (2., -4., true),
+            (2., 3., false),
+        ] {
+            let q = Point::new(x, y);
+            assert_eq!(winding(&p.unknown, q), 0, "{text} at {q:?}");
+            assert_eq!(winding(&p.fill, q) != 0, inside, "{text} at {q:?}");
+        }
+    }
+}
