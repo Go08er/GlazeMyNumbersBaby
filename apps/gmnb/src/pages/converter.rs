@@ -276,13 +276,24 @@ fn name_units(field: &Field, spoken: &Rc<RefCell<HashMap<String, String>>>) {
                     popup.popdown();
                     return;
                 }
-                // Enter can beat the delayed search-changed signal.
+                let Some(model) = rows.model().and_downcast::<gtk::SingleSelection>() else {
+                    return;
+                };
+                // Enter can beat search-changed. A new match hasn't had
+                // a frame to appear in yet, unlike one scrolled away.
+                let before = model.selected_item();
                 entry.emit_by_name::<()>("search-changed", &[]);
-                if let Some(model) = rows.model().and_downcast::<gtk::SingleSelection>()
-                    && model.selected_item().is_some()
-                {
-                    // The same path as Enter on the row itself.
-                    rows.emit_by_name::<()>("activate", &[&model.selected()]);
+                if let Some(item) = model.selected_item() {
+                    let mut shown = std::iter::successors(rows.first_child(), |w| w.next_sibling())
+                        .filter(|w| w.is_mapped());
+                    if before.as_ref() == Some(&item)
+                        && rows.vadjustment().is_some_and(|a| a.value() > 0.0)
+                        && !shown.any(|w| w.state_flags().contains(gtk::StateFlags::SELECTED))
+                    {
+                        popup.popdown();
+                    } else {
+                        rows.emit_by_name::<()>("activate", &[&model.selected()]);
+                    }
                 }
             });
         }

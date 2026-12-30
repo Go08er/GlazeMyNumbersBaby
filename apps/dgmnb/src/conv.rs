@@ -44,8 +44,8 @@ pub struct ConvPage {
     proxy: Option<EventLoopProxy<UserEvent>>,
     /// The keypad's key typed last, and when, while it is lit up.
     lit: Option<(u32, Instant)>,
-    /// Reveal the chosen unit on opening, the first match on editing
-    /// the search, or the row the arrow keys moved to.
+    /// Reveal the preferred match on opening or editing, or the row
+    /// the arrow keys moved to.
     to_show: Option<usize>,
 }
 
@@ -54,6 +54,7 @@ pub struct ConvPage {
 struct Picker {
     which: u8,
     chosen: Option<i32>,
+    mark_scrolled_away: bool,
     units: Vec<UnitInfo>,
     currency: bool,
 }
@@ -271,6 +272,7 @@ impl ConvPage {
         self.picker = which.map(|which| Picker {
             which,
             chosen: self.unit_of(which),
+            mark_scrolled_away: false,
             units: self.vm.units().to_vec(),
             currency: self.vm.is_currency_current_category(),
         });
@@ -425,8 +427,11 @@ impl ConvPage {
     }
 
     pub fn field_changed(&mut self, fid: ui::Id) {
-        if fid == search_id() {
-            self.to_show = Some(0);
+        if fid == search_id()
+            && let Some(picker) = &mut self.picker
+        {
+            picker.mark_scrolled_away = false;
+            self.to_show = Some(picker.preferred(&picker.matches(&self.search.text)));
         }
     }
 
@@ -765,7 +770,9 @@ impl ConvPage {
     }
 
     pub fn overlay(&mut self, f: &mut Frame, area: Rect) {
-        let Some(picker) = &self.picker else { return };
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
         let which = picker.which;
         let t = f.t;
         f.scrim(msg(Msg::Units(None)), false);
@@ -862,6 +869,7 @@ impl ConvPage {
                 n.live = true;
             }
         }
+        picker.mark_scrolled_away = !(first..last).contains(&marked);
         f.scroll_end(sid, list, content);
     }
 
@@ -874,8 +882,10 @@ impl ConvPage {
             let Some(unit) = rows.get(picker.preferred(&rows)) else {
                 return;
             };
-            // The view model ignores a currency missing from the new rates.
-            self.set_unit(picker.which, unit.id);
+            if !picker.mark_scrolled_away {
+                // The view model ignores a currency missing from the new rates.
+                self.set_unit(picker.which, unit.id);
+            }
         }
         self.set_picker(None);
         *focus = None;
@@ -1139,6 +1149,18 @@ mod tests {
         page.activate_search(&mut focus);
         assert!(!page.picker_open());
         assert_eq!(page.vm.unit2().unwrap().abbreviation, "BSD");
+    }
+
+    #[test]
+    fn editing_search_reveals_the_marked_currency() {
+        let mut page = currencies_open();
+        let mut scrolls = std::collections::HashMap::new();
+        drawn_with(&mut page, 300, 400, &mut scrolls);
+        page.search.set_text("dollar");
+        page.field_changed(search_id());
+        let nodes = drawn_with(&mut page, 300, 400, &mut scrolls).1;
+        let marked = nodes.iter().find(|n| n.selected == Some(true)).unwrap();
+        assert_eq!(marked.label, "United States Dollar");
     }
 
     #[test]
