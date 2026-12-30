@@ -37,8 +37,7 @@ pub struct ConvPage {
     picker: Option<Picker>,
     search: TextEdit,
     fetching: bool,
-    /// What the second value said when the page was last drawn: it is told
-    /// when it says something else ([`ConvPage::view`]).
+    /// The last name of the second value exposed outside the unit list.
     told: Option<String>,
     /// A network-status query is under way.
     checking: bool,
@@ -451,15 +450,6 @@ impl ConvPage {
     fn values(&mut self, f: &mut Frame, r: Rect) {
         let t = f.t;
         let sid = id("conv-values");
-        // The second value is told when what it says changes, as
-        // upstream's is a polite live region (Value2,
-        // UnitConverter.xaml:595-599; the first is not): its node is a
-        // live one in the frame that shows another text than the frame
-        // before, whichever of the two values is typed into. Not in the
-        // first frame of the page (see DatePage::view).
-        let name2 = self.vm.value2_automation_name();
-        let changed = self.told.as_deref().is_some_and(|was| was != name2);
-        self.told = Some(name2);
         let off = f.scroll_begin(sid, r, "Conversion");
         let mut y = r.y - off;
         for which in [1u8, 2] {
@@ -535,7 +525,13 @@ impl ConvPage {
                 n.clickable = true;
                 n.focusable = true;
                 n.selected = Some(active);
-                n.live = which == 2 && changed;
+                // Value2 is a polite live region (UnitConverter.xaml:595-599).
+                // The open list hides this button from assistive technology.
+                // Compare with the last name it could hear, skipping the first.
+                if which == 2 && self.picker.is_none() {
+                    n.live = self.told.as_deref().is_some_and(|was| was != name);
+                    self.told = Some(name);
+                }
             }
             y += mc::FIELD_STEP;
             let unit_name = unit.map(|u| u.name.clone()).unwrap_or_default();
@@ -950,6 +946,34 @@ mod tests {
         page.vm.set_current_mode(ConverterMode::Currency);
         typed_at(&mut page, unit_button(1), "f4");
         page
+    }
+
+    #[test]
+    fn rates_changed_behind_the_list_are_announced_once_on_close() {
+        let mut page = currencies_open();
+        page.close_popup();
+        page.paste("7", '.');
+        let result = |page: &mut ConvPage| {
+            drawn(page, 760, 700)
+                .1
+                .into_iter()
+                .find(|n| n.id == value_field(2))
+        };
+        let before = result(&mut page).unwrap();
+        assert!(!before.live);
+        typed_at(&mut page, unit_button(1), "f4");
+        let mut rates = rates_without("AFN");
+        let euro = rates.currencies.iter_mut().find(|c| c.code == "EUR").unwrap();
+        euro.rate *= 2.0;
+        assert!(page.vm.start_currency_refresh());
+        page.currency_fetched(Ok(rates));
+        assert_ne!(page.vm.value2_automation_name(), before.label);
+        assert!(result(&mut page).is_none());
+        assert!(page.close_popup());
+        let after = result(&mut page).unwrap();
+        assert_eq!(after.label, page.vm.value2_automation_name());
+        assert!(after.live);
+        assert!(!result(&mut page).unwrap().live);
     }
 
     fn first_row(nodes: Vec<ui::Node>) -> ui::Node {
