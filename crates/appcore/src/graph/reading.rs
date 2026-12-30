@@ -1,7 +1,8 @@
 //! The line below an equation. Build it on edit or reparse. Moving the
 //! caret and resizing the row only choose among complete pieces of text.
 
-use graphing::parser::{CallReading, Reading, SpaceRun};
+use graphing::lexer::ParseOptions;
+use graphing::parser::{CallReading, Reading, SpaceRun, parse_input};
 use graphing::{Equation, EquationId, Graph};
 use std::ops::Range;
 
@@ -11,6 +12,69 @@ struct Note {
     short: String,
     reading: String,
     full: String,
+}
+
+impl Note {
+    fn words(at: usize, short: String) -> Self {
+        Self {
+            at,
+            full: short.clone(),
+            reading: short.clone(),
+            short,
+        }
+    }
+}
+
+enum Meaning<'a> {
+    Original(&'a Equation),
+    Alternative(String),
+    Split(usize),
+}
+
+/// Try exactly what the user would type, in the entire original field.
+/// The witness for an alternative changes the number boundary alone,
+/// independently of the presentation (parentheses, stars, and so on).
+/// Compare unsimplified trees, ignoring only the positions in the text.
+fn checked(
+    text: &[char],
+    opts: ParseOptions,
+    span: Range<usize>,
+    shown: &str,
+    meaning: Meaning<'_>,
+) -> bool {
+    let changed = replace(text, span, shown);
+    let wanted = match meaning {
+        Meaning::Split(at) => {
+            // The parser already determined which direct separator can
+            // stay. A semicolon there forces every other direct join.
+            return changed == replace(text, at..at + 1, ";")
+                && Equation::parse_with(&changed, opts).is_ok();
+        }
+        Meaning::Original(eq) if eq.relations().is_empty() => {
+            // A bare equation keeps its original expression verbatim.
+            return parse_input(&changed, opts).is_ok_and(|got| {
+                got.rels.is_empty()
+                    && eq.explicit().is_some_and(|(_, tree)| got.sides == std::slice::from_ref(tree))
+            });
+        }
+        Meaning::Original(eq) => eq.text().to_owned(),
+        Meaning::Alternative(witness) => witness,
+    };
+    let Ok(got) = parse_input(&changed, opts) else {
+        return false;
+    };
+    changed == wanted || parse_input(&wanted, opts).is_ok_and(|expected| {
+        got.sides == expected.sides
+            && got.function_name == expected.function_name
+            && got.rels.iter().map(|r| r.0).eq(expected.rels.iter().map(|r| r.0))
+    })
+}
+
+fn replace(text: &[char], span: Range<usize>, with: &str) -> String {
+    let mut changed: String = text[..span.start].iter().collect();
+    changed.push_str(with);
+    changed.extend(&text[span.end..]);
+    changed
 }
 
 /// An error or an explanation of a valid equation. Only Graph::error
@@ -29,15 +93,19 @@ impl EquationLine {
             let mut full = error.message().to_string();
             let mut short = full.clone();
             if let Some([a, b]) = error.splits {
-                let mut text: Vec<_> = graph.text(id)?.chars().collect();
-                let mut edit = |at: usize| {
-                    text[at] = ';';
-                    let call: String = text[error.span.clone()].iter().collect();
-                    text[at] = ',';
-                    call
+                let text: Vec<_> = graph.text(id)?.chars().collect();
+                let edit = |at: usize| {
+                    let i = at - error.span.start;
+                    let call = replace(&text[error.span.clone()], i..i + 1, ";");
+                    checked(&text, graph.parse_options(), error.span.clone(), &call, Meaning::Split(at))
+                        .then_some(call)
                 };
-                full = format!("Use {} or {}", edit(a), edit(b));
                 short = "Use ; between inputs".into();
+                full = match (edit(a), edit(b)) {
+                    (Some(left), Some(right)) => format!("Use {left} or {right}"),
+                    (Some(one), None) | (None, Some(one)) => format!("Use {one}"),
+                    (None, None) => short.clone(),
+                };
             }
             return Some(Self {
                 notes: vec![Note {
@@ -56,14 +124,14 @@ impl EquationLine {
             return None;
         }
         let source = Source {
+            eq,
             text: eq.text().chars().collect(),
             reading: r,
             comma: eq.parse_options().decimal_comma,
         };
         let mut notes = Vec::new();
-        let mut edits = Vec::new();
         for call in &r.calls {
-            notes.push(source.call(call, &mut edits));
+            notes.push(source.call(call));
         }
         for gap in &r.spaces {
             // "Read as max(1000;5)" explains both marks at once.
@@ -72,14 +140,7 @@ impl EquationLine {
                     .as_ref()
                     .is_some_and(|alt| alt.start <= gap.span.start && gap.span.end <= alt.end)
             }) {
-                notes.push(source.space(gap, &mut edits));
-            }
-        }
-        // A suggested edit must itself fit the existing length, nesting and
-        // tree-depth limits. Check the edits together, once, without compiling.
-        if !edits.is_empty() && !source.valid_edits(eq, edits) {
-            for n in &mut notes {
-                n.full.clone_from(&n.reading);
+                notes.push(source.space(gap));
             }
         }
         notes.sort_by_key(|n| n.at);
@@ -89,7 +150,8 @@ impl EquationLine {
             .collect::<Vec<_>>()
             .join("\n");
         let together = match r.calls.as_slice() {
-            [a, b] if notes.len() == 2 && a.span.end <= b.span.start => {
+            [a, b] if notes.len() == 2 && a.span.end <= b.span.start
+                && notes.iter().all(|n| n.reading != n.short) => {
                 let first = source.quote(a.span.clone());
                 let second = source.quote(b.span.clone());
                 let mut line = format!("Read as {first} and {second}");
@@ -97,7 +159,10 @@ impl EquationLine {
                     && notes[0].full != notes[0].reading
                 {
                     let value = source.number(alt.clone());
-                    line.push_str(&format!(". Try ({value})"));
+                    let edit = format!("({value})");
+                    if source.valid(alt.clone(), &edit, source.decimal(a)) {
+                        line.push_str(&format!(". Try {edit}"));
+                    }
                 }
                 Some(line)
             }
@@ -137,40 +202,21 @@ impl EquationLine {
     }
 }
 
-type Edit = (Range<usize>, String);
-
 struct Source<'a> {
+    eq: &'a Equation,
     text: Vec<char>,
     reading: &'a Reading,
     comma: bool,
 }
 
 impl Source<'_> {
-    fn valid_edits(&self, eq: &Equation, mut edits: Vec<Edit>) -> bool {
-        edits.sort_by_key(|(span, _)| span.start);
-        let mut changed = String::new();
-        let mut pos = 0;
-        for (span, edit) in edits {
-            // A shorter edit elsewhere mustn't make an overlong edit look
-            // possible when typed on its own.
-            if self.text.len() - span.len() + edit.chars().count() > super::MAX_EQUATION_CHARS {
-                return false;
-            }
-            if span.start < pos {
-                continue; // an enclosing call was already quoted in full
-            }
-            changed.extend(&self.text[pos..span.start]);
-            changed.push_str(&edit);
-            pos = span.end;
-        }
-        changed.extend(&self.text[pos..]);
-        Equation::parse_with(&changed, eq.parse_options()).is_ok_and(|parsed| {
-            parsed
-                .reading()
-                .calls
-                .iter()
-                .all(|c| c.alternative.is_none())
-        })
+    fn valid(&self, span: Range<usize>, shown: &str, meaning: Meaning<'_>) -> bool {
+        checked(&self.text, self.eq.parse_options(), span, shown, meaning)
+    }
+
+    fn decimal(&self, call: &CallReading) -> Meaning<'static> {
+        let i = call.separator;
+        Meaning::Alternative(replace(&self.text, i..i + 1, "."))
     }
 
     /// A decimal alternative, preserving even insignificant zeros.
@@ -208,11 +254,14 @@ impl Source<'_> {
         s
     }
 
-    fn call(&self, call: &CallReading, edits: &mut Vec<Edit>) -> Note {
+    fn call(&self, call: &CallReading) -> Note {
         let at = call.separator;
         let index = self.text[..=at].iter().filter(|&&c| c == ',').count();
         let short = format!("Comma {index} separates inputs");
         let quoted = self.quote(call.span.clone());
+        if !self.valid(call.span.clone(), &quoted, Meaning::Original(self.eq)) {
+            return Note::words(at, short);
+        }
         let mut reading = format!("Read as {quoted}");
         let mut full = reading.clone();
         if let Some(alt) = &call.alternative {
@@ -248,7 +297,9 @@ impl Source<'_> {
             } else {
                 full = format!("{reading}. Try {edit}");
             }
-            edits.push((call.span.clone(), edit));
+            if !self.valid(call.span.clone(), &edit, self.decimal(call)) {
+                full.clone_from(&reading);
+            }
         }
         Note {
             at,
@@ -258,7 +309,7 @@ impl Source<'_> {
         }
     }
 
-    fn space(&self, gap: &SpaceRun, edits: &mut Vec<Edit>) -> Note {
+    fn space(&self, gap: &SpaceRun) -> Note {
         let mut span = gap.span.clone();
         let raw: String = self.text[span.clone()].iter().collect();
         let parts: Vec<_> = raw.split_whitespace().collect();
@@ -288,18 +339,27 @@ impl Source<'_> {
             } else {
                 "Remove the spaces for"
             };
-            (parts.join(" × ") + suffix, words, digits)
+            let mut product = parts.join(" × ");
+            if !suffix.is_empty() {
+                product.push_str(" × x");
+            }
+            (product, words, digits)
         };
+        if !self.valid(span.clone(), &value, Meaning::Original(self.eq)) {
+            return Note::words(at, short);
+        }
         let reading = format!("Read as {value}");
-        // Two decimal tails can't make a literal. Check this even inside
-        // another suggestion, where validating the outer call wouldn't
-        // try the space edit on its own.
-        let full = if !gap.grouped && raw.matches(['.', ',']).count() > 1 {
-            reading.clone()
+        let witness = if gap.grouped {
+            // A tab is whitespace but never a thousands separator in
+            // the parser. It keeps every original implicit product.
+            replace(&self.text, at..at + 1, "\t")
         } else {
-            let full = format!("{reading}. {advice} {edit}");
-            edits.push((span, edit));
-            full
+            replace(&self.text, gap.span.clone(), &parts.concat().replace(',', "."))
+        };
+        let full = if self.valid(span, &edit, Meaning::Alternative(witness)) {
+            format!("{reading}. {advice} {edit}")
+        } else {
+            reading.clone()
         };
         Note {
             at,
@@ -319,7 +379,10 @@ impl Source<'_> {
         suffix: &str,
     ) -> (String, &'static str, String) {
         let before = &self.text[..span.start];
-        let product = parts.join("*") + suffix;
+        let mut product = parts.join("*");
+        if !suffix.is_empty() {
+            product.push_str("*x");
+        }
         let end = before
             .iter()
             .rposition(|c| !c.is_whitespace())
@@ -419,6 +482,32 @@ mod tests {
     }
 
     #[test]
+    fn the_entire_edited_equation_must_have_the_intended_tree() {
+        // A decimal point forces a join. A non-grouping gap forces the
+        // implicit product, including its original precedence.
+        for (language, original, wanted, good, bad) in [
+            (',', "min 1 000,5", "min 1000.5", "min((1000,5))", "min(1000,5)"),
+            (',', "log 2 500,8", "log 2500.8", "log((2500,8))", "log(2500,8)"),
+            ('.', "sin -2 500", "sin -2\t500", "sin -2 (500)", "sin -2*500"),
+            (',', "min(sin² 1,5x)", "min(sin² 1.5x)", "min(sin²((1,5)x))", "min(sin² (1,5)x)"),
+            (',', "max(1,2 345)", "max(1.2*345)", "max((1,2) 345)", "max((1,2345))"),
+            (',', "min(log 2,8)+min(1,5)", "min(log 2.8)+min(1,5)",
+                "min(log((2,8)))+min(1,5)", "min(log (2,8))+min(1,5)"),
+            ('.', "y=1/2 500x", "y=1/2\t500x", "y=1/2 (500)x", "y=1/(2*500x)"),
+        ] {
+            let opts = new_graph(language).parse_options();
+            let text: Vec<_> = original.chars().collect();
+            for (shown, ok) in [(good, true), (bad, false)] {
+                let target = Meaning::Alternative(wanted.to_owned());
+                assert_eq!(checked(&text, opts, 0..text.len(), shown, target), ok, "{shown}");
+            }
+        }
+        assert!(!line("root(8,5,3)+", ',').full.contains("root("));
+        assert!(!line("sin -2 500", '.').full.contains("type 2*500"));
+        assert!(!line("min 1 000,5", ',').full.contains("min(1000,5)"));
+    }
+
+    #[test]
     fn readings_and_complete_edits() {
         for (text, expected) in [
             ("log(2,8)", "Log base 2 of 8. For 2,8 type log((2,8))"),
@@ -442,9 +531,9 @@ mod tests {
             ),
             ("root(8,5,3)", "Use root(8,5;3) or root(8;5,3)"),
             ("root(8,5,3,2)", "Read as root(8,5;3,2)"),
-            ("1 000x", "Read as 1000x. For a product type 1*000x"),
+            ("1 000x", "Read as 1000x. For a product type 1*000*x"),
             ("2 500", "Read as 2500. For a product type 2*500"),
-            ("2 3x", "Read as 2 × 3x. Remove the space for 23x"),
+            ("2 3x", "Read as 2 × 3 × x. Remove the space for 23x"),
             ("1 234,5", "Read as 1234,5. For a product type 1*234,5"),
             ("max(1 000,5)", "Read as max(1000;5). Try max((1000,5))"),
             ("log(2 000,8)", "Read as log(2000;8). Try log((2000,8))"),
