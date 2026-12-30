@@ -1523,19 +1523,12 @@ impl GraphingPage {
             );
             label.set_margin_start(mg::VARIABLE_NAME_INSET as i32);
             label.set_margin_end(mg::VARIABLE_NAME_INSET as i32);
-            let scale = gtk::Scale::with_range(
-                gtk::Orientation::Horizontal,
-                var.min(),
-                var.max(),
-                var.step().max(1e-9),
-            );
+            let scale = crate::widgets::slider(var.min(), var.max(), var.step().max(1e-9));
             scale.set_value(var.value());
-            scale.set_hexpand(true);
-            scale.set_draw_value(false);
             scale.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Variable {name}"
             ))]);
-            let value = gtk::SpinButton::with_range(
+            let value = crate::widgets::spin_button(
                 -appcore::variable::LIMIT,
                 appcore::variable::LIMIT,
                 var.step().max(1e-9),

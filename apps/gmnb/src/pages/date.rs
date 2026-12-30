@@ -240,7 +240,7 @@ fn spin(
     let caption = section_label(label, texts);
     below(&caption, md::OFFSET_LINE_TOP - md::OFFSET_LABEL_H);
     b.append(&caption);
-    let spin = gtk::SpinButton::with_range(0.0, datecalc::MAX_OFFSET_VALUE as f64, 1.0);
+    let spin = crate::widgets::spin_button(0.0, datecalc::MAX_OFFSET_VALUE as f64, 1.0);
     spin.set_numeric(true);
     // As narrow as the column makes it (DGMNB's box takes its cell).
     spin.set_width_chars(1);

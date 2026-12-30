@@ -375,7 +375,7 @@ impl GraphView {
         self.discard_drawing();
     }
 
-    /// A variable's slider moved, even by wheel without taking focus.
+    /// A variable changed through its slider or number field.
     pub fn variable_changed(&self) {
         self.step();
         self.invalidate();

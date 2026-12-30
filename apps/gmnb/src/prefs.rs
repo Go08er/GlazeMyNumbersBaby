@@ -169,15 +169,8 @@ pub fn show(win: &Rc<Window>) {
         let saved = f64::from(crate::settings::backdrop_alpha(
             ctx.store.data.borrow().background_opacity,
         ));
-        let scale = gtk::Scale::with_range(
-            gtk::Orientation::Horizontal,
-            crate::settings::MIN_BACKGROUND_OPACITY,
-            1.0,
-            0.05,
-        );
+        let scale = crate::widgets::slider(crate::settings::MIN_BACKGROUND_OPACITY, 1.0, 0.05);
         scale.set_value(saved);
-        scale.set_draw_value(false);
-        scale.set_hexpand(true);
         scale.set_valign(gtk::Align::Center);
         scale.set_width_request(160);
         // (GMNB_STEPS' `slide:` finds it by this.)
@@ -1595,12 +1588,10 @@ impl ThemeSettings {
                     .max(slider_digits(min, max, smallest, percent));
                 let separator = self.ctx.language_separator;
                 let show = move |v: f64| slider_text(v, digits, percent, separator);
-                let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
+                let scale = crate::widgets::slider(min, max, step);
                 // (GMNB_STEPS' `slide:` finds it by this.)
                 scale.add_css_class("wc-option-slider");
                 scale.set_value(now);
-                scale.set_draw_value(false);
-                scale.set_hexpand(true);
                 scale.set_valign(gtk::Align::Center);
                 scale.set_width_request(160);
                 scale.update_property(&[
@@ -1854,10 +1845,8 @@ fn sound_group(ctx: &Rc<Ctx>, dialog: &adw::PreferencesDialog) -> adw::Preferenc
     let saved = f64::from(crate::settings::sound_volume(
         ctx.store.data.borrow().sound_volume,
     ));
-    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.05);
+    let scale = crate::widgets::slider(0.0, 1.0, 0.05);
     scale.set_value(saved);
-    scale.set_draw_value(false);
-    scale.set_hexpand(true);
     scale.set_valign(gtk::Align::Center);
     scale.set_width_request(160);
     scale.add_css_class("wc-sound-volume-slider");
@@ -2030,15 +2019,8 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
         .activatable(false)
         .build();
     let (first, last) = (*P::POSITIONS.start(), *P::POSITIONS.end());
-    let scale = gtk::Scale::with_range(
-        gtk::Orientation::Horizontal,
-        f64::from(first),
-        f64::from(last),
-        1.0,
-    );
+    let scale = crate::widgets::slider(f64::from(first), f64::from(last), 1.0);
     scale.set_round_digits(0);
-    scale.set_draw_value(false);
-    scale.set_hexpand(true);
     scale.set_value(f64::from(now.position()));
     // Page Up and Page Down move by five, as DGMNB's slider. (GTK's own
     // page, ten steps, stops at a mark on the way on a scale that has
