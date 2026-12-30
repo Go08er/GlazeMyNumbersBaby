@@ -948,7 +948,7 @@ impl UnitConverter {
 
     /// Takes a category's units and ratios from its data loader. Whether it
     /// has any.
-    fn load_units(&mut self, category: &Category) -> bool {
+    pub(crate) fn load_units(&mut self, category: &Category) -> bool {
         // The data loader is different depending on the category, e.g. the
         // currency data loader is different from the static data loader.
         let active_data_loader: &dyn ConverterDataLoader = match &self.currency_data_loader {

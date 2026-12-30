@@ -1116,17 +1116,17 @@ impl UnitConverterViewModel {
     /// is told of the category, and says which units it has.
     fn tell_category(&mut self) -> Option<CategorySelectionInitializer> {
         self.is_input_blocked = false;
+        let category = self.current_category.as_ref()?.to_category();
         // (The original skips this after a failed refresh; here a failed
         // refresh keeps the previous rates, which are still valid.)
         if self.is_currency_current_category
             && self.is_currency_data_loaded
             && !self.currency_loader().currency_units().is_empty()
         {
-            self.model.reset_categories_and_ratios();
+            // Only Currency has new data. Rebuilding all categories would
+            // lose the unit pairs remembered for the others.
+            self.model.load_units(&category);
         }
-        // (Currency too: the original relied on Currency being the engine's
-        // first category.)
-        let category = self.current_category.as_ref()?.to_category();
         let selection = self.model.set_current_category(&category);
         self.process_events();
         Some(selection)

@@ -654,6 +654,30 @@ fn currency_load_finishing_inside_currency_uses_loaded_ratios() {
 }
 
 #[test]
+fn visiting_currency_keeps_other_categories_selected_units() {
+    let mut vm = vm();
+    let choices = [
+        (ConverterMode::Volume, VOLUME_GALLON_US, VOLUME_LITER),
+        (ConverterMode::Length, LENGTH_KILOMETER, LENGTH_FOOT),
+    ];
+    for (mode, from, to) in choices {
+        vm.set_current_mode(mode);
+        vm.set_unit1(from);
+        vm.set_unit2(to);
+    }
+
+    vm.set_current_mode(ConverterMode::Currency);
+    assert!(vm.start_automatic_currency_fetch());
+    vm.finish_currency_fetch(Ok(planets_and_the_pair()));
+    for (mode, from, to) in choices {
+        vm.set_current_mode(mode);
+        assert_eq!(vm.unit1().unwrap().id, from);
+        assert_eq!(vm.unit2().unwrap().id, to);
+        vm.set_current_mode(ConverterMode::Currency);
+    }
+}
+
+#[test]
 fn leaving_currency_clears_the_currency_symbols_and_ratio() {
     let mut vm = currency_vm();
     assert!(!vm.currency_symbol1().is_empty());
