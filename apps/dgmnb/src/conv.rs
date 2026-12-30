@@ -54,6 +54,8 @@ pub struct ConvPage {
 struct Picker {
     which: u8,
     chosen: Option<i32>,
+    /// Keep the last attempted choice marked until the search changes.
+    lost_rate: Option<i32>,
     mark_scrolled_away: bool,
     units: Vec<UnitInfo>,
     currency: bool,
@@ -84,7 +86,7 @@ impl Picker {
     /// The row Enter takes and Down focuses from the search field.
     fn preferred(&self, rows: &[&UnitInfo]) -> usize {
         rows.iter()
-            .position(|u| Some(u.id) == self.chosen)
+            .position(|u| Some(u.id) == self.lost_rate.or(self.chosen))
             .unwrap_or(0)
     }
 }
@@ -219,10 +221,11 @@ impl ConvPage {
         self.vm.finish_currency_fetch(result);
         // Keep the list as opened, but give the keys back to Search if
         // the focused currency can no longer be chosen.
-        if let (Some(picker), Some(on)) = (&self.picker, *focus)
+        if let (Some(picker), Some(on)) = (&mut self.picker, *focus)
             && let Some(row) = picker.units.iter().find(|u| picker.row(u.id) == on)
             && !self.vm.units().iter().any(|u| u.id == row.id)
         {
+            picker.lost_rate = Some(row.id);
             *focus = Some(search_id());
         }
     }
@@ -272,6 +275,7 @@ impl ConvPage {
         self.picker = which.map(|which| Picker {
             which,
             chosen: self.unit_of(which),
+            lost_rate: None,
             mark_scrolled_away: false,
             units: self.vm.units().to_vec(),
             currency: self.vm.is_currency_current_category(),
@@ -430,6 +434,7 @@ impl ConvPage {
         if fid == search_id()
             && let Some(picker) = &mut self.picker
         {
+            picker.lost_rate = None;
             picker.mark_scrolled_away = false;
             self.to_show = Some(picker.preferred(&picker.matches(&self.search.text)));
         }
@@ -1181,6 +1186,23 @@ mod tests {
             assert_eq!(typed_at(&mut page, back.unwrap(), "down").1, chosen);
             drawn_with(&mut page, 300, 400, &mut scrolls);
         }
+    }
+
+    #[test]
+    fn a_lost_rate_does_not_redirect_enter() {
+        let mut page = currencies_open();
+        page.close_popup();
+        typed_at(&mut page, unit_button(2), "f4");
+        page.search.set_text("dollar");
+        page.field_changed(search_id());
+        let (_, first) = typed_at(&mut page, search_id(), "down");
+        let (_, mut focus) = typed_at(&mut page, first.unwrap(), "down");
+        assert!(page.vm.start_currency_refresh());
+        page.currency_fetched(Ok(rates_without("BSD")), &mut focus);
+        assert_eq!(focus, Some(search_id()));
+        drawn(&mut page, 300, 400);
+        page.activate_search(&mut focus);
+        assert_eq!(page.vm.unit2().unwrap().abbreviation, "EUR");
     }
 
     /// The row stays visible. If its rate goes, Search gets the focus.
