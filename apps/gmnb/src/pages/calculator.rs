@@ -783,6 +783,13 @@ impl CalculatorPage {
         bar.set_share(mpg::bar_share);
         bar.add_css_class("wc-plain");
         bar.add_css_class("wc-short-row");
+        self.ctx.hub.subscribe_style(&bar, |bar, style| {
+            if style.text_scale > 1.0 {
+                bar.add_css_class("wc-tight");
+            } else {
+                bar.remove_css_class("wc-tight");
+            }
+        });
         // As the memory row.
         bar.set_direction(gtk::TextDirection::Ltr);
         bar.set_height_request(mpg::BAR_H as i32);

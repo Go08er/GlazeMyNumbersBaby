@@ -1400,6 +1400,7 @@ impl CalcPage {
             WordSize::Byte => "BYTE",
         };
         let (w, rest) = rest.take_left(mpg::WORD_W * share);
+        f.tight_buttons = f.text_scale > 1.0;
         f.button(
             id("word"),
             w.inset_xy(mpg::BAR_BUTTON_INSET, 0.0),
@@ -1466,6 +1467,7 @@ impl CalcPage {
         );
         f.calculator_key(mid);
         describe(f, "Memory store", "Memory store (Ctrl+M)");
+        f.tight_buttons = false;
     }
 
     fn bit_flip(&mut self, f: &mut Frame, r: Rect) {

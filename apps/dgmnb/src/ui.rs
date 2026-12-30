@@ -412,6 +412,8 @@ pub struct Frame<'a, 'p> {
     pub icons: &'a mut Icons,
     pub t: Theme,
     pub text_scale: f32,
+    /// Programmer's short labels must fit whole, even MS in a narrow bar.
+    pub tight_buttons: bool,
     /// The full wording of a shortened label under the pointer or focus.
     pub tip: Option<(Rect, String)>,
     pub input: &'a Input,
@@ -599,6 +601,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             icons,
             t,
             text_scale: 1.0,
+            tight_buttons: false,
             tip: None,
             input,
             scrolls,
@@ -1194,22 +1197,18 @@ impl<'a, 'p> Frame<'a, 'p> {
             (true, false) => t.fg,
         };
         // One digit (a bit) has its button to itself.
-        let pad = if label.len() == 1 {
-            0.0
+        let (pad, min) = if self.tight_buttons {
+            (appcore::metrics::programmer::BAR_BUTTON_INSET, 1.0)
+        } else if label.len() == 1 {
+            (0.0, txt::BUTTON_MIN_SIZE)
         } else {
-            ctl::BUTTON_PAD_X
+            (ctl::BUTTON_PAD_X, txt::BUTTON_MIN_SIZE)
         };
         let inner = r.inset_xy(pad, 0.0);
-        self.label_fit(inner, label, st, txt::BUTTON_MIN_SIZE, fg, Align::Center);
+        self.label_fit(inner, label, st, min, fg, Align::Center);
         if self.text_scale != 1.0
             && self.ring(id)
-            && self.text.width(
-                label,
-                Style {
-                    size: txt::BUTTON_MIN_SIZE,
-                    ..st
-                },
-            ) > inner.w
+            && self.text.width(label, Style { size: min, ..st }) > inner.w
         {
             self.tip = Some((r, label.into()));
         }

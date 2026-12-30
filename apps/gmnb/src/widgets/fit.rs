@@ -1389,6 +1389,13 @@ fn set_style(
         && (matches!(path, "header.title" | "graph.add" | "date.field")
             || matches!(path, "converter.unit" | "converter.link")
             || matches!(path, "flyout_button" | "text_button" | "segmented.item"));
+    // Short calculator labels fit whole. Keep the button's action and shortcut.
+    let min = if path == "text_button" {
+        label.set_can_target(!large);
+        if large { 1.0 } else { min }
+    } else {
+        min
+    };
     if label.imp().scaled.replace(scaled) != scaled {
         label.set_tooltip_text(scaled.then(|| label.text()).as_deref());
     }

@@ -3183,6 +3183,11 @@ menubutton.wc-flyout-button>button:checked:disabled {
 .wc-short-row menubutton > button {
   min-height: 0;
 }
+.wc-tight > button.wc-mem,
+.wc-tight > menubutton.wc-text-flyout > button {
+  padding-left: 2px;
+  padding-right: 2px;
+}
 
 /* ------------------------------------------------------- calculator */
 
