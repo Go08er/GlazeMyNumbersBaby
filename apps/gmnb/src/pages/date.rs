@@ -99,6 +99,20 @@ fn date_button(texts: &Texts, ctx: &Ctx) -> DateButton {
         .popover(&popover)
         .css_classes(["wc-field"])
         .build();
+    // If neither side has room, centre the calendar over the short window.
+    button.set_create_popup_func(move |b| {
+        if let Some(win) = b.root().and_downcast::<gtk::Window>()
+            && let Some(r) = b.compute_bounds(&win)
+        {
+            let spare = win.height() as f32 - md::CALENDAR.1;
+            let bottom = r.y() + r.height();
+            let centre = r.y() < md::CALENDAR.1
+                && bottom > spare
+                && crate::theme::Hub::current().is_some_and(|h| h.style().text_scale > 1.0);
+            let dy = if centre { spare / 2.0 - bottom } else { 0.0 };
+            popover.set_offset(0, dy.round() as i32);
+        }
+    });
     button.set_size_request(-1, md::FIELD_H as i32);
     let bin = MaxWidth::new(&button, md::FIELD_MAX_W as i32);
     DateButton {
