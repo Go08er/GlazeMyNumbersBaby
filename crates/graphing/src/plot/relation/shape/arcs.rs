@@ -414,6 +414,9 @@ impl<'a> Tracer<'a> {
             }
         }
         list.edges = self.edges(&arcs);
+        if cancel.is_set() {
+            return;
+        }
         // The largest first, so that little is left where the work ends.
         // The area is 2^(kx + ky), even when that number won't fit a double.
         let power = |k: usize| arcs[k].cell.kx + arcs[k].cell.ky;
@@ -466,14 +469,32 @@ impl<'a> Tracer<'a> {
         cancel: &Cancel<'_>,
     ) {
         out.exhausted |= !list.open.is_empty();
-        let left = list.open.iter().map(|&k| list.arcs[k].unproven(None));
-        out.unproven.extend(left);
+        out.unproven.reserve(list.open.len());
+        for (n, &k) in list.open.iter().enumerate() {
+            if stop_at(n, cancel) {
+                return;
+            }
+            out.unproven.push(list.arcs[k].unproven(None));
+        }
         if self.want != Want::Negative {
             self.find_missing(&mut list, &Beside::new(unknown, cancel), out, cancel);
         }
-        out.pieces.append(&mut list.pieces);
-        out.edges
-            .extend(list.edges.into_iter().filter(|e| !e.zeros.is_empty()));
+        if cancel.is_set() {
+            return;
+        }
+        if out.pieces.is_empty() {
+            out.pieces = list.pieces;
+        } else {
+            out.pieces.append(&mut list.pieces);
+        }
+        for (k, edge) in list.edges.into_iter().enumerate() {
+            if stop_at(k, cancel) {
+                return;
+            }
+            if !edge.zeros.is_empty() {
+                out.edges.push(edge);
+            }
+        }
     }
 
     /// Counts a look; false where there is nothing left for it, or no more
@@ -568,13 +589,20 @@ impl<'a> Tracer<'a> {
         // (What either of its two cells knows of an edge holds for both.)
         let order = |a: &Edge, b: &Edge| a.ends.cmp(&b.ends);
         sort_by(&mut edges, &order, cancel);
-        edges.dedup_by(|e, kept| {
-            let same = e.ends == kept.ends;
-            if same {
-                kept.slope = kept.slope.intersect(e.slope);
+        let mut kept = 0usize;
+        for k in 0..edges.len() {
+            if stop_at(k, cancel) {
+                return Vec::new();
             }
-            same
-        });
+            if kept > 0 && edges[kept - 1].ends == edges[k].ends {
+                let slope = edges[kept - 1].slope.intersect(edges[k].slope);
+                edges[kept - 1].slope = slope;
+            } else {
+                edges.swap(kept, k);
+                kept += 1;
+            }
+        }
+        edges.truncate(kept);
         edges
     }
 
@@ -1459,6 +1487,9 @@ impl<'a> Tracer<'a> {
         } = list;
         self.fill.sort(cancel);
         let mut seen = self.seen(edges, all, cancel);
+        if cancel.is_set() {
+            return;
+        }
         beside
             .corners
             .iter()
@@ -1564,12 +1595,15 @@ impl<'a> Tracer<'a> {
     /// Of all points, those a line has or, for corners, the fill.
     fn seen(&self, edges: &[Edge], pieces: &[Piece], cancel: &Cancel<'_>) -> Vec<bool> {
         let mut seen = vec![false; self.grid.end() as usize];
-        for id in pieces
-            .iter()
-            .filter(|p| !self.is_point(p))
-            .flat_map(|p| p.ends)
-        {
-            seen[id as usize] = true;
+        for (k, piece) in pieces.iter().enumerate() {
+            if stop_at(k, cancel) {
+                return seen;
+            }
+            if !self.is_point(piece) {
+                for id in piece.ends {
+                    seen[id as usize] = true;
+                }
+            }
         }
         for (k, e) in edges.iter().enumerate() {
             if stop_at(k, cancel) {

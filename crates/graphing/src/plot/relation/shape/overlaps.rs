@@ -40,6 +40,9 @@ pub(super) fn cut(cells: Vec<Found>, cancel: &Cancel<'_>) -> Vec<Found> {
     for ((i, j), found) in areas {
         let mut todo = vec![(Cell { i, j, kx, ky }, found)];
         while let Some((area, found)) = todo.pop() {
+            if cancel.is_set() {
+                return out;
+            }
             if let Some([low, high]) = cut_in(area, found, cancel, &mut out) {
                 todo.extend([high, low]);
             }
@@ -72,7 +75,7 @@ fn cut_in(
         out[n].push((area, State::Inside));
         return None;
     }
-    if cancel.is_set() || some < 2 || found.iter().all(|f| f.is_empty() || whole(f)) {
+    if some < 2 || found.iter().all(|f| f.is_empty() || whole(f)) {
         out.iter_mut()
             .zip(&mut found)
             .for_each(|(o, f)| o.append(f));
@@ -95,7 +98,10 @@ fn cut_in(
     let is_in = |c: &Cell, half: &Cell| position(*c, half.kx, half.ky) == (half.i, half.j);
     let mut parts = areas.map(|half| (half, vec![Vec::new(); found.len()]));
     for (n, f) in found.into_iter().enumerate() {
-        for (c, state) in f {
+        for (k, (c, state)) in f.into_iter().enumerate() {
+            if stop_at(k, cancel) {
+                return None;
+            }
             let cut = if in_x {
                 c.kx == area.kx
             } else {
@@ -118,7 +124,7 @@ fn cut_in(
 /// The cells that more than one alternative has.
 pub(super) fn shared(cells: &[Found], cancel: &Cancel<'_>) -> HashSet<Cell> {
     let mut out = HashSet::new();
-    if cells.len() < 2 {
+    if cells.len() < 2 || cancel.is_set() {
         return out;
     }
     // (A set that grows puts all it has in new places at once.)

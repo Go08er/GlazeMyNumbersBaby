@@ -45,6 +45,9 @@ impl Grid {
             points.extend(corners(&r));
         }
         sort_by(&mut points, &column_order, cancel);
+        if cancel.is_set() {
+            points.clear();
+        }
         points.dedup();
         let mut by_row: Vec<u32> = (0..points.len() as u32).collect();
         let order = |&a: &u32, &b: &u32| row_order(&points[a as usize], &points[b as usize]);

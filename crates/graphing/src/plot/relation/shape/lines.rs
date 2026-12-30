@@ -23,6 +23,9 @@ const NONE: u32 = u32::MAX;
 /// very point it starts with. An open line starts at whichever end was
 /// added to the grid first.
 pub(super) fn join(grid: &Grid, pieces: &[Piece], cancel: &Cancel<'_>) -> Vec<Polyline> {
+    if pieces.is_empty() {
+        return Vec::new();
+    }
     // At each point the pieces that end there: at most two, one from each
     // side of the edge it is on.
     let mut at = vec![[NONE; 2]; grid.end() as usize];
@@ -49,11 +52,11 @@ pub(super) fn join(grid: &Grid, pieces: &[Piece], cancel: &Cancel<'_>) -> Vec<Po
     for closed in [false, true] {
         for id in grid.corners() as u32..grid.end() {
             if stop_at(id as usize, cancel) {
-                break;
+                return Vec::new();
             }
             let [first, second] = lines.at[id as usize];
             if first != NONE && (closed || second == NONE) && !lines.done[first as usize] {
-                lines.follow(id, first);
+                lines.follow(id, first, cancel);
             }
         }
     }
@@ -70,9 +73,13 @@ struct Lines<'a> {
 
 impl Lines<'_> {
     /// The line that starts at the point `id` with the piece `k`.
-    fn follow(&mut self, mut id: u32, mut k: u32) {
+    fn follow(&mut self, mut id: u32, mut k: u32, cancel: &Cancel<'_>) {
         let mut line = vec![self.grid.at(id)];
+        let mut steps = 1..;
         while k != NONE && !self.done[k as usize] {
+            if steps.next().is_some_and(|n| stop_at(n, cancel)) {
+                return;
+            }
             self.done[k as usize] = true;
             let Piece { ends, inner, .. } = self.pieces[k as usize].clone();
             if ends[0] == id {

@@ -113,17 +113,30 @@ pub(super) fn cross(all: &[Probe], part: &mut Part, picture: &mut Picture) -> Ve
     let unknown = std::mem::take(&mut part.unknown);
     let mut groups = Groups::new(unknown.len());
     let at_corner = group_touching(&unknown, &picture.grid, &mut groups, cancel);
+    if cancel.is_set() {
+        return Vec::new();
+    }
     let mut ends = loose_ends(&picture.grid, &part.arcs, &at_corner, &mut groups, cancel);
+    if cancel.is_set() {
+        return Vec::new();
+    }
     // (Beside a jump no field is continuous: nothing goes on there.)
     ends.retain(|e| e.condition < all.len());
     if all[0].condition.want == Want::Zero {
         ends = without_touches(&ends);
     }
-    let mut members: Vec<(u32, u32)> = (0..unknown.len() as u32)
-        .map(|k| (groups.of(k), k))
-        .collect();
-    members.sort_unstable();
+    let mut members = Vec::with_capacity(unknown.len());
+    for k in 0..unknown.len() as u32 {
+        if stop_at(k as usize, cancel) {
+            return Vec::new();
+        }
+        members.push((groups.of(k), k));
+    }
+    sort_by(&mut members, &Ord::cmp, cancel);
     part.fill.sort(cancel);
+    if cancel.is_set() {
+        return Vec::new();
+    }
 
     let mut dots = Vec::new();
     let mut pen = Pen {
@@ -135,7 +148,7 @@ pub(super) fn cross(all: &[Probe], part: &mut Part, picture: &mut Picture) -> Ve
     let fills = all[0].condition.want != Want::Zero;
     for group in members.chunk_by(|a, b| a.0 == b.0) {
         if cancel.is_set() {
-            break;
+            return Vec::new();
         }
         let from = ends.partition_point(|e| e.group < group[0].0);
         let to = ends.partition_point(|e| e.group <= group[0].0);
@@ -162,7 +175,12 @@ pub(super) fn cross(all: &[Probe], part: &mut Part, picture: &mut Picture) -> Ve
         }
     }
     let Pen { pieces, rings, .. } = pen;
-    rings.iter().for_each(|ring| part.fill.add(ring));
+    for (k, ring) in rings.iter().enumerate() {
+        if stop_at(k, cancel) {
+            return Vec::new();
+        }
+        part.fill.add(ring);
+    }
     part.arcs.pieces.extend(pieces);
     part.unknown = unknown;
     let mut left = left.into_iter();
@@ -1116,11 +1134,14 @@ fn loose_ends(
     groups: &mut Groups,
     cancel: &Cancel<'_>,
 ) -> Vec<End> {
+    if arcs.pieces.is_empty() {
+        return Vec::new();
+    }
     let mut pieces_at = vec![0u8; grid.end() as usize];
     let mut before: Vec<(u32, u32)> = (0..grid.end()).map(|id| (id, id)).collect();
     for (k, p) in arcs.pieces.iter().enumerate() {
         if stop_at(k, cancel) {
-            break;
+            return Vec::new();
         }
         let next = p.inner.clone().next().unwrap_or(p.ends[1]);
         let last = p.inner.clone().last().unwrap_or(p.ends[0]);
@@ -1133,7 +1154,7 @@ fn loose_ends(
     let mut out = Vec::new();
     for (k, e) in arcs.edges.iter().enumerate() {
         if stop_at(k, cancel) {
-            break;
+            return Vec::new();
         }
         let (a, b) = (at_corner[e.ends.0 as usize], at_corner[e.ends.1 as usize]);
         if a == NONE || b == NONE || groups.of(a) != groups.of(b) {
@@ -1153,7 +1174,8 @@ fn loose_ends(
             edge,
         }));
     }
-    out.sort_unstable_by_key(|e| (e.group, e.condition, e.id));
+    let key = |e: &End| (e.group, e.condition, e.id);
+    sort_by(&mut out, &|a, b| key(a).cmp(&key(b)), cancel);
     out
 }
 

@@ -396,6 +396,9 @@ impl<'a> Drawing<'a> {
         for n in 0..self.parts.len() {
             let unknown_here = std::mem::take(&mut self.parts[n].unknown);
             for condition in 0..self.parts[n].traces.len() {
+                if cancel.is_set() {
+                    return Shape::default();
+                }
                 self.trace((n, condition), 0, |t, list, out| {
                     t.end(std::mem::take(list), &unknown_here, out, cancel);
                 });
@@ -410,6 +413,9 @@ impl<'a> Drawing<'a> {
             shape
                 .curves
                 .extend(part.lines(&all.collect::<Vec<_>>(), &mut self.picture));
+            if cancel.is_set() {
+                return Shape::default();
+            }
             fill.append(part.fill);
             unknown.extend(part.unknown);
         }
@@ -418,6 +424,9 @@ impl<'a> Drawing<'a> {
         }
         shape.curves.shrink_to_fit();
         shape.fill = fill.polygons(&self.picture, cancel);
+        if cancel.is_set() {
+            return Shape::default();
+        }
         shape.unknown = self
             .picture
             .rest(&unknown, cancel)
@@ -455,16 +464,25 @@ impl Part {
     /// The lines its arcs make, once they are all found, those through small
     /// groups of unknown cells too: only the other cells are unknown then.
     fn lines(&mut self, all: &[Probe], picture: &mut Picture) -> Vec<Polyline> {
-        let unproven = self.arcs.unproven.drain(..).map(|u| Unknown {
-            cell: u.cell,
-            ring: u.ring,
-            exists: u
-                .zero
-                .is_some_and(|p| all.iter().all(|c| c.holds_on(&Rect::point(p.x, p.y)))),
-        });
-        self.unknown.extend(unproven);
+        let cancel = &all[0].budget.cancel;
+        self.unknown.reserve(self.arcs.unproven.len());
+        for (k, u) in self.arcs.unproven.drain(..).enumerate() {
+            if stop_at(k, cancel) {
+                return Vec::new();
+            }
+            self.unknown.push(Unknown {
+                cell: u.cell,
+                ring: u.ring,
+                exists: u
+                    .zero
+                    .is_some_and(|p| all.iter().all(|c| c.holds_on(&Rect::point(p.x, p.y)))),
+            });
+        }
         let dots = clusters::cross(all, self, picture);
-        let mut out = lines::join(&picture.grid, &self.arcs.pieces, &all[0].budget.cancel);
+        if cancel.is_set() {
+            return Vec::new();
+        }
+        let mut out = lines::join(&picture.grid, &self.arcs.pieces, cancel);
         out.extend(dots);
         out
     }
