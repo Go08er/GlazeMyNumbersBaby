@@ -44,6 +44,7 @@ fn every_callable_spelling() {
         let note = CallReading {
             span: 0..text.len(),
             separator: name.len() + 2,
+            mixed_point: None,
             alternative: Some(name.len() + 1..name.len() + 4),
         };
         if unary {
@@ -65,11 +66,13 @@ fn every_callable_spelling() {
                 if unary {
                     assert!(read_as(&call(args), comma).is_err(), "{name} {args}");
                 } else {
-                    assert!(
-                        same(&call(args), comma, &call(&args.replace(',', ";")))
-                            .calls
-                            .is_empty()
-                    );
+                    let r = same(&call(args), comma, &call(&args.replace(',', ";")));
+                    let mixed = args == "1,234.5" || comma && args == "1.234,5";
+                    assert_eq!(r.calls.len(), usize::from(mixed), "{name} {args}");
+                    if mixed {
+                        assert_eq!(r.calls[0].mixed_point, call(args).find('.'));
+                        assert_eq!(r.calls[0].alternative.is_some(), variable);
+                    }
                 }
             }
         }
@@ -89,6 +92,7 @@ fn every_callable_spelling() {
                     [CallReading {
                         span: 0..s.len(),
                         separator: name.len() + 4,
+                        mixed_point: None,
                         alternative: None,
                     }]
                 );

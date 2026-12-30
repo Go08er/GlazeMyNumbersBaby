@@ -44,6 +44,9 @@ pub struct CallReading {
     pub span: Range<usize>,
     /// A comma separating arguments.
     pub separator: usize,
+    /// The point in a mixed spelling such as 1,234.5. The comma still
+    /// separates the inputs, including in a fixed pair.
+    pub mixed_point: Option<usize>,
     /// The two adjacent numbers, including their original groups. When
     /// joined, groups after the decimal mark become factors. None for
     /// the only possible split of a list with both kinds of comma.
@@ -128,14 +131,18 @@ impl Parser<'_> {
         // An existing list always wins. Even in a point language a
         // grouped number can warrant showing the split (max(1 000,5)).
         if (min..=max).contains(&(marks.len() + 1)) {
-            if min < max
-                && let Some(i) = marks.iter().copied().find(|&i| can(i))
-            {
+            for &i in marks {
+                let mixed_point = mixed(self.text, self.toks, i, scan.comma);
+                if mixed_point.is_none() && (min == max || !can(i)) {
+                    continue;
+                }
                 scan.calls.push(CallReading {
                     span,
                     separator: at(i),
-                    alternative: Some(self.toks[i - 1].span.start..self.toks[i + 1].span.end),
+                    mixed_point,
+                    alternative: (min < max).then(|| self.toks[i - 1].span.start..self.toks[i + 1].span.end),
                 });
+                break;
             }
             return Ok(());
         }
@@ -154,6 +161,7 @@ impl Parser<'_> {
                     scan.calls.push(CallReading {
                         span,
                         separator: at(i),
+                        mixed_point: None,
                         alternative: None,
                     });
                     Some(i)
@@ -174,6 +182,29 @@ impl Parser<'_> {
         }
         Ok(())
     }
+}
+
+/// A single number on the calculator can look like two graph inputs.
+/// Both languages accept 1,234.5. A comma language also accepts 1.234,5.
+/// This only selects a note, never a decimal join.
+fn mixed(text: &[char], toks: &[Token], i: usize, comma: bool) -> Option<usize> {
+    let (left, mark, right) = (&toks[i - 1], &toks[i], &toks[i + 1]);
+    if !matches!((&left.tok, &right.tok), (Tok::Num(..), Tok::Num(..)))
+        || left.span.end != mark.span.start || mark.span.end != right.span.start
+    {
+        return None;
+    }
+    let start = left.span.start;
+    let end = right.span.end;
+    let point = start + text[start..end].iter().position(|&c| c == '.')?;
+    let at = mark.span.start;
+    let first = at.min(point);
+    let last = at.max(point);
+    (last - first == 4 && (at < point || comma) && start < first && last + 1 < end
+        && text[start..first].iter().all(char::is_ascii_digit)
+        && text[first + 1..last].iter().all(char::is_ascii_digit)
+        && text[last + 1..end].iter().all(char::is_ascii_digit))
+        .then_some(point)
 }
 
 /// A decimal joins two touching ASCII integers, never a point number,
@@ -222,7 +253,7 @@ pub(crate) fn resolve(
 ) -> PResult<Reading> {
     let numbers = |ts: &[Token]| ts.iter().all(|t| matches!(t.tok, Tok::Num(..)));
     if !(text.contains(&';')
-        || opts.decimal_comma && text.contains(&',')
+        || text.contains(&',') && (opts.decimal_comma || text.contains(&'.'))
         || toks.windows(2).any(numbers))
     {
         return Ok(Reading::default());
@@ -259,7 +290,7 @@ pub(crate) fn resolve(
                     grouped = true;
                 }
             }
-            if !opts.decimal_comma && !grouped {
+            if !opts.decimal_comma && !grouped && call.mixed_point.is_none() {
                 continue;
             }
         }

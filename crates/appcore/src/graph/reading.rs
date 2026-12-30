@@ -213,13 +213,27 @@ impl Source<'_> {
 
     fn decimal(&self, call: &CallReading) -> Meaning<'static> {
         let i = call.separator;
+        if let Some(dot) = call.mixed_point {
+            let mut text = self.text.clone();
+            text[i.max(dot)] = '.';
+            text.remove(i.min(dot));
+            return Meaning::Alternative(text.into_iter().collect());
+        }
         Meaning::Alternative(replace(&self.text, i..i + 1, "."))
     }
 
     /// A decimal before another gap makes the entire run a product.
     /// Let the parser see all those gaps again, including any on the
     /// left. Only a final decimal tail can keep the earlier grouping.
-    fn number(&self, span: Range<usize>) -> String {
+    fn number(&self, span: Range<usize>, call: &CallReading) -> String {
+        if let Some(dot) = call.mixed_point {
+            let mark = call.separator.max(dot);
+            let mut digits: String = self.text[span.start..mark].iter()
+                .filter(|c| c.is_ascii_digit()).collect();
+            digits.push(if self.comma { ',' } else { '.' });
+            digits.extend(&self.text[mark + 1..span.end]);
+            return digits;
+        }
         let raw = &self.text[span];
         let product = raw.iter().skip_while(|&&c| c != ',').any(|c| c.is_whitespace());
         raw
@@ -248,13 +262,11 @@ impl Source<'_> {
             {
                 continue;
             }
-            s.push(
-                if c == ',' && self.reading.decimals.binary_search(&i).is_err() {
-                    ';'
-                } else {
-                    c
-                },
-            );
+            s.push(match c {
+                ',' if self.reading.decimals.binary_search(&i).is_err() => ';',
+                '.' if self.comma && self.reading.calls.iter().any(|call| call.mixed_point == Some(i)) => ',',
+                _ => c,
+            });
         }
         s
     }
@@ -271,7 +283,7 @@ impl Source<'_> {
         let mut full = reading.clone();
         let mut summary_edit = None;
         if let Some(alt) = &call.alternative {
-            let number = self.number(alt.clone());
+            let number = self.number(alt.clone(), call);
             let left = self.quote(call.span.start..alt.start);
             let right = self.quote(alt.end..call.span.end);
             let edit = if !self.comma || right.starts_with(';') {
@@ -296,6 +308,7 @@ impl Source<'_> {
             };
             if left == "log("
                 && right == ")"
+                && call.mixed_point.is_none()
                 && !self.text[alt.clone()].iter().any(|c| c.is_whitespace())
                 && let Some((base, value)) = number.split_once(',')
             {
@@ -513,6 +526,19 @@ mod tests {
         assert!(!line("root(8,5,3)+", ',').full.contains("root("));
         assert!(!line("sin -2 500", '.').full.contains("type 2*500"));
         assert!(!line("min 1 000,5", ',').full.contains("min(1000,5)"));
+    }
+
+    #[test]
+    fn a_mixed_spelling_explains_two_arguments_even_for_a_fixed_pair() {
+        for (lang, input, message) in [
+            ('.', "log(1,234.5)", "Read as log(1;234.5). Try log(1234.5)"),
+            (',', "log(1.234,5)", "Read as log(1,234;5). Try log((1234,5))"),
+            (',', "log(1,234.5)", "Read as log(1;234,5). Try log((1234,5))"),
+            ('.', "root(1,234.5)", "Read as root(1;234.5)"),
+            (',', "root(1.234,5)", "Read as root(1,234;5)"),
+        ] {
+            assert_eq!(line(input, lang).full, message, "{input}");
+        }
     }
 
     #[test]
