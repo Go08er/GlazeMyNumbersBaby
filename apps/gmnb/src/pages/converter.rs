@@ -251,6 +251,22 @@ fn name_units(field: &Field, spoken: &Rc<RefCell<HashMap<String, String>>>) {
             // Undo from appcore's history, as DGMNB's unit search
             // (crate::undo).
             search = Some(crate::undo::attach(entry));
+            // GTK's single-click mode also selects on hover. While typing,
+            // scrolling under the pointer must not change the match. A
+            // press gives the row focus before release activates it.
+            let focus = gtk::EventControllerFocus::new();
+            let (button, view) = (dropdown.downgrade(), field.rows.downgrade());
+            focus.connect_contains_focus_notify(move |focus| {
+                let Some(view) = view.upgrade() else { return };
+                view.set_single_click_activate(!focus.contains_focus());
+                if focus.contains_focus()
+                    && let Some(button) = button.upgrade()
+                    && let Some(rows) = view.model().and_downcast::<gtk::SingleSelection>()
+                {
+                    mark_match(&button, &rows);
+                }
+            });
+            entry.add_controller(focus);
             let (popup, rows) = (field.list.downgrade(), field.rows.downgrade());
             entry.connect_activate(move |entry| {
                 let (Some(popup), Some(rows)) = (popup.upgrade(), rows.upgrade()) else {
@@ -293,6 +309,15 @@ fn name_units(field: &Field, spoken: &Rc<RefCell<HashMap<String, String>>>) {
 
 /// GTK can keep a previous search's selection as the list changes.
 /// Mark the chosen unit if it still matches, otherwise the first match.
+fn mark_match(dropdown: &gtk::DropDown, rows: &gtk::SingleSelection) {
+    if rows.n_items() != 0 {
+        let chosen = dropdown.selected_item();
+        let at = (0..rows.n_items()).find(|&i| rows.item(i) == chosen);
+        rows.set_selected(at.unwrap_or(0));
+    }
+}
+
+/// Include currency codes and mark the match whenever the filter changes.
 fn search_units(field: &Field, codes: Rc<[String]>) {
     let Some(rows) = field.rows.model().and_downcast::<gtk::SingleSelection>() else {
         return;
@@ -335,12 +360,9 @@ fn search_units(field: &Field, codes: Rc<[String]>) {
             }
         }
         // Leave GTK's selection alone as it clears the search on close.
-        if query.is_empty() || rows.n_items() == 0 {
-            return;
+        if !query.is_empty() {
+            mark_match(&dropdown, &rows);
         }
-        let chosen = dropdown.selected_item();
-        let at = (0..rows.n_items()).find(|&i| rows.item(i) == chosen);
-        rows.set_selected(at.unwrap_or(0));
     });
 }
 
