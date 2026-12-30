@@ -629,12 +629,17 @@ pub(crate) fn contour_within(
     area: &Area,
     vp: &Viewport,
     opts: &PlotOptions,
+    stripe: bool,
     cancel: &Cancel<'_>,
 ) -> ContourResult {
     let Some((lat, marked)) = lattice_within(f, look, area, vp, opts, cancel) else {
         return ContourResult::missing();
     };
     let doubt = lat.doubt(&marked, cancel);
+    // Near blocks too fine to draw, a few lines in the same open area
+    // can hide a whole band of missed cells. Leave ordinary lines alone.
+    let find_missed =
+        look == Look::Line && (opts.find_missed || stripe && doubt.iter().any(|&d| d > UNCLEAR));
     let mut drawing = Drawing::new(&lat, Some(area));
     for k in (0..marked.len()).filter(|&k| marked[k]) {
         if cancel.is_set() {
@@ -648,7 +653,7 @@ pub(crate) fn contour_within(
         };
         if let Some(rounding) = rounding {
             drawing.block(k, rounding);
-            if opts.find_missed && look == Look::Line && doubt[k] > DOUBTFUL {
+            if find_missed && doubt[k] > DOUBTFUL {
                 drawing.missed(k, area);
             }
         } else {

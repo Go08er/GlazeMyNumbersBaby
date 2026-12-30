@@ -9,7 +9,7 @@ use crate::error::EquationError;
 use crate::functions::TrigUnit;
 use crate::lexer::ParseOptions;
 use crate::plot::{
-    Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot, plot_with, proven, with_guess,
+    Cancel, Meter, Plot, PlotOptions, Plotting, contour_cost, plot_with, proven, with_guess,
 };
 use crate::trace::{TracePoint, nearest_point_in_plot};
 use crate::variable::Variable;
@@ -624,7 +624,13 @@ impl Graph {
 
     /// Geometry of every drawn equation for a viewport.
     pub fn plot(&self, vp: &Viewport) -> Vec<EquationPlot> {
-        self.plot_each(vp, MAX_RELATION_WORK, &Cancel(None), false)
+        self.plot_each(
+            vp,
+            MAX_RELATION_WORK,
+            &Cancel(None),
+            false,
+            !self.quick_plot,
+        )
     }
 
     /// Geometry of every drawn equation, computed on several threads.
@@ -681,19 +687,22 @@ impl Graph {
         cancel: &AtomicBool,
     ) -> Option<Vec<EquationPlot>> {
         let mut graph = self.clone();
+        let c = Cancel(Some(cancel));
         if self.quick_plot {
             // Removing the other equations before plotting would give
             // these relations a different share of the first pass.
             graph.quick_plot = false;
             graph.plot_options.find_missed = true;
-            let mut plots = graph.plot_parallel_cancellable(vp, cancel)?;
+            let mut plots = graph.plot_each(vp, MAX_RELATION_WORK, &c, true, false);
+            if c.is_set() {
+                return None;
+            }
             plots.retain(|p| ids.contains(&p.id));
             return Some(plots);
         }
-        let c = Cancel(Some(cancel));
         graph.entries.retain(|e| ids.contains(&e.id));
         graph.plot_options.relation_max_work = MAX_RELATION_WORK_AGAIN;
-        let plots = graph.plot_each(vp, MAX_RELATION_WORK_AGAIN, &c, true);
+        let plots = graph.plot_each(vp, MAX_RELATION_WORK_AGAIN, &c, true, true);
         (!c.is_set()).then_some(plots)
     }
 
@@ -710,16 +719,19 @@ impl Graph {
         if self.quick_plot {
             graph.to_mut().quick_plot = false;
         }
-        let plots = graph.plot_parallel_with(vp, &Cancel(Some(&meter)));
+        let c = Cancel(Some(&meter));
+        let plots = graph.plot_each(vp, MAX_RELATION_WORK, &c, true, !self.quick_plot);
         (meter.spent() <= work).then_some(plots)
     }
 
     fn plot_parallel_with(&self, vp: &Viewport, cancel: &Cancel<'_>) -> Vec<EquationPlot> {
-        self.plot_each(vp, MAX_RELATION_WORK, cancel, true)
+        self.plot_each(vp, MAX_RELATION_WORK, cancel, true, !self.quick_plot)
     }
 
     /// Every plot, each on a thread of its own if `parallel`, which changes
     /// nothing else.
+    /// `stripe`: with checking off the apps fill the unclear areas even
+    /// when the inline plot or the second pass uses the usual work budget.
     ///
     /// Proven relations share `most` ([`MAX_RELATION_WORK`]). Each gets an
     /// equal part first, and those it wasn't enough for share what the
@@ -734,6 +746,7 @@ impl Graph {
         most: usize,
         cancel: &Cancel<'_>,
         parallel: bool,
+        stripe: bool,
     ) -> Vec<EquationPlot> {
         let most = if self.quick_plot {
             QUICK_RELATION_WORK
@@ -758,7 +771,7 @@ impl Graph {
                     p.go_on(part.min(opts.relation_max_work));
                     Pending::Shares(p)
                 }
-                None => Pending::Ready(plot_with(c, vp, opts, &cancel)),
+                None => Pending::Ready(plot_with(c, vp, opts, stripe, &cancel)),
             }
         });
         // (A round after which as many are unfinished as before has used
@@ -793,7 +806,7 @@ impl Graph {
                 let found = p.finish(budget.min(opts.relation_max_work));
                 let limited = self.quick_plot && (limited || found.has_missing_data);
                 (
-                    with_guess(found, c, vp, opts, &Cancel(Some(meter))),
+                    with_guess(found, c, vp, opts, stripe, &Cancel(Some(meter))),
                     limited,
                 )
             }
@@ -813,7 +826,13 @@ impl Graph {
 
     /// Geometry of one equation.
     pub fn plot_equation(&self, id: EquationId, vp: &Viewport) -> Option<Plot> {
-        Some(plot(self.compiled(id)?, vp, &self.options_for_plot()))
+        Some(plot_with(
+            self.compiled(id)?,
+            vp,
+            &self.options_for_plot(),
+            !self.quick_plot,
+            &Cancel(None),
+        ))
     }
 
     /// For `y = f(x)`: f at `x` (and for `x = g(y)`: g at `y`).
@@ -1329,7 +1348,7 @@ mod tests {
             }
             let mut before = f64::INFINITY;
             for budget in budgets.map(|b| b * 1_000_000) {
-                let plots = g.plot_each(&vp, budget, &Cancel(None), true);
+                let plots = g.plot_each(&vp, budget, &Cancel(None), true, true);
                 let area = |p: &EquationPlot| crate::plot::total_area(&p.plot.unknown);
                 let unknown: f64 = plots.iter().map(area).sum();
                 let proof = |p: &EquationPlot| p.work - p.plot.guess.work;

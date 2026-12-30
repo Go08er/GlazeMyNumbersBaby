@@ -30,9 +30,9 @@ pub struct Guess {
     pub unclear: Vec<Polyline>,
     /// Closed polygons that a curve passes through and `curves` don't show:
     /// it is finer there than samples are apart, but covers too little for it
-    /// to be `unclear` (the tips of `y² = 25sin(4/x)`). If they are very many,
-    /// with what is between them, or none. Only looked for with
-    /// [`PlotOptions::find_missed`].
+    /// to obscure the whole block (the tips of `y² = 25sin(4/x)`). If very
+    /// many, with what is between them, or none. Kept separately with
+    /// [`PlotOptions::find_missed`], otherwise striped beside unclear blocks.
     pub missed: Vec<Polyline>,
     /// The work it took, in the units of [`PlotOptions::max_work`]: the
     /// proof's budget doesn't pay for it.
@@ -52,13 +52,14 @@ impl Guess {
 ///
 /// Its work is told to `cancel` and to [`Guess::work`], but isn't part of
 /// [`PlotOptions::relation_max_work`]. [`PlotOptions::implicit_max_refined`]
-/// bounds its cells, but not what [`PlotOptions::find_missed`] asks in each:
+/// bounds its cells, but not what the search for missed lines asks in each:
 /// only `cancel` stops that.
 pub(crate) fn with_guess(
     mut plot: Plot,
     eq: &CompiledEquation,
     vp: &Viewport,
     opts: &PlotOptions,
+    stripe: bool,
     cancel: &Cancel<'_>,
 ) -> Plot {
     if plot.unknown.is_empty() || !plot.leaves_out(vp) {
@@ -70,14 +71,31 @@ pub(crate) fn with_guess(
     let within = Area::new(&plot.unknown, size.1, cancel);
     let mut guess = match &eq.form {
         CompiledForm::Implicit { f, rel, .. } => {
-            let mut guess = of_lines(f.cost(), &alternatives(rel), &within, vp, opts, cancel);
+            let mut guess = of_lines(
+                f.cost(),
+                &alternatives(rel),
+                &within,
+                vp,
+                opts,
+                stripe,
+                cancel,
+            );
             let thin = plot.unknown.iter().filter(|a| is_thin_strip(a, size, vp));
             guess.unclear.extend(thin.cloned());
             guess
         }
         CompiledForm::Inequality { field, strict, .. } => {
             let look = Look::Region { strict: *strict };
-            contour_within(Sampled::typed(field), look, &within, vp, opts, cancel).into()
+            contour_within(
+                Sampled::typed(field),
+                look,
+                &within,
+                vp,
+                opts,
+                false,
+                cancel,
+            )
+            .into()
         }
         CompiledForm::Explicit { .. } => Guess::default(),
     };
@@ -86,6 +104,11 @@ pub(crate) fn with_guess(
     let lines = has_lines.then_some(&proven);
     let silent = silent(&plot.unknown, &guess, lines, &within, vp, cancel);
     guess.unclear.extend(silent);
+    // A missed cell mustn't tell `silent` that the rest of its area
+    // has a line. Without checking these cells are filled separately.
+    if stripe && !opts.find_missed {
+        guess.unclear.append(&mut guess.missed);
+    }
     guess.curves = without(&proven, &guess.curves, size, cancel);
     guess.curves.retain(|line| is_seen(line, size));
     if !cancel.is_set() {
@@ -129,6 +152,7 @@ fn of_lines(
     within: &Area,
     vp: &Viewport,
     opts: &PlotOptions,
+    stripe: bool,
     cancel: &Cancel<'_>,
 ) -> Guess {
     let costs: Vec<usize> = looked_for.iter().map(Sampled::cost).collect();
@@ -139,7 +163,7 @@ fn of_lines(
     let mut out = Guess::default();
     let mut crowded = Vec::new();
     for f in looked_for {
-        let found = contour_within(*f, Look::Line, within, vp, &opts, cancel);
+        let found = contour_within(*f, Look::Line, within, vp, &opts, stripe, cancel);
         out.curves.extend(found.curves);
         out.fill.extend(found.fill);
         out.unclear.extend(found.unclear);
@@ -151,8 +175,10 @@ fn of_lines(
     if too_many(&out.missed) {
         out.missed = crowded;
     }
-    // (Still so if the field's domain has a gap in each block.)
-    if too_many(&out.missed) {
+    // Still too many after grouping, e.g. where every block has
+    // a gap in the domain. The optional fill can go, but dropping
+    // the stripes would leave a gap without its mark.
+    if opts.find_missed && too_many(&out.missed) {
         out.missed = Vec::new();
     }
     out
@@ -718,7 +744,7 @@ mod tests {
 
     fn guess_at(text: &str, vp: &Viewport, areas: &[Polyline], opts: &PlotOptions) -> Guess {
         let found = nothing_known(areas);
-        with_guess(found, &compiled(text), vp, opts, &Cancel(None)).guess
+        with_guess(found, &compiled(text), vp, opts, true, &Cancel(None)).guess
     }
 
     fn at(x: f64, y: f64) -> Point {
@@ -973,7 +999,7 @@ mod tests {
                 let mut vp = view();
                 vp.pan_pixels(dx, dy);
                 let found = nothing_known(&[whole()]);
-                with_guess(found, &eq, &vp, &opts(), &Cancel(None)).guess
+                with_guess(found, &eq, &vp, &opts(), true, &Cancel(None)).guess
             };
             let here = from(0.0, 0.0);
             assert!(pieces(&here.curves).len() > 1000, "{text}");
@@ -1016,7 +1042,7 @@ mod tests {
             let (x, y) = (3.0 + side, 4.0 - side);
             let area = vec![at(3.0, y), at(x, y), at(x, 4.0), at(3.0, 4.0)];
             let found = nothing_known(&[area]);
-            let guess = with_guess(found, &eq, &view(), &opts(), &Cancel(None)).guess;
+            let guess = with_guess(found, &eq, &view(), &opts(), true, &Cancel(None)).guess;
             assert_eq!(guess.is_empty(), !seen, "{side}");
         }
     }
@@ -1056,7 +1082,8 @@ mod tests {
         ] {
             let mut plot = nothing_known(&[whole()]);
             plot.curves = vec![vec![proven.0, proven.1]];
-            let guess = with_guess(plot, &compiled(text), &view(), &opts(), &Cancel(None)).guess;
+            let eq = compiled(text);
+            let guess = with_guess(plot, &eq, &view(), &opts(), true, &Cancel(None)).guess;
             let is = crate::plot::total_length(&guess.curves);
             assert!((is - left).abs() < 0.2, "{text}, {proven:?}: {is}");
             assert_eq!(guess.curves.len(), pieces, "{text}, {proven:?}");
@@ -1151,7 +1178,9 @@ mod tests {
                 0.0,
             ),
         ] {
-            let plain = guess_in(text, &[whole()], &opts());
+            let plot = nothing_known(&[whole()]);
+            let eq = compiled(text);
+            let plain = with_guess(plot, &eq, &view(), &opts(), false, &Cancel(None)).guess;
             let asked = guess_in(text, &[whole()], &ask);
             let share = crate::plot::total_area(&asked.missed) / 256.0;
             assert!((least..=most).contains(&share), "{text}: {share}");
@@ -1282,7 +1311,7 @@ mod tests {
                 flat: Some(&field),
                 ..Sampled::typed(field.program())
             };
-            let raw = of_lines(typed.cost(), &[typed], &within, &vp, &opts, &cancel);
+            let raw = of_lines(typed.cost(), &[typed], &within, &vp, &opts, true, &cancel);
             assert!(
                 share(&raw.fill) < 0.05 && share(&raw.unclear) > 0.9,
                 "{text}"
@@ -1389,7 +1418,7 @@ mod tests {
             let watch = Watch::default();
             let found = nothing_known(&areas);
             let cancel = Cancel(Some(&watch));
-            let guess = with_guess(found, &eq, &vp, &opts(), &cancel).guess;
+            let guess = with_guess(found, &eq, &vp, &opts(), true, &cancel).guess;
             assert!(!guess.curves.is_empty(), "{text}");
             watch.is_set();
             let most = watch.most.into_inner();
@@ -1458,7 +1487,7 @@ mod tests {
             let meter = Meter::new(Cancel(None), usize::MAX);
             let cancel = Cancel(Some(&meter));
             let within = Area::new(&[whole()], smallest_cell(&view()).1, &cancel);
-            of_lines(typed, looked_for, &within, &view(), &opts, &cancel);
+            of_lines(typed, looked_for, &within, &view(), &opts, true, &cancel);
             meter.spent() as f64
         };
         let (one, other, both) = (work(&all[..1]), work(&all[1..]), work(&all));
@@ -1493,7 +1522,7 @@ mod tests {
             };
             let found = nothing_known(&[whole()]);
             let cancel = Cancel(Some(&stop));
-            let guess = with_guess(found, eq, &view(), &opts(), &cancel).guess;
+            let guess = with_guess(found, eq, &view(), &opts(), true, &cancel).guess;
             (guess.is_empty(), stop.asked.into_inner())
         };
         let (empty, all) = asked_until(usize::MAX);

@@ -89,7 +89,7 @@ pub struct PlotOptions {
     /// between the relations plotted together. The cells of a guess
     /// ([`Plot::guess`]) are made to fit it too: all those in unknown areas,
     /// whatever their sign, are about so many. That doesn't bound their work
-    /// with [`PlotOptions::find_missed`], which may evaluate the field at up
+    /// looking for missed cells, which may evaluate the field at up
     /// to 16 points more in each, and 48 more on the way to a zero.
     pub implicit_max_refined: f64,
     /// How implicit relations and inequality regions without an isolated
@@ -104,8 +104,8 @@ pub struct PlotOptions {
     /// [`crate::Graph`] share [`crate::graph::MAX_RELATION_WORK`], and none
     /// gets more than this.
     pub relation_max_work: usize,
-    /// Look for what a guess at a curve doesn't show of it
-    /// ([`Guess::missed`]).
+    /// Look for missed cells even away from striped blocks and report
+    /// them separately ([`Guess::missed`]).
     pub find_missed: bool,
 }
 
@@ -196,7 +196,7 @@ impl Plot {
 
 /// Computes the geometry of a compiled equation for a viewport.
 pub fn plot(eq: &CompiledEquation, vp: &Viewport, opts: &PlotOptions) -> Plot {
-    plot_with(eq, vp, opts, &Cancel(None))
+    plot_with(eq, vp, opts, true, &Cancel(None))
 }
 
 /// [`plot`], polling `cancel`: returns `None` soon after the flag becomes
@@ -208,7 +208,7 @@ pub fn plot_cancellable(
     cancel: &AtomicBool,
 ) -> Option<Plot> {
     let c = Cancel(Some(cancel));
-    let p = plot_with(eq, vp, opts, &c);
+    let p = plot_with(eq, vp, opts, true, &c);
     (!c.is_set()).then_some(p)
 }
 
@@ -384,6 +384,7 @@ pub(crate) fn plot_with(
     eq: &CompiledEquation,
     vp: &Viewport,
     opts: &PlotOptions,
+    stripe: bool,
     cancel: &Cancel<'_>,
 ) -> Plot {
     if !vp.is_sane() {
@@ -394,7 +395,7 @@ pub(crate) fn plot_with(
     }
     if let Some((r, strict)) = proven(eq, vp, opts) {
         let found = relation::plot(r, strict, vp, opts, cancel);
-        return with_guess(found, eq, vp, opts, cancel);
+        return with_guess(found, eq, vp, opts, stripe, cancel);
     }
     match &eq.form {
         CompiledForm::Explicit { axis, f, iv } => {

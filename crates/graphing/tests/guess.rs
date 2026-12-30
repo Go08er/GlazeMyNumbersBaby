@@ -309,6 +309,25 @@ fn distance(lines: &[Polyline], p: Point) -> f64 {
     pieces.map(|w| to(w[0], w[1])).fold(f64::INFINITY, f64::min)
 }
 
+/// Beside the striped blocks, the curve still passes through cells
+/// where the four corners all have the same sign.
+#[test]
+fn a_gap_beside_a_striped_block_is_marked() {
+    let text = "exp(sin(x)+cos(y))=sin(exp(x+y))";
+    let mut g = graph(&[text], 8_000_000);
+    let marked = g.plot(&view()).remove(0).plot.guess;
+    g.set_plot_options(PlotOptions {
+        relation_max_work: 8_000_000,
+        find_missed: true,
+        ..PlotOptions::default()
+    });
+    let mut separate = g.plot(&view()).remove(0).plot.guess;
+    assert!(!separate.missed.is_empty() && !separate.unclear.is_empty());
+    separate.unclear.append(&mut separate.missed);
+    assert_eq!(marked.unclear.len(), separate.unclear.len());
+    assert!(marked.unclear == separate.unclear);
+}
+
 #[test]
 fn a_line_along_the_edge_of_its_domain_is_guessed_at() {
     // (Each is nearer to the edge than samples are to each other.)
