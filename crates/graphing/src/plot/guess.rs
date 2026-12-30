@@ -62,7 +62,9 @@ pub(crate) fn with_guess(
     stripe: bool,
     cancel: &Cancel<'_>,
 ) -> Plot {
-    if plot.unknown.is_empty() || !plot.leaves_out(vp) {
+    // A grid marks its edge strips itself. Sampling cannot decide on
+    // which side of the view's edge a zero lies.
+    if plot.unknown.is_empty() || !plot.leaves_out(vp) || !plot.guess.unclear.is_empty() {
         return plot;
     }
     let meter = Meter::new(*cancel, usize::MAX);

@@ -457,6 +457,60 @@ fn a_grid_of_excluded_lines_leaves_no_empty_area() {
     }
 }
 
+/// A zero at either x edge (±220π) or the top (295π) used to leave
+/// gaps far inside the view. Only those edges need a mark.
+#[test]
+fn a_grid_with_a_zero_at_the_edge_keeps_its_interior() {
+    let mut graph = Graph::new();
+    graph.add_equation("(sin(x)*sin(y))^2>0");
+    for (x, top, y, vertical, horizontal) in [
+        (
+            691.1503837897545,
+            927.8753476155015,
+            535.6575074398669,
+            439,
+            591,
+        ),
+        (
+            693.8893903907228,
+            926.769832808989,
+            541.9533569672893,
+            441,
+            590,
+        ),
+    ] {
+        let v = Viewport::new(-x, x, -927.8753476155015, top, 516., 690.);
+        let p = graph.plot(&v).pop().unwrap().plot;
+        assert!(p.boundary_dashed && p.leaves_out(&v));
+        assert_eq!(p.guess.unclear, p.unknown);
+        assert!(p.guess.fill.is_empty() && p.guess.curves.is_empty());
+        assert_eq!(p.curves.len(), vertical + horizontal);
+        let upright = p.curves.iter().filter(|l| l[0].x == l[1].x).count();
+        assert_eq!(upright, vertical);
+        assert_eq!(p.fill.len(), 1);
+        let body = &p.fill[0];
+        assert!(body[0].x < -278. && -278. < body[2].x);
+        assert!(body[0].y < y && y < body[2].y);
+        // Each strip ends exactly where the certain rectangle starts.
+        let check = |a: f64, b: f64, step: f64| assert!(a < b && b - a < step);
+        match p.unknown.as_slice() {
+            [left, right] if vertical == 439 => {
+                assert_eq!((left[0].x, right[2].x), (-x, x));
+                assert_eq!((left[2].x, right[0].x), (body[0].x, body[2].x));
+                check(-x, body[0].x, v.x_per_px());
+                check(body[2].x, x, v.x_per_px());
+            }
+            [upper] if horizontal == 590 => {
+                assert_eq!((upper[0].y, upper[2].y), (body[2].y, top));
+                check(body[2].y, top, v.y_per_px());
+            }
+            _ => panic!("wrong edges at {x}, {top}"),
+        }
+        let area = clip_area(&p.fill, &v) + clip_area(&p.unknown, &v);
+        assert!((area / (v.x_per_px() * v.y_per_px()) - 516. * 690.).abs() < 0.01);
+    }
+}
+
 /// Guards against filling behind a guess, losing the dashed exclusions,
 /// or dropping a domain condition next to them.
 #[test]

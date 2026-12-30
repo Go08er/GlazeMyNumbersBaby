@@ -395,8 +395,8 @@ struct Grid {
 
 impl Grid {
     /// Draw each line once, straight through every crossing. The lines
-    /// have no width, so the fill is a single rectangle. If any line
-    /// cannot be placed, keep the usual search with all its alternatives.
+    /// have no width, so the fill is a single rectangle. A zero that
+    /// might be just outside the view leaves only its edge strip open.
     fn draw(&self, plotting: &mut Plotting<'_>, budget: usize) -> bool {
         let v = plotting.vp;
         let x = Interval::new(v.x_min, v.x_max);
@@ -414,6 +414,11 @@ impl Grid {
         if n > budget / search::JOIN {
             return false;
         }
+        let mut inside = super::guess::Part {
+            x: (v.x_min, v.x_max),
+            y: (v.y_min, v.y_max),
+        };
+        let mut unknown = Vec::new();
         let mut lines = Vec::new();
         for (k, (axis, at)) in xs
             .map(|a| (Axis::X, a))
@@ -426,8 +431,32 @@ impl Grid {
             plotting.spent += search::JOIN;
             plotting.cancel.spend(search::JOIN);
             let (range, tol) = if axis == Axis::X { (x, tx) } else { (y, ty) };
-            if at.width() > tol || !at.subset(range) {
+            if at.width() > tol {
                 return false;
+            }
+            if !at.subset(range) {
+                if at.intersect(range).is_empty() {
+                    continue;
+                }
+                // Cut from what remains so two strips never overlap at a
+                // corner. Even a touch gets one representable step inside.
+                let mut strip = inside;
+                let (keep, edge) = match axis {
+                    Axis::X => (&mut inside.x, &mut strip.x),
+                    Axis::Y => (&mut inside.y, &mut strip.y),
+                };
+                if at.lo() < range.lo() {
+                    edge.1 = at.hi().max(range.lo().next_up());
+                    keep.0 = edge.1;
+                } else {
+                    edge.0 = at.lo().min(range.hi().next_down());
+                    keep.1 = edge.0;
+                }
+                if keep.0 >= keep.1 {
+                    return false;
+                }
+                unknown.push(strip.outline());
+                continue;
             }
             let a = at.mid();
             lines.push(match axis {
@@ -436,12 +465,9 @@ impl Grid {
             });
         }
         plotting.out.curves = lines;
-        plotting.out.fill.push(vec![
-            Point::new(v.x_min, v.y_min),
-            Point::new(v.x_max, v.y_min),
-            Point::new(v.x_max, v.y_max),
-            Point::new(v.x_min, v.y_max),
-        ]);
+        plotting.out.fill.push(inside.outline());
+        plotting.out.guess.unclear = unknown.clone();
+        plotting.out.unknown = unknown;
         plotting.spent += search::JOIN;
         plotting.cancel.spend(search::JOIN);
         plotting.stage = Stage::Done;
