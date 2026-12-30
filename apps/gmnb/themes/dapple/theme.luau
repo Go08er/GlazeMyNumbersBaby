@@ -233,6 +233,10 @@ local function style(ctx: Ctx): Style
 	-- (Under the pointer a deep leaf gets deeper, but one that is all but black
 	-- can't: it gets lighter.)
 	local turned = if deep_leaf and gmnb.luminance(leaf) >= 0.03 then black else white
+	-- Near white there is no light left to add. Go part of the way to
+	-- the pressed colour, and outline the chosen tab against the wall.
+	local pale = not dark and gmnb.luminance(leaf) > 0.8
+	local over_leaf = if pale then mix(leaf, black, 0.08) else mix(leaf, turned, 0.12)
 	local dim = legible(mix(ink, wall, math.max(0.04, 0.26 - 0.4 * see)), if dark then wall else under, 4.6)
 	local faint = mix(ink, wall, 0.48)
 
@@ -332,6 +336,7 @@ local function style(ctx: Ctx): Style
 		chosen_leaf, on_chosen = legible(mix(here.leaf, if dark then here.shade else white, if dark then 0.52 else 0.5), ink, 4.7), ink
 	end
 	local picked: State = { background = chosen_leaf, color = on_chosen }
+	local tab: State = if pale then { background = chosen_leaf, color = on_chosen, shadow = { { inset = true, spread = 2, color = leaf_text } } } else picked
 	-- By night what can be chosen sinks when it is pressed, as a key does: more
 	-- light on the leaf would come too near to its label.
 	local tap: State = { overlay = if dark then weight else alpha(ink, 0.13) }
@@ -426,7 +431,7 @@ local function style(ctx: Ctx): Style
 		icon_button = { checked = chosen, radius = LOW_CORNER },
 		text_button = { font = face(13.5, 640), padding = { 0, 4 }, checked = picked, active = tap },
 		flyout_button = { font = face(13.5, 640) },
-		segmented = { gap = 4, item = { background = stone, checked = picked, active = tap, font = face(14, 640) } },
+		segmented = { gap = 4, item = { background = stone, checked = tab, active = tap, font = face(14, 640) } },
 		button = { background = second, padding = { 0, 12 } },
 		field = { background = if dark then mix(wall, black, 0.3) else white, border = { width = 1, color = line }, focus = { border = { width = 2, color = leaf_text } }, selection = alpha(leaf, 0.34) },
 		switch = { off = legible(line, surface, 1.9), on = leaf, knob = white, knob_on = on_leaf },
@@ -456,7 +461,7 @@ local function style(ctx: Ctx): Style
 			number = { background = stone, color = ink, font = face(28, 480), shadow = proud, hover = { background = stone_over }, active = press },
 			func = { background = shaded, color = ink, font = face(20, 520), shadow = proud, hover = { background = shaded_over }, active = press },
 			operator = { background = tinted, color = sign, font = face(38, 600), shadow = proud, hover = { background = tinted_over }, active = press },
-			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = mix(leaf, turned, 0.12) }, active = { background = if deep_leaf then mix(leaf, turned, 0.28) else mix(leaf, black, 0.14), shadow = sunk, transition = { background = 0, shadow = 0 } } },
+			equals = { background = leaf, color = on_leaf, font = face(42, 620), shadow = proud, hover = { background = over_leaf }, active = { background = if deep_leaf then mix(leaf, turned, 0.28) else mix(leaf, black, 0.14), shadow = sunk, transition = { background = 0, shadow = 0 } } },
 			-- (Two whole pixels: on fewer, a minus never gets its full colour.)
 			icon = { size = 22, stroke = 2 },
 			-- (The leaf twice, as the slab and as a sheet over all of it: the first
@@ -483,7 +488,7 @@ local function style(ctx: Ctx): Style
 			background = stone,
 			radius = 22,
 			padding = 10,
-			tabs = { gap = 4, item = { checked = picked, active = tap } },
+			tabs = { gap = 4, item = { checked = tab, active = tap } },
 			sheet = { background = surface, border = false, shadow = afloat, radius = 22, padding = { 24, 10, 10, 10 } },
 			row = { radius = CORNER },
 			expression = { color = dim_sign, shadow = raised },
@@ -675,7 +680,7 @@ return {
 	name = "Dapple",
 	description = "A calculator in the shade of a tree, its leaves in a gentle breeze. Keys stir them, and a result shakes one loose. Only their shadow is ever seen, always behind the numbers.",
 	author = "GMNB",
-	version = "1.3",
+	version = "1.4",
 	fonts = { "fonts/YsabeauOffice.ttf" },
 	credits = { { title = "Ysabeau Office typeface", file = "fonts/OFL-YsabeauOffice.txt" } },
 	options = options,
