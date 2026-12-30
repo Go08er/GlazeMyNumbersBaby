@@ -58,6 +58,10 @@ struct Picker {
 }
 
 impl Picker {
+    fn row(&self, unit: i32) -> ui::Id {
+        id(("unit", self.which, unit))
+    }
+
     fn matches(&self, search: &str) -> impl Iterator<Item = &UnitInfo> {
         let q = search.trim().to_lowercase();
         self.units.iter().filter(move |u| {
@@ -185,16 +189,25 @@ impl ConvPage {
                 )));
             });
         if let Err(e) = spawned {
-            self.currency_fetched(Err(unitconv::CurrencyError::Http(e.to_string())));
+            self.currency_fetched(Err(unitconv::CurrencyError::Http(e.to_string())), &mut None);
         }
     }
 
     pub fn currency_fetched(
         &mut self,
         result: Result<unitconv::CurrencySnapshot, unitconv::CurrencyError>,
+        focus: &mut Option<ui::Id>,
     ) {
         self.fetching = false;
         self.vm.finish_currency_fetch(result);
+        // Keep the list as opened, but give the keys back to Search if
+        // the focused currency can no longer be chosen.
+        if let (Some(picker), Some(on)) = (&self.picker, *focus)
+            && let Some(row) = picker.units.iter().find(|u| picker.row(u.id) == on)
+            && !self.vm.units().iter().any(|u| u.id == row.id)
+        {
+            *focus = Some(search_id());
+        }
     }
 
     pub fn update(&mut self, m: Msg, cx: &mut Cx) {
@@ -298,8 +311,7 @@ impl ConvPage {
             return false;
         }
         let rows: Vec<i32> = picker.matches(&self.search.text).map(|u| u.id).collect();
-        let row = |u: i32| id(("unit", picker.which, u));
-        let at = rows.iter().position(|&u| focus == Some(row(u)));
+        let at = rows.iter().position(|&u| focus == Some(picker.row(u)));
         let searching = focus == Some(search_id());
         let to = match (key, at) {
             (Named::Down, Some(at)) => at + 1,
@@ -318,7 +330,7 @@ impl ConvPage {
             _ => return false,
         };
         if let Some(&u) = rows.get(to) {
-            *cx.focus = Some(row(u));
+            *cx.focus = Some(picker.row(u));
             self.to_show = Some(to);
         }
         true
@@ -772,19 +784,21 @@ impl ConvPage {
         let list = list.take_top(list.h).0.inset_xy(0.0, mc::LIST_INNER_PAD_Y);
         let items: Vec<_> = picker.matches(&self.search.text).collect();
         let sid = id(("unit-scroll", which));
-        // Draw the first match in this frame, even if the old list was
-        // scrolled to the end. Enter already takes it.
-        if self.to_show == Some(0) {
-            f.scrolls.entry(sid).or_default().offset = 0.0;
-        }
-        let off = f.scroll_begin(sid, list, "Units");
         let row_h = mc::UNIT_ROW_STEP;
+        let content = items.len() as f32 * row_h;
+        // Bring the new focus into view before collecting this frame's
+        // rows. Otherwise a jump to Home or End looks like a lost row.
         if let Some(pos) = self.to_show.take() {
+            let scroll = f.scrolls.entry(sid).or_default();
+            scroll.view = list.h;
+            scroll.content = content;
             f.reveal(sid, pos as f32 * row_h, (pos as f32 + 1.0) * row_h);
         }
+        let off = f.scroll_begin(sid, list, "Units");
         f.arrows(Some(Arrows::List(sid)));
-        let first = (off / row_h).floor().max(0.0) as usize;
-        let last = ((off + list.h) / row_h).ceil() as usize + 1;
+        // Only rows that intersect the view can take Enter or keep focus.
+        let first = ((off + mc::UNIT_ROW_GAP) / row_h).floor() as usize;
+        let last = ((off + list.h) / row_h).ceil() as usize;
         for (i, unit) in items.iter().enumerate().take(last).skip(first) {
             let row = Rect::new(
                 list.x,
@@ -794,7 +808,7 @@ impl ConvPage {
             );
             let sel = Some(unit.id) == picker.chosen;
             f.row(
-                id(("unit", which, unit.id)),
+                picker.row(unit.id),
                 row,
                 msg(Msg::Pick(which, unit.id)),
                 sel,
@@ -829,7 +843,7 @@ impl ConvPage {
                 n.live = true;
             }
         }
-        f.scroll_end(sid, list, items.len() as f32 * row_h);
+        f.scroll_end(sid, list, content);
     }
 
     /// Enter keeps the chosen unit on an empty search. With text, pick
@@ -973,7 +987,7 @@ mod tests {
             .unwrap();
         euro.rate *= 2.0;
         assert!(page.vm.start_currency_refresh());
-        page.currency_fetched(Ok(rates));
+        page.currency_fetched(Ok(rates), &mut None);
         assert_ne!(page.vm.value2_automation_name(), before.label);
         assert!(result(&mut page).is_none());
         assert!(page.close_popup());
@@ -1036,7 +1050,7 @@ mod tests {
         page.field_changed(search_id());
         assert_eq!(first(&mut page), "Australia Dollar");
         assert!(page.vm.start_currency_refresh());
-        page.currency_fetched(Ok(rates_without("AUD")));
+        page.currency_fetched(Ok(rates_without("AUD")), &mut None);
         assert_eq!(first(&mut page), "Australia Dollar");
         let mut focus = Some(search_id());
         page.activate_search(&mut focus);
@@ -1049,14 +1063,33 @@ mod tests {
         page.field_changed(search_id());
         assert_eq!(first(&mut page), "Bahamas Dollar");
         assert!(page.vm.start_currency_refresh());
-        page.currency_fetched(Ok(unitconv::CurrencySnapshot::bundled()));
+        page.currency_fetched(Ok(unitconv::CurrencySnapshot::bundled()), &mut focus);
         page.activate_search(&mut focus);
         assert!(!page.picker_open());
         assert_eq!(page.vm.unit1().unwrap().abbreviation, "BSD");
     }
 
-    /// The focused row stays visible and takes the arrow keys even if its
-    /// currency is gone. Only a currency with a rate can be chosen.
+    #[test]
+    fn scrolling_the_focused_row_away_gives_search_the_arrows() {
+        let mut page = currencies_open();
+        let mut scrolls = std::collections::HashMap::new();
+        let sid = id(("unit-scroll", 1u8));
+        let (_, chosen) = typed_at(&mut page, search_id(), "down");
+        drawn_with(&mut page, 300, 400, &mut scrolls);
+        drawn_with(&mut page, 300, 400, &mut scrolls);
+        // Just past the bottom edge, then well out of view.
+        let offset = scrolls[&sid].drawn;
+        for top in [offset - mc::UNIT_ROW_STEP, 0.0] {
+            scrolls.get_mut(&sid).unwrap().offset = top;
+            let hits = drawn_with(&mut page, 300, 400, &mut scrolls).2;
+            let back = ui::focus_gone(&hits, chosen, Some(search_id()));
+            assert_eq!(back, Some(search_id()));
+            assert_eq!(typed_at(&mut page, back.unwrap(), "down").1, chosen);
+            drawn_with(&mut page, 300, 400, &mut scrolls);
+        }
+    }
+
+    /// The row stays visible. If its rate goes, Search gets the focus.
     #[test]
     fn new_rates_leave_the_open_list_its_currencies() {
         for (new, chosen) in [("XXX", "AUD"), ("AUD", "USD")] {
@@ -1066,11 +1099,12 @@ mod tests {
             let picker = page.picker.as_ref().unwrap();
             let australia = picker.matches(&page.search.text).next().unwrap().id;
             let row = id(("unit", 1u8, australia));
-            assert_eq!(typed_at(&mut page, search_id(), "down"), (true, Some(row)));
+            let (_, mut focus) = typed_at(&mut page, search_id(), "down");
+            assert_eq!(focus, Some(row));
             assert!(page.vm.start_currency_refresh());
-            page.currency_fetched(Ok(rates_without(new)));
+            page.currency_fetched(Ok(rates_without(new)), &mut focus);
             assert_eq!(first_row(drawn(&mut page, 760, 700).1).id, row);
-            assert_eq!(typed_at(&mut page, row, "up"), (true, Some(search_id())));
+            assert_eq!(focus, Some(if new == "AUD" { search_id() } else { row }));
 
             let (mut toasts, mut focus) = (Vec::new(), Some(row));
             let mut cx = Cx {
@@ -1093,7 +1127,7 @@ mod tests {
         for new in ["XXX", "AUD"] {
             let mut page = currencies_open();
             assert!(page.vm.start_currency_refresh());
-            page.currency_fetched(Ok(rates_without(new)));
+            page.currency_fetched(Ok(rates_without(new)), &mut None);
             let held = &page.picker.as_ref().unwrap().units;
             for unit in page.vm.units() {
                 if let Some(row) = held.iter().find(|row| row.id == unit.id) {
@@ -1216,7 +1250,8 @@ mod tests {
     }
 
     fn drawn(page: &mut ConvPage, w: u32, h: u32) -> (f32, Vec<ui::Node>) {
-        drawn_with(page, w, h, &mut std::collections::HashMap::new())
+        let (hidden, nodes, _) = drawn_with(page, w, h, &mut std::collections::HashMap::new());
+        (hidden, nodes)
     }
 
     fn drawn_with(
@@ -1224,7 +1259,7 @@ mod tests {
         w: u32,
         h: u32,
         scrolls: &mut std::collections::HashMap<ui::Id, ui::Scroll>,
-    ) -> (f32, Vec<ui::Node>) {
+    ) -> (f32, Vec<ui::Node>, Vec<ui::Hit>) {
         let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
         let (mut text, mut icons, input) =
             (crate::text::Text::new(), Icons::default(), Input::default());
@@ -1241,7 +1276,7 @@ mod tests {
         page.view(&mut f, body);
         page.overlay(&mut f, body);
         let nodes = f.take_nodes().unwrap();
-        (scrolls[&id("conv-values")].max(), nodes)
+        (f.scrolls[&id("conv-values")].max(), nodes, f.hits)
     }
 
     /// The page in a window of `w` by `h`: how much of its values is

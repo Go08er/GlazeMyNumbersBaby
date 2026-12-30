@@ -1047,11 +1047,16 @@ impl App {
             {
                 again |= self.close_menu();
             }
-            // What had the focus went with the layout (a docked list's row,
-            // as the window narrows) or can't take it any more.
-            if self.mode.page() == PageKind::Calculator
-                && let Some(to) = ui::focus_gone(&self.hits, self.input.focus, self.landing())
-            {
+            // A docked list's row went with the layout, or a unit row
+            // scrolled away. Search is only present in an open unit list.
+            let back = match self.mode.page() {
+                PageKind::Calculator => ui::focus_gone(&self.hits, self.input.focus, self.landing()),
+                PageKind::Converter if self.page_popup_open() => {
+                    ui::focus_gone(&self.hits, self.input.focus, Some(conv::search_id()))
+                }
+                _ => None,
+            };
+            if let Some(to) = back {
                 self.input.focus = Some(to);
                 again = true;
             }
@@ -2789,7 +2794,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Currency(result) => {
                 if let Some(c) = self.conv.as_mut() {
-                    c.currency_fetched(*result);
+                    c.currency_fetched(*result, &mut self.input.focus);
                 }
                 self.redraw();
             }
