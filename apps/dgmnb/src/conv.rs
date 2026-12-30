@@ -1166,7 +1166,7 @@ mod tests {
     fn new_rates_leave_the_open_list_its_currencies() {
         for (new, chosen) in [("XXX", "AUD"), ("AUD", "USD")] {
             let mut page = currencies_open();
-            page.search.set_text("aud");
+            page.search.set_text("Australia");
             page.field_changed(search_id());
             let picker = page.picker.as_ref().unwrap();
             let australia = picker.matches(&page.search.text)[0].id;

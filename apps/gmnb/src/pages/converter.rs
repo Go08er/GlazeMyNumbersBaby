@@ -321,12 +321,12 @@ fn search_units(field: &Field, codes: Rc<[String]>) {
                 .iter()
                 .enumerate()
                 .filter(|(_, code)| !query.is_empty() && code.starts_with(&query))
-                .filter_map(|(i, _)| all.item(i as u32).and_downcast::<gtk::StringObject>())
+                .filter_map(|(i, _)| all.item(i as u32))
                 .filter(|item| !filter.match_(item))
                 .peekable();
             if extra.peek().is_some() {
-                let matches = gio::ListStore::new::<gtk::StringObject>();
-                for item in names.iter::<gtk::StringObject>().flatten().chain(extra) {
+                let matches = gio::ListStore::new::<glib::Object>();
+                for item in names.iter::<glib::Object>().flatten().chain(extra) {
                     matches.append(&item);
                 }
                 rows.set_model(Some(&matches));
@@ -1449,17 +1449,16 @@ mod tests {
             let matches = |text| {
                 search.set_text(text);
                 search.emit_by_name::<()>("search-changed", &[]);
-                list.model()
-                    .unwrap()
-                    .iter::<gtk::StringObject>()
-                    .flatten()
+                let model = list.model().unwrap();
+                (0..model.n_items())
+                    .filter_map(|i| model.item(i).and_downcast::<gtk::StringObject>())
                     .map(|u| u.string().to_string())
                     .collect::<Vec<_>>()
             };
+            assert_eq!(matches("gB"), ["United Kingdom - Pound"]);
             let found = matches("kr");
             let at = |part: &str| found.iter().position(|n| n.contains(part)).unwrap();
             assert!(at("Ukraine") < at("Korea"));
-            assert_eq!(matches("gB"), ["United Kingdom - Pound"]);
             assert_eq!(matches("GBP"), ["United Kingdom - Pound"]);
             search.emit_activate();
             assert_eq!(chosen(&page), ["USD", "GBP"]);

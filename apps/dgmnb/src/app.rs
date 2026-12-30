@@ -1050,7 +1050,9 @@ impl App {
             // A docked list's row went with the layout, or a unit row
             // scrolled away. Search is only present in an open unit list.
             let back = match self.mode.page() {
-                PageKind::Calculator => ui::focus_gone(&self.hits, self.input.focus, self.landing()),
+                PageKind::Calculator => {
+                    ui::focus_gone(&self.hits, self.input.focus, self.landing())
+                }
                 PageKind::Converter if self.page_popup_open() => {
                     ui::focus_gone(&self.hits, self.input.focus, Some(conv::search_id()))
                 }
