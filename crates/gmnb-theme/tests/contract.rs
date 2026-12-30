@@ -117,6 +117,41 @@ fn a_luau_theme_loads_styles_draws_and_reloads() {
 }
 
 #[test]
+fn desktop_and_explicit_sizes_grow_once_but_canvas_units_stay_put() {
+    let dir = Dir::new("text-scale");
+    dir.put(
+        "theme.luau",
+        br#"return { api = 1, name = 'Sizes',
+        style = function(ctx) return {
+            text = { body = { size = ctx.font.size } },
+            panel = { result = { font = { size = 20 } } }
+        } end,
+        layers = { background = { draw = function(draw, frame)
+            local w = draw:text_size("ab", nil)
+            draw:rect(0, 0, w, 1, '#ffffff')
+            draw:text("ab", 0, 0, nil, '#ffffff')
+        end } }
+    }"#,
+    );
+    let ctx = Ctx {
+        font: ("Sans".into(), 16.0),
+        ..Ctx::default()
+    };
+    let mut theme = Theme::load_ready(dir.source()).unwrap();
+    let raw = theme.style(&ctx).unwrap().style.clone();
+    let host = raw.reading_style(1.5);
+    assert_eq!(host.font("window.font").unwrap().size, 24.0);
+    assert_eq!(host.text("panel.result").unwrap().font.size, 30.0);
+    assert_eq!(theme.style(&ctx).unwrap().style, raw);
+    // The headless measure gives two characters one em.
+    assert_eq!(widths(&theme, &ctx), [16.0]);
+    let draw = theme
+        .draw(LayerKind::Background, &ctx, &Frame::sized(200.0, 100.0))
+        .unwrap();
+    assert!(matches!(draw.list.ops.last(), Some(Op::Text { font, .. }) if font.size == 16.0));
+}
+
+#[test]
 fn a_wasm_theme_loads_styles_draws_and_reloads() {
     let dir = Dir::new("wasm");
     lifecycle(&dir, |dir, name, width| {
