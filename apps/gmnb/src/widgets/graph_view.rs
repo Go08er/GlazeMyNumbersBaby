@@ -753,6 +753,7 @@ impl GraphView {
             if let Some(g) = weak.upgrade()
                 && let (Some(vp), Some((cx, cy))) = (g.imp().vp.get(), z.bounding_box_center())
             {
+                g.imp().anim.set(None);
                 g.imp().zoom_origin.set(Some((vp, cx, cy)));
             }
         });
