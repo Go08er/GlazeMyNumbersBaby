@@ -727,7 +727,7 @@ impl GraphView {
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         let weak = self.downgrade();
-        scroll.connect_scroll(move |_, _dx, dy| {
+        scroll.connect_scroll(move |scroll, _dx, dy| {
             let Some(g) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
@@ -736,7 +736,7 @@ impl GraphView {
             };
             let center = (vp.width / 2.0, vp.height / 2.0);
             let (px, py) = g.imp().pointer.get().unwrap_or(center);
-            vp.wheel_zoom(px, py, -dy * Viewport::WHEEL_DELTA_LINE);
+            vp.wheel_zoom(px, py, wheel_delta(scroll.unit(), dy));
             if Some(vp) != g.imp().vp.get() {
                 g.imp().anim.set(None);
                 g.step();
@@ -823,6 +823,12 @@ impl GraphView {
         self.add_controller(focus);
 
         let motion = gtk::EventControllerMotion::new();
+        let weak = self.downgrade();
+        motion.connect_enter(move |_, x, y| {
+            if let Some(g) = weak.upgrade() {
+                g.imp().pointer.set(Some((x, y)));
+            }
+        });
         let weak = self.downgrade();
         motion.connect_motion(move |_, x, y| {
             if let Some(g) = weak.upgrade() {
@@ -2125,17 +2131,34 @@ fn surface(
     }
 }
 
-/// Wheel units per scroll "line" (GTK reports discrete steps as ±1).
-trait WheelLine {
-    const WHEEL_DELTA_LINE: f64;
-}
-impl WheelLine for Viewport {
-    const WHEEL_DELTA_LINE: f64 = graphing::viewport::WHEEL_DELTA;
+/// GTK gives a wheel turn in notches (including fractions), a finger
+/// scroll in logical pixels. Use DGMNB's distance per notch for the latter.
+fn wheel_delta(unit: gdk::ScrollUnit, dy: f64) -> f64 {
+    let lines = match unit {
+        gdk::ScrollUnit::Surface => dy / f64::from(appcore::metrics::window::WHEEL_LINE),
+        _ => dy,
+    };
+    -lines * graphing::viewport::WHEEL_DELTA
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_finger_scroll_zooms_a_little_about_the_pointer() {
+        use gdk::ScrollUnit::{Surface, Wheel};
+        assert_eq!(wheel_delta(Wheel, 1.0), -120.0);
+        assert_eq!(wheel_delta(Wheel, -0.25), 30.0);
+        let mut vp = Viewport::default_for_size(600.0, 600.0);
+        let point = vp.to_world(150.0, 200.0);
+        for _ in 0..5 {
+            vp.wheel_zoom(150.0, 200.0, wheel_delta(Surface, 3.0));
+        }
+        let (x, y) = vp.to_world(150.0, 200.0);
+        assert!((x - point.0).abs() < 1e-12 && (y - point.1).abs() < 1e-12);
+        assert!((20.9..21.0).contains(&vp.x_span()));
+    }
 
     /// Dapple's canvas is a tint of 10 %: copied alone, it left light lines on
     /// nothing. A solid canvas is copied in its own colour.
