@@ -64,6 +64,15 @@ pub fn show(win: &Rc<Window>) {
     // Its parts equal, as DGMNB's.
     theme.set_homogeneous(true);
     theme.set_valign(gtk::Align::Center);
+    // In a bottom sheet enlarged switches can use the entire row width
+    // before the title gets a single letter.
+    ctx.hub.subscribe_style(&theme, |group, style| {
+        group.set_orientation(if style.text_scale > 1.0 {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        });
+    });
     let row = adw::ActionRow::builder()
         .title("Light or dark")
         .subtitle("Follows the system unless you choose otherwise")
@@ -542,6 +551,13 @@ impl ThemeSettings {
             .visible(false)
             .build();
         restore.add_css_class("wc-restore-themes");
+        for button in [&reload, &open, &restore] {
+            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+                ctx.hub.subscribe_style(&label, |label, style| {
+                    label.set_wrap(style.text_scale > 1.0);
+                });
+            }
+        }
         buttons.append(&reload);
         buttons.append(&open);
         buttons.append(&restore);

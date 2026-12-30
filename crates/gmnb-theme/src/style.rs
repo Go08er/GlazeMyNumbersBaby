@@ -39,6 +39,26 @@ impl Style {
         resolve_with_background(ctx, Given::EMPTY, false).style
     }
 
+    /// A fresh host copy. Leave tokens, artwork and the theme's measurements
+    /// in design pixels, even if several elements use the same token.
+    pub fn reading_style(&self, scale: f32) -> Self {
+        let mut host = self.clone();
+        host.text_scale = scale;
+        for (&path, value) in &mut host.values {
+            if !matches!(path, "window.font" | "card.heading" | "graph.error")
+                && !path.starts_with("graph.analysis.")
+            {
+                continue;
+            }
+            match value {
+                Value::Font(font) => font.size *= scale,
+                Value::Text(text) => text.font.size *= scale,
+                _ => {}
+            }
+        }
+        host
+    }
+
     /// The value at a path of the schema; `None` for a path that isn't
     /// one, whose row has no base value yet, or that is a table of named
     /// parts ([`Style::parts`]).

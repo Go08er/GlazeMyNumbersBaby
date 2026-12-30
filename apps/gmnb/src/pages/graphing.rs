@@ -1130,7 +1130,20 @@ impl GraphingPage {
         line.append(&buttons);
         let message = gtk::Label::new(None);
         message.set_xalign(0.0);
-        message.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        self.ctx.hub.subscribe_style(&message, |label, style| {
+            let large = style.text_scale > 1.0;
+            label.set_wrap(large);
+            label.set_wrap_mode(if large {
+                gtk::pango::WrapMode::WordChar
+            } else {
+                gtk::pango::WrapMode::Word
+            });
+            label.set_ellipsize(if large {
+                gtk::pango::EllipsizeMode::None
+            } else {
+                gtk::pango::EllipsizeMode::End
+            });
+        });
         message.set_visible(false);
         message.set_size_request(-1, mg::ERROR_H as i32);
         message.set_margin_start(mg::ERROR_X as i32);
@@ -1771,6 +1784,9 @@ impl GraphingPage {
             if !item.title.is_empty() {
                 let t = gtk::Label::new(Some(&item.title));
                 t.add_css_class("wc-kgf-title");
+                self.ctx.hub.subscribe_style(&t, |label, style| {
+                    label.set_wrap(style.text_scale > 1.0);
+                });
                 t.set_xalign(0.0);
                 card.append(&t);
             }

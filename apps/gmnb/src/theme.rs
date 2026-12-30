@@ -2215,9 +2215,7 @@ fn host_style(raw: Rc<Style>, dpi: i32) -> Rc<Style> {
     if dpi <= 0 || dpi == 96 * 1024 {
         return raw;
     }
-    let mut style = (*raw).clone();
-    style.text_scale = dpi as f32 / (96.0 * 1024.0);
-    Rc::new(style)
+    Rc::new(raw.reading_style(dpi as f32 / (96.0 * 1024.0)))
 }
 
 /// The desktop's interface font, before the host scales reading text.
@@ -2370,6 +2368,16 @@ mod tests {
                 assert_eq!(css::properties(&host), before);
             } else {
                 assert_eq!(host.text_scale, dpi as f32 / 98304.0);
+                assert_eq!(
+                    host.font("window.font").unwrap().size,
+                    15.0 * host.text_scale
+                );
+                assert_eq!(host.tokens, raw.tokens);
+                assert_eq!(host.get("keys.number"), raw.get("keys.number"));
+                assert_eq!(
+                    host.get("display.value.font"),
+                    raw.get("display.value.font")
+                );
             }
         }
     }
