@@ -232,7 +232,7 @@ fn the_navigation_leaves_the_window_its_strip() {
     let desktop = Profile::new("large-text");
     let gtk = desktop.path("config/gtk-4.0");
     std::fs::create_dir_all(&gtk).unwrap();
-    for factor in [1.0, 1.5] {
+    for factor in [1.0, 1.25, 1.5, 2.0] {
         let dpi = 96.0 * 1024.0 * factor;
         let ini = format!("[Settings]\ngtk-xft-dpi={dpi}\n");
         std::fs::write(gtk.join("settings.ini"), ini).unwrap();
@@ -241,8 +241,16 @@ fn the_navigation_leaves_the_window_its_strip() {
             let more = [
                 ("XDG_CONFIG_HOME", config.to_str().unwrap()),
                 ("GMNB_NAV", "1"),
+                ("GMNB_STEPS", "textsize"),
+                ("GMNB_STEPS_AFTER_MS", "150"),
             ];
-            let p = pictured(&display, "nav", "standard", "", size, &more);
+            let (p, said) = pictured_and_said(&display, "nav", "standard", "", size, &more);
+            let expected = format!(
+                "GMNB_STEPS: textsize {dpi} {} {}",
+                15.0 * factor,
+                22.0 * factor
+            );
+            assert!(said.contains(&expected), "wanted {expected}, got {said}");
             // Above the header's text, the drawer is one colour.
             let covered = |x: &i32| pixel(&p, *x, 5) == pixel(&p, 100, 5);
             let edge = (100..p.width()).find(|x| !covered(x)).unwrap_or(p.width());

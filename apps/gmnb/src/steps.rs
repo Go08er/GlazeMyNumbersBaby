@@ -186,6 +186,8 @@
 //!   (`base` for the base look): the theme showing, and the header bar's
 //!   and the first shown key's colour and least height, as GTK works them
 //!   out (from the main provider's properties; without them, its own);
+//! - `textsize`: GTK's font DPI in 1024ths and the host's window and panel
+//!   result sizes in logical pixels, on a line `GMNB_STEPS: textsize …`;
 //! - `signs`: how large the labels and icons of the first keypad shown are
 //!   drawn, a line `GMNB_STEPS: signs <key id>=<px> …`;
 //! - `motion:<on|off>`: the desktop's reduced motion turned off, or on
@@ -302,6 +304,7 @@ enum Step {
     Windows,
     Report,
     Styled,
+    TextSize,
     Signs,
     Appearance,
     Stats,
@@ -354,6 +357,7 @@ fn parse(spec: &str) -> VecDeque<Step> {
                 "windows" => return Some(Step::Windows),
                 "report" => return Some(Step::Report),
                 "styled" => return Some(Step::Styled),
+                "textsize" => return Some(Step::TextSize),
                 "signs" => return Some(Step::Signs),
                 "appearance" => return Some(Step::Appearance),
                 "tiles" => return Some(Step::Tiles),
@@ -1389,6 +1393,15 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                 if shown.is_empty() { "base" } else { &shown },
                 said(header),
                 said(key)
+            );
+        }
+        Step::TextSize => {
+            let style = win.ctx().hub.style();
+            eprintln!(
+                "GMNB_STEPS: textsize {} {} {}",
+                win.widget().settings().gtk_xft_dpi(),
+                style.font("window.font").unwrap().size,
+                style.text("panel.result").unwrap().font.size
             );
         }
         Step::Signs => {

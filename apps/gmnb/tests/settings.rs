@@ -156,6 +156,31 @@ fn settings_fits_a_new_window() {
     fits(&display, SETTINGS, "360x600");
 }
 
+/// A narrow sheet must leave room for all three appearance choices even
+/// when the desktop enlarges their text. Check the row after allocation.
+#[test]
+fn large_text_stacks_the_appearance_choices() {
+    let Some(display) = display() else { return };
+    let profile = Profile::new("large-text");
+    let gtk = profile.path("config/gtk-4.0");
+    std::fs::create_dir_all(&gtk).unwrap();
+    std::fs::write(gtk.join("settings.ini"), "[Settings]\ngtk-xft-dpi=147456\n").unwrap();
+    for size in ["300x400", "360x600"] {
+        let env = [
+            ("GMNB_PREFS", "1"),
+            ("GMNB_SIZE", size),
+            ("GMNB_FOCUS", "wc-light-dark"),
+        ];
+        let err = run_in(&profile, &display, &env, 20_000, Some("GMNB_FOCUS:"));
+        let height = err
+            .lines()
+            .find_map(|l| l.strip_prefix("GMNB_FOCUS: wc-light-dark at "))
+            .and_then(|rest| rest.split_whitespace().nth(3)?.parse::<f32>().ok());
+        assert!(height.is_some_and(|h| h > 90.0), "{err}");
+        assert!(!err.contains("exceeds"), "{err}");
+    }
+}
+
 /// Settings in the least window (300 × 400) too. The Theme group's
 /// buttons, side by side, needed 269 px in the base look where 264 are left;
 /// they wrap now.
