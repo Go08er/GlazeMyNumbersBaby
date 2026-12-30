@@ -32,7 +32,7 @@ struct Note {
 
 enum Meaning<'a> {
     Original(&'a Source),
-    Alternative(String),
+    Alternative(&'a ParsedInput),
     Split(usize),
 }
 
@@ -99,10 +99,7 @@ fn checked(
                     got.sides.as_slice() == std::slice::from_ref(tree)
                 })
         }
-        Meaning::Alternative(wanted) => {
-            changed == wanted
-                || read(&wanted, opts, None).is_some_and(|expected| same_tree(&got, &expected))
-        }
+        Meaning::Alternative(wanted) => same_tree(&got, wanted),
     }
 }
 
@@ -324,15 +321,29 @@ impl Source {
         checked(&self.text, self.eq.parse_options(), span, shown, meaning)
     }
 
-    fn decimal(&self, call: &CallReading) -> Meaning<'static> {
+    fn decimal(&self, call: &CallReading) -> String {
         let i = call.separator;
         if let Some(dot) = call.mixed_point {
             let mut text = self.text.clone();
             text[i.max(dot)] = '.';
             text.remove(i.min(dot));
-            return Meaning::Alternative(text.into_iter().collect());
+            return text.into_iter().collect();
         }
-        Meaning::Alternative(replace(&self.text, i..i + 1, "."))
+        replace(&self.text, i..i + 1, ".")
+    }
+
+    /// At most two spellings, both checked against one independent tree.
+    fn offer(
+        &self,
+        span: Range<usize>,
+        witness: &str,
+        first: String,
+        second: Option<String>,
+    ) -> Option<String> {
+        let wanted = read(witness, self.eq.parse_options(), None)?;
+        std::iter::once(first)
+            .chain(second)
+            .find(|s| self.valid(span.clone(), s, Meaning::Alternative(&wanted)))
     }
 
     /// A decimal before another gap makes the entire run a product.
@@ -402,17 +413,19 @@ impl Source {
             let number = self.number(alt.clone(), call);
             let left = self.quote(call.span.start..alt.start);
             let right = self.quote(alt.end..call.span.end);
+            let bare = self.eq.reading().bare_before(alt.start).is_some();
             let edit = if !self.comma || right.starts_with(';') {
                 format!("{left}{number}{right}")
-            } else if self.eq.reading().bare_before(alt.start).is_some() {
+            } else if bare {
                 // In min(log 2,8), log (2,8) would *still* take two
                 // inputs. Keep the decimal inside a group of its own.
                 if matches!(right.as_str(), ")" | "}" | "x)" | "x}") {
                     let (factor, close) = right.split_at(right.len() - 1);
                     format!("{}(({number}){factor}){close}", left.trim_end())
                 } else {
-                    // The plus keeps a longer bare argument bare.
-                    format!("{left}+({number}){right}")
+                    // A sign keeps the argument bare. Never add a second.
+                    let sign = if left.trim_end().ends_with(['+', '-', '−', '–']) { "" } else { "+" };
+                    format!("{left}{sign}({number}){right}")
                 }
             } else if let Some((decimal, factor)) = number.split_once(' ')
                 && decimal.contains(',')
@@ -422,20 +435,22 @@ impl Source {
             } else {
                 format!("{left}({number}){right}")
             };
-            if left == "log("
+            let second = (bare && self.comma)
+                .then(|| format!("{left}({number}){right}"))
+                .filter(|s| s != &edit);
+            let offer = self.offer(call.span.clone(), &self.decimal(call), edit, second);
+            let advice = if left == "log("
                 && right == ")"
                 && call.mixed_point.is_none()
                 && !self.text[alt.clone()].iter().any(|c| c.is_whitespace())
                 && let Some((base, value)) = number.split_once(',')
             {
                 reading = format!("Log base {base} of {value}");
-                full = format!("{reading}. For {number} type {edit}");
+                format!("For {number} type")
             } else {
-                full = format!("{reading}. Try {edit}");
-            }
-            if !self.valid(call.span.clone(), &edit, self.decimal(call)) {
-                full.clone_from(&reading);
-            }
+                "Try".to_owned()
+            };
+            full = offer.map_or_else(|| reading.clone(), |s| format!("{reading}. {advice} {s}"));
         }
         Detail { reading, full }
     }
@@ -478,7 +493,7 @@ impl Source {
         } else {
             replace(&self.text, gap.span.clone(), &parts.concat().replace(',', "."))
         };
-        let full = if self.valid(span, &edit, Meaning::Alternative(witness)) {
+        let full = if let Some(edit) = self.offer(span, &witness, edit, None) {
             format!("{reading}. {advice} {edit}")
         } else {
             reading.clone()
@@ -605,6 +620,7 @@ mod tests {
             (',', "log 2 500,8", "log 2500.8", "log((2500,8))", "log(2500,8)"),
             ('.', "sin -2 500", "sin -2\t500", "sin -2 (500)", "sin -2*500"),
             (',', "min(sin² 1,5x)", "min(sin² 1.5x)", "min(sin²((1,5)x))", "min(sin² (1,5)x)"),
+            (',', "min(sin -1,5x²)", "min(sin -1.5x²)", "min(sin -(1,5)x²)", "min(sin -+(1,5)x²)"),
             (',', "max(1,2 345)", "max(1.2*345)", "max((1,2) 345)", "max((1,2345))"),
             (',', "min(log 2,8)+min(1,5)", "min(log 2.8)+min(1,5)",
                 "min(log((2,8)))+min(1,5)", "min(log (2,8))+min(1,5)"),
@@ -613,7 +629,8 @@ mod tests {
             let opts = new_graph(language).parse_options();
             let text: Vec<_> = original.chars().collect();
             for (shown, ok) in [(good, true), (bad, false)] {
-                let target = Meaning::Alternative(wanted.to_owned());
+                let expected = parse_input(wanted, opts).unwrap();
+                let target = Meaning::Alternative(&expected);
                 assert_eq!(checked(&text, opts, 0..text.len(), shown, target), ok, "{shown}");
             }
         }
@@ -691,6 +708,13 @@ mod tests {
 
     #[test]
     fn signs_and_powers_stay_on_the_bare_call() {
+        assert_eq!(
+            line("min(sin -1,5x²)", ',').full,
+            "Read as min(sin -1;5x²). Try min(sin -(1,5)x²)"
+        );
+        // Only the shorter of the two spellings fits back in this field.
+        let signed = format!("{:998}", "min(sin -1,5x)");
+        assert!(line(&signed, ',').full.ends_with("Try min(sin -(1,5)x)"));
         for language in ['.', ','] {
             assert_eq!(line("sin -2 500", language).full, "Read as sin -(2500). Or type sin -(2*500)");
         }
@@ -849,7 +873,8 @@ mod tests {
             (',', groups, 166, 6, 5),
             (',', sums.clone(), 111, 5, 5),
             (',', "max(1,2,3)".repeat(100), 100, 5, 5),
-            (',', format!("y={sums}"), 111, 5, 4),
+            (',', format!("y={sums}"), 111, 6, 5),
+            (',', format!("{:1000}", "y=min(sin 1,5x)+min(sin 1,5x)"), 2, 8, 7),
         ] {
             let mut graph = new_graph(lang);
             let id = graph.add_equation(&text);
