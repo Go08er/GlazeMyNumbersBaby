@@ -1133,7 +1133,7 @@ impl App {
                 let title = format!("{} — {}", APP_NAME, self.mode.title());
                 let focus = self.input.focus;
                 g.adapter
-                    .update_if_active(|| crate::a11y::tree(&nodes, &title, focus, scale));
+                    .update_if_active(|| crate::a11y::tree(&nodes, &title, focus, size, scale));
             }
         }
         self.gfx = Some(g);

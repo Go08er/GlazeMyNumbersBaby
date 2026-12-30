@@ -29,7 +29,13 @@ pub fn target(hits: &[Hit], id: Id, action: Action) -> Option<&Hit> {
     fits.then_some(h)
 }
 
-pub fn tree(nodes: &[Node], title: &str, focus: Option<Id>, scale: f64) -> TreeUpdate {
+pub fn tree(
+    nodes: &[Node],
+    title: &str,
+    focus: Option<Id>,
+    size: winit::dpi::PhysicalSize<u32>,
+    scale: f64,
+) -> TreeUpdate {
     let ids: std::collections::HashSet<Id> = nodes.iter().map(|n| n.id).collect();
     let mut children: std::collections::HashMap<Id, Vec<NodeId>> = Default::default();
     let mut listed = std::collections::HashSet::new();
@@ -43,6 +49,12 @@ pub fn tree(nodes: &[Node], title: &str, focus: Option<Id>, scale: f64) -> TreeU
     }
     let mut out = Vec::with_capacity(nodes.len() + 1);
     let mut root = AkNode::new(Role::Window);
+    // AccessKit normally takes physical pixels, but its AT-SPI adapter
+    // passes them through unchanged. On Wayland the magnifier scales
+    // window coordinates itself. Use the same logical units as our hits,
+    // including for the root (otherwise winit supplies its buffer size).
+    let window = size.to_logical::<f64>(scale);
+    root.set_bounds(AkRect::new(0.0, 0.0, window.width, window.height));
     root.set_label(title);
     root.set_children(children.remove(&0).unwrap_or_default());
     out.push((NodeId(0), root));
@@ -58,12 +70,11 @@ pub fn tree(nodes: &[Node], title: &str, focus: Option<Id>, scale: f64) -> TreeU
         if let Some(v) = &n.value {
             node.set_value(v.as_str());
         }
-        let s = scale;
         let bounds = AkRect {
-            x0: n.rect.x as f64 * s,
-            y0: n.rect.y as f64 * s,
-            x1: n.rect.right() as f64 * s,
-            y1: n.rect.bottom() as f64 * s,
+            x0: n.rect.x as f64,
+            y0: n.rect.y as f64,
+            x1: n.rect.right() as f64,
+            y1: n.rect.bottom() as f64,
         };
         node.set_bounds(bounds);
         // What the Linux adapter actually exports (AT-SPI): a Label's name
@@ -190,7 +201,8 @@ pub fn tree(nodes: &[Node], title: &str, focus: Option<Id>, scale: f64) -> TreeU
 /// Text interface offers, if the node supports it.
 #[cfg(test)]
 pub fn exported(nodes: &[Node]) -> Vec<(Role, String, Option<String>)> {
-    let tree = accesskit_consumer::Tree::new(tree(nodes, "test", None, 1.0), false);
+    let tree =
+        accesskit_consumer::Tree::new(tree(nodes, "test", None, (760, 700).into(), 1.0), false);
     let mut out = Vec::new();
     let mut todo = vec![tree.state().root()];
     while let Some(n) = todo.pop() {
@@ -241,7 +253,7 @@ mod tests {
             f.nodes.take().unwrap()
         };
         assert!(!nodes.is_empty());
-        let update = tree(&nodes, "test", None, 1.0);
+        let update = tree(&nodes, "test", None, (900, 700).into(), 1.0);
         let mut ids = HashSet::new();
         for (id, _) in &update.nodes {
             assert!(ids.insert(*id), "duplicate node {id:?}");
@@ -258,6 +270,31 @@ mod tests {
             if n.role() == Role::Button {
                 assert!(n.label().is_some_and(|l| !l.is_empty()), "unnamed button");
             }
+        }
+    }
+
+    #[test]
+    fn the_window_field_and_text_run_use_the_pointers_coordinates() {
+        let mut graph = crate::graph::GraphPage::for_test(appcore::graph::from_list("a*x"));
+        let (nodes, hits) = frame_nodes(|f, r| graph.view(f, r));
+        let field = nodes.iter().find(|n| n.label == "Value of a").unwrap();
+        let hit = hits.iter().find(|h| h.id == field.id).unwrap().rect;
+        let expected = AkRect::new(
+            hit.x.into(),
+            hit.y.into(),
+            hit.right().into(),
+            hit.bottom().into(),
+        );
+        for scale in [2.0, 1.25, 1.0] {
+            let size = winit::dpi::LogicalSize::new(760.0, 700.0).to_physical(scale);
+            let update = tree(&nodes, "test", None, size, scale);
+            let bounds = |id| {
+                let (_, node) = update.nodes.iter().find(|(n, _)| *n == NodeId(id)).unwrap();
+                node.bounds()
+            };
+            assert_eq!(bounds(field.id), Some(expected));
+            assert_eq!(bounds(field.id - 1), Some(expected));
+            assert_eq!(bounds(0), Some(AkRect::new(0.0, 0.0, 760.0, 700.0)));
         }
     }
 
@@ -793,7 +830,7 @@ mod tests {
             }
         }
         check_actions(what, &nodes, &hits);
-        let update = tree(&nodes, "test", None, 1.0);
+        let update = tree(&nodes, "test", None, (760, 700).into(), 1.0);
         let by_id: HashMap<_, _> = update.nodes.iter().map(|(i, n)| (*i, n)).collect();
         let mut seen = HashSet::new();
         let mut stack = vec![NodeId(0)];
@@ -1011,7 +1048,7 @@ mod tests {
                     .any(|n| n.starts_with("The lean twin of GMNB") && n.ends_with("Microsoft.")),
                 "the description isn't exported"
             );
-            let update = tree(&nodes, "test", None, 1.0);
+            let update = tree(&nodes, "test", None, (760, 700).into(), 1.0);
             let switch = update
                 .nodes
                 .iter()
