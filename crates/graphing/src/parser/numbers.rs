@@ -270,7 +270,7 @@ pub(crate) fn resolve(
         calls: Vec::new(),
         bare: Vec::new(),
     });
-    parser.input()?;
+    parser.input(None)?;
     let scan = parser.scan.take().unwrap();
     let mut reading = Reading::default();
     let spans = scan.numbers(text, toks, &mut reading);

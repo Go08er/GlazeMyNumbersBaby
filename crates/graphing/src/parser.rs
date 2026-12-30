@@ -111,6 +111,34 @@ pub(crate) fn read(
     opts: ParseOptions,
     legacy: bool,
 ) -> Result<ParsedInput, EquationError> {
+    read_input(input, opts, legacy, None)
+}
+
+/// The whole input, only if the parser writes exactly `tree` for the
+/// quoted characters. A matching subtree elsewhere is not enough.
+pub fn parse_with_part(
+    input: &str,
+    opts: ParseOptions,
+    span: Range<usize>,
+    tree: &Expr,
+) -> Option<ParsedInput> {
+    let mut part = Quote { span, tree, found: false };
+    let parsed = read_input(input, opts, false, Some(&mut part)).ok()?;
+    part.found.then_some(parsed)
+}
+
+struct Quote<'a> {
+    span: Range<usize>,
+    tree: &'a Expr,
+    found: bool,
+}
+
+fn read_input(
+    input: &str,
+    opts: ParseOptions,
+    legacy: bool,
+    quote: Option<&mut Quote<'_>>,
+) -> Result<ParsedInput, EquationError> {
     let length = input.chars().count();
     if length > MAX_EXPRESSION_LEN {
         return Err(too_complex(0..length));
@@ -126,7 +154,7 @@ pub(crate) fn read(
     } else {
         numbers::resolve(&text, &mut toks, opts)?
     };
-    let mut parsed = Parser::new(&text, &toks).input()?;
+    let mut parsed = Parser::new(&text, &toks).input(quote)?;
     parsed.reading = reading;
     parsed.function_name = function_name;
     // Sums, products and postfix operators make a deep expression without
@@ -365,7 +393,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn input(&mut self) -> PResult<ParsedInput> {
+    fn input(&mut self, mut quote: Option<&mut Quote<'_>>) -> PResult<ParsedInput> {
         if let Some(t) = self.peek()
             && let Tok::Rel(op) = t.tok
         {
@@ -383,7 +411,7 @@ impl<'a> Parser<'a> {
             if let Tok::Rel(_) = first.tok {
                 return err(SyntaxErrorCode::UnexpectedToken, first.span.clone());
             }
-            sides.push(self.side()?);
+            sides.push(self.side(quote.as_deref_mut())?);
             side_spans.push(first.span.start..self.prev_end());
             let Some(t) = self.peek() else { break };
             let Tok::Rel(op) = t.tok else {
@@ -402,13 +430,29 @@ impl<'a> Parser<'a> {
     }
 
     /// Reads one side: until what waited first, the side itself, has ended.
-    fn side(&mut self) -> PResult<Expr> {
+    fn side(&mut self, mut quote: Option<&mut Quote<'_>>) -> PResult<Expr> {
         let mut next = self.open(Open::Plain, 0)?;
+        let mut from = None;
         while !self.waiting.is_empty() {
+            // A subtree is a contiguous run of nodes. Start only at a
+            // real token boundary, after any reductions to its left.
+            if let Some(q) = &quote
+                && let Some(t) = self.peek()
+                && t.span.start == q.span.start && !t.span.is_empty()
+            {
+                from = Some(self.nodes.len());
+            }
             next = match next {
                 Next::Operand => self.operand()?,
                 Next::Operator => self.operator()?,
             };
+            if let Some(q) = &mut quote
+                && let Some(start) = from
+                && self.prev_end() == q.span.end
+                && self.nodes.get(start..) == Some(q.tree.nodes.as_slice())
+            {
+                q.found = true;
+            }
         }
         let nodes = std::mem::take(&mut self.nodes);
         Ok(Expr { nodes })

@@ -33,6 +33,26 @@ fn decimal_only(text: &str, point: &str) -> Reading {
 }
 
 #[test]
+fn the_quoted_tree_must_be_at_the_selected_characters() {
+    let opts = ParseOptions::default();
+    for (text, span, piece, expected) in [
+        ("1 000/(2500)", 2..12, "000/(2500)", false),
+        ("1 000/(2500)", 0..12, "1000/(2500)", true),
+        ("a_sin/(2500)", 2..5, "sin", false),
+        ("a_sin/(2500)", 0..5, "a_sin", true),
+        ("1+2+1", 2..3, "1", false),
+        ("1+2+1", 2..3, "2", true),
+        ("sin 2*3", 4..7, "2*3", false),
+        ("π+sin(2*3)", 2..10, "sin(2*3)", true),
+    ] {
+        let ok = parse_expression(piece).is_ok_and(|part| {
+            parse_with_part(text, opts, span, &part).is_some()
+        });
+        assert_eq!(ok, expected, "{text} with {piece}");
+    }
+}
+
+#[test]
 fn every_callable_spelling() {
     for &(name, f) in FUNCTION_NAMES {
         let call = |args: &str| format!("{name}({args})");
