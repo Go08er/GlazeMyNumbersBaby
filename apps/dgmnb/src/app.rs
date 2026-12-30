@@ -2040,8 +2040,7 @@ impl App {
                         }
                         PageKind::Converter => {
                             if let Some(c) = conv.as_mut() {
-                                c.activate_search();
-                                *cx.focus = None;
+                                c.activate_search(cx.focus);
                             }
                         }
                         _ => *cx.focus = None,

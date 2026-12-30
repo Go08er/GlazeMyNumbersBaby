@@ -826,25 +826,25 @@ impl ConvPage {
         }
         f.arrows(None);
         if items.is_empty() {
-            f.label(
-                list.take_top(mc::EMPTY_H).0,
-                "No matching units",
-                SMALL,
-                t.fg_dim,
-                Align::Center,
-            );
+            let line = list.take_top(mc::EMPTY_H).0;
+            let text = "No matching units";
+            f.label(line, text, SMALL, t.fg_dim, Align::Center);
+            if let Some(n) = f.node(id("unit-empty"), accesskit::Role::Label, text, line) {
+                n.live = true;
+            }
         }
         f.scroll_end(sid, list, items.len() as f32 * row_h);
     }
 
-    /// Enter in the search field picks the first match.
-    pub fn activate_search(&mut self) {
+    /// Enter picks the first match. With none, keep editing the search.
+    pub fn activate_search(&mut self, focus: &mut Option<ui::Id>) {
         let Some(picker) = &self.picker else { return };
         let first = picker.matches(&self.search.text).next();
         if let Some(unit) = first {
             // The view model ignores a currency missing from the new rates.
             self.set_unit(picker.which, unit.id);
             self.set_picker(None);
+            *focus = None;
         }
     }
 }
@@ -959,6 +959,25 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn enter_without_a_match_leaves_the_search_editable() {
+        let mut page = weights();
+        let (_, mut focus) = typed_at(&mut page, unit_button(1), "f4");
+        page.search.set_text("zzzz");
+        page.field_changed(search_id());
+        page.activate_search(&mut focus);
+        assert_eq!(focus, Some(search_id()));
+        let nodes = drawn(&mut page, 300, 400).1;
+        assert!(nodes.iter().any(|n| n.id == id("unit-empty") && n.live));
+        assert!(
+            crate::a11y::exported(&nodes)
+                .iter()
+                .any(|(r, t, _)| *r == accesskit::Role::Label && t == "No matching units")
+        );
+        page.field(focus.unwrap()).unwrap().backspace(false);
+        assert_eq!(page.search.text, "zzz");
+    }
+
     /// Rates arrive between drawing the search results and pressing Enter.
     /// Australia goes away, then comes back above the Bahamas on reopening.
     #[test]
@@ -978,17 +997,19 @@ mod tests {
         assert!(page.vm.start_currency_refresh());
         page.currency_fetched(Ok(rates_without("AUD")));
         assert_eq!(first(&mut page), "Australia Dollar");
-        page.activate_search();
+        let mut focus = Some(search_id());
+        page.activate_search(&mut focus);
+        assert_eq!(focus, None);
         assert!(!page.picker_open());
         assert_eq!(page.vm.unit1().unwrap().abbreviation, "USD");
 
-        typed_at(&mut page, unit_button(1), "f4");
+        let (_, mut focus) = typed_at(&mut page, unit_button(1), "f4");
         page.search.set_text("dollar");
         page.field_changed(search_id());
         assert_eq!(first(&mut page), "Bahamas Dollar");
         assert!(page.vm.start_currency_refresh());
         page.currency_fetched(Ok(unitconv::CurrencySnapshot::bundled()));
-        page.activate_search();
+        page.activate_search(&mut focus);
         assert!(!page.picker_open());
         assert_eq!(page.vm.unit1().unwrap().abbreviation, "BSD");
     }
