@@ -266,6 +266,8 @@ pub struct Hub {
     /// The chosen theme isn't installed (its folder is gone, or never
     /// was): it is loaded when it is back.
     missing: Cell<bool>,
+    // The last successful resolution, including while a new theme loads.
+    raw_style: RefCell<Rc<Style>>,
     style: RefCell<Rc<Style>>,
     writer: RefCell<Writer>,
     main: gtk::CssProvider,
@@ -425,6 +427,7 @@ impl Hub {
         if std::env::var_os("GMNB_SCREENSHOT").is_some() {
             voice = voice.quiet_run();
         }
+        let base = Rc::new(Style::base(&ctx));
         let hub = Rc::new(Hub {
             theme: RefCell::new(None),
             pending: RefCell::new(None),
@@ -446,7 +449,8 @@ impl Hub {
             dev_dir: config.dev_dir,
             built_ins: RefCell::new(config.built_ins),
             missing: Cell::new(false),
-            style: RefCell::new(Rc::new(Style::base(&ctx))),
+            raw_style: RefCell::new(base.clone()),
+            style: RefCell::new(base),
             writer: RefCell::new(Writer::new(crate::STYLESHEET)),
             // Above USER: shells like Noctalia/matugen write
             // ~/.config/gtk-4.0/gtk.css. The stylesheet is at USER + 1.
@@ -509,6 +513,17 @@ impl Hub {
                 if let Some(hub) = weak.upgrade() {
                     hub.apply(false);
                 }
+            });
+            // A DPI change leaves the theme's inputs alone. Let GTK finish
+            // updating fonts before changing CSS and notifying widgets.
+            let weak = Rc::downgrade(&hub);
+            settings.connect_gtk_xft_dpi_notify(move |_| {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(hub) = weak.upgrade() {
+                        hub.publish(false);
+                    }
+                });
             });
             // The desktop turning its event sounds off turns GMNB's off.
             let weak = Rc::downgrade(&hub);
@@ -1593,7 +1608,14 @@ impl Hub {
                 }
             }
         }
-        let style = Rc::new(resolved.style);
+        self.raw_style.replace(Rc::new(resolved.style));
+        self.publish(drag);
+        true
+    }
+
+    fn publish(&self, drag: bool) {
+        let dpi = gtk::Settings::default().map_or(-1, |s| s.gtk_xft_dpi());
+        let style = host_style(self.raw_style.borrow().clone(), dpi);
         let changed = **self.style.borrow() != *style;
         self.style.replace(style.clone());
         if changed || self.stats.get().main_loads == 0 {
@@ -1601,7 +1623,6 @@ impl Hub {
             self.sync_windows(&style);
             self.notify(&style);
         }
-        true
     }
 
     /// Writes the style to the providers: the whole of it to the main one,
@@ -2190,7 +2211,16 @@ pub fn credits_while_compiling() -> Vec<(String, String)> {
     out
 }
 
-/// The desktop's interface font: its family, and its size in pixels.
+fn host_style(raw: Rc<Style>, dpi: i32) -> Rc<Style> {
+    if dpi <= 0 || dpi == 96 * 1024 {
+        return raw;
+    }
+    let mut style = (*raw).clone();
+    style.text_scale = dpi as f32 / (96.0 * 1024.0);
+    Rc::new(style)
+}
+
+/// The desktop's interface font, before the host scales reading text.
 fn desktop_font(settings: Option<&gtk::Settings>) -> (String, f32) {
     let fallback = ("sans-serif".to_string(), 15.0);
     let Some(settings) = settings else {
@@ -2203,15 +2233,11 @@ fn desktop_font(settings: Option<&gtk::Settings>) -> (String, f32) {
     let Some(family) = desc.family().filter(|f| !f.is_empty()) else {
         return fallback;
     };
-    // A size in points is scaled by the desktop's resolution (in 1/1024
-    // dots an inch; unset: 96).
     let size = desc.size() as f32 / pango::SCALE as f32;
     let px = if desc.is_size_absolute() {
         size
     } else {
-        let dpi = settings.gtk_xft_dpi();
-        let dpi = if dpi > 0 { dpi as f32 / 1024.0 } else { 96.0 };
-        size * dpi / 72.0
+        size * 96.0 / 72.0
     };
     let px = if px.is_finite() && px > 0.0 {
         px
@@ -2333,6 +2359,21 @@ fn push_pruned(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn returning_to_normal_reuses_the_original_style_and_css() {
+        let raw = Rc::new(Style::base(&Ctx::default()));
+        let before = css::properties(&raw);
+        for dpi in [-1, 0, 98304, 122880, 147456, 196608, 98304] {
+            let host = host_style(raw.clone(), dpi);
+            if dpi <= 0 || dpi == 98304 {
+                assert!(Rc::ptr_eq(&raw, &host));
+                assert_eq!(css::properties(&host), before);
+            } else {
+                assert_eq!(host.text_scale, dpi as f32 / 98304.0);
+            }
+        }
+    }
+
     /// Settings' sound row subscribes each time Settings opens; a closed
     /// Settings' row is let go the next time one subscribes, not only when
     /// sound changes (the list grew by one an opening).

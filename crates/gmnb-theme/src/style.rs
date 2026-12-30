@@ -18,6 +18,8 @@ pub struct Style {
     pub dark: bool,
     /// The Background opacity it was resolved for, 0.1 to 1.
     pub opacity: f32,
+    /// Desktop text scale, applied only to the host's copy.
+    pub text_scale: f32,
     pub tokens: Tokens,
     values: BTreeMap<&'static str, Value>,
     /// The tables of named parts; those that are absent aren't in it.
@@ -234,6 +236,7 @@ pub(crate) fn resolve_with_background(ctx: &Ctx, theme: Given<'_>, layer: bool) 
     Resolved {
         style: Style {
             dark: ctx.dark,
+            text_scale: 1.0,
             opacity: ctx.opacity(),
             tokens,
             values,
