@@ -164,8 +164,13 @@ fn large_text_stacks_the_appearance_choices() {
     let profile = Profile::new("large-text");
     let gtk = profile.path("config/gtk-4.0");
     std::fs::create_dir_all(&gtk).unwrap();
-    std::fs::write(gtk.join("settings.ini"), "[Settings]\ngtk-xft-dpi=147456\n").unwrap();
-    for size in ["300x400", "360x600"] {
+    for (size, dpi) in [
+        ("300x400", 147456),
+        ("360x600", 147456),
+        ("300x400", 196608),
+    ] {
+        let ini = format!("[Settings]\ngtk-xft-dpi={dpi}\n");
+        std::fs::write(gtk.join("settings.ini"), ini).unwrap();
         let env = [
             ("GMNB_PREFS", "1"),
             ("GMNB_SIZE", size),

@@ -940,6 +940,7 @@ impl ThemeSettings {
                 mark.add_css_class("caption");
                 mark.add_css_class("dim-label");
                 mark.add_css_class("wc-comes-with");
+                crate::window::wrap_large(&mark);
                 mark.set_justify(gtk::Justification::Right);
                 mark.set_xalign(1.0);
                 mark.set_tooltip_text(Some(
@@ -2101,6 +2102,7 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
     let shown = gtk::Label::new(Some(&now.describe()));
     shown.add_css_class("caption");
     shown.add_css_class("numeric");
+    crate::window::wrap_large(&shown);
     scale.update_property(&[
         gtk::accessible::Property::Label("Number precision"),
         gtk::accessible::Property::ValueText(&now.describe()),
