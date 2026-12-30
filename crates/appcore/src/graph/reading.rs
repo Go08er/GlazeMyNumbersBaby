@@ -219,12 +219,20 @@ impl Source<'_> {
         Meaning::Alternative(replace(&self.text, i..i + 1, "."))
     }
 
-    /// A decimal alternative, preserving even insignificant zeros.
+    /// A decimal before another gap makes the entire run a product.
+    /// Let the parser see all those gaps again, including any on the
+    /// left. Only a final decimal tail can keep the earlier grouping.
     fn number(&self, span: Range<usize>) -> String {
-        self.text[span]
+        let raw = &self.text[span];
+        let product = raw.iter().skip_while(|&&c| c != ',').any(|c| c.is_whitespace());
+        raw
             .iter()
-            .filter(|c| !c.is_whitespace())
-            .map(|&c| if !self.comma && c == ',' { '.' } else { c })
+            .filter(|c| product || !c.is_whitespace())
+            .map(|&c| match c {
+                ',' if !self.comma => '.',
+                c if c.is_whitespace() => ' ',
+                _ => c,
+            })
             .collect()
     }
 
@@ -280,6 +288,11 @@ impl Source<'_> {
                     // The plus keeps a longer bare argument bare.
                     format!("{left}+({number}){right}")
                 }
+            } else if let Some((decimal, factor)) = number.split_once(' ')
+                && decimal.contains(',')
+                && !factor.contains(' ')
+            {
+                format!("{left}({decimal}) {factor}{right}")
             } else {
                 format!("{left}({number}){right}")
             };
@@ -488,6 +501,25 @@ mod tests {
         assert!(!line("root(8,5,3)+", ',').full.contains("root("));
         assert!(!line("sin -2 500", '.').full.contains("type 2*500"));
         assert!(!line("min 1 000,5", ',').full.contains("min(1000,5)"));
+    }
+
+    #[test]
+    fn a_group_after_the_new_decimal_becomes_a_factor() {
+        for gap in [" ", "\u{a0}", "\u{202f}", "\u{2009}"] {
+            let input = format!("max(1,2{gap}345)");
+            assert_eq!(
+                line(&input, ',').full,
+                "Read as max(1;2345). Try max((1,2) 345)"
+            );
+            assert_eq!(line(&input, '.').full, "Read as max(1;2345). Try max(1.2 345)");
+        }
+        for input in ["max(1 000,2 345)", "max(1,2 345 678)"] {
+            let message = line(input, ',').full;
+            let (_, edit) = message.split_once(". Try ").unwrap();
+            let opts = new_graph(',').parse_options();
+            let expected = input.replace(',', ".");
+            assert_eq!(parse_input(edit, opts).unwrap().sides, parse_input(&expected, opts).unwrap().sides);
+        }
     }
 
     #[test]

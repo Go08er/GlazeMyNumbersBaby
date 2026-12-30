@@ -44,8 +44,9 @@ pub struct CallReading {
     pub span: Range<usize>,
     /// A comma separating arguments.
     pub separator: usize,
-    /// The number the comma could instead be part of, or None for the
-    /// only possible split of a list with both kinds of comma.
+    /// The two adjacent numbers, including their original groups. When
+    /// joined, groups after the decimal mark become factors. None for
+    /// the only possible split of a list with both kinds of comma.
     pub alternative: Option<Range<usize>>,
 }
 
@@ -240,7 +241,8 @@ pub(crate) fn resolve(
     let spans = scan.numbers(text, toks, &mut reading);
     reading.bare = scan.bare;
     merge(text, toks, opts, spans.into_iter())?;
-    // Extend the alternative over grouped digits on either side.
+    // Keep both complete operands so that a correction can reconsider
+    // their gaps after the comma changes its role.
     for mut call in scan.calls {
         if let Some(other) = &mut call.alternative {
             let mut grouped = false;
