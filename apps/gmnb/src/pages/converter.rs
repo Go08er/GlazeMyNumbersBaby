@@ -799,15 +799,12 @@ impl ConverterPage {
         if wide {
             self.layout.set_orientation(gtk::Orientation::Horizontal);
             self.layout.set_spacing(gap_wide.round() as i32 - end);
-            match style.get("layout.converter.keypad_width") {
-                Some(Value::Number(width)) => {
-                    self.keypad_bin.set_width((*width as f32).round() as i32);
-                }
-                _ => {
-                    let page = w as f32 - m.left.round() - m.right.round();
-                    let pad_w = mc::keypad_w(page, gap_wide.round());
-                    self.keypad_bin.set_natural_width(pad_w as i32);
-                }
+            if let Some(width) = fixed_keypad_width(&style) {
+                self.keypad_bin.set_width(width);
+            } else {
+                let page = w as f32 - m.left.round() - m.right.round();
+                let pad_w = mc::keypad_w(page, gap_wide.round());
+                self.keypad_bin.set_natural_width(pad_w as i32);
             }
             self.keypad_bin.set_vexpand(true);
         } else {
@@ -923,6 +920,7 @@ impl ConverterPage {
     fn sync(&self, active: Change, other: Change) {
         let style = self.style.borrow().clone();
         let value_font = style.as_deref().and_then(value_font);
+        let fixed = style.as_deref().and_then(fixed_keypad_width).is_some();
         let unit_font = style
             .as_deref()
             .and_then(|s| s.control("converter.unit"))
@@ -967,12 +965,16 @@ impl ConverterPage {
                 f.frame.remove_css_class("wc-active");
             }
             // DGMNB's unit button: the unit's width and room for the arrow.
-            // A minimum here would widen the whole scrolled view and take
-            // space from the keypad for a long name.
+            // A theme with a fixed keypad keeps the unit's full minimum
+            // too. With equal columns a long unit must fit its half.
             if let (Some(u), Some(font)) = (unit, &unit_font) {
                 let text = text_width(&f.dropdown, &u.name, font);
-                f.unit_bin
-                    .set_natural_width((text + mc::UNIT_ARROW).ceil() as i32);
+                let width = (text + mc::UNIT_ARROW).ceil() as i32;
+                if fixed {
+                    f.unit_bin.set_width(width);
+                } else {
+                    f.unit_bin.set_natural_width(width);
+                }
             }
             if let Some(u) = unit
                 && let Some(pos) = ids.iter().position(|&id| id == u.id)
@@ -1142,6 +1144,13 @@ impl Page for ConverterHandle {
     }
 }
 
+fn fixed_keypad_width(style: &Style) -> Option<i32> {
+    match style.get("layout.converter.keypad_width") {
+        Some(Value::Number(width)) => Some((*width as f32).round() as i32),
+        _ => None,
+    }
+}
+
 /// The values' font at their largest, and its weight in the field typed
 /// into (`converter.value`).
 fn value_font(style: &Style) -> Option<(Font, f32)> {
@@ -1235,21 +1244,23 @@ mod tests {
             vm.set_current_mode(ConverterMode::Currency);
             page.vm.replace(vm);
             page.rebuild_units();
-            page.sync(Change::None, Change::None);
             let source = "return { layout = { converter = { keypad_width = 600 } } }";
             let engine = gmnb_theme::Engine::new().unwrap();
             let theme = engine.load("width", source).unwrap();
             let style = gmnb_theme::resolve(&Default::default(), &theme).style;
             page.style.replace(Some(Rc::new(style)));
+            page.sync(Change::None, Change::None);
             window.set_default_size(1000, 600);
             wait_until("wide converter", || page.root.width() >= 700);
             page.lay_out();
             let horizontal = gtk::Orientation::Horizontal;
             let (min, nat, ..) = page.keypad_bin.measure(horizontal, -1);
             assert_eq!((min, nat), (600, 600));
-            // At 700 only 56 px would remain for the values. Even the
-            // Update rates button needs more, so the window stops wider.
-            assert!(page.root.measure(horizontal, -1).0 > 700);
+            // The two margins and gap take 44 px. Shrinking the unit
+            // would let the window squeeze the update time almost away.
+            let (min, unit, ..) = page.f1.unit_bin.measure(horizontal, -1);
+            assert_eq!(min, unit);
+            assert!(page.root.measure(horizontal, -1).0 >= 600 + 44 + unit);
         });
     }
 
