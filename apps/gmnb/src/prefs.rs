@@ -2142,8 +2142,12 @@ fn graphing_group(ctx: &Rc<Ctx>) -> adw::PreferencesGroup {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
     column.set_margin_top(6);
     column.set_margin_bottom(10);
-    column.set_margin_start(12);
-    column.set_margin_end(12);
+    // Leave room for the marks under the slider in the narrowest sheet.
+    ctx.hub.subscribe_style(&column, |column, style| {
+        let margin = if style.text_scale > 1.0 { 4 } else { 12 };
+        column.set_margin_start(margin);
+        column.set_margin_end(margin);
+    });
     column.append(&scale);
     column.append(&shown);
     let slider = gtk::ListBoxRow::builder()
