@@ -61,6 +61,20 @@ fn the_entire_edited_equation_must_have_the_intended_tree() {
 }
 
 #[test]
+fn a_proposed_split_must_make_the_whole_line_an_equation() {
+    for (text, expected) in [
+        ("root(8,5,3)=1", "Use ; between inputs"),
+        ("x=root(8,5,3)=x", "Use ; between inputs"),
+        ("y=root(8,5,3)", "Use root(8,5;3) or root(8;5,3)"),
+    ] {
+        READS.set(0);
+        assert_eq!(line(text, ',').full, expected, "{text}");
+        // Each proposed call on its own and in place.
+        assert_eq!(READS.get(), 4, "{text}");
+    }
+}
+
+#[test]
 fn a_quote_cannot_borrow_digits_or_a_name_from_the_field() {
     for lang in ['.', ','] {
         let mut n = line("1 000/2 500", lang);

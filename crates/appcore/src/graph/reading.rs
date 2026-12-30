@@ -88,7 +88,7 @@ fn checked(
     match meaning {
         // The parser already determined which direct separator can
         // stay. A semicolon there forces every other direct join.
-        Meaning::Split(at) => changed == replace(text, at..at + 1, ";"),
+        Meaning::Split(at) => changed == replace(text, at..at + 1, ";") && got.is_equation(),
         Meaning::Original(source) => {
             if let Some(original) = &source.relation {
                 return same_tree(&got, original);

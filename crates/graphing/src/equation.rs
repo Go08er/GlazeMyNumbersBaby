@@ -640,6 +640,15 @@ fn condition(a: &Expr, op: RelOp, b: &Expr) -> Condition {
     }
 }
 
+impl ParsedInput {
+    /// Whether the whole input is accepted as an equation. This lets an
+    /// editor check a proposed correction without parsing it again.
+    pub fn is_equation(&self) -> bool {
+        // The span of the whole line is used only in the discarded error.
+        self.sides.len() == self.rels.len() + 1 && classify(self, 0..0).is_ok()
+    }
+}
+
 fn classify(p: &ParsedInput, whole: std::ops::Range<usize>) -> Result<Form, EquationError> {
     if p.rels.is_empty() {
         let e = &p.sides[0];
