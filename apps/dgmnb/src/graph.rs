@@ -2215,11 +2215,15 @@ impl GraphPage {
             return None;
         }
         let t = f.t;
+        let point = self
+            .trace
+            .as_ref()
+            .map(|(_, t)| (t.screen_x as f32, t.screen_y as f32));
         if self.graph.quick_plot() {
             let note = left_out.quick_note();
             let text = f.layout(note, SMALL);
             let mut area = r;
-            let key = session::KeyLayout::new(1, 0, text.width, (r.w, r.h));
+            let key = session::KeyLayout::new(1, 0, text.width, (r.w, r.h), point);
             if let Some(key) = &key {
                 let [x, y, w, h] = key.bubble;
                 area = Rect::new(r.x + x, r.y + y, w, h);
@@ -2239,7 +2243,7 @@ impl GraphPage {
             .collect();
         let words = rows.iter().map(|row| row.2.width).fold(0.0, f32::max);
         let equations = rows.first().map_or(0, |row| row.1.len());
-        let key = session::KeyLayout::new(rows.len(), equations, words, (r.w, r.h));
+        let key = session::KeyLayout::new(rows.len(), equations, words, (r.w, r.h), point);
         // (Where there is no room for it, it is still told.)
         let mut bubble = r;
         if let Some(key) = &key {

@@ -1492,6 +1492,12 @@ impl GraphView {
         left_out: &LeftOut,
     ) -> Option<(KeyLayout, Vec<Known>)> {
         let bubble = &look.key;
+        let point = self
+            .imp()
+            .trace
+            .borrow()
+            .as_ref()
+            .map(|(_, t)| (t.screen_x as f32, t.screen_y as f32));
         if self.quick_plot() {
             let note = left_out.quick_note();
             if note.is_empty() {
@@ -1499,7 +1505,7 @@ impl GraphView {
             }
             let text = self.label_layout(note, &bubble.font);
             let canvas = (self.width() as f32, self.height() as f32);
-            let key = KeyLayout::new(1, 0, layout_width(&text), canvas)?;
+            let key = KeyLayout::new(1, 0, layout_width(&text), canvas, point)?;
             let [x, y, w, h] = key.bubble;
             bubble.draw(s, &graphene::Rect::new(x, y, w, h));
             let base = (key.middle(0) + self.cap(&bubble.font) / 2.0).round();
@@ -1516,7 +1522,7 @@ impl GraphView {
         let equations = rows.first()?.1.len();
         let words = rows.iter().map(|r| layout_width(&r.2)).fold(0.0, f32::max);
         let canvas = (self.width() as f32, self.height() as f32);
-        let key = KeyLayout::new(rows.len(), equations, words, canvas)?;
+        let key = KeyLayout::new(rows.len(), equations, words, canvas, point)?;
         let [x, y, w, h] = key.bubble;
         bubble.draw(s, &graphene::Rect::new(x, y, w, h));
         let cap = self.cap(&bubble.font);

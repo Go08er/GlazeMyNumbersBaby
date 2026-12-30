@@ -296,7 +296,19 @@ pub fn trace_bubble<T>(
     let beside = if mirrored { w - edge } else { edge };
     let bh = mg::BUBBLE_H;
     let last = (h - bh).max(0.0);
-    let room = if last < bottom { beside } else { w };
+    // A wide label must go below the tools and clear the point.
+    // If it would cover the key there, fit it beside the tools instead.
+    let below = if y + mg::BUBBLE_OFFSET > bottom && y - mg::BUBBLE_OFFSET < bottom + bh {
+        (y + mg::BUBBLE_OFFSET).min(last)
+    } else {
+        bottom
+    };
+    let above_key = key.is_none_or(|[_, top, _, _]| below + bh + mg::BUBBLE_EDGE <= top);
+    let room = if last < bottom || !above_key {
+        beside
+    } else {
+        w
+    };
     let (line, text) = layout(room - mg::BUBBLE_PAD);
     let bw = (text + mg::BUBBLE_PAD).min(room);
     let mut left = x + mg::BUBBLE_OFFSET;
@@ -311,11 +323,7 @@ pub fn trace_bubble<T>(
     top = top.clamp(0.0, last);
     if top < bottom {
         if bw > beside {
-            top = bottom;
-            // Just below the tools may be on the point itself.
-            if y + mg::BUBBLE_OFFSET > top && y - mg::BUBBLE_OFFSET < top + bh {
-                top = (y + mg::BUBBLE_OFFSET).min(last);
-            }
+            top = below;
         } else if mirrored {
             left = left.max(edge);
         } else {
@@ -519,25 +527,44 @@ impl KeyLayout {
     /// For so many `rows` and `equations`, `words` being the widest row's
     /// width. The samples get shorter where they would run under the
     /// toolbar, or out of the canvas. None if there is no room for it.
-    pub fn new(rows: usize, equations: usize, words: f32, canvas: (f32, f32)) -> Option<KeyLayout> {
+    /// While the trace dot is on the key, use the top corner instead.
+    pub fn new(
+        rows: usize,
+        equations: usize,
+        words: f32,
+        canvas: (f32, f32),
+        point: Option<(f32, f32)>,
+    ) -> Option<KeyLayout> {
         let height = rows as f32 * mg::KEY_ROW + 2.0 * mg::KEY_PAD_Y;
-        let y = canvas.1 - mg::BUBBLE_EDGE - height;
-        let toolbar = mg::TOOLBAR_TOP + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP;
-        let beside = if y < toolbar + 2.0 * mg::TOOLBAR_PAD_Y + mg::BUBBLE_EDGE {
-            mg::TOOLBAR_RIGHT
-        } else {
-            0.0
+        let layout = |y| {
+            let toolbar = mg::TOOLBAR_TOP + mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP;
+            let beside = if y < toolbar + 2.0 * mg::TOOLBAR_PAD_Y + mg::BUBBLE_EDGE {
+                mg::TOOLBAR_RIGHT
+            } else {
+                0.0
+            };
+            let room = canvas.0 - beside - 2.0 * mg::BUBBLE_EDGE - mg::BUBBLE_PAD - words;
+            let step = (room / equations.max(1) as f32).min(mg::KEY_SAMPLE + mg::KEY_GAP);
+            let samples = step * equations as f32;
+            let width = samples + words + mg::BUBBLE_PAD;
+            let fits = step > mg::KEY_GAP && width * height <= mg::KEY_COVERS * canvas.0 * canvas.1;
+            fits.then_some(KeyLayout {
+                bubble: [mg::BUBBLE_EDGE, y, width, height],
+                step,
+                words: mg::BUBBLE_EDGE + mg::BUBBLE_PAD / 2.0 + samples,
+            })
         };
-        let room = canvas.0 - beside - 2.0 * mg::BUBBLE_EDGE - mg::BUBBLE_PAD - words;
-        let step = (room / equations.max(1) as f32).min(mg::KEY_SAMPLE + mg::KEY_GAP);
-        let samples = step * equations as f32;
-        let width = samples + words + mg::BUBBLE_PAD;
-        let fits = step > mg::KEY_GAP && width * height <= mg::KEY_COVERS * canvas.0 * canvas.1;
-        fits.then_some(KeyLayout {
-            bubble: [mg::BUBBLE_EDGE, y, width, height],
-            step,
-            words: mg::BUBBLE_EDGE + mg::BUBBLE_PAD / 2.0 + samples,
-        })
+        let key = layout(canvas.1 - mg::BUBBLE_EDGE - height)?;
+        let [x, y, w, _] = key.bubble;
+        let gap = mg::BUBBLE_OFFSET;
+        if let Some((sx, sy)) = point
+            && sx + gap > x
+            && sx < x + w + gap
+            && sy + gap > y
+        {
+            return layout(mg::BUBBLE_EDGE).or(Some(key));
+        }
+        Some(key)
     }
 
     /// The row at a point of the canvas, if it is on the bubble.
@@ -1018,7 +1045,7 @@ mod tests {
             let edge = w - mg::TOOLBAR_RIGHT;
             let mirrored = (mg::TOOLBAR_RIGHT, bottom, true);
             for (rows, equations) in [(1, 0), (1, 1), (3, 4)] {
-                let key = KeyLayout::new(rows, equations, 104.0, (w, h))
+                let key = KeyLayout::new(rows, equations, 104.0, (w, h), None)
                     .unwrap()
                     .bubble;
                 for tools in [Some((edge, bottom, false)), Some(mirrored), None] {
@@ -1053,6 +1080,30 @@ mod tests {
             }
         }
         assert!(moved > 1000, "{moved}");
+    }
+
+    #[test]
+    fn the_key_stays_clear_of_the_dot_and_a_wide_trace_label() {
+        let w = 284.0;
+        let edge = w - mg::TOOLBAR_RIGHT;
+        let tools = Some((edge, 268.0, false));
+        // To the right of the key, on its words and just above a single row.
+        for (h, rows, x, y) in [
+            (300.0, 3, 212.0, 252.0),
+            (300.0, 3, 84.0, 252.0),
+            (346.0, 1, 49.0, 286.0),
+        ] {
+            let point = (x, y);
+            let key = KeyLayout::new(rows, 2, 104.0, (w, h), Some(point)).unwrap();
+            let (_, [l, t, bw, bh]) =
+                trace_bubble(point, (w, h), tools, Some(key.bubble), |room| {
+                    ((), 462.0_f32.min(room))
+                });
+            let [_, y, _, height] = key.bubble;
+            assert!(t + bh <= y || t >= y + height, "{x}: {t} {y}");
+            assert!(t >= 0.0 && t + bh <= h && l >= 0.0 && l + bw <= edge);
+            assert_eq!(key.row_at(x, point.1), None);
+        }
     }
 
     /// The held arrows move the trace cursor together, 5 pixels a tick, 1
@@ -1134,7 +1185,7 @@ mod tests {
         for canvas in [(800.0, 700.0), (284.0, 300.0), (284.0, 230.0)] {
             for equations in 1..=mg::KEY_EQUATIONS {
                 for rows in 1..=3 {
-                    let key = KeyLayout::new(rows, equations, 104.0, canvas).unwrap();
+                    let key = KeyLayout::new(rows, equations, 104.0, canvas, None).unwrap();
                     let at = format!("{rows} rows, {equations} equations on {canvas:?}: {key:?}");
                     let [x, y, w, h] = key.bubble;
                     assert!(x >= 0.0 && y >= 0.0 && y + h <= canvas.1, "{at}");
@@ -1155,8 +1206,8 @@ mod tests {
             }
         }
         // It would cover too much, or have no room for samples.
-        assert_eq!(KeyLayout::new(2, 1, 104.0, (180.0, 160.0)), None);
-        assert_eq!(KeyLayout::new(2, 4, 104.0, (160.0, 900.0)), None);
+        assert_eq!(KeyLayout::new(2, 1, 104.0, (180.0, 160.0), None), None);
+        assert_eq!(KeyLayout::new(2, 4, 104.0, (160.0, 900.0), None), None);
     }
 
     /// The held arrows make up for the ticks a slow frame took, but for a
