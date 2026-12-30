@@ -200,6 +200,18 @@ impl NumberField {
             leave_selection: Cell::new(false),
         });
         this.listen(entry);
+        // A press on this slider replaces the draft. Before GtkRange
+        // takes focus (gtkrange.c:2036), or leaving the field would
+        // apply it first and Volume would play two previews.
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let field = Rc::downgrade(&this);
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(field) = field.upgrade().filter(|f| f.has_focus()) {
+                field.put_back();
+            }
+        });
+        scale.add_controller(press);
         this
     }
 
