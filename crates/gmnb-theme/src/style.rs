@@ -79,12 +79,19 @@ impl Style {
                     | "date.calendar.title"
                     | "date.calendar.weekday"
                     | "date.calendar.day"
+                    | "programmer.radix.name"
+                    | "programmer.radix.value"
             ) && !path.starts_with("graph.analysis.")
             {
                 continue;
             }
             match value {
                 Value::Font(font) => font.size *= scale,
+                Value::Text(text) if path.starts_with("programmer.radix.") => {
+                    let h = appcore::metrics::programmer::RADIX_ROW_H;
+                    let room = appcore::metrics::controls::key_label_most(h);
+                    text.font.size = (text.font.size * scale).min(room.max(text.font.size));
+                }
                 Value::Text(text) => text.font.size *= scale,
                 Value::Control(control) => control.font.size *= scale,
                 _ => {}
