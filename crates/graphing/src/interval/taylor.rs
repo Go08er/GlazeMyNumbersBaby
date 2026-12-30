@@ -18,7 +18,7 @@ use super::elem;
 use super::series::Series;
 use crate::ast::{BinOp, Constant, Func};
 use crate::compile::{CompileOptions, Ratio, Reading, Written, written_as};
-use crate::flat::{Asks, Below, Expr, FromLast, Part, View};
+use crate::flat::{Asks, Below, Expr, FromLast, Part, View, What};
 use crate::functions::TrigUnit;
 use std::convert::Infallible;
 
@@ -722,14 +722,45 @@ fn over(e: Part<'_>, x: &Series, ctx: &Ctx<'_>) -> Series {
 
 /// [`over`], each operation from its operands.
 fn by_terms(e: Part<'_>, x: &Series, ctx: &Ctx<'_>) -> Series {
+    if x.len() == 1 {
+        return enclosure(e, x, ctx);
+    }
     let beside = |e: Part<'_>| {
         let x = ulp_wider(&x[0]);
-        let Ok(s) = e.up(|e, below| Ok::<_, Infallible>(combine(e, below, &x, ctx).0));
-        s[0]
+        enclosure(e, &x, ctx)[0]
     };
     let Ok(s) = e.up(|e, below| {
         let found = combine(e, below, x, ctx);
         Ok::<_, Infallible>(settled(e, found, beside))
+    });
+    s
+}
+
+/// Order zero, the common case for a plot. These operations have just
+/// their elementary interval as the first coefficient. Others (powers,
+/// for instance) can refine it, so use the full operation there too.
+fn enclosure(e: Part<'_>, x: &Series, ctx: &Ctx<'_>) -> Series {
+    let binary = |below: Below<'_, Series>, op: fn(&DecInterval, &DecInterval) -> DecInterval| {
+        let (a, b) = below.two();
+        op(&a[0], &b[0])
+    };
+    let unit = ctx.opts.trig_unit;
+    let Ok::<_, Infallible>(s) = e.up(|e, below: Below<'_, Series>| {
+        let v = match e.what() {
+            What::X => x[0],
+            What::Y => ctx.y,
+            What::Num(v, lit) => DecInterval::new(lit.enclose(*v)),
+            What::Neg => elem::neg(&below.one()[0]),
+            What::Bin(BinOp::Add) => binary(below, elem::add),
+            What::Bin(BinOp::Sub) => binary(below, elem::sub),
+            What::Bin(BinOp::Mul) => binary(below, elem::mul),
+            What::Bin(BinOp::Div) => binary(below, elem::div),
+            What::Call(Func::Sin) => elem::sin(&below.one()[0], unit),
+            What::Call(Func::Cos) => elem::cos(&below.one()[0], unit),
+            What::Call(Func::Tan) => elem::tan(&below.one()[0], unit),
+            _ => return Ok(combine(e, below, x, ctx).0),
+        };
+        Ok(Series::start(v, 1))
     });
     s
 }
