@@ -963,7 +963,11 @@ mod tests {
         assert!(!before.live);
         typed_at(&mut page, unit_button(1), "f4");
         let mut rates = rates_without("AFN");
-        let euro = rates.currencies.iter_mut().find(|c| c.code == "EUR").unwrap();
+        let euro = rates
+            .currencies
+            .iter_mut()
+            .find(|c| c.code == "EUR")
+            .unwrap();
         euro.rate *= 2.0;
         assert!(page.vm.start_currency_refresh());
         page.currency_fetched(Ok(rates));
