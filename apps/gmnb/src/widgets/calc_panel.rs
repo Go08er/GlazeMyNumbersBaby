@@ -200,8 +200,8 @@ impl CalcPanel {
         let memory_list = list();
 
         let stack = gtk::Stack::new();
-        stack.add_named(&scroller(hub, &history_list), Some("history"));
-        stack.add_named(&scroller(hub, &memory_list), Some("memory"));
+        stack.add_named(&scroller(hub, &history_list, 0.0), Some("history"));
+        stack.add_named(&scroller(hub, &memory_list, 0.0), Some("memory"));
         stack.set_vexpand(true);
 
         // The bar under the list, with the trash button at its end (shown

@@ -1343,10 +1343,12 @@ impl GraphPage {
         self.keypad(f, pad.take_bottom(PAD_H - mg::PAD_TRIM).0);
     }
 
-    fn equations(&mut self, f: &mut Frame, r: Rect) {
+    fn equations(&mut self, f: &mut Frame, view: Rect) {
         let t = f.t;
         let sid = id("eq-scroll");
-        let off = f.scroll_begin(sid, r, "Equations");
+        let off = f.scroll_begin(sid, view, "Equations");
+        // Keep Remove, Add and the variable fields clear of the track.
+        let r = view.take_right(f.scroll_track()).1;
         let mut y = r.y - off;
         let n_series = t.series.len();
         for i in 0..self.rows.len() {
@@ -1540,7 +1542,7 @@ impl GraphPage {
                 y += mg::VARIABLE_STEP;
             }
         }
-        f.scroll_end(sid, r, y + off - r.y);
+        f.scroll_end(sid, view, y + off - r.y);
     }
 
     fn analysis(&mut self, f: &mut Frame, r: Rect) {
@@ -2543,6 +2545,27 @@ mod tests {
             pm.pixel(sw.x as u32 - 1, sw.cy() as u32).unwrap()
         };
         assert_ne!(paint(false), paint(true));
+    }
+
+    #[test]
+    fn the_equation_track_leaves_the_buttons_and_variable_whole() {
+        let mut g = GraphPage::for_test(session::from_list("x^2;4;x+1;-x;a*x-3"));
+        let mut pm = tiny_skia::Pixmap::new(360, 480).unwrap();
+        drawn(&mut pm, |f| {
+            let view = Rect::new(8.0, 54.0, 344.0, 204.0);
+            g.equations(f, view);
+            f.hits.clear();
+            g.equations(f, view);
+            let rect = |id| f.hits.iter().find(|h| h.id == id).unwrap().full;
+            let track = rect(id(("scrollbar", id("eq-scroll"))));
+            for button in [
+                id(("eq-remove", g.rows[0].id)),
+                id("eq-add"),
+                var_field("a"),
+            ] {
+                assert!(rect(button).right() <= track.x);
+            }
+        });
     }
 
     #[test]

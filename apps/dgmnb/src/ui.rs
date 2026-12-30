@@ -550,6 +550,8 @@ fn nearest<'h>(from: Rect, others: impl Iterator<Item = &'h Hit>, key: Named) ->
 struct OpenScroll {
     id: Id,
     view: Rect,
+    /// The row width depends on whether the track is shown.
+    inset: bool,
     /// The offset it was drawn at.
     offset: f32,
     /// Its own hit and accessibility node, if recorded.
@@ -1442,11 +1444,26 @@ impl<'a, 'p> Frame<'a, 'p> {
         self.scroll_stack.push(OpenScroll {
             id,
             view: r,
+            inset: false,
             offset,
             hit,
             node,
         });
         offset
+    }
+
+    /// Room to leave at the end of a row for the track. The content height
+    /// is known at scroll_end, which redraws if the track comes or goes.
+    pub fn scroll_track(&mut self) -> f32 {
+        let Some(open) = self.scroll_stack.last_mut() else {
+            return 0.0;
+        };
+        open.inset = true;
+        if self.scrolls[&open.id].max() > 0.0 {
+            ctl::SCROLLBAR_TRACK
+        } else {
+            0.0
+        }
     }
 
     /// End a scroll area whose content was `content` tall.
@@ -1456,6 +1473,9 @@ impl<'a, 'p> Frame<'a, 'p> {
         self.pop_clip();
         let t = self.t;
         let s = self.scrolls.entry(id).or_default();
+        if open.is_some_and(|o| o.inset) && (s.max() > 0.0) != (content > r.h) {
+            self.again = true;
+        }
         s.content = content;
         s.offset = s.offset.clamp(0.0, s.max());
         let (offset, max) = (s.offset, s.max());

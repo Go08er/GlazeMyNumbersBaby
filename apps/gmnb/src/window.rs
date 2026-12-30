@@ -454,8 +454,9 @@ fn nav_row_content(glyph: &str, title: &str) -> (gtk::Box, PathIcon) {
 /// as DGMNB's (`ui.rs` `scroll_end`), rather than the toolkit's
 /// scrollbar, which shows only while the pointer moves. The thumb drags,
 /// and a press above or below moves a page. A theme that hands the scrollbar back
-/// (`native`) gets the toolkit's.
-pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
+/// (`native`) gets the toolkit's. `inset` is the extra end margin the
+/// content needs while the custom thumb is visible.
+pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>, inset: f32) -> gtk::Overlay {
     let scroll = gtk::ScrolledWindow::builder()
         .child(child)
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -467,6 +468,14 @@ pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
     thumb.set_valign(gtk::Align::Start);
     thumb.set_can_target(false);
     thumb.set_visible(false);
+    if inset > 0.0 {
+        let child = child.as_ref().downgrade();
+        thumb.connect_visible_notify(move |thumb| {
+            if let Some(child) = child.upgrade() {
+                child.set_margin_end(if thumb.get_visible() { inset as i32 } else { 0 });
+            }
+        });
+    }
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&scroll));
     overlay.add_overlay(&thumb);
@@ -936,7 +945,7 @@ impl Window {
         nav.set_margin_top(mnav::LIST_PAD as i32);
         nav.set_margin_bottom(mnav::LIST_PAD as i32);
         let nav_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let nav_scroll = scroller(&hub, &nav);
+        let nav_scroll = scroller(&hub, &nav, ctl::SCROLLBAR_TRACK - mnav::ROW_MARGIN_X);
         let nav_header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         nav_header.set_height_request(wm::HEADER_H as i32);
         nav_header.set_margin_start(wm::HEADER_PAD_X as i32);

@@ -614,7 +614,7 @@ impl ConverterPage {
         slab.append(&column);
         // With DGMNB's thumb (`scroller`), shown whenever the values are
         // longer than the view (a short window).
-        let values = crate::window::scroller(&ctx.hub, &slab);
+        let values = crate::window::scroller(&ctx.hub, &slab, 0.0);
         values.set_hexpand(true);
 
         let keypad = Keypad::new();
@@ -890,10 +890,20 @@ impl ConverterPage {
         let edges = [m.top, m.left, if wide { gap_wide } else { m.right }];
         let reach = edges.map(|outside| super::slab_reach(&style, outside));
         let room = |i: usize| (ring.min(edges[i]).max(0.0).round() as i32).max(reach[i]);
-        let (top, side, end) = (room(0), room(1), room(2));
+        // Put the track in the margin, clear of the values' context menus.
+        let track = if style.native().contains(&"scrollbar") {
+            0
+        } else {
+            ctl::SCROLLBAR_TRACK as i32
+        };
+        let (top, side, end) = (
+            room(0),
+            room(1),
+            room(2).max(track.min(edges[2].round() as i32)),
+        );
         self.slab.set_margin_top(top - reach[0]);
         self.slab.set_margin_start(side - reach[1]);
-        self.slab.set_margin_end(end - reach[2]);
+        self.slab.set_margin_end(end.max(track) - reach[2]);
         self.column.set_margin_top(reach[0]);
         self.column.set_margin_start(reach[1]);
         self.column.set_margin_end(reach[2]);

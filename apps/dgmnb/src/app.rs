@@ -3298,6 +3298,7 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
     let (foot, list) = (list, foot);
     let sid = id("nav-scroll");
     let off = f.scroll_begin(sid, list, "Modes");
+    let end = f.scroll_track().max(mnav::ROW_MARGIN_X);
     f.arrows(Some(Arrows::List(sid)));
     let mut y = list.y - off + mnav::LIST_PAD;
     let mut group = None;
@@ -3325,7 +3326,7 @@ pub(crate) fn draw_nav(f: &mut Frame, full: Rect, mode: ViewMode, settings: bool
         let row = Rect::new(
             list.x + mnav::ROW_MARGIN_X,
             y,
-            list.w - mnav::ROW_MARGIN_X * 2.0,
+            list.w - mnav::ROW_MARGIN_X - end,
             mnav::ROW_H,
         );
         let sel = m == mode && !settings;

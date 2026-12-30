@@ -506,7 +506,7 @@ impl GraphingPage {
         eq_col.append(&add);
         eq_col.append(&vars_header);
         eq_col.append(&vars_box);
-        let eq_scroll = crate::window::scroller(&ctx.hub, &eq_col);
+        let eq_scroll = crate::window::scroller(&ctx.hub, &eq_col, ctl::SCROLLBAR_TRACK);
 
         // Function analysis view.
         let back = gtk::Button::builder()
@@ -539,7 +539,7 @@ impl GraphingPage {
         an_col.append(&back);
         an_col.append(&title_beside_bar);
         an_col.append(&analysis_body);
-        let an_scroll = crate::window::scroller(&ctx.hub, &an_col);
+        let an_scroll = crate::window::scroller(&ctx.hub, &an_col, 0.0);
 
         let side_stack = gtk::Stack::new();
         side_stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);

@@ -485,7 +485,12 @@ impl ConvPage {
     fn values(&mut self, f: &mut Frame, r: Rect) {
         let t = f.t;
         let sid = id("conv-values");
-        let off = f.scroll_begin(sid, r, "Conversion");
+        // Use the page margin (or the gap before the keypad) for the thumb.
+        let view = Rect {
+            w: r.w + ctl::SCROLLBAR_TRACK,
+            ..r
+        };
+        let off = f.scroll_begin(sid, view, "Conversion");
         let mut y = r.y - off;
         for which in [1u8, 2] {
             let (value, unit, active, sym, name) = if which == 1 {
@@ -639,7 +644,11 @@ impl ConvPage {
             y += mc::RATIO_H;
             let ts = self.vm.currency_timestamp().to_string();
             let line = Rect::new(r.x, y, r.w, mc::TIMESTAMP_H);
-            let w = f.label(line, &ts, SMALL, t.fg_dim, Align::Start);
+            // Keep the whole Update rates button inside the column.
+            let room = r.w - mc::REFRESH_W - mc::REFRESH_GAP;
+            let stamp = f.layout_fit(&ts, SMALL, 1.0, room);
+            let w = stamp.width.min(room);
+            f.draw_line(&stamp, line, Align::Start, t.fg_dim);
             spoken(f, "updated", &ts, line, true);
             let status = self.vm.currency_status();
             if self.fetching {
@@ -684,7 +693,7 @@ impl ConvPage {
             self.about(f, Rect::new(r.x, y, r.w, room.max(mc::ABOUT_H)));
             y += mc::ABOUT_H;
         }
-        f.scroll_end(sid, r, y + mc::BOTTOM_PAD + off - r.y);
+        f.scroll_end(sid, view, y + mc::BOTTOM_PAD + off - r.y);
     }
 
     /// "About equal to" and the values in as many rows as `r` has room for,
@@ -826,6 +835,7 @@ impl ConvPage {
             f.reveal(sid, pos as f32 * row_h, (pos as f32 + 1.0) * row_h);
         }
         let off = f.scroll_begin(sid, list, "Units");
+        let width = list.w - f.scroll_track();
         f.arrows(Some(Arrows::List(sid)));
         // Only rows that intersect the view can take Enter or keep focus.
         let first = ((off + mc::UNIT_ROW_GAP) / row_h).floor() as usize;
@@ -834,7 +844,7 @@ impl ConvPage {
             let row = Rect::new(
                 list.x,
                 list.y - off + i as f32 * row_h,
-                list.w,
+                width,
                 row_h - mc::UNIT_ROW_GAP,
             );
             let sel = i == marked;
