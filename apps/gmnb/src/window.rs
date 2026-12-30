@@ -1508,6 +1508,45 @@ impl Window {
     fn install_keyboard(self: &Rc<Self>) {
         self.win.add_controller(self.key_router(false));
         hide_ring_on_press(&self.win);
+        // Escape returns focus from a dialog. GTK sees a different focus
+        // on release and shows the ring (gtkwindow.c:5035-5062), even if
+        // we got here entirely by pointer. Keep a keyboard ring, but don't
+        // start one just for dismissing Settings, About or the licences.
+        let escape = gtk::EventControllerKey::new();
+        escape.set_propagation_phase(gtk::PropagationPhase::Capture);
+        escape.set_propagation_limit(gtk::PropagationLimit::None);
+        // Remember the ring at opening. GTK hides it after a few
+        // seconds, even while a keyboard user is reading the dialog.
+        let opened = Rc::new(Cell::new(false));
+        let ring = opened.clone();
+        self.win.connect_visible_dialog_notify(move |w| {
+            ring.set(w.gets_focus_visible());
+        });
+        let hidden = Rc::new(Cell::new(false));
+        let down = hidden.clone();
+        let win = self.win.downgrade();
+        escape.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                down.set(
+                    !opened.get()
+                        && win.upgrade().is_some_and(|w| {
+                            w.visible_dialog().is_some() && !w.gets_focus_visible()
+                        }),
+                );
+            }
+            glib::Propagation::Proceed
+        });
+        let win = self.win.downgrade();
+        escape.connect_key_released(move |_, key, _, _| {
+            if key == gdk::Key::Escape
+                && hidden.replace(false)
+                && let Some(win) = win.upgrade()
+            {
+                // After GTK's own capture controller.
+                glib::idle_add_local_once(move || win.set_focus_visible(false));
+            }
+        });
+        self.win.add_controller(escape);
         // A page's flyouts (autohide popovers) hold a grab: their keys and
         // presses never reach the window's controllers, so they get their
         // own, which do the same.
