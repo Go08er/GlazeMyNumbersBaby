@@ -143,6 +143,16 @@ fn three_clicks_select_the_whole_equation() {
     };
     let more = [("DGMNB_CLICKS", "62,74;62,74;62,74")];
     drawn(&display, "810x720", "sin(x)+12345", "987", "987", &more);
+    // After a double-click on sin, a click past the number starts afresh.
+    let more = [("DGMNB_CLICKS", "62,74;62,74;172,74")];
+    drawn(
+        &display,
+        "810x720",
+        "sin(x)+12345",
+        "9",
+        "sin(x)+123459",
+        &more,
+    );
 }
 
 /// Click below the thumb in the drawer, then take the last mode. The

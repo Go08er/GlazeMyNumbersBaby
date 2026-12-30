@@ -330,7 +330,7 @@ pub struct App {
     /// date (an overlay opened since, say).
     hits_stale: std::cell::Cell<bool>,
     mods: ModifiersState,
-    last_click: Option<(Instant, ui::Id, u8)>,
+    last_click: Option<(Instant, ui::Id, u8, f32, f32)>,
     drag: Option<Drag>,
     /// Touch contacts and the pinch gesture.
     touches: touch::Touches,
@@ -1415,8 +1415,8 @@ impl App {
                 let now = Instant::now();
                 let double = self
                     .last_click
-                    .is_some_and(|(t, i, _)| i == 0 && now - t < Duration::from_millis(400));
-                self.last_click = Some((now, 0, 1));
+                    .is_some_and(|(t, i, ..)| i == 0 && now - t < Duration::from_millis(400));
+                self.last_click = Some((now, 0, 1, x, y));
                 if double {
                     self.update(el, Msg::Maximize);
                 } else if let Some(g) = &self.gfx {
@@ -1434,9 +1434,15 @@ impl App {
         let now = Instant::now();
         let clicks = self
             .last_click
-            .filter(|&(t, i, _)| i == hit.id && now - t < Duration::from_millis(400))
-            .map_or(1, |(_, _, count)| count + 1);
-        self.last_click = (clicks < 3).then_some((now, hit.id, clicks));
+            .filter(|&(t, i, _, px, py)| {
+                // A quick click elsewhere in the same field places the caret.
+                i == hit.id
+                    && now - t < Duration::from_millis(400)
+                    && (x - px).abs() <= 5.0
+                    && (y - py).abs() <= 5.0
+            })
+            .map_or(1, |(_, _, count, ..)| count + 1);
+        self.last_click = (clicks < 3).then_some((now, hit.id, clicks, x, y));
         // A clicked control has the focus, as in GTK and upstream (its
         // ring hidden: focus_visible is off above): Enter after clicking 2
         // is "=", which the key ignores; after clicking DEG, DEG's. The
