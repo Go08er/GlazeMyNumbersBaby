@@ -172,6 +172,12 @@ fn graph_edit(text: &str, max_chars: usize) -> TextEdit {
     e
 }
 
+fn graph_number(max_chars: usize) -> TextEdit {
+    let mut e = TextEdit::number("", max_chars);
+    e.mark_cut = true;
+    e
+}
+
 fn eq_field(eq: EquationId) -> ui::Id {
     id(("eq", eq))
 }
@@ -368,7 +374,7 @@ impl GraphPage {
             tip_hidden: false,
             side: Side::Equations,
             popup: None,
-            ranges: std::array::from_fn(|_| graph_edit("", 24)),
+            ranges: std::array::from_fn(|_| graph_number(24)),
             range_error: false,
             line_width: graphing::graph::DEFAULT_LINE_WIDTH,
             canvas: Rect::default(),
@@ -438,7 +444,7 @@ impl GraphPage {
         self.vars.retain(|k, _| vars.contains_key(k));
         for (name, v) in vars {
             let e = self.vars.entry(name);
-            let e = e.or_insert_with(|| graph_edit("", 0));
+            let e = e.or_insert_with(|| graph_number(0));
             if variable::committed(&e.text, separator) != Some(v.value()) {
                 e.set_text(&variable::shown(v.value(), separator));
             }
@@ -536,12 +542,6 @@ impl GraphPage {
             self.end_trace();
         }
         true
-    }
-
-    /// Whether `fid` is a variable's field, which has its whole text
-    /// selected as it gets the focus.
-    pub fn is_value_field(&self, fid: ui::Id) -> bool {
-        self.vars.keys().any(|k| var_field(k) == fid)
     }
 
     // ------------------------------------------------------------ fields

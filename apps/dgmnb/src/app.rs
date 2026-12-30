@@ -1386,21 +1386,17 @@ impl App {
             self.shown_focus = self.input.focus;
         }
         match hit.sense {
-            // A variable's field has its text selected as it gets the
-            // focus (GraphPage::focus_moved), and so has the number
-            // precision's; the next click places the caret.
-            Sense::Text
-                if before != Some(hit.id)
-                    && (hit.id == precision_field()
-                        || self
-                            .graph
-                            .as_ref()
-                            .is_some_and(|g| g.is_value_field(hit.id))) => {}
+            // Entering a number replaces the previous one, even a lone
+            // zero. A second click in the field places the caret.
             Sense::Text => {
                 let shift = self.mods.shift_key();
                 let first = before != Some(hit.id);
-                self.click_field(hit.id, x, hit.rect, shift, double, first);
-                self.drag = Some((hit.id, x, y));
+                if first && let Some(e) = self.field(hit.id).filter(|e| e.number) {
+                    e.select_all();
+                } else {
+                    self.click_field(hit.id, x, hit.rect, shift, double, first);
+                    self.drag = Some((hit.id, x, y));
+                }
             }
             Sense::Drag => {
                 self.drag = Some((hit.id, x, y));

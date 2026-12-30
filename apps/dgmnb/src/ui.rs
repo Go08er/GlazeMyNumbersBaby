@@ -1214,6 +1214,7 @@ impl<'a, 'p> Frame<'a, 'p> {
     ) {
         let t = self.t;
         let focused = self.focused(id);
+        let error = error || (focused && e.too_long);
         self.cv.rounded(r, shape::FIELD_RADIUS, t.surface);
         let border = if error {
             t.danger

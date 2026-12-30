@@ -13,6 +13,10 @@ pub struct TextEdit {
     pub anchor: usize,
     /// Longest text accepted, in chars (0 = unlimited).
     pub max_chars: usize,
+    /// Select a number on the first click and take an insertion whole.
+    pub number: bool,
+    /// The last insertion didn't fit. Show the field's error border.
+    pub too_long: bool,
     /// Takes digits alone (Date's offsets, as GMNB's numeric spin
     /// buttons): an insertion with anything else in it is refused whole.
     pub digits_only: bool,
@@ -38,6 +42,12 @@ fn is_word(c: char) -> bool {
 }
 
 impl TextEdit {
+    pub fn number(text: &str, max_chars: usize) -> TextEdit {
+        let mut e = Self::new(text, max_chars);
+        e.number = true;
+        e
+    }
+
     pub fn new(text: &str, max_chars: usize) -> TextEdit {
         let mut e = TextEdit {
             max_chars,
@@ -52,6 +62,7 @@ impl TextEdit {
     /// after it, as after GTK's `set_text`. The text the field has already
     /// is left alone, history and all, as GMNB's fields leave it.
     pub fn set_text(&mut self, text: &str) {
+        self.too_long = false;
         let line = appcore::input::single_line(text);
         let line = self.clamp(&line);
         if line != self.text {
@@ -88,8 +99,14 @@ impl TextEdit {
     /// the caret joins that one's edit: a run of typing is taken back
     /// whole ([`History::record`]).
     fn edit(&mut self, typing: bool, change: impl FnOnce(&mut Self)) {
+        self.too_long = false;
         let was = self.now();
         change(self);
+        // A refused insertion leaves the selection in place. History
+        // would take it for retyping the selected text over itself.
+        if self.has_selection() && self.text == was.text {
+            return;
+        }
         self.history.record(was, &self.text, self.cursor, typing);
     }
 
@@ -113,6 +130,7 @@ impl TextEdit {
     }
 
     fn restore(&mut self, was: Snapshot) -> bool {
+        self.too_long = false;
         self.text = was.text;
         self.cursor = was.cursor;
         self.anchor = was.anchor;
@@ -148,6 +166,7 @@ impl TextEdit {
     }
 
     pub fn select_all(&mut self) {
+        self.too_long = false;
         self.anchor = 0;
         self.cursor = self.text.len();
         self.history.end_run();
@@ -206,11 +225,18 @@ impl TextEdit {
     }
 
     fn put(&mut self, s: &str) {
-        self.remove_selection();
         let clean = appcore::input::single_line(s);
+        if self.number && self.max_chars != 0 {
+            let kept = self.text.chars().count() - self.selected_text().chars().count();
+            if clean.chars().count() + kept > self.max_chars {
+                self.too_long = true;
+                return;
+            }
+        }
         if self.digits_only && !clean.chars().all(|c| c.is_ascii_digit()) {
             return;
         }
+        self.remove_selection();
         let room = if self.max_chars == 0 {
             usize::MAX
         } else {
@@ -398,8 +424,7 @@ mod tests {
         let mut e = TextEdit::new("", 0);
         e.insert("12\t34");
         assert_eq!(e.text, "12 34");
-        // Digits alone: anything else is refused whole, as by GTK's numeric
-        // spin buttons; what it was typed over goes all the same.
+        // Refuse a non-digit without losing the number it would replace.
         let mut e = TextEdit {
             digits_only: true,
             ..TextEdit::new("12", 3)
@@ -412,9 +437,11 @@ mod tests {
         assert_eq!(e.text, "123");
         e.select_all();
         e.type_in("x");
-        assert_eq!(e.text, "");
+        assert_eq!(e.selected_text(), "123");
+        e.insert("1a");
+        assert_eq!(e.selected_text(), "123");
         assert!(e.undo());
-        assert_eq!(e.text, "123");
+        assert_eq!(e.text, "12");
     }
 
     /// Undo and redo (Ctrl+Z, Ctrl+Shift+Z), as GTK's fields and

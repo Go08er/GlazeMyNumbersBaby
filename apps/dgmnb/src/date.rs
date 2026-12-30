@@ -65,7 +65,7 @@ impl DatePage {
             calendar: None,
             days: Calendar::new(today),
             offsets: std::array::from_fn(|_| {
-                let mut e = TextEdit::new("0", 3);
+                let mut e = TextEdit::number("0", 3);
                 (e.digits_only, e.mark_cut) = (true, true);
                 e
             }),
@@ -671,6 +671,17 @@ mod tests {
             (r, drawn.iter().find(within).unwrap().clone())
         });
         boxes.collect()
+    }
+
+    #[test]
+    fn a_pasted_offset_is_taken_whole_or_left_alone() {
+        let mut page = DatePage::new();
+        let edit = &mut page.offsets[2];
+        edit.select_all();
+        edit.insert("1234");
+        assert_eq!(edit.text, "0");
+        edit.insert("365");
+        assert_eq!(edit.text, "365");
     }
 
     /// Three digits stand whole in each box, with the focus and without.

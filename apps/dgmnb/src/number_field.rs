@@ -17,7 +17,7 @@ pub struct NumberField {
 impl NumberField {
     pub fn new(shown: &str) -> NumberField {
         NumberField {
-            edit: TextEdit::new(shown, 0),
+            edit: TextEdit::number(shown, 0),
             shown: shown.to_string(),
             focused: false,
         }
