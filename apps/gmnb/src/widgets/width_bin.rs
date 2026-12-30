@@ -3,7 +3,7 @@
 //! callback so the widget tree is never mutated mid-allocation.
 //!
 //! `FixedBin` — a bin whose page sets its height (the readout), width
-//! (the side panel) or natural width (the converter's keypad).
+//! (the side panel) or natural width (the converter's keypad and units).
 
 use std::cell::{Cell, RefCell};
 

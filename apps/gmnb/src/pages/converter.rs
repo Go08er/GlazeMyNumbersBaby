@@ -43,6 +43,8 @@ struct Field {
     /// is one: a readout to a theme's `display` layer.
     value: Display,
     dropdown: gtk::DropDown,
+    /// Prefer the unit's full width but let its label fit the column.
+    unit_bin: FixedBin,
     /// What the drop-down opens: its search field and the units.
     list: gtk::Popover,
 }
@@ -118,7 +120,6 @@ fn field() -> Field {
             None::<&gtk::Expression>,
             "string",
         ))
-        .halign(gtk::Align::Start)
         .css_classes(["wc-unit-dropdown"])
         .build();
     dropdown.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
@@ -127,6 +128,8 @@ fn field() -> Field {
     // relation, which outranks a label), as upstream's reads; which field
     // it is goes in its description (`ConverterPage::sync`).
     unit_button(&dropdown);
+    let unit_bin = FixedBin::new(&dropdown);
+    unit_bin.set_halign(gtk::Align::Start);
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.add_css_class("wc-conv-field");
     frame.set_size_request(-1, mc::FIELD_H as i32);
@@ -141,6 +144,7 @@ fn field() -> Field {
         frame,
         value,
         dropdown,
+        unit_bin,
         list,
     }
 }
@@ -387,8 +391,8 @@ impl ConverterPage {
             .set_margin_bottom((mc::FIELD_STEP - mc::FIELD_H) as i32);
         f2.frame
             .set_margin_bottom((mc::FIELD_STEP - mc::FIELD_H) as i32);
-        f1.dropdown.set_margin_bottom(unit_gap);
-        f2.dropdown.set_margin_bottom(unit_gap);
+        f1.unit_bin.set_margin_bottom(unit_gap);
+        f2.unit_bin.set_margin_bottom(unit_gap);
         swap.set_margin_top(mc::SWAP_TOP as i32);
         swap.set_margin_bottom((mc::SWAP_STEP - mc::SWAP_TOP - ctl::ICON_BUTTON) as i32);
 
@@ -484,10 +488,10 @@ impl ConverterPage {
 
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.append(&f1.frame);
-        column.append(&f1.dropdown);
+        column.append(&f1.unit_bin);
         column.append(&swap);
         column.append(&f2.frame);
-        column.append(&f2.dropdown);
+        column.append(&f2.unit_bin);
         column.append(&section);
         let slab = gtk::Box::new(gtk::Orientation::Vertical, 0);
         slab.add_css_class("wc-plain");
@@ -963,10 +967,12 @@ impl ConverterPage {
                 f.frame.remove_css_class("wc-active");
             }
             // DGMNB's unit button: the unit's width and room for the arrow.
+            // A minimum here would widen the whole scrolled view and take
+            // space from the keypad for a long name.
             if let (Some(u), Some(font)) = (unit, &unit_font) {
                 let text = text_width(&f.dropdown, &u.name, font);
-                f.dropdown
-                    .set_size_request((text + mc::UNIT_ARROW).ceil() as i32, mc::UNIT_H as i32);
+                f.unit_bin
+                    .set_natural_width((text + mc::UNIT_ARROW).ceil() as i32);
             }
             if let Some(u) = unit
                 && let Some(pos) = ids.iter().position(|&id| id == u.id)
@@ -1244,6 +1250,50 @@ mod tests {
             // At 700 only 56 px would remain for the values. Even the
             // Update rates button needs more, so the window stops wider.
             assert!(page.root.measure(horizontal, -1).0 > 700);
+        });
+    }
+
+    #[test]
+    fn a_long_currency_and_amount_leave_the_keypad_its_half() {
+        let name = "pages::converter::tests::a_long_currency_and_amount_leave_the_keypad_its_half";
+        testing::on_its_own(name, || {
+            let (_window, page) = shown_page();
+            let mut vm = UnitConverterViewModel::new(Default::default());
+            vm.set_current_mode(ConverterMode::Currency);
+            let bam = vm.units().iter().find(|u| u.abbreviation == "BAM").unwrap().id;
+            vm.set_unit1(bam);
+            appcore::converter::paste(&mut vm, "123456789012345", '.');
+            assert_eq!(vm.value1().chars().filter(char::is_ascii_digit).count(), 15);
+            page.vm.replace(vm);
+            page.rebuild_units();
+            page.sync(Change::None, Change::None);
+            // The same name must fit in the smallest narrow window too.
+            assert!(page.root.measure(gtk::Orientation::Horizontal, -1).0 <= 300);
+            for direction in [gtk::TextDirection::Ltr, gtk::TextDirection::Rtl] {
+                page.layout.set_direction(direction);
+                for (width, values, pad) in [
+                    (699, 675, 675),
+                    (700, 328, 328),
+                    (701, 328, 329),
+                    (700, 328, 328),
+                    (699, 675, 675),
+                    (1280, 618, 618),
+                    (360, 336, 336),
+                ] {
+                    let case = format!("{width} px, {direction:?}");
+                    // The previous layout must allow this resize in one go.
+                    let min = page.root.measure(gtk::Orientation::Horizontal, -1).0;
+                    assert!(min <= width, "{case}: minimum {min}");
+                    // Give the page the exact size even on a small compositor.
+                    // SizeBin normally calls lay_out on the next idle.
+                    page.root.allocate(width, 400, -1, None);
+                    page.lay_out();
+                    page.root.allocate(width, 400, -1, None);
+                    assert_eq!(page.f1.frame.width(), values, "{case}");
+                    assert_eq!(page.keypad.width(), pad, "{case}");
+                    assert!((1..=values).contains(&page.f1.dropdown.width()), "{case}");
+                }
+            }
         });
     }
 
