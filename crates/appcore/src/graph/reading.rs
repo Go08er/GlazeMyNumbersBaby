@@ -2,7 +2,7 @@
 //! caret and resizing the row only choose among complete pieces of text.
 
 use graphing::lexer::ParseOptions;
-use graphing::parser::{CallReading, ParsedInput, Reading, SpaceRun, parse_input};
+use graphing::parser::{CallReading, ParsedInput, Reading, SpaceRun, parse_input, parse_with_part};
 use graphing::{Equation, EquationId, Graph};
 use std::ops::Range;
 
@@ -42,7 +42,8 @@ fn same_tree(a: &ParsedInput, b: &ParsedInput) -> bool {
         && a.rels.iter().map(|r| r.0).eq(b.rels.iter().map(|r| r.0))
 }
 
-/// Try exactly what the user would type, in the entire original field.
+/// Read exactly what is printed, on its own and in its place. The
+/// parser matches the standalone tree at those precise characters.
 /// The witness for an alternative changes the number boundary alone,
 /// independently of the presentation (parentheses, stars, and so on).
 /// Compare unsimplified trees, ignoring only the positions in the text.
@@ -53,15 +54,27 @@ fn checked(
     shown: &str,
     meaning: Meaning<'_>,
 ) -> bool {
-    let changed = replace(text, span, shown);
+    let Ok(alone) = parse_input(shown, opts) else {
+        return false;
+    };
+    let changed = replace(text, span.clone(), shown);
+    let got = if span == (0..text.len()) {
+        alone
+    } else {
+        let [tree] = alone.sides.as_slice() else {
+            return false;
+        };
+        let at = span.start..span.start + shown.chars().count();
+        let Some(parsed) = parse_with_part(&changed, opts, at, tree) else {
+            return false;
+        };
+        parsed
+    };
     match meaning {
         // The parser already determined which direct separator can
         // stay. A semicolon there forces every other direct join.
-        Meaning::Split(at) => {
-            changed == replace(text, at..at + 1, ";")
-                && Equation::parse_with(&changed, opts).is_ok()
-        }
-        Meaning::Original(source) => parse_input(&changed, opts).is_ok_and(|got| {
+        Meaning::Split(at) => changed == replace(text, at..at + 1, ";"),
+        Meaning::Original(source) => {
             if let Some(original) = &source.relation {
                 return same_tree(&got, original);
             }
@@ -70,11 +83,11 @@ fn checked(
                 && source.eq.explicit().is_some_and(|(_, tree)| {
                     got.sides.as_slice() == std::slice::from_ref(tree)
                 })
-        }),
-        Meaning::Alternative(wanted) => parse_input(&changed, opts).is_ok_and(|got| {
+        }
+        Meaning::Alternative(wanted) => {
             changed == wanted
                 || parse_input(&wanted, opts).is_ok_and(|expected| same_tree(&got, &expected))
-        }),
+        }
     }
 }
 
@@ -425,7 +438,9 @@ impl<'a> Source<'a> {
             "separates factors"
         };
         let short = format!("Space {index} {joins}");
-        let suffix = if self.text.get(span.end) == Some(&'x') {
+        let suffix = if self.text.get(span.end) == Some(&'x')
+            && span.end + 1 == self.text.len()
+        {
             span.end += 1;
             "x"
         } else {
@@ -519,26 +534,12 @@ impl<'a> Source<'a> {
             factors.push_str(&format!(" ({part})"));
         }
         factors.push_str(suffix);
-        if simple && end > 0 && matches!(before[end - 1], '/' | '÷' | '^') {
+        if span.end == self.text.len() && end > 0 && matches!(before[end - 1], '/' | '÷' | '^') {
             let op = before[end - 1];
-            let mut start = end - 1;
-            while start > 0 && before[start - 1].is_whitespace() {
-                start -= 1;
-            }
-            let left = start;
-            while start > 0
-                && (before[start - 1].is_alphanumeric()
-                    || before[start - 1] == '.'
-                    || self.reading.decimals.binary_search(&(start - 1)).is_ok())
-            {
-                start -= 1;
-            }
-            if left == start {
-                return (digits.into(), "Or type", factors);
-            }
-            let mut prefix: String = before[start..left].iter().collect();
-            prefix.push(op);
-            span.start = start;
+            // Keep the entire left side. A space or an underscore can
+            // be inside a number or name, never guess where it starts.
+            let prefix = format!("{}{op}", self.quote(0..end - 1).trim_end());
+            span.start = 0;
             let value = if op == '^' {
                 format!("{prefix}{digits}")
             } else {
@@ -617,6 +618,24 @@ mod tests {
         assert!(!line("root(8,5,3)+", ',').full.contains("root("));
         assert!(!line("sin -2 500", '.').full.contains("type 2*500"));
         assert!(!line("min 1 000,5", ',').full.contains("min(1000,5)"));
+    }
+
+    #[test]
+    fn a_quote_cannot_borrow_digits_or_a_name_from_the_field() {
+        for lang in ['.', ','] {
+            let n = line("1 000/2 500", lang);
+            let second = "Read as 1000/(2500). Or type 1000/2 (500)";
+            assert!(n.full.ends_with(second));
+            assert!(n.fit(7, |_| true).starts_with(second));
+            assert_eq!(
+                line("a_sin/2 500", lang).full,
+                "Read as a_sin/(2500). Or type a_sin/2 (500)"
+            );
+            assert_eq!(
+                line("1/0 500", lang).full,
+                "Read as 1/(0500). Or type 1/0 (500)"
+            );
+        }
     }
 
     #[test]
@@ -716,7 +735,7 @@ mod tests {
             ("log 2 500,8", "Read as log((2500,8)). Or type log((2*500,8))"),
             ("log_2 8 000", "Read as log_2(8000). Or type log_2(8*000)"),
             ("1.25 / 2 500", "Read as 1.25/(2500). Or type 1.25/2 (500)"),
-            ("sin 2 500x^2", "Read as 2500x. Or type 2 (500)x"),
+            ("sin 2 500x^2", "Read as 2500. Or type 2 (500)"),
             ("8 mod 2 500", "Read as 2500. Or type 2 (500)"),
             ("x^2 500", "Read as x^2500. Or type x^2 (500)"),
             ("log(2,8)+1/0", "Cannot divide by zero"),
