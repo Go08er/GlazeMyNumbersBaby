@@ -443,7 +443,12 @@ fn only_the_selected_note_is_read_and_only_once() {
         (',', sums.clone(), 111, 5),
         (',', "max(1,2,3)".repeat(100), 100, 5),
         (',', format!("y={sums}"), 111, 5),
-        (',', format!("{:1000}", "y=min(sin 1,5x)+min(sin 1,5x)"), 2, 7),
+        (
+            ',',
+            format!("{:1000}", "y=min(sin 1,5x)+min(sin 1,5x)"),
+            2,
+            7,
+        ),
     ] {
         let mut graph = new_graph(lang);
         let id = graph.add_equation(&text);
