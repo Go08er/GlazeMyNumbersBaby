@@ -4,7 +4,6 @@ pub mod calculator;
 pub mod converter;
 pub mod date;
 pub mod graphing;
-pub mod variable;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -95,7 +94,7 @@ pub struct Ctx {
     /// (`appcore::locale::decimal_separator`): where it is a comma, the
     /// main keyboard's comma types the decimal point too, and Graphing's
     /// variable values are shown with it and read with it and `.`
-    /// (`pages::variable`).
+    /// (`appcore::variable`).
     pub language_separator: char,
 }
 

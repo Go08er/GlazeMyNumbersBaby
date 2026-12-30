@@ -1272,12 +1272,13 @@ fn escape_puts_a_variables_value_back() {
         return;
     };
     let steps = "varfocus;vartype:2;varenter;var;\
-                 varfocus;vartype:7;focuskeys:{escape};var;tab;var;\
+                 varfocus;vartype:7;focuskeys:{ctrl+home};var;focuskeys:{ctrl+end};var;\
+                 focuskeys:{escape};var;tab;var;\
                  varfocus;vartype:5;varup;var";
     let english = [("LANG", "en_US.UTF-8")];
     assert_eq!(
         variable_steps(&display, "escape", steps, &english),
-        ["2 2", "2 2", "2 2", "5.1 5.1"]
+        ["2 2", "2 7", "2 7", "2 2", "2 2", "5.1 5.1"]
     );
 }
 
@@ -1399,9 +1400,9 @@ fn undo_after_retyping_the_variable_field_selects_it_again() {
         return;
     }
     // Into the field by Tab (from its slider), which selects its text.
-    let steps =
-        "var;varfocus;backtab;tab;focused;vartype:15;var;varundo;var;vartype:2;varenter;var";
-    let want = ["1 1", "focus GtkText", "1 15", "1 1", "2 2"];
+    let steps = "var;varfocus;backtab;tab;focused;vartype:15;var;varundo;var;\
+                 vartype:2;varenter;var;varundo;var;focuskeys:{ctrl+y};var";
+    let want = ["1 1", "focus GtkText", "1 15", "1 1", "2 2", "1 1", "2 2"];
     for (name, more) in [
         ("de", &[("LANG", "de_DE.UTF-8")][..]),
         ("en", &[("LANG", "en_US.UTF-8")][..]),

@@ -1,4 +1,4 @@
-//! The number field beside each slider in Settings: its value, to be read
+//! The number field beside a slider in Settings or Graphing: its value, to be read
 //! and to be typed.
 //!
 //! The field moves the slider and nothing else. What the slider's move does
@@ -7,7 +7,7 @@
 //! the pointer and the keys.
 //!
 //! A typed number counts on Enter and as the focus leaves the field, and
-//! only if the text isn't the one the field was given: a slider's 0.4044
+//! in Settings only if the text isn't the one the field was given: a slider's 0.4044
 //! shows as `40%`, and reading that back as the focus passes through would
 //! change it. (GTK's spin button reads its text again each time; hence an
 //! entry.) The window going to the back takes the focus from the field too,
@@ -17,6 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use appcore::variable::{LIMIT, committed, shown};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
@@ -52,6 +53,12 @@ pub type ReadFn = Box<dyn Fn(&str) -> Option<f64>>;
 /// Moves the slider to a number.
 pub type SetFn = Box<dyn Fn(&gtk::Scale, f64)>;
 
+enum Read {
+    Setting(ReadFn),
+    /// The language's decimal separator. A variable can widen its slider.
+    Variable(char),
+}
+
 /// The number field beside one slider. (It holds its widgets weakly: their
 /// handlers hold it.)
 pub struct NumberField {
@@ -62,7 +69,7 @@ pub struct NumberField {
     /// The text the field was given last: any other is the user's.
     shown: RefCell<String>,
     /// The number a text is, `None` for one that is none.
-    read: ReadFn,
+    read: Read,
     /// Moves the slider to a number that was typed, in its range.
     set: SetFn,
     /// Told after the field has changed the slider's value.
@@ -124,21 +131,76 @@ impl NumberField {
             let start = super::fit::read_left_to_right(&text);
             EntryExt::set_alignment(&entry, 1.0 - start);
         }
-        entry.update_property(&[gtk::accessible::Property::Label(beside.name)]);
+        let this = Self::attach(
+            &entry,
+            scale,
+            beside.name,
+            beside.layers,
+            Read::Setting(read),
+            set,
+        );
+        let place = with_room(&entry, beside.widest);
+        (this, entry, place)
+    }
+
+    /// Graphing gives its fields a fixed width. They take the number
+    /// shown even on leaving an untouched field (EquationInputArea.xaml.cs:486-497).
+    pub fn variable(
+        scale: &gtk::Scale,
+        name: &str,
+        value: f64,
+        layers: Rc<Layers>,
+        separator: char,
+    ) -> (Rc<Self>, gtk::Entry) {
+        let entry = gtk::Entry::builder()
+            .text(shown(value, separator))
+            .width_chars(0)
+            .max_width_chars(0)
+            .input_purpose(gtk::InputPurpose::Number)
+            .input_hints(gtk::InputHints::NO_EMOJI)
+            .css_classes(["wc-var-value"])
+            .build();
+        // The slider must take the number even past its ends. The graph
+        // widens the variable to match when told (Variable::set_value).
+        let set = Box::new(|s: &gtk::Scale, x: f64| {
+            let adj = s.adjustment();
+            adj.set_lower(adj.lower().min(x));
+            adj.set_upper(adj.upper().max(x));
+            s.set_value(x);
+        });
+        let this = Self::attach(&entry, scale, name, layers, Read::Variable(separator), set);
+        // Just as the spin button did, take an undo or redo at once.
+        let field = Rc::downgrade(&this);
+        this.undo.on_restore(move || {
+            if let Some(field) = field.upgrade() {
+                field.take();
+            }
+        });
+        (this, entry)
+    }
+
+    fn attach(
+        entry: &gtk::Entry,
+        scale: &gtk::Scale,
+        name: &str,
+        layers: Rc<Layers>,
+        read: Read,
+        set: SetFn,
+    ) -> Rc<Self> {
+        entry.update_property(&[gtk::accessible::Property::Label(name)]);
         let this = Rc::new(NumberField {
-            undo: crate::undo::attach(&entry),
+            undo: crate::undo::attach(entry),
             entry: entry.downgrade(),
             scale: scale.downgrade(),
-            layers: beside.layers,
-            shown: RefCell::new(beside.shown.to_string()),
+            layers,
+            shown: RefCell::new(entry.text().into()),
             read,
             set,
             changed: RefCell::default(),
             leave_selection: Cell::new(false),
         });
-        this.listen(&entry);
-        let place = with_room(&entry, beside.widest);
-        (this, entry, place)
+        this.listen(entry);
+        this
     }
 
     /// `f` is called after each change the field makes, once.
@@ -201,7 +263,9 @@ impl NumberField {
         let f = self.clone();
         entry.connect_activate(move |entry| {
             f.take();
-            entry.select_region(0, -1);
+            if matches!(f.read, Read::Setting(_)) {
+                entry.select_region(0, -1);
+            }
         });
         let focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
@@ -254,16 +318,27 @@ impl NumberField {
     /// Escape while something is typed.
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
         use gdk::ModifierType as M;
-        if mods.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SHIFT_MASK | M::SUPER_MASK) {
-            return false;
-        }
+        let variable = matches!(self.read, Read::Variable(_));
+        // Ctrl+Home and Ctrl+End belong to the text inside the field.
+        let ctrl = mods == M::CONTROL_MASK && variable;
         match key {
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up if ctrl => self.change(f64::INFINITY),
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down if ctrl => self.change(f64::NEG_INFINITY),
+            _ if mods.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SHIFT_MASK | M::SUPER_MASK) => {
+                return false;
+            }
             gdk::Key::Up | gdk::Key::KP_Up => self.change(1.0),
             gdk::Key::Down | gdk::Key::KP_Down => self.change(-1.0),
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up if variable => self.change(10.0),
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down if variable => self.change(-10.0),
             gdk::Key::Escape if self.typed().is_some() => self.put_back(),
             _ => return false,
         }
-        self.select_all();
+        // As in the old variable field, Escape reselects the number.
+        // Stepping leaves the caret where writing the value put it.
+        if !variable || key == gdk::Key::Escape {
+            self.select_all();
+        }
         true
     }
 
@@ -276,7 +351,11 @@ impl NumberField {
     /// Left, it isn't marked any more: GTK goes on showing what was selected.
     fn select_nothing(&self) {
         if let Some(entry) = self.entry.upgrade() {
-            entry.select_region(0, 0);
+            let at = match self.read {
+                Read::Variable(_) => entry.position(),
+                Read::Setting(_) => 0,
+            };
+            entry.select_region(at, at);
         }
     }
 
@@ -303,19 +382,38 @@ impl NumberField {
     /// from 43 % to 48 % where the slider may stand there (a theme's by its
     /// `fine`), though the slider's own keys go to its stops.
     fn change(&self, steps: f64) {
+        let (Some(scale), Some(entry)) = (self.scale.upgrade(), self.entry.upgrade()) else {
+            return;
+        };
+        let read = match &self.read {
+            Read::Setting(read) => read,
+            Read::Variable(point) => {
+                if self.layers.covers(&entry) {
+                    return;
+                }
+                let mut x = committed(&entry.text(), *point).unwrap_or(scale.value());
+                if steps == 0.0 {
+                    self.undo.write_back(&shown(x, *point));
+                } else {
+                    let to = x + steps * scale.adjustment().step_increment();
+                    let text = shown(to.clamp(-LIMIT, LIMIT), *point);
+                    self.undo.write(&text);
+                    x = committed(&text, *point).unwrap_or(x);
+                }
+                (self.set)(&scale, x);
+                return;
+            }
+        };
         let typed = self.typed();
         // The old text first: what the slider's handler writes comes over
         // it, and nothing does if the value stays.
         self.put_back();
-        let (Some(scale), Some(entry)) = (self.scale.upgrade(), self.entry.upgrade()) else {
-            return;
-        };
         if self.layers.covers(&entry) {
             return;
         }
         let was = scale.value();
-        let typed = typed.and_then(|text| (self.read)(&text));
-        let shown = || (self.read)(&self.shown.borrow());
+        let typed = typed.and_then(|text| read(&text));
+        let shown = || read(&self.shown.borrow());
         let from = if steps == 0.0 {
             typed
         } else {

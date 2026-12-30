@@ -1020,14 +1020,14 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
             }
         }
         Step::VarArrow(up) => {
-            if let Some((field, _)) = variable_field(&win) {
-                let scroll = if up {
-                    gtk::ScrollType::StepUp
-                } else {
-                    gtk::ScrollType::StepDown
-                };
-                field.emit_by_name::<()>("change-value", &[&scroll]);
-            }
+            let key = if up {
+                appcore::Named::Up
+            } else {
+                appcore::Named::Down
+            };
+            let kp = appcore::KeyPress::named(key);
+            press_focused(&win, &kp, false);
+            press_focused(&win, &kp, true);
         }
         Step::Var => match variable_field(&win) {
             Some((field, text)) => {
@@ -1045,8 +1045,7 @@ fn next(win: Rc<Window>, steps: std::cell::RefCell<VecDeque<Step>>, gap: u64) {
                     .and_then(|label| win.current_page().variable(&label.text()))
                     .map_or_else(|| "none".to_string(), |v| v.to_string());
                 eprintln!(
-                    "GMNB_STEPS: var {} text {:?} slider {slider} graph {graph}",
-                    field.value(),
+                    "GMNB_STEPS: var {slider} text {:?} slider {slider} graph {graph}",
                     text.text()
                 );
             }
@@ -1405,9 +1404,9 @@ thread_local! {
 }
 
 /// Graphing's first variable value field, and the text widget in it.
-fn variable_field(win: &Window) -> Option<(gtk::SpinButton, gtk::Text)> {
+fn variable_field(win: &Window) -> Option<(gtk::Entry, gtk::Text)> {
     let field = find(&win.widget().upcast(), |w| w.has_css_class("wc-var-value"))
-        .and_then(|w| w.downcast::<gtk::SpinButton>().ok())?;
+        .and_then(|w| w.downcast::<gtk::Entry>().ok())?;
     let text = field.delegate().and_downcast::<gtk::Text>()?;
     Some((field, text))
 }

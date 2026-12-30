@@ -152,12 +152,8 @@ fn main() -> glib::ExitCode {
     // in Luau 748): under a comma language every theme's engine failed on
     // GMNB's own `0.5` (gmnb.ease, gmnb-theme's library.rs:233-250) as a
     // "Malformed number", and no theme loaded. The rest of the language stays.
-    // Graphing's variable values (a SpinButton), which GTK would show and
-    // read with "." now, show the language's separator and read it and "."
-    // by a rule of their own, to the three decimals at most they show,
-    // trailing zeros left out (pages/variable.rs). That and the comma
-    // key's rule read the language from the environment, not from this
-    // (appcore::locale::decimal_separator).
+    // Graphing's variable fields and the comma key read the language
+    // from the environment (appcore::locale::decimal_separator).
     // SAFETY: on the main thread, before GTK starts and before any other
     // thread exists.
     unsafe {

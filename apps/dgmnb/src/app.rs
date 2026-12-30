@@ -2839,11 +2839,12 @@ impl ApplicationHandler<UserEvent> for App {
                     g.shift(self.mods.shift_key());
                 }
             }
-            // The window's focus lost is its control's, for the graph: no
-            // arrow is seen coming up from here on.
+            // We won't see an arrow come up while the window is in the
+            // back. The focused field and its half-typed value stay put.
             WindowEvent::Focused(false) => {
                 self.end_access();
-                if self.graph.as_mut().is_some_and(|g| g.focus_moved(None)) {
+                if let Some(g) = self.graph.as_mut() {
+                    g.end_trace();
                     self.redraw();
                 }
             }

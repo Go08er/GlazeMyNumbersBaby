@@ -48,7 +48,7 @@
 //! it is uncovered.
 //!
 //! A text field made while its layer is covered (a precision change from
-//! Settings rebuilds the graphing variables' spin buttons) is read-only
+//! Settings rebuilds the graphing variables' fields) is read-only
 //! from the start ([`guard_new_fields`]): an AT client learns of it from
 //! GTK's ChildrenChanged events, and GTK's EditableText checks only that.
 //!

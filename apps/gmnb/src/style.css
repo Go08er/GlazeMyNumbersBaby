@@ -6831,84 +6831,9 @@ window.gmnb.own-slider scale.wc-var-slider > trough > slider {
   margin: calc((var(--gmnb-slider-track-height) - var(--gmnb-slider-knob-size)) / 2) calc(var(--gmnb-slider-knob-size) / -2);
 }
 
-/* A variable's value: a field with no steps. */
-window.gmnb spinbutton.wc-var-value {
-  background: none;
-  box-shadow: none;
-  border: none;
-  padding: 0;
+window.gmnb entry.wc-var-value {
   min-height: 0;
-  outline: none;
-}
-
-/* field field spinbutton.wc-var-value>text scope=window.gmnb.own-field */
-window.gmnb.own-field spinbutton.wc-var-value>text {
-  background-color: var(--gmnb-field-background-color);
-  background-image: var(--gmnb-field-background-image);
-  color: var(--gmnb-field-color);
-  box-shadow: var(--gmnb-field-shadow);
-  opacity: var(--gmnb-field-opacity);
-  filter: var(--gmnb-field-filter);
-  transform: var(--gmnb-field-transform);
-  transition: var(--gmnb-field-transition);
-  border-radius: var(--gmnb-field-radius);
-  padding: var(--gmnb-field-padding);
-  min-height: var(--gmnb-field-min-height);
-  font-family: var(--gmnb-field-font-family);
-  font-size: var(--gmnb-field-font-size);
-  font-weight: var(--gmnb-field-font-weight);
-  font-style: var(--gmnb-field-font-style);
-  letter-spacing: var(--gmnb-field-letter-spacing);
-  font-feature-settings: var(--gmnb-field-font-features);
-  font-variation-settings: var(--gmnb-field-font-variations);
-  caret-color: var(--gmnb-field-caret);
-}
-window.gmnb.own-field spinbutton.wc-var-value>text placeholder {
-  color: var(--gmnb-field-placeholder);
-  opacity: 1;
-  filter: none;
-}
-window.gmnb.own-field spinbutton.wc-var-value>text text > selection {
-  background-color: var(--gmnb-field-selection);
-}
-window.gmnb.own-field spinbutton.wc-var-value>text:focus-within {
-  background-color: var(--gmnb-field-focus-background-color);
-  background-image: var(--gmnb-field-focus-background-image);
-  color: var(--gmnb-field-focus-color);
-  box-shadow: var(--gmnb-field-focus-shadow);
-  opacity: var(--gmnb-field-focus-opacity);
-  filter: var(--gmnb-field-focus-filter);
-  transform: var(--gmnb-field-focus-transform);
-  transition: var(--gmnb-field-focus-transition);
-  font-weight: var(--gmnb-field-focus-font-weight);
-}
-window.gmnb.own-field spinbutton.wc-var-value>text.error {
-  background-color: var(--gmnb-field-error-background-color);
-  background-image: var(--gmnb-field-error-background-image);
-  color: var(--gmnb-field-error-color);
-  box-shadow: var(--gmnb-field-error-shadow);
-  opacity: var(--gmnb-field-error-opacity);
-  filter: var(--gmnb-field-error-filter);
-  transform: var(--gmnb-field-error-transform);
-  transition: var(--gmnb-field-error-transition);
-  font-weight: var(--gmnb-field-error-font-weight);
-}
-window.gmnb.own-field spinbutton.wc-var-value>text.error:focus-within {
-  background-color: var(--gmnb-field-error-focus-background-color);
-  background-image: var(--gmnb-field-error-focus-background-image);
-  color: var(--gmnb-field-error-focus-color);
-  box-shadow: var(--gmnb-field-error-focus-shadow);
-  opacity: var(--gmnb-field-error-focus-opacity);
-  filter: var(--gmnb-field-error-focus-filter);
-  transform: var(--gmnb-field-error-focus-transform);
-  transition: var(--gmnb-field-error-focus-transition);
-  font-weight: var(--gmnb-field-error-focus-font-weight);
-}
-/* end field */
-
-window.gmnb spinbutton.wc-var-value > text {
-  min-height: 0;
-  outline: none;
+  min-width: 0;
 }
 
 /* The function analysis. */

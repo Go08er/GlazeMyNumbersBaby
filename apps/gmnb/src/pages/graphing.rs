@@ -19,7 +19,7 @@ use appcore::input::{self, GraphAction, Named};
 use appcore::keys::{GRAPH_PAD, GRAPH_PAD_PLATES};
 use appcore::metrics::{controls as ctl, graph as mg};
 use appcore::modes::ViewMode;
-use appcore::variable::{bound_shown, parse_bound};
+use appcore::variable::{bound_shown, parse_bound, shown};
 use gmnb_theme::Style;
 use gmnb_theme::types::{Rgba, Spacing, Value};
 use graphing::{EquationId, Graph};
@@ -30,6 +30,7 @@ use crate::menu;
 use crate::widgets::fit::{self, Align, FitLabel};
 use crate::widgets::graph_view::GraphView;
 use crate::widgets::icon::{PathIcon, paths};
+use crate::widgets::number_field::NumberField;
 use crate::widgets::width_bin::WidthBin;
 
 struct Row {
@@ -1236,9 +1237,9 @@ impl GraphingPage {
         let focus = self.vars_box.root().and_then(|root| root.focus());
         let field = focus
             .filter(|w| w.is_ancestor(&self.vars_box))
-            .and_then(|w| w.ancestor(gtk::SpinButton::static_type()));
-        if let Some(value) = field.and_downcast::<gtk::SpinButton>() {
-            value.update();
+            .and_then(|w| w.ancestor(gtk::Entry::static_type()));
+        if let Some(value) = field.and_downcast::<gtk::Entry>() {
+            value.emit_activate();
         }
         let row = self.rows.borrow_mut().remove(at);
         // Its text, whatever it was last, goes with it.
@@ -1528,24 +1529,14 @@ impl GraphingPage {
             scale.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Variable {name}"
             ))]);
-            let value = crate::widgets::spin_button(
-                -appcore::variable::LIMIT,
-                appcore::variable::LIMIT,
-                var.step().max(1e-9),
+            let separator = self.ctx.language_separator;
+            let (field, value) = NumberField::variable(
+                &scale,
+                &format!("Value of {name}"),
+                var.value(),
+                self.ctx.layers.clone(),
+                separator,
             );
-            // Named as DGMNB's field.
-            value.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Value of {name}"
-            ))]);
-            value.set_digits(3);
-            value.set_value(var.value());
-            // What's typed or pasted is read in the language, `.` too, and
-            // text it can't read keeps the value (Windows' variable box,
-            // EquationInputArea.xaml.cs:470-478).
-            super::variable::read_in_language(&value, self.ctx.language_separator);
-            value.set_width_chars(1);
-            // DGMNB's value box: a field 84 wide, 2 in, with no steps.
-            value.add_css_class("wc-var-value");
             let inset = mg::VARIABLE_FIELD_INSET as i32;
             value.set_size_request(
                 (mg::VARIABLE_VALUE_W - 2.0 * mg::VARIABLE_FIELD_INSET) as i32,
@@ -1559,33 +1550,6 @@ impl GraphingPage {
             ] {
                 m(value.upcast_ref(), inset);
             }
-            let mut child = value.first_child();
-            while let Some(c) = child {
-                child = c.next_sibling();
-                if c.is::<gtk::Button>() {
-                    c.set_visible(false);
-                }
-            }
-            // Undo from appcore's history, as the equations' (crate::undo).
-            let undo = crate::undo::attach(&value);
-            // Its value written in the language (`1,5`), after undo's.
-            super::variable::write_in_language(&value, self.ctx.language_separator);
-            super::variable::escape_puts_back(&value, &undo, self.ctx.language_separator);
-            // Its text is selected as it gets the focus (upstream's
-            // TextBoxGotFocus, EquationInputArea.xaml.cs:480-483): once the
-            // click that gave it is over, which puts the cursor somewhere.
-            let focus = gtk::EventControllerFocus::new();
-            focus.connect_enter(|c| {
-                let field = c.widget().and_downcast::<gtk::SpinButton>();
-                let field = field.map(|f| f.downgrade());
-                glib::idle_add_local_full(glib::Priority::HIGH, move || {
-                    if let Some(field) = field.as_ref().and_then(|f| f.upgrade()) {
-                        field.select_region(0, -1);
-                    }
-                    glib::ControlFlow::Break
-                });
-            });
-            value.add_controller(focus);
             scale.add_css_class("wc-var-slider");
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             row.add_css_class("wc-var-row");
@@ -1605,44 +1569,17 @@ impl GraphingPage {
                 }
                 glib::Propagation::Stop
             });
-            let weak = Rc::downgrade(self);
-            // The scale and spin button update each other; weak captures so
-            // the pair can be freed when the variable list is rebuilt.
-            let (n, v2) = (name.clone(), value.downgrade());
+            let (weak, n) = (Rc::downgrade(self), name);
             scale.connect_value_changed(move |s| {
-                if let (Some(p), Some(v2)) = (weak.upgrade(), v2.upgrade()) {
+                if let Some(p) = weak.upgrade() {
                     let old = p.graph.borrow().variable(&n).map(|v| v.value());
                     if old == Some(s.value()) {
                         return;
                     }
                     p.graph.borrow_mut().set_variable(&n, s.value());
-                    if (v2.value() - s.value()).abs() > 1e-12 {
-                        v2.set_value(s.value());
-                    }
+                    field.show(&shown(s.value(), separator));
                     p.graph_view.variable_changed();
                     p.analysis_inputs_changed();
-                }
-            });
-            let (s2, weak) = (scale.downgrade(), Rc::downgrade(self));
-            let n = name.clone();
-            value.connect_value_changed(move |v| {
-                if let (Some(p), Some(s2)) = (weak.upgrade(), s2.upgrade()) {
-                    let x = v.value();
-                    // Widen the slider if the typed value is outside it.
-                    p.graph.borrow_mut().update_variable(&n, |var| {
-                        if x < var.min() {
-                            var.set_min(x);
-                        }
-                        if x > var.max() {
-                            var.set_max(x);
-                        }
-                    });
-                    let adj = s2.adjustment();
-                    adj.set_lower(adj.lower().min(x));
-                    adj.set_upper(adj.upper().max(x));
-                    if (s2.value() - x).abs() > 1e-12 {
-                        s2.set_value(x);
-                    }
                 }
             });
         }

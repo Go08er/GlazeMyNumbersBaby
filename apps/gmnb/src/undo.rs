@@ -1,6 +1,6 @@
 //! Undo in GMNB's text fields from appcore's history (DGMNB's model)
 //! instead of GtkText's own (R20-M-04, R20-M-05): the equations, the graph
-//! range fields, the spin buttons (a variable's value, Date's offsets) and
+//! range fields, variables, Date's spin buttons and
 //! the converter's unit search, each where DGMNB has a `TextEdit`.
 //!
 //! GtkText keeps a private undo history no program can add to or keep:
@@ -49,19 +49,12 @@
 //! [`FieldUndo::forget`]) is not the user's edit: it ends the history, as
 //! GTK's `set_text` ends GTK's and DGMNB's `TextEdit::set_text` its own.
 //!
-//! A spin button writes its text itself: its value, formatted (`output`).
-//! When it takes the text the user typed (Enter, or the focus leaving it:
-//! `gtk_spin_button_update`), the text it writes back (a variable's `0.30`
-//! as `0.3`, in German `0,3`, or its value again for a text that isn't a
-//! number) is part of that edit: one Ctrl+Z takes both back. A value it
-//! gets from anywhere else (its slider, its arrows, Page Up or Down, an
-//! assistive technology's Value) is the program's text, and ends the
-//! history, as a variable's value written by its slider ends DGMNB's. An
-//! undo or a redo in a spin button gives it the value of the text it puts
-//! back at once, as in DGMNB's date offsets; a variable's field in DGMNB
-//! waits for Enter or the focus leaving it, as Windows' does.
+//! A number written back as the field takes it is part of the edit
+//! (one Ctrl+Z takes both back). Date's spin buttons tell us through
+//! `output`, graph variables through [`FieldUndo::write_back`]. Moving
+//! the slider instead starts a new history, as in DGMNB.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use appcore::KeyPress;
@@ -84,6 +77,7 @@ pub struct FieldUndo {
     typing: Cell<bool>,
     /// Putting back what an undo or a redo goes to: not an edit.
     restoring: Cell<bool>,
+    on_restore: OnceCell<Box<dyn Fn()>>,
     /// The program writing the field's text ([`FieldUndo::write`]).
     writing: Cell<bool>,
     /// A spin button's text changed by the user and not yet taken (as a
@@ -182,6 +176,7 @@ pub fn attach(editable: &(impl IsA<gtk::Editable> + IsA<gtk::Widget>)) -> Rc<Fie
         before: RefCell::default(),
         typing: Cell::new(false),
         restoring: Cell::new(false),
+        on_restore: OnceCell::new(),
         writing: Cell::new(false),
         untaken: Cell::new(false),
         output: Cell::new(None),
@@ -364,9 +359,14 @@ impl FieldUndo {
         }
     }
 
+    /// Take a restored value before recording any further edits.
+    pub fn on_restore(&self, take: impl Fn() + 'static) {
+        self.on_restore.get_or_init(|| Box::new(take));
+    }
+
     /// Undoes or redoes the field's last edit, if there is one: its text
-    /// and selection as they were, told as one change of its text. A spin
-    /// button takes the text's value.
+    /// and selection as they were, told as one change of its text. Date
+    /// offsets and graph variables take the text's value.
     fn step(&self, chord: Chord) {
         let (Some(entry), Some(now)) = (self.field.upgrade(), self.now()) else {
             return;
@@ -388,6 +388,8 @@ impl FieldUndo {
             }
             if let Some(spin) = entry.dynamic_cast_ref::<gtk::SpinButton>() {
                 spin.update();
+            } else if let Some(take) = self.on_restore.get() {
+                take();
             }
             self.restoring.set(false);
             self.before.take();
@@ -401,6 +403,14 @@ impl FieldUndo {
     /// Whether there is something to undo.
     pub fn can_undo(&self) -> bool {
         self.history.borrow().can_undo()
+    }
+
+    /// Formats the value just typed as part of that edit.
+    pub fn write_back(&self, text: &str) {
+        self.history.borrow_mut().end_run();
+        self.output.set(Some(true));
+        self.write(text);
+        self.output.set(None);
     }
 
     /// Writes `text` into the field for the program (not the user's edit):

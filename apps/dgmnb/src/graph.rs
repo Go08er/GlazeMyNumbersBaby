@@ -1047,7 +1047,7 @@ impl GraphPage {
     }
 
     /// Ends tracing, the arrows let go of; the cursor stays for the next.
-    fn end_trace(&mut self) {
+    pub fn end_trace(&mut self) {
         self.trace_on = false;
         self.trace = None;
         self.trace_keys = session::TraceKeys::default();
