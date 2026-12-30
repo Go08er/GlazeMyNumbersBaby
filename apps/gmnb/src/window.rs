@@ -452,8 +452,8 @@ fn nav_row_content(glyph: &str, title: &str) -> (gtk::Box, PathIcon) {
 /// A scrolled list, DGMNB's way: a thin thumb (`scrollbar`) over the
 /// list's right edge whenever the list is longer than its view, as long
 /// as DGMNB's (`ui.rs` `scroll_end`), rather than the toolkit's
-/// scrollbar, which shows only while the pointer moves. The list scrolls
-/// as before (wheel, keys, touch). A theme that hands the scrollbar back
+/// scrollbar, which shows only while the pointer moves. The thumb drags,
+/// and a press above or below moves a page. A theme that hands the scrollbar back
 /// (`native`) gets the toolkit's.
 pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
     let scroll = gtk::ScrolledWindow::builder()
@@ -473,12 +473,16 @@ pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
     overlay.set_vexpand(true);
     // A press on the indicator mustn't reach the row below it. Leave
     // wheel events to the scrolled window, and native scrollbars to GTK.
-    let press = gtk::GestureClick::new();
-    press.set_button(0);
-    press.set_propagation_phase(gtk::PropagationPhase::Capture);
-    press.connect_pressed({
+    let adj = scroll.vadjustment();
+    let origin = Rc::new(Cell::new(None));
+    let drag = gtk::GestureDrag::new();
+    drag.set_button(0);
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    drag.connect_drag_begin({
+        let (adj, origin) = (adj.clone(), origin.clone());
         let thumb = thumb.downgrade();
-        move |press, _, x, _| {
+        move |press, x, y| {
+            origin.set(None);
             let Some(thumb) = thumb.upgrade().filter(|t| t.is_mapped()) else {
                 return;
             };
@@ -493,12 +497,31 @@ pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
             } else {
                 x >= (view.width() as f32 - track).min(bar.x())
             };
-            if beside {
-                press.set_state(gtk::EventSequenceState::Claimed);
+            if !beside {
+                return;
+            }
+            press.set_state(gtk::EventSequenceState::Claimed);
+            let top = f64::from(bar.y());
+            let height = f64::from(bar.height());
+            let travel = adj.page_size() - height;
+            if y < top || y >= top + height {
+                let page = adj.page_increment().copysign(y - top);
+                adj.set_value(adj.value() + page);
+            } else if travel > 0.0 {
+                let range = adj.upper() - adj.lower() - adj.page_size();
+                origin.set(Some((adj.value(), range / travel)));
             }
         }
     });
-    overlay.add_controller(press);
+    drag.connect_drag_update({
+        let adj = adj.clone();
+        move |_, _, dy| {
+            if let Some((start, per_pixel)) = origin.get() {
+                adj.set_value(start + dy * per_pixel);
+            }
+        }
+    });
+    overlay.add_controller(drag);
     let own = Rc::new(Cell::new(true));
     let place = {
         let (thumb, own) = (thumb.downgrade(), own.clone());
@@ -518,7 +541,6 @@ pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
             }
         }
     };
-    let adj = scroll.vadjustment();
     adj.connect_changed(place.clone());
     adj.connect_value_changed(place.clone());
     let scroll = scroll.downgrade();

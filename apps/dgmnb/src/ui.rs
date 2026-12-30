@@ -65,8 +65,9 @@ pub enum Sense {
     Drag,
     /// A text field: clicks place the caret.
     Text,
-    /// A scroll container (wheel only).
+    /// A scroll container, and its thumb above the contents.
     Scroll,
+    Scrollbar(Id),
 }
 
 /// How the arrow keys move the focus among a group's controls
@@ -208,7 +209,7 @@ impl Hit {
         let takes = match self.sense {
             Sense::Text | Sense::Drag => true,
             Sense::Click => self.focusable && self.focus_on_click,
-            Sense::Scroll => false,
+            Sense::Scroll | Sense::Scrollbar(_) => false,
         };
         if takes { Some(self.id) } else { focus }
     }
@@ -251,6 +252,27 @@ pub struct Scroll {
 impl Scroll {
     pub fn max(&self) -> f32 {
         (self.content - self.view).max(0.0)
+    }
+
+    /// Thumb position within the track, and the height actually drawn.
+    pub fn thumb(&self) -> (f32, f32) {
+        if self.max() == 0.0 {
+            return (0.0, self.view);
+        }
+        let h = (self.view * self.view / self.content)
+            .max(ctl::SCROLLBAR_MIN_THUMB)
+            .min(self.view);
+        ((self.view - h) * (self.offset / self.max()), h)
+    }
+
+    /// The scroll offset for a thumb dragged to `top` within the track.
+    pub fn dragged_to(&self, top: f32) -> f32 {
+        let travel = self.view - self.thumb().1;
+        if travel > 0.0 {
+            top / travel * self.max()
+        } else {
+            self.offset
+        }
     }
 
     /// The offset that brings `full` (screen coordinates, as it was last
@@ -1438,10 +1460,14 @@ impl<'a, 'p> Frame<'a, 'p> {
         s.offset = s.offset.clamp(0.0, s.max());
         let (offset, max) = (s.offset, s.max());
         if max > 0.0 {
-            let h = (r.h * r.h / content).max(ctl::SCROLLBAR_MIN_THUMB);
-            let y = r.y + (r.h - h) * (offset / max);
+            let (top, h) = s.thumb();
             self.cv.rounded(
-                Rect::new(r.right() - ctl::SCROLLBAR_INSET, y, ctl::SCROLLBAR_W, h),
+                Rect::new(
+                    r.right() - ctl::SCROLLBAR_INSET,
+                    r.y + top,
+                    ctl::SCROLLBAR_W,
+                    h,
+                ),
                 ctl::SCROLLBAR_RADIUS,
                 t.fg_faint,
             );
@@ -1450,7 +1476,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             self.hit(
                 self::id(("scrollbar", id)),
                 r.take_right(ctl::SCROLLBAR_TRACK).0,
-                Sense::Click,
+                Sense::Scrollbar(id),
                 None,
                 false,
             );
@@ -1687,6 +1713,20 @@ mod tests {
         assert_eq!(s.revealing(full, view), 76.0);
         s.offset = 0.0;
         assert_eq!(s.revealing(full, view), 14.0);
+    }
+
+    #[test]
+    fn dragging_the_shortest_thumb_reaches_both_ends() {
+        let mut s = Scroll {
+            content: 5000.0,
+            view: 250.0,
+            ..Default::default()
+        };
+        let travel = s.view - ctl::SCROLLBAR_MIN_THUMB;
+        for top in [travel, travel / 2.0, 0.0] {
+            s.offset = s.dragged_to(top);
+            assert_eq!(s.thumb().0, top);
+        }
     }
 
     fn hit(sense: Sense, msg: Option<Msg>, enter_is_equals: bool) -> Hit {

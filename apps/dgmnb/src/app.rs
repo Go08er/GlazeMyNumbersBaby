@@ -300,6 +300,17 @@ struct Gfx {
     adapter: accesskit_winit::Adapter,
 }
 
+#[derive(Clone, Copy)]
+enum Drag {
+    Control(ui::Id, f32, f32),
+    /// Keep the same point of the thumb under the pointer, even after
+    /// dragging out of the window and back.
+    Thumb {
+        view: ui::Id,
+        grab: f32,
+    },
+}
+
 pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     gfx: Option<Gfx>,
@@ -318,7 +329,7 @@ pub struct App {
     hits_stale: std::cell::Cell<bool>,
     mods: ModifiersState,
     last_click: Option<(Instant, ui::Id)>,
-    drag: Option<(ui::Id, f32, f32)>,
+    drag: Option<Drag>,
     /// Touch contacts and the pinch gesture.
     touches: touch::Touches,
     /// The text field the input method is enabled for.
@@ -1332,6 +1343,15 @@ impl App {
             .to_logical::<f32>(g.window.scale_factor());
         let (l, r) = (x < RESIZE_EDGE, x > s.width - RESIZE_EDGE);
         let (t, b) = (y < RESIZE_EDGE, y > s.height - RESIZE_EDGE);
+        // Settings reaches the window edge. Leave the strip outside
+        // its thumb for resizing, but let the thumb itself be dragged.
+        if r && x < s.width - (ctl::SCROLLBAR_INSET - ctl::SCROLLBAR_W)
+            && self
+                .topmost(x, y)
+                .is_some_and(|h| matches!(h.sense, Sense::Scrollbar(_)))
+        {
+            return None;
+        }
         Some(match (l, r, t, b) {
             (true, _, true, _) => ResizeDirection::NorthWest,
             (_, true, true, _) => ResizeDirection::NorthEast,
@@ -1434,12 +1454,21 @@ impl App {
                     e.select_all();
                 } else {
                     self.click_field(hit.id, x, hit.rect, shift, double, first);
-                    self.drag = Some((hit.id, x, y));
+                    self.drag = Some(Drag::Control(hit.id, x, y));
                 }
             }
             Sense::Drag => {
-                self.drag = Some((hit.id, x, y));
+                self.drag = Some(Drag::Control(hit.id, x, y));
                 self.page_drag(hit.id, x, y, 0.0, 0.0, true);
+            }
+            Sense::Scrollbar(view) => {
+                let (top, height) = self.scrolls[&view].thumb();
+                let grab = y - hit.full.y - top;
+                if (0.0..height).contains(&grab) {
+                    self.drag = Some(Drag::Thumb { view, grab });
+                } else {
+                    self.scroll_by(view, grab.signum());
+                }
             }
             _ => {}
         }
@@ -1476,7 +1505,12 @@ impl App {
 
     fn pointer_moved(&mut self, x: f32, y: f32) {
         self.input.pointer = Some((x, y));
-        if let Some((id, x0, y0)) = self.drag {
+        if let Some(Drag::Thumb { view, grab }) = self.drag {
+            if let Some(hit) = self.hits.iter().find(|h| h.sense == Sense::Scrollbar(view)) {
+                let top = y - hit.full.y - grab;
+                self.scroll_set(view, |s| s.dragged_to(top));
+            }
+        } else if let Some(Drag::Control(id, x0, y0)) = self.drag {
             if self.field(id).is_some() {
                 if let Some(h) = self.hits.iter().find(|h| h.id == id).map(|h| h.rect) {
                     self.click_field(id, x, h, true, false, false);
@@ -1484,7 +1518,7 @@ impl App {
             } else {
                 self.page_drag(id, x, y, x - x0, y - y0, true);
             }
-            self.drag = Some((id, x, y));
+            self.drag = Some(Drag::Control(id, x, y));
             self.redraw();
         }
         if self.mode == ViewMode::Graphing

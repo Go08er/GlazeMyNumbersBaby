@@ -135,6 +135,27 @@ fn a_click_on_the_copy_message_does_not_key_zero() {
     assert!(!boxes.iter().any(|b| b["text"] == "Copied to clipboard"));
 }
 
+/// Click below the thumb in the drawer, then take the last mode. The
+/// track used to ignore the click and the row there was a different one.
+#[test]
+fn a_press_below_the_thumb_scrolls_the_list() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let more = [
+        ("DGMNB_MODE", "standard"),
+        ("DGMNB_CLICKS", "23,22;276,495;100,523"),
+    ];
+    let boxes = texts(&display, "360x600", "", "", "drawer", &more);
+    assert!(
+        boxes
+            .iter()
+            .any(|b| b["text"] == "Angle" && b["y"].as_i64().is_some_and(|y| y < 46)),
+        "{boxes:?}"
+    );
+}
+
 /// A key that moves the focus to an equation out of view brings it into
 /// view: Enter, on to the next one; and Alt+3, whose first equation has the
 /// focus, with the list at its end, whether another page or the same one
