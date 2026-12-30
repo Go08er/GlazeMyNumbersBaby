@@ -329,6 +329,7 @@ fn search_units(field: &Field, codes: Rc<[String]>) {
         return;
     };
     let (dropdown, rows) = (field.dropdown.downgrade(), rows.downgrade());
+    let popup = field.list.downgrade();
     let names = names.downgrade();
     filter.connect_search_notify(move |filter| {
         let (Some(dropdown), Some(rows), Some(names)) =
@@ -359,8 +360,9 @@ fn search_units(field: &Field, codes: Rc<[String]>) {
                 rows.set_model(Some(&names));
             }
         }
-        // Leave GTK's selection alone as it clears the search on close.
-        if !query.is_empty() {
+        // Clearing by hand restores the current unit. GTK also clears
+        // after closing, when it still needs the activated row.
+        if popup.upgrade().is_some_and(|p| p.get_visible()) {
             mark_match(&dropdown, &rows);
         }
     });
@@ -1454,6 +1456,11 @@ mod tests {
             wait_until("open", || list.is_mapped());
             search.set_text("cup");
             wait_until("one match", || rows(&list) == 1);
+            search.set_text("");
+            wait_until("cleared", || rows(&list) > 1);
+            let selection = list.model().and_downcast::<gtk::SingleSelection>().unwrap();
+            assert_eq!(selection.selected_item(), f.dropdown.selected_item());
+            search.set_text("cup");
             search.emit_activate();
             assert!(!f.list.get_visible());
             assert_eq!(page.vm.borrow().unit1().unwrap().name, "Cups (US)");
