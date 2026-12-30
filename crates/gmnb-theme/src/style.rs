@@ -61,6 +61,18 @@ impl Style {
                     | "panel.expression"
                     | "panel.result"
                     | "panel.memory_button"
+                    | "header.title"
+                    | "text_button"
+                    | "flyout_button"
+                    | "button"
+                    | "converter.unit"
+                    | "converter.caption"
+                    | "converter.ratio"
+                    | "converter.timestamp"
+                    | "converter.link"
+                    | "graph.add"
+                    | "graph.variable"
+                    | "graph.variables"
             ) && !path.starts_with("graph.analysis.")
             {
                 continue;
@@ -70,6 +82,13 @@ impl Style {
                 Value::Text(text) => text.font.size *= scale,
                 Value::Control(control) => control.font.size *= scale,
                 _ => {}
+            }
+        }
+        for path in ["toast", "tooltip"] {
+            if let Some(Value::Font(font)) =
+                host.tables.get_mut(path).and_then(|t| t.get_mut("font"))
+            {
+                font.size *= scale;
             }
         }
         host

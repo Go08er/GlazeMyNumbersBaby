@@ -841,6 +841,11 @@ impl CalculatorPage {
             ),
         ] {
             let c = gtk::CheckButton::with_label(label);
+            for w in crate::inert::tree(c.upcast_ref()) {
+                if let Some(l) = w.downcast_ref::<gtk::Label>() {
+                    crate::window::wrap_large(l);
+                }
+            }
             c.set_group(group.as_ref());
             group.get_or_insert(c.clone());
             let weak = Rc::downgrade(self);

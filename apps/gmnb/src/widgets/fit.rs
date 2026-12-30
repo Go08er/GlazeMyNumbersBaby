@@ -370,6 +370,8 @@ mod imp {
         pub number: Cell<bool>,
         /// Which part of a long line to keep, if cuts are marked.
         pub keep: Cell<Option<Keep>>,
+        pub scaled: Cell<bool>,
+        pub wrap: Cell<bool>,
     }
 
     impl Default for FitLabel {
@@ -389,6 +391,8 @@ mod imp {
                 shift: RefCell::default(),
                 number: Cell::new(false),
                 keep: Cell::new(None),
+                scaled: Cell::new(false),
+                wrap: Cell::new(false),
             }
         }
     }
@@ -408,9 +412,21 @@ mod imp {
     impl ObjectImpl for FitLabel {}
 
     impl WidgetImpl for FitLabel {
-        fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            if self.wrap.get() {
+                gtk::SizeRequestMode::HeightForWidth
+            } else {
+                self.parent_request_mode()
+            }
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let obj = self.obj();
             let layout = obj.layout_at(None);
+            if self.wrap.get() && orientation == gtk::Orientation::Vertical && for_size > 0 {
+                layout.set_wrap(pango::WrapMode::WordChar);
+                layout.set_width(for_size * pango::SCALE);
+            }
             let (_, logical) = layout.extents();
             if orientation == gtk::Orientation::Horizontal {
                 // It shrinks to whatever width it is given.
@@ -425,10 +441,26 @@ mod imp {
         fn snapshot(&self, s: &gtk::Snapshot) {
             let obj = self.obj();
             let (w, h) = (obj.width() as f32, obj.height() as f32);
+            if self.wrap.get() {
+                let layout = obj.layout_at(None);
+                layout.set_wrap(pango::WrapMode::WordChar);
+                layout.set_width(obj.width() * pango::SCALE);
+                s.append_layout(&layout, &obj.color());
+                return;
+            }
             let lead = obj.prefix_width();
             let size = obj.drawn_size();
             let layout = obj.layout_at_size(size, &self.text.borrow(), None);
-            if let Some(keep) = self.keep.get()
+            let keep = self.keep.get().or_else(|| {
+                self.scaled.get().then(|| {
+                    if self.text.borrow().ends_with('▾') {
+                        Keep::End
+                    } else {
+                        Keep::Start
+                    }
+                })
+            });
+            if let Some(keep) = keep
                 && !obj.has_css_class("wc-placeholder")
             {
                 cut_line(&layout, w - lead, keep);
@@ -618,6 +650,9 @@ impl FitLabel {
         if *imp.text.borrow() != text || imp.markup.get() {
             imp.text.replace(text.to_string());
             imp.markup.set(false);
+            if imp.scaled.get() {
+                self.set_tooltip_text(Some(text));
+            }
             self.update_property(&[gtk::accessible::Property::Label(text)]);
             self.queue_resize();
         }
@@ -818,7 +853,7 @@ impl FitLabel {
         if imp.keep.get() == Some(Keep::Field) {
             return font.size;
         }
-        if imp.keep.get().is_some() {
+        if imp.keep.get().is_some() || imp.scaled.get() {
             return readout_size(
                 &unhinted(self),
                 &imp.text.borrow(),
@@ -849,7 +884,7 @@ impl FitLabel {
     /// The size its line is drawn at in the room it has.
     pub fn drawn_size(&self) -> f32 {
         let size = self.fitted_size(self.width() as f32 - self.prefix_width());
-        if self.imp().loose.get() && !self.imp().own_size.get() {
+        if self.imp().scaled.get() || (self.imp().loose.get() && !self.imp().own_size.get()) {
             size.min(key_label_most(self.height() as f32))
         } else {
             size
@@ -1326,6 +1361,28 @@ fn set_style(
     halo: Option<&str>,
 ) {
     use gmnb_theme::types::Value;
+    let large = style.text_scale > 1.0;
+    let wrap = large
+        && (matches!(path, "converter.ratio" | "converter.timestamp")
+            || label.has_css_class("wc-status"));
+    let scaled = style.text_scale != 1.0
+        && matches!(
+            path,
+            "header.title"
+                | "converter.unit"
+                | "converter.link"
+                | "flyout_button"
+                | "text_button"
+                | "graph.add"
+                | "date.field"
+                | "segmented.item"
+        );
+    if label.imp().scaled.replace(scaled) != scaled {
+        label.set_tooltip_text(scaled.then(|| label.text()).as_deref());
+    }
+    if label.imp().wrap.replace(wrap) != wrap {
+        label.queue_resize();
+    }
     let own = match style.get(path) {
         Some(Value::Text(t)) => {
             label.set_font(&t.font, min);

@@ -564,6 +564,9 @@ impl ConverterPage {
         {
             let after = timestamp.downgrade();
             refresh_text.set_shift(move |l| {
+                if crate::theme::Hub::current().is_some_and(|hub| hub.style().text_scale > 1.0) {
+                    return (0.0, 0.0);
+                }
                 let Some(after) = after.upgrade() else {
                     return (0.0, 0.0);
                 };
@@ -598,6 +601,20 @@ impl ConverterPage {
         ts_row.append(&timestamp);
         ts_row.append(&refresh);
         ts_row.append(&spinner);
+        ctx.hub.subscribe_style(&ts_row, |row, style| {
+            row.set_orientation(if style.text_scale > 1.0 {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            });
+        });
+        ctx.hub.subscribe_style(&refresh, |button, style| {
+            button.set_width_request(if style.text_scale > 1.0 {
+                -1
+            } else {
+                mc::REFRESH_W as i32
+            });
+        });
         ts_row.set_margin_bottom((mc::TIMESTAMP_STEP - mc::TIMESTAMP_H) as i32);
         let currency_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         currency_box.append(&ratio);
@@ -1114,7 +1131,10 @@ impl ConverterPage {
             if let (Some(u), Some(font)) = (unit, &unit_font) {
                 let text = text_width(&f.dropdown, &u.name, font);
                 let width = (text + mc::UNIT_ARROW).ceil() as i32;
-                f.dropdown.set_width_request(if fixed { width } else { -1 });
+                // A minimum width can't shrink in the scroll view.
+                let large = style.as_ref().is_some_and(|s| s.text_scale > 1.0);
+                f.dropdown
+                    .set_width_request(if fixed && !large { width } else { -1 });
                 f.unit_bin.set_natural_width(width);
             }
             if let Some(u) = unit
