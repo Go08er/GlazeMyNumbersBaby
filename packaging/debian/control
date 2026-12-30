@@ -19,7 +19,8 @@ Rules-Requires-Root: no
 
 Package: gmnb
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}
+# GTK loads the scalable application icon in About through GdkPixbuf.
+Depends: ${shlibs:Depends}, ${misc:Depends}, librsvg2-common
 # Theme sounds go to a sound server that speaks PulseAudio's protocol, over
 # its socket (no library is linked). Without one GMNB is silent.
 Suggests: pipewire-pulse | pulseaudio
