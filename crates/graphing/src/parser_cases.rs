@@ -4,7 +4,8 @@
 //! For the rest it kept the three shortest per error, offending text and
 //! position (start, middle, end, whole). It added 5,000 generated texts
 //! (seed 20261226) and pairs of constructs nested around the depth limit.
-//! Equal inputs share a line. To update the answers see `recorded` below.
+//! Equal inputs share a line. The original file also checks certificate
+//! replay. Changes from what the apps read are in parser-changes.tsv.
 
 use crate::ast::Lit;
 use crate::error::{EquationError, ErrorCode};
@@ -148,68 +149,86 @@ fn compact(answer: &str) -> String {
 /// One column if all agree, two if only the separator matters, otherwise
 /// all four in WAYS order. Errors give the category, raw code and char span.
 fn answers(read: [Result<ParsedInput, EquationError>; 4]) -> String {
-    let [a, b, c, d] = read.map(answer);
+    let columns = read.map(answer);
+    pack(columns.each_ref().map(String::as_str))
+}
+
+fn pack([a, b, c, d]: [&str; 4]) -> String {
     if a != b || c != d {
         format!("{a}\t{b}\t{c}\t{d}")
     } else if a != c {
         format!("{a}\t{c}")
     } else {
-        a
+        a.to_owned()
     }
 }
 
-/// The original snapshots exercise all four ways old certificates could
-/// have been written. Run the same corpus through the current reader too:
-/// every successful point-mode parse must keep its meaning in both modes.
-/// None of the valid inputs in this corpus has a real thousands gap.
-fn current(text: &str, opts: ParseOptions) {
-    let point = ParseOptions {
-        decimal_comma: false,
-        ..opts
+/// Both apps used point syntax in every language. The archive has point
+/// at 14 digits and unlimited, but 5 digits only with comma-only syntax.
+/// Only for that missing precision on a successful input with punctuation
+/// do we need another reading under the old rules. Errors keep their spans.
+fn old_app(text: &str, record: &str) -> String {
+    let columns: Vec<_> = record.split('\t').collect();
+    let (limited, full, five) = match *columns.as_slice() {
+        [a] => (a, a, a),
+        [a, c] => (a, a, c),
+        [a, b, c, _] => (a, b, c),
+        _ => panic!("bad record for {text:?}"),
     };
-    let old = crate::parser::read(text, point, true);
-    let new = crate::parser::parse_input(text, opts);
-    if old.is_ok() || !(text.contains(';') || opts.decimal_comma && text.contains(',')) {
-        assert_eq!(answer(new), answer(old), "{text:?} {opts:?}");
-    } else if let Ok(parsed) = new {
-        // Newly valid spellings must be expressible by the old grammar.
-        let mut explicit: Vec<_> = text.chars().collect();
-        for i in &parsed.reading.decimals {
-            explicit[*i] = '.';
-        }
-        let explicit = explicit.into_iter().collect::<String>().replace(';', ",");
-        let reference = crate::parser::read(&explicit, point, true);
-        assert_eq!(answer(Ok(parsed)), answer(reference), "{text:?} {opts:?}");
-    }
+    let point_five;
+    let five = if !text.contains(['.', ',', ';']) {
+        five
+    } else if limited.starts_with(['S', 'E', 'G']) {
+        limited
+    } else {
+        let opts = ParseOptions {
+            decimal_comma: false,
+            ..WAYS[2]
+        };
+        point_five = answer(crate::parser::read(text, opts, true));
+        point_five.as_str()
+    };
+    pack([limited, full, five, full])
 }
 
-/// For a deliberate change, keep the inputs and replace only the answers:
+/// Each line in the companion table gives the line in the frozen corpus,
+/// the old app answer, then => and the new answer, both in WAYS order.
+/// Include changes to diagnostics, even when both readers refuse the input.
 /// `GRAPHING_UPDATE_PARSER=1 cargo test -p graphing --lib parser_cases::recorded`.
-/// Check the changed lines with `git diff -- crates/graphing/parser.tsv`.
+/// Review `git diff -- crates/graphing/parser-changes.tsv` before accepting.
 #[test]
 fn recorded() {
     const FILE: &str = "parser.tsv";
+    const CHANGES: &str = "parser-changes.tsv";
     let cases = std::fs::read_to_string(FILE).unwrap();
     assert!(!cases.is_empty());
+    let changes = std::fs::read_to_string(CHANGES).unwrap();
+    let mut expected = changes.lines();
     let update = std::env::var("GRAPHING_UPDATE_PARSER").as_deref() == Ok("1");
     let mut out = String::new();
     let mut previous = None;
     for (i, line) in cases.lines().enumerate() {
-        let (source, expected) = line.split_once('\t').unwrap();
+        let (source, record) = line.split_once('\t').unwrap();
         let text = expand(source);
         assert!(previous.as_ref().is_none_or(|p| p < &text), "{source}");
-        let actual = answers(WAYS.map(|w| crate::parser::read(&text, w, true)));
-        for opts in WAYS {
-            current(&text, opts);
-        }
-        if update {
-            writeln!(out, "{source}\t{actual}").unwrap();
-        } else {
-            assert_eq!(actual, expected, "{FILE}:{} {source}", i + 1);
+        let n = i + 1;
+        let legacy = answers(WAYS.map(|w| crate::parser::read(&text, w, true)));
+        assert_eq!(legacy, record, "{FILE}:{n} legacy {source}");
+        let old = old_app(&text, record);
+        let actual = answers(WAYS.map(|w| crate::parser::parse_input(&text, w)));
+        if actual != old {
+            let change = format!("{n}\t{old}\t=>\t{actual}");
+            if update {
+                writeln!(out, "{change}").unwrap();
+            } else {
+                assert_eq!(Some(change.as_str()), expected.next(), "{FILE}:{n} {source}");
+            }
         }
         previous = Some(text);
     }
     if update {
-        std::fs::write(FILE, out).unwrap();
+        std::fs::write(CHANGES, out).unwrap();
+    } else {
+        assert_eq!(expected.next(), None, "unused entry in {CHANGES}");
     }
 }
