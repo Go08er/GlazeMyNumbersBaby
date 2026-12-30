@@ -2,7 +2,7 @@
 //! caret and resizing the row only choose among complete pieces of text.
 
 use graphing::lexer::ParseOptions;
-use graphing::parser::{CallReading, Reading, SpaceRun, parse_input};
+use graphing::parser::{CallReading, ParsedInput, Reading, SpaceRun, parse_input};
 use graphing::{Equation, EquationId, Graph};
 use std::ops::Range;
 
@@ -31,9 +31,15 @@ impl Note {
 }
 
 enum Meaning<'a> {
-    Original(&'a Equation),
+    Original(&'a Source<'a>),
     Alternative(String),
     Split(usize),
+}
+
+fn same_tree(a: &ParsedInput, b: &ParsedInput) -> bool {
+    a.sides == b.sides
+        && a.function_name == b.function_name
+        && a.rels.iter().map(|r| r.0).eq(b.rels.iter().map(|r| r.0))
 }
 
 /// Try exactly what the user would type, in the entire original field.
@@ -48,31 +54,28 @@ fn checked(
     meaning: Meaning<'_>,
 ) -> bool {
     let changed = replace(text, span, shown);
-    let wanted = match meaning {
+    match meaning {
+        // The parser already determined which direct separator can
+        // stay. A semicolon there forces every other direct join.
         Meaning::Split(at) => {
-            // The parser already determined which direct separator can
-            // stay. A semicolon there forces every other direct join.
-            return changed == replace(text, at..at + 1, ";")
-                && Equation::parse_with(&changed, opts).is_ok();
+            changed == replace(text, at..at + 1, ";")
+                && Equation::parse_with(&changed, opts).is_ok()
         }
-        Meaning::Original(eq) if eq.relations().is_empty() => {
+        Meaning::Original(source) => parse_input(&changed, opts).is_ok_and(|got| {
+            if let Some(original) = &source.relation {
+                return same_tree(&got, original);
+            }
             // A bare equation keeps its original expression verbatim.
-            return parse_input(&changed, opts).is_ok_and(|got| {
-                got.rels.is_empty()
-                    && eq.explicit().is_some_and(|(_, tree)| got.sides == std::slice::from_ref(tree))
-            });
-        }
-        Meaning::Original(eq) => eq.text().to_owned(),
-        Meaning::Alternative(witness) => witness,
-    };
-    let Ok(got) = parse_input(&changed, opts) else {
-        return false;
-    };
-    changed == wanted || parse_input(&wanted, opts).is_ok_and(|expected| {
-        got.sides == expected.sides
-            && got.function_name == expected.function_name
-            && got.rels.iter().map(|r| r.0).eq(expected.rels.iter().map(|r| r.0))
-    })
+            got.rels.is_empty()
+                && source.eq.explicit().is_some_and(|(_, tree)| {
+                    got.sides.as_slice() == std::slice::from_ref(tree)
+                })
+        }),
+        Meaning::Alternative(wanted) => parse_input(&changed, opts).is_ok_and(|got| {
+            changed == wanted
+                || parse_input(&wanted, opts).is_ok_and(|expected| same_tree(&got, &expected))
+        }),
+    }
 }
 
 fn replace(text: &[char], span: Range<usize>, with: &str) -> String {
@@ -102,8 +105,14 @@ impl EquationLine {
                 let edit = |at: usize| {
                     let i = at - error.span.start;
                     let call = replace(&text[error.span.clone()], i..i + 1, ";");
-                    checked(&text, graph.parse_options(), error.span.clone(), &call, Meaning::Split(at))
-                        .then_some(call)
+                    checked(
+                        &text,
+                        graph.parse_options(),
+                        error.span.clone(),
+                        &call,
+                        Meaning::Split(at),
+                    )
+                    .then_some(call)
                 };
                 short = "Use ; between inputs".into();
                 full = match (edit(a), edit(b)) {
@@ -130,14 +139,12 @@ impl EquationLine {
         if r.calls.is_empty() && r.spaces.is_empty() {
             return None;
         }
-        let source = Source {
-            eq,
-            text: eq.text().chars().collect(),
-            reading: r,
-            comma: eq.parse_options().decimal_comma,
-        };
+        let source = Source::new(eq);
         let mut notes = Vec::new();
-        let commas: Vec<_> = source.text.iter().enumerate()
+        let commas: Vec<_> = source
+            .text
+            .iter()
+            .enumerate()
             .filter_map(|(i, &c)| (c == ',').then_some(i))
             .collect();
         for call in &r.calls {
@@ -163,8 +170,11 @@ impl EquationLine {
             .collect::<Vec<_>>()
             .join("\n");
         let together = match r.calls.as_slice() {
-            [a, b] if notes.len() == 2 && a.span.end <= b.span.start
-                && notes.iter().all(|n| n.reading != n.short) => {
+            [a, b]
+                if notes.len() == 2
+                    && a.span.end <= b.span.start
+                    && notes.iter().all(|n| n.reading != n.short) =>
+            {
                 let first = source.quote(a.span.clone());
                 let second = source.quote(b.span.clone());
                 let mut line = format!("Read as {first} and {second}");
@@ -235,9 +245,28 @@ struct Source<'a> {
     text: Vec<char>,
     reading: &'a Reading,
     comma: bool,
+    relation: Option<ParsedInput>,
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    fn new(eq: &'a Equation) -> Self {
+        // Classification can rearrange the sides of a relation. Recover
+        // its original trees once per edit and share them across notes.
+        let opts = eq.parse_options();
+        let relation = if eq.relations().is_empty() {
+            None
+        } else {
+            parse_input(eq.text(), opts).ok()
+        };
+        Self {
+            eq,
+            text: eq.text().chars().collect(),
+            reading: eq.reading(),
+            comma: opts.decimal_comma,
+            relation,
+        }
+    }
+
     fn valid(&self, span: Range<usize>, shown: &str, meaning: Meaning<'_>) -> bool {
         checked(&self.text, self.eq.parse_options(), span, shown, meaning)
     }
@@ -259,16 +288,20 @@ impl Source<'_> {
     fn number(&self, span: Range<usize>, call: &CallReading) -> String {
         if let Some(dot) = call.mixed_point {
             let mark = call.separator.max(dot);
-            let mut digits: String = self.text[span.start..mark].iter()
-                .filter(|c| c.is_ascii_digit()).collect();
+            let mut digits: String = self.text[span.start..mark]
+                .iter()
+                .filter(|c| c.is_ascii_digit())
+                .collect();
             digits.push(if self.comma { ',' } else { '.' });
             digits.extend(&self.text[mark + 1..span.end]);
             return digits;
         }
         let raw = &self.text[span];
-        let product = raw.iter().skip_while(|&&c| c != ',').any(|c| c.is_whitespace());
-        raw
+        let product = raw
             .iter()
+            .skip_while(|&&c| c != ',')
+            .any(|c| c.is_whitespace());
+        raw.iter()
             .filter(|c| product || !c.is_whitespace())
             .map(|&c| match c {
                 ',' if !self.comma => '.',
@@ -295,7 +328,11 @@ impl Source<'_> {
             }
             s.push(match c {
                 ',' if self.reading.decimals.binary_search(&i).is_err() => ';',
-                '.' if self.comma && self.reading.calls.iter().any(|call| call.mixed_point == Some(i)) => ',',
+                '.' if self.comma
+                    && self.reading.calls.iter().any(|call| call.mixed_point == Some(i)) =>
+                {
+                    ','
+                }
                 _ => c,
             });
         }
@@ -306,7 +343,7 @@ impl Source<'_> {
         let at = call.separator;
         let short = format!("Comma {index} separates inputs");
         let quoted = self.quote(call.span.clone());
-        if !self.valid(call.span.clone(), &quoted, Meaning::Original(self.eq)) {
+        if !self.valid(call.span.clone(), &quoted, Meaning::Original(self)) {
             return Note::words(at, short);
         }
         let mut reading = format!("Read as {quoted}");
@@ -409,7 +446,7 @@ impl Source<'_> {
             }
             (product, words, digits)
         };
-        if !self.valid(span.clone(), &value, Meaning::Original(self.eq)) {
+        if !self.valid(span.clone(), &value, Meaning::Original(self)) {
             return Note::words(at, short);
         }
         let reading = format!("Read as {value}");
@@ -509,18 +546,18 @@ impl Source<'_> {
             };
             return (value, "Or type", prefix + &factors);
         }
-        if bare.is_none() && (end == 0
-            || matches!(
-                before[end - 1],
-                '(' | '{' | ',' | ';' | '=' | '+' | '-' | '−' | '*'
-            ))
+        if bare.is_none()
+            && (end == 0
+                || matches!(
+                    before[end - 1],
+                    '(' | '{' | ',' | ';' | '=' | '+' | '-' | '−' | '*'
+                ))
         {
             (digits.into(), "For a product type", product)
         } else {
             (digits.into(), "Or type", factors)
         }
     }
-
 }
 
 #[cfg(test)]
@@ -532,6 +569,28 @@ mod tests {
         let mut g = new_graph(separator);
         let id = g.add_equation(text);
         EquationLine::new(&g, id).unwrap_or_else(|| panic!("no line for {text}"))
+    }
+
+    #[test]
+    fn all_notes_on_a_relation_keep_the_head_and_each_side() {
+        let opts = new_graph(',').parse_options();
+        let text = "f(x)=min(1,5)x+log(2,8)";
+        let eq = Equation::parse_with(text, opts).unwrap();
+        let source = Source::new(&eq);
+        for (shown, ok) in [
+            ("f(x)=min(1;5)x+log(2;8)", true),
+            ("g(x)=min(1;5)x+log(2;8)", false),
+            ("f(x)=min(1;5)x+log((2,8))", false),
+        ] {
+            assert_eq!(
+                source.valid(0..source.text.len(), shown, Meaning::Original(&source)),
+                ok,
+                "{shown}"
+            );
+        }
+        let note = line(text, ',');
+        assert!(note.full.contains("min((1,5))"));
+        assert!(note.full.contains("log((2,8))"));
     }
 
     #[test]
