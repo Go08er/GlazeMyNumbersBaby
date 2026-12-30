@@ -100,7 +100,10 @@ fn sanitize(list: Vec<SavedEquation>) -> Vec<SavedEquation> {
         .filter(|e| !e.text.trim().is_empty())
         .take(MAX_EQUATIONS)
         .map(|mut e| {
-            e.text = clamp_text(&e.text).to_string();
+            // A saved row is one equation, even across a line break.
+            // Preserve both sides, with one space for a tab or a break.
+            let line = e.text.replace("\r\n", "\n");
+            e.text = clamp_text(&line).replace(|c| c == '\t' || crate::input::line_break(c), " ");
             e.color %= 1 << 16;
             e
         })
@@ -842,6 +845,17 @@ mod tests {
         assert_eq!(eqs[0].text.chars().count(), MAX_EQUATION_CHARS);
         assert!(eqs.iter().all(|e| e.color < 1 << 16));
         assert!(restore(Some(serde_json::json!("garbage"))).is_empty());
+    }
+
+    #[test]
+    fn restore_keeps_both_sides_of_a_line_break() {
+        for separator in [
+            "\t", "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ] {
+            let text = format!("y=x{separator}+1");
+            let eqs = restore(Some(serde_json::json!([{"text": text}])));
+            assert_eq!(eqs[0].text, "y=x +1", "{separator:?}");
+        }
     }
 
     #[test]

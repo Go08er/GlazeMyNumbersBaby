@@ -163,7 +163,10 @@ fn msg(m: Msg) -> AppMsg {
 
 /// A graph field shows its start and marks a cut while it is at rest.
 fn graph_edit(text: &str, max_chars: usize) -> TextEdit {
-    let mut e = TextEdit::new(text, max_chars);
+    // The initial text is empty or an equation the session has already
+    // made one line. Keep exactly what the graph read, including errors.
+    let mut e = TextEdit::new("", max_chars);
+    e.write_back(text);
     e.mark_cut = true;
     e
 }

@@ -713,6 +713,14 @@ pub fn item_after(item: usize, was: usize, now: usize) -> usize {
     (if now > was { item + (now - was) } else { item }).min(now.saturating_sub(1))
 }
 
+/// The line breaks a single-line field recognises.
+pub(crate) fn line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 /// What of a text that comes from outside (a paste, a drop, an assistive
 /// technology's text) goes into a single-line field: its first line with
 /// anything but white space in it (the first line, if none has), tabs as
@@ -724,13 +732,7 @@ pub fn item_after(item: usize, was: usize, now: usize) -> usize {
 /// second line is not in its source, so the first line it is, in both
 /// apps and whatever brings the text.
 pub fn single_line(text: &str) -> String {
-    let breaks = |c: char| {
-        matches!(
-            c,
-            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-        )
-    };
-    let mut lines = text.split(breaks);
+    let mut lines = text.split(line_break);
     let first = lines.next().unwrap_or_default();
     let line = std::iter::once(first)
         .chain(lines)
