@@ -704,9 +704,14 @@ impl ConverterPage {
                     for f in [&p.f1, &p.f2] {
                         f.value.set_halo(style.shadows("window.text_halo"));
                     }
-                    p.style.replace(Some(style.clone()));
+                    let old = p.style.replace(Some(style.clone()));
                     p.lay_out();
                     p.sync(Change::None, Change::None);
+                    // The drop-downs still have the old font's height until
+                    // GTK has applied the new CSS, including on return to 1×.
+                    if old.is_some_and(|s| s.text_scale != style.text_scale) {
+                        p.root.remeasure();
+                    }
                 }
             });
         }

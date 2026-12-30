@@ -1130,6 +1130,7 @@ mod size_imp {
     #[derive(Default)]
     pub struct SizeBin {
         pub last: Cell<(i32, i32)>,
+        pub remeasure: Cell<bool>,
         pub pending: Cell<bool>,
         pub callback: RefCell<Option<SizeFn>>,
     }
@@ -1162,7 +1163,7 @@ mod size_imp {
             if let Some(child) = self.obj().first_child() {
                 child.allocate(width, height, baseline, None);
             }
-            if (width, height) != self.last.get() {
+            if self.remeasure.replace(false) || (width, height) != self.last.get() {
                 self.last.set((width, height));
                 // Told on an idle: the tree isn't changed mid-allocation.
                 if !self.pending.replace(true) {
@@ -1196,6 +1197,12 @@ impl SizeBin {
         let bin: Self = glib::Object::new();
         child.set_parent(&bin);
         bin
+    }
+
+    /// Notify after the next allocation even if only the contents changed.
+    pub fn remeasure(&self) {
+        self.imp().remeasure.set(true);
+        self.queue_allocate();
     }
 
     pub fn connect_size(&self, f: impl Fn(i32, i32) + 'static) {
