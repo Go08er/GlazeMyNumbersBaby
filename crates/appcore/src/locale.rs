@@ -392,7 +392,7 @@ mod tests {
             (Radix::Hex, "A1 234,5", "A12345"),
             (Radix::Hex, "1 234,5", "12345"),
             (Radix::Oct, "1 234,5", "12345"),
-            (Radix::Bin, "1 010,1", "10101"),
+            (Radix::Bin, "1 010,1", "00010101"),
             (Radix::Dec, "1 234,5", "Invalid input"),
         ] {
             let mut vm = CalculatorViewModel::new();
