@@ -332,7 +332,7 @@ impl NumberField {
         use gdk::ModifierType as M;
         let variable = matches!(self.read, Read::Variable(_));
         // Ctrl+Home and Ctrl+End belong to the text inside the field.
-        let ctrl = mods == M::CONTROL_MASK && variable;
+        let ctrl = variable && mods.difference(M::LOCK_MASK) == M::CONTROL_MASK;
         match key {
             gdk::Key::Page_Up | gdk::Key::KP_Page_Up if ctrl => self.change(f64::INFINITY),
             gdk::Key::Page_Down | gdk::Key::KP_Page_Down if ctrl => self.change(f64::NEG_INFINITY),

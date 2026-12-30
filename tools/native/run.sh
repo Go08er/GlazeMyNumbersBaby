@@ -453,7 +453,7 @@ edit() {
     [ "$(atspi focused "$app" 2>/dev/null || true)" = Equation ] || fail "the menu stayed open"
   fi
 
-  # a's value field (GMNB: a spin button, which shows three decimals at
+  # a's value field (GMNB: an entry, which shows three decimals at
   # most, without trailing zeros, with the language's decimal separator
   # (LC_NUMERIC), and takes a typed value on Enter; DGMNB: a field, which
   # takes it as typed). Typed, set over AT-SPI: one Ctrl+Z each. The field
@@ -502,6 +502,16 @@ edit() {
   value_is "slider set to 0.6" 0.6
   undo
   value_is "Ctrl+Z: nothing to undo" 0.6
+
+  if [ "$app" = gmnb ]; then
+    # Caps Lock leaves Ctrl+Page Up and Down bound to the ends, on the keypad too.
+    keys -M capslock -M ctrl -k Page_Up -m ctrl -m capslock
+    settle
+    expect "Caps Lock, Ctrl+Page Up" "y=a*x+1" 1000000000.0
+    keys -M capslock -M ctrl -k KP_Page_Down -m ctrl -m capslock
+    settle
+    expect "Caps Lock, Ctrl+keypad Page Down" "y=a*x+1" -1000000000.0
+  fi
 }
 
 $steps
