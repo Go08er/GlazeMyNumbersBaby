@@ -88,13 +88,12 @@ fn line_label(text: &str, class: &str, height: f32, path: &'static str, min: f32
     l.set_text(text);
     l.add_css_class(class);
     l.set_align(fit::Align::End);
+    l.set_height_request(height.round() as i32);
     if let Some(hub) = Hub::current() {
         hub.subscribe_style(&l, move |line, style| {
             let h = appcore::metrics::panel::line_height(height, style.text_scale);
             line.set_height_request(h.round() as i32);
         });
-    } else {
-        l.set_height_request(height.round() as i32);
     }
     fit::follow(&l, path, min, None);
     l
@@ -139,6 +138,11 @@ impl CalcPanel {
     /// History ⇄ Memory slide.
     fn apply_style(&self, style: &gmnb_theme::Style) {
         self.set_stretch(style.flag("panel.tabs.stretch"));
+        let native = style.text_scale > 1.0 && style.native().contains(&"segmented");
+        let h = (appcore::metrics::panel::TAB_H * style.text_scale).ceil() as i32;
+        for group in [&self.switcher, &self.memory_only] {
+            group.set_height_request(if native { h } else { -1 });
+        }
         let reveal = |path: &str, class: &str| {
             let hover = matches!(
                 style.get(path),
@@ -674,11 +678,8 @@ impl CalcPanel {
             // Cells measures all three buttons. At large sizes let the
             // widest, including the theme's padding, determine their width.
             self.hub.subscribe_style(&actions, |row, style| {
-                row.set_width_request(if style.text_scale > 1.0 {
-                    -1
-                } else {
-                    mp::MEMORY_BUTTONS_W as i32
-                });
+                let fixed = mp::MEMORY_BUTTONS_W as i32;
+                row.set_width_request(if style.text_scale > 1.0 { -1 } else { fixed });
             });
             actions.add_css_class("wc-mem-actions");
             for (text, op, tip) in MEMORY_ITEM {
