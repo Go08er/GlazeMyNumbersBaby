@@ -101,7 +101,8 @@
 //!   other: given to the key controllers of what has the focus and of what
 //!   holds it, the window's or the open popover's first, as GTK gives them
 //!   a key (of GTK's own bindings only a text field's Enter, Backspace,
-//!   Left and characters are run, in one turn with the keys before them);
+//!   Left, Home, End and characters are run, in one turn with the keys
+//!   before them);
 //!   `ctrlkey:<character><letter>`:
 //!   the same with Ctrl and the key that types `<character>`, where a US
 //!   layout has `<letter>` (`фa`: a Russian layout's A key); `fieldtext`: a
@@ -1579,7 +1580,7 @@ fn press_focused(win: &Window, kp: &appcore::KeyPress, up: bool) {
 }
 
 /// What a text field does with a key no controller took: Enter, Backspace,
-/// Left or a character. GTK gives a key only to a widget that is mapped.
+/// Left, Home, End or a character. GTK gives a key only to a mapped widget.
 fn field_takes(text: &gtk::Text, kp: &appcore::KeyPress) {
     use appcore::{Key, Named};
     if kp.ctrl || kp.alt || !text.is_mapped() {
@@ -1591,6 +1592,15 @@ fn field_takes(text: &gtk::Text, kp: &appcore::KeyPress) {
         Key::Named(Named::Left) => {
             let step = gtk::MovementStep::VisualPositions;
             text.emit_by_name("move-cursor", &[&step, &-1, &kp.shift])
+        }
+        Key::Named(Named::Home | Named::End) => {
+            let step = gtk::MovementStep::DisplayLineEnds;
+            let direction = if kp.key == Key::Named(Named::Home) {
+                -1
+            } else {
+                1
+            };
+            text.emit_by_name("move-cursor", &[&step, &direction, &kp.shift])
         }
         Key::Char(c) => crate::paste::replace_selection(text, c.encode_utf8(&mut [0; 4])),
         _ => {}

@@ -2060,9 +2060,16 @@ fn the_equation_tooltip_keeps_both_visited_readings_in_order() {
     let said = stepped(
         &display,
         "reading-caret",
-        "landed;laidout;focus:wc-eq-entry;focuskeys:{home};eqlines;focuskeys:{end};eqlines",
+        "landed;laidout;focus:wc-eq-entry;focuskeys:{home};eqlines;\
+         focuskeys:{end};eqlines;focuskeys:{home};eqlines",
         &[("LANG", "C"), ("GMNB_EQUATIONS", "1 000/2 500")],
     );
+    let shown: Vec<_> = said
+        .lines()
+        .filter_map(|s| s.strip_prefix("GMNB_STEPS: reading Read as "))
+        .map(|s| s.split(['.', ' ']).next().unwrap())
+        .collect();
+    assert_eq!(shown, ["1000", "1000/(2500)", "1000"], "{said}");
     assert!(
         said.contains(
             " | Read as 1000. For a product type 1*000 | Read as 1000/(2500). Or type 1000/2 (500)"
