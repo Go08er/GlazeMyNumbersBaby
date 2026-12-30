@@ -71,9 +71,10 @@ use crate::plot::{Point, Polyline, sort_by, stop_at};
 use arcs::{Arcs, Trace, Tracer};
 pub(super) use clusters::ACROSS_PX;
 use grid::Grid;
-use outline::{Outline, Ring};
+use outline::Outline;
 use std::cell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// A view's pixels in graph units, and how near a curve is to be drawn.
 #[derive(Clone, Copy, Debug)]
@@ -249,7 +250,16 @@ struct Picture {
     /// The cells that more than one of them has.
     shared: HashSet<Cell>,
     /// Of those of them that one fills in part, the rest.
-    halves: HashMap<Cell, Vec<Ring>>,
+    halves: Halves,
+}
+
+/// Keep the outside rings together: a cancelled drawing may have a million
+/// of them to free. An empty range means none of this cell is still unknown.
+#[derive(Default)]
+struct Halves {
+    cells: HashMap<Cell, Range<usize>>,
+    /// As in a [ring](outline::Ring), with a mark on its first point.
+    points: Vec<(u32, bool, bool)>,
 }
 
 /// One alternative.
@@ -293,7 +303,7 @@ impl<'a> Drawing<'a> {
                 },
                 grid: Grid::new(cells.iter().flatten().map(|(c, _)| c.rect()), cancel),
                 shared: overlaps::shared(&cells, cancel),
-                halves: HashMap::new(),
+                halves: Halves::default(),
             },
             parts: Vec::new(),
         };
@@ -473,9 +483,13 @@ impl Picture {
             if !done.insert(u.cell) {
                 continue;
             }
-            match self.halves.get(&u.cell) {
-                Some(rings) => rings.iter().for_each(|r| out.add(r)),
-                None => out.add_cell(&u.ring),
+            if let Some(range) = self.halves.cells.get(&u.cell) {
+                let points = &self.halves.points[range.clone()];
+                for ring in points.chunk_by(|_, &(_, _, first)| !first) {
+                    out.add_ring(ring.iter().map(|&(id, on_edge, _)| (id, on_edge)));
+                }
+            } else {
+                out.add_cell(&u.ring);
             }
         }
         out

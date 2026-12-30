@@ -156,7 +156,7 @@ pub(super) fn cross(all: &[Probe], part: &mut Part, picture: &mut Picture) -> Ve
                 // alternative leaves open there.)
                 let cell = unknown[k as usize].cell;
                 if fills && picture.shared.contains(&cell) {
-                    picture.halves.insert(cell, Vec::new());
+                    picture.halves.cells.insert(cell, 0..0);
                 }
             }
         }

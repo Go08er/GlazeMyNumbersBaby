@@ -59,7 +59,7 @@ impl Outline {
         self.add_ring(ring.iter().copied());
     }
 
-    fn add_ring(&mut self, ring: impl ExactSizeIterator<Item = (u32, bool)> + Clone) {
+    pub(super) fn add_ring(&mut self, ring: impl ExactSizeIterator<Item = (u32, bool)> + Clone) {
         let first = self.sides.len() as u32;
         let last = first + ring.len() as u32 - 1;
         let to = ring.clone().cycle().skip(1).map(|(id, _)| id);

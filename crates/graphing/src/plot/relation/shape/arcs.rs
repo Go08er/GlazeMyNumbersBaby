@@ -40,7 +40,7 @@
 use super::grid::Grid;
 use super::lines::Piece;
 use super::outline::{Outline, Ring};
-use super::{Picture, Probe, Scale, Unknown, sort_by, stop_at};
+use super::{Halves, Picture, Probe, Scale, Unknown, sort_by, stop_at};
 use crate::equation::Axis;
 use crate::interval::{Dec, DecInterval, Interval};
 use crate::plot::relation::{Cancel, Cell, Condition, Rect, Truth, Want, other};
@@ -345,7 +345,7 @@ pub(super) struct Tracer<'a> {
     fill: &'a mut Outline,
     /// [`Picture::shared`] and [`Picture::halves`].
     shared: &'a HashSet<Cell>,
-    halves: &'a mut HashMap<Cell, Vec<Ring>>,
+    halves: &'a mut Halves,
     /// The corners' sides ([`Trace::sides`]).
     sides: &'a mut Sides,
     /// What is left of [`LOOKS`] for the edge or the arc at hand.
@@ -1661,22 +1661,29 @@ impl<'a> Tracer<'a> {
 
     /// Adds what of a cell is inside to the fill, cut along `pieces`.
     fn fill_inside(&mut self, arc: &Arc, stops: &[Stop], pieces: &[Piece]) {
-        rings(stops, pieces, true)
-            .iter()
-            .for_each(|r| self.fill.add(r));
+        rings(stops, pieces, true, |r| self.fill.add(r));
         if self.shared.contains(&arc.cell) {
-            self.halves.insert(arc.cell, rings(stops, pieces, false));
+            let Halves { cells, points } = self.halves;
+            let start = points.len();
+            rings(stops, pieces, false, |ring| {
+                for (k, &(id, on_edge)) in ring.iter().enumerate() {
+                    points.push((id, on_edge, k == 0));
+                }
+            });
+            cells.insert(arc.cell, start..points.len());
         }
     }
 }
 
 /// The parts of a cell that are inside, or those that aren't, cut along
 /// `pieces`.
-fn rings(stops: &[Stop], pieces: &[Piece], inside: bool) -> Vec<Ring> {
+fn rings(stops: &[Stop], pieces: &[Piece], inside: bool, mut add: impl FnMut(&[(u32, bool)])) {
+    let mut ring = Ring::new();
     if stops.iter().all(|s| s.inside == inside) {
-        return vec![stops.iter().map(|s| (s.id, true)).collect()];
+        ring.extend(stops.iter().map(|s| (s.id, true)));
+        add(&ring);
+        return;
     }
-    let mut out = Vec::new();
     let mut done = vec![false; stops.len()];
     for (start, stop) in stops.iter().enumerate() {
         if !(stop.zero.is_some() && stop.inside == inside) || done[start] {
@@ -1684,7 +1691,7 @@ fn rings(stops: &[Stop], pieces: &[Piece], inside: bool) -> Vec<Ring> {
         }
         // From where the way comes to this side along the edge to where it
         // leaves, and back along the curve that leaves there.
-        let mut ring = Vec::new();
+        ring.clear();
         let mut k = start;
         while !done[k] {
             done[k] = true;
@@ -1695,9 +1702,8 @@ fn rings(stops: &[Stop], pieces: &[Piece], inside: bool) -> Vec<Ring> {
             ring.push((stops[k].id, false));
             k = along_the_curve(stops, k, pieces, &mut ring);
         }
-        out.push(ring);
+        add(&ring);
     }
-    out
 }
 
 /// The edges and corners of the cells that are unknown.
