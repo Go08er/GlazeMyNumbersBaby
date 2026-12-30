@@ -1444,6 +1444,15 @@ impl<'a, 'p> Frame<'a, 'p> {
                 ctl::SCROLLBAR_RADIUS,
                 t.fg_faint,
             );
+            // Above the rows for a mouse or a finger, including just beside
+            // the thumb. A press here used to delete the History item below.
+            self.hit(
+                self::id(("scrollbar", id)),
+                r.take_right(ctl::SCROLLBAR_TRACK).0,
+                Sense::Click,
+                None,
+                false,
+            );
         }
         let Some(open) = open else { return };
         if open.offset != offset {

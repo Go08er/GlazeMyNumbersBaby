@@ -522,7 +522,8 @@ fn numbers_read_from_left_to_right_in_every_language() {
     let standard: &[Place] = &[
         ("the expression", [(310, 596), (610, 896)], (56, 76)),
         ("the display", [(310, 596), (610, 896)], (90, 150)),
-        ("history's expression", [(700, 860), (60, 290)], (100, 117)),
+        // Stop at the left edge of Delete, now clear of the scrollbar.
+        ("history's expression", [(700, 852), (60, 290)], (100, 117)),
         ("history's result", [(700, 884), (60, 290)], (122, 146)),
     ];
     let memorized: &[Place] = &[("the memory", [(700, 884), (60, 290)], (104, 126))];

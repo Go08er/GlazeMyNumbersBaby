@@ -471,6 +471,34 @@ pub fn scroller(hub: &Hub, child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
     overlay.set_child(Some(&scroll));
     overlay.add_overlay(&thumb);
     overlay.set_vexpand(true);
+    // A press on the indicator mustn't reach the row below it. Leave
+    // wheel events to the scrolled window, and native scrollbars to GTK.
+    let press = gtk::GestureClick::new();
+    press.set_button(0);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed({
+        let thumb = thumb.downgrade();
+        move |press, _, x, _| {
+            let Some(thumb) = thumb.upgrade().filter(|t| t.is_mapped()) else {
+                return;
+            };
+            let Some(view) = press.widget() else { return };
+            let Some(bar) = thumb.compute_bounds(&view) else {
+                return;
+            };
+            let track = appcore::metrics::controls::SCROLLBAR_TRACK;
+            let x = x as f32;
+            let beside = if view.direction() == gtk::TextDirection::Rtl {
+                x < track.max(bar.x() + bar.width())
+            } else {
+                x >= (view.width() as f32 - track).min(bar.x())
+            };
+            if beside {
+                press.set_state(gtk::EventSequenceState::Claimed);
+            }
+        }
+    });
+    overlay.add_controller(press);
     let own = Rc::new(Cell::new(true));
     let place = {
         let (thumb, own) = (thumb.downgrade(), own.clone());

@@ -2063,6 +2063,34 @@ mod tests {
             .all(|k| with_cx(wide, |cx| p.key(k, cx, false)))
     }
 
+    #[test]
+    fn a_scroll_indicator_never_activates_a_row() {
+        for (width, wide) in [(360.0, false), (800.0, true)] {
+            let mut p = CalcPage::new(None);
+            laid_out(&mut p, width, false);
+            assert!(type_keys(&mut p, &"1+1={ctrl+m}".repeat(20), wide));
+            for tab in [Tab::History, Tab::Memory] {
+                with_cx(wide, |cx| p.update(Msg::OpenPanel(tab), cx));
+                let hits = painted(&mut p, width, 600.0, false, &ui::Input::default()).0;
+                let find = |id| hits.iter().find(|h| h.id == id).unwrap().full;
+                let list = find(id(("panel-scroll", tab == Tab::History)));
+                if tab == Tab::History {
+                    let delete = find(id(("hist-del", 0usize)));
+                    assert!(delete.right() <= list.right() - 10.0);
+                }
+                for dx in [2.5, 4.5, 6.5] {
+                    let at = (list.right() - dx, list.y + 15.0);
+                    let hit = hits
+                        .iter()
+                        .rev()
+                        .find(|h| h.visible && h.rect.contains(at.0, at.1));
+                    assert!(hit.unwrap().msg.is_none(), "{tab:?} at {at:?}");
+                }
+                with_cx(wide, |cx| p.close_popup(cx));
+            }
+        }
+    }
+
     /// The narrow sheet closes as the window widens, as upstream's
     /// UpdateHistoryState and UpdateMemoryState close their flyouts once
     /// docked (Calculator.xaml.cs:333-337, 354-358): the docked panel shows

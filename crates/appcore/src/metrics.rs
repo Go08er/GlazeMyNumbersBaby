@@ -431,6 +431,8 @@ pub mod controls {
     pub const SCROLLBAR_RADIUS: f32 = 1.5;
     pub const SCROLLBAR_MIN_THUMB: f32 = 24.0;
     pub const SCROLLBAR_INSET: f32 = 5.0;
+    /// Room at the end of a scrolling list for its thumb and a press beside it.
+    pub const SCROLLBAR_TRACK: f32 = 10.0;
     /// A popup menu's padding (the display's right-click menu)...
     pub const MENU_PAD: f32 = 4.0;
     /// ...and a list popup's (bit shift).
@@ -564,7 +566,7 @@ pub mod panel {
     pub const MEMORY_VALUE_H: f32 = 32.0;
     /// `panel.delete`: size, and its distance from the row's right and top.
     pub const DELETE: f32 = 22.0;
-    pub const DELETE_RIGHT: f32 = 26.0;
+    pub const DELETE_RIGHT: f32 = DELETE + super::controls::SCROLLBAR_TRACK;
     pub const DELETE_TOP: f32 = 4.0;
     /// A memory row's three buttons: the width they share and their gap.
     pub const MEMORY_BUTTONS_W: f32 = 126.0;
