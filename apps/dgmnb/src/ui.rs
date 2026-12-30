@@ -390,6 +390,7 @@ pub struct Frame<'a, 'p> {
     pub text: &'a mut Text,
     pub icons: &'a mut Icons,
     pub t: Theme,
+    pub text_scale: f32,
     pub input: &'a Input,
     pub scrolls: &'a mut HashMap<Id, Scroll>,
     pub hits: Vec<Hit>,
@@ -574,6 +575,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             text,
             icons,
             t,
+            text_scale: 1.0,
             input,
             scrolls,
             hits: Vec::new(),
@@ -603,6 +605,14 @@ impl<'a, 'p> Frame<'a, 'p> {
             .collect();
         out.extend(top);
         Some(out)
+    }
+
+    /// Scale from a design size before shaping, never from a fitted line.
+    pub fn reading(&self, mut style: Style) -> Style {
+        if self.text_scale != 1.0 {
+            style.size *= self.text_scale;
+        }
+        style
     }
 
     pub fn width(&self) -> f32 {
@@ -1541,6 +1551,38 @@ impl<'a, 'p> Frame<'a, 'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_text_scale_always_starts_at_the_design_size() {
+        let mut pm = tiny_skia::Pixmap::new(200, 40).unwrap();
+        let (mut text, mut icons) = (Text::new(), Icons::default());
+        let input = Input::default();
+        let mut scrolls = HashMap::new();
+        text.record_boxes(true);
+        let mut frame = Frame::new(
+            Canvas::new(pm.as_mut(), 1.0, false),
+            &mut text,
+            &mut icons,
+            Theme::new(false, None),
+            &input,
+            &mut scrolls,
+            false,
+        );
+        let name = "Appearance";
+        let original = frame.layout(name, BODY);
+        for scale in [1.0, 1.25, 1.5, 2.0, 1.0] {
+            frame.text_scale = scale;
+            let st = frame.reading(BODY);
+            assert_eq!(st.size, 15.0 * scale);
+            let line = frame.layout(name, st);
+            if scale == 1.0 {
+                assert_eq!(line.width, original.width);
+                assert_eq!(line.cap, original.cap);
+            } else {
+                assert!(line.width > original.width);
+            }
+        }
+    }
 
     #[test]
     fn marks_every_cut_in_readouts() {

@@ -26,18 +26,24 @@ use winit::event_loop::EventLoop;
 
 use crate::app::{App, Desktop, UserEvent};
 
-/// Light/dark preference and accent colour from the XDG Settings portal.
+const INTERFACE: &str = "org.gnome.desktop.interface";
+const SCALE: &str = "text-scaling-factor";
+const APPEARANCE: &str = "org.freedesktop.appearance";
+
+/// Appearance and text size from the XDG Settings portal.
 fn read_desktop() -> Desktop {
     let Ok(mut conn) = dbus::Connection::open(dbus::Bus::Session, Duration::from_millis(400))
     else {
         return Desktop::default();
     };
-    let scheme = dbus::portal_setting(&mut conn, "org.freedesktop.appearance", "color-scheme");
-    let accent = dbus::portal_setting(&mut conn, "org.freedesktop.appearance", "accent-color");
+    let scheme = dbus::portal_setting(&mut conn, APPEARANCE, "color-scheme");
+    let accent = dbus::portal_setting(&mut conn, APPEARANCE, "accent-color");
+    let scale = dbus::portal_setting(&mut conn, INTERFACE, SCALE);
     Desktop {
+        text_scale: scale.as_ref().and_then(dbus::text_scale),
         dark: scheme.as_ref().and_then(dbus::prefers_dark),
         accent: accent.as_ref().and_then(dbus::accent_color),
-        portal: scheme.is_some() || accent.is_some(),
+        portal: scheme.is_some() || accent.is_some() || scale.is_some(),
     }
 }
 
@@ -75,16 +81,24 @@ fn main() {
                 let mut pause = Duration::from_secs(2);
                 loop {
                     let started = std::time::Instant::now();
-                    let _ = dbus::watch_portal_settings(|ns, key, value| {
-                        if ns != "org.freedesktop.appearance" {
-                            return;
-                        }
-                        match key {
-                            "color-scheme" => state.dark = dbus::prefers_dark(value),
-                            "accent-color" => state.accent = dbus::accent_color(value),
+                    let _ = dbus::watch_portal_settings(|event| {
+                        use dbus::PortalEvent::{Owner, Setting};
+                        let old = state;
+                        match event {
+                            Owner(true) => state = read_desktop(),
+                            Owner(false) => state = Desktop::default(),
+                            Setting(INTERFACE, SCALE, v) => state.text_scale = dbus::text_scale(v),
+                            Setting(APPEARANCE, "color-scheme", v) => {
+                                state.dark = dbus::prefers_dark(v)
+                            }
+                            Setting(APPEARANCE, "accent-color", v) => {
+                                state.accent = dbus::accent_color(v)
+                            }
                             _ => return,
                         }
-                        let _ = proxy.send_event(UserEvent::Desktop(state));
+                        if state != old {
+                            let _ = proxy.send_event(UserEvent::Desktop(state));
+                        }
                     });
                     if started.elapsed() > Duration::from_secs(60) {
                         pause = Duration::from_secs(2);

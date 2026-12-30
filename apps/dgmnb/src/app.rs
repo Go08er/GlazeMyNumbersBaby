@@ -221,6 +221,7 @@ impl From<accesskit_winit::Event> for UserEvent {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Desktop {
     pub dark: Option<bool>,
+    pub text_scale: Option<f32>,
     pub accent: Option<[f32; 3]>,
     /// The portal answered at all.
     pub portal: bool,
@@ -905,6 +906,7 @@ impl App {
             ..
         } = self;
         let mut f = Frame::new(cv, text, icons, theme, input, scrolls, self.a11y);
+        f.text_scale = self.desktop.text_scale.unwrap_or(1.0);
         let (w, h) = (f.width(), f.height());
         f.cv.fill(theme.bg);
         let full = Rect::new(0.0, 0.0, w, h);

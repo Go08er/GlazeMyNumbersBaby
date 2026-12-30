@@ -1120,6 +1120,15 @@ pub fn portal_setting(conn: &mut Connection, namespace: &str, key: &str) -> Opti
     body.into_iter().next()
 }
 
+/// The desktop's text multiplier, also on old portals that wrap it twice.
+pub fn text_scale(v: &Value) -> Option<f32> {
+    let [(_, Item::F64(scale))] = v.unwrapped() else {
+        return None;
+    };
+    let scale = *scale as f32;
+    (scale.is_finite() && scale > 0.0).then_some(scale)
+}
+
 /// `accent-color`: `(ddd)` in 0..1 (out of range means "none set").
 pub fn accent_color(v: &Value) -> Option<[f32; 3]> {
     let [(depth, Item::Struct), inside @ ..] = v.unwrapped() else {
@@ -1296,18 +1305,21 @@ fn open_uri_on(mut conn: Connection, uri: &str, wait: Duration) -> io::Result<Op
     }
 }
 
-/// Block, calling `f(namespace, key, value)` for every `SettingChanged`
+pub enum PortalEvent<'a> {
+    /// Subscribe before refreshing, also after a reconnect or owner change.
+    Owner(bool),
+    Setting(&'a str, &'a str, &'a Value),
+}
+
+/// Block, calling `f` on subscription, changes of owner and every `SettingChanged`
 /// signal the settings portal emits. Only signals from the connection that
 /// currently owns `org.freedesktop.portal.Desktop`, on its object path, are
 /// accepted. Returns when the bus connection fails; run it on its own thread.
-pub fn watch_portal_settings(f: impl FnMut(&str, &str, &Value)) -> io::Result<()> {
+pub fn watch_portal_settings(f: impl FnMut(PortalEvent<'_>)) -> io::Result<()> {
     watch_settings_on(Connection::open(Bus::Session, Duration::from_secs(2))?, f)
 }
 
-fn watch_settings_on(
-    mut conn: Connection,
-    mut f: impl FnMut(&str, &str, &Value),
-) -> io::Result<()> {
+fn watch_settings_on(mut conn: Connection, mut f: impl FnMut(PortalEvent<'_>)) -> io::Result<()> {
     conn.add_match(&format!(
         "type='signal',sender='{PORTAL}',path='{PORTAL_PATH}',\
          interface='org.freedesktop.portal.Settings',member='SettingChanged'"
@@ -1335,6 +1347,7 @@ fn watch_settings_on(
         wanted
     };
     let mut owner = conn.name_owner(PORTAL);
+    f(PortalEvent::Owner(owner.is_some()));
     loop {
         conn.set_wanted(wanted(&owner));
         conn.set_timeout(None);
@@ -1347,6 +1360,7 @@ fn watch_settings_on(
                 && name.as_str() == Some(PORTAL)
             {
                 owner = new.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+                f(PortalEvent::Owner(owner.is_some()));
             }
             continue;
         }
@@ -1369,7 +1383,7 @@ fn watch_settings_on(
         if let [ns, key, value] = msg.body.as_slice()
             && let (Some(ns), Some(key)) = (ns.as_str(), key.as_str())
         {
-            f(ns, key, value);
+            f(PortalEvent::Setting(ns, key, value));
         }
     }
 }
@@ -1458,6 +1472,29 @@ mod tests {
                 Value(vec![(0, Item::Array)])
             ]
         );
+    }
+
+    #[test]
+    fn desktop_text_size_needs_a_positive_finite_double() {
+        for n in [0.75, 1.0, 1.25, 1.5, 2.0, 3.0] {
+            let v = Value(vec![
+                (0, Item::Variant),
+                (1, Item::Variant),
+                (2, Item::F64(n)),
+            ]);
+            assert_eq!(text_scale(&v), Some(n as f32));
+        }
+        for n in [
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+        ] {
+            assert_eq!(text_scale(&Value(vec![(0, Item::F64(n))])), None);
+        }
+        assert_eq!(text_scale(&Value(vec![(0, Item::U32(2))])), None);
     }
 
     #[test]
@@ -1867,11 +1904,14 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let watcher = Connection::open_address(addr, t).unwrap();
         std::thread::spawn(move || {
-            let _ = watch_settings_on(watcher, |_, _, v| {
-                let _ = tx.send(v.as_u32());
+            let _ = watch_settings_on(watcher, |event| {
+                let _ = tx.send(match event {
+                    PortalEvent::Owner(present) => Ok(present),
+                    PortalEvent::Setting(_, _, v) => Err(v.as_u32()),
+                });
             });
         });
-        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(rx.recv_timeout(t).unwrap(), Ok(false));
 
         // An impostor: right interface, wrong path, then right path, but it
         // doesn't own the portal name.
@@ -1904,7 +1944,12 @@ mod tests {
             .stream
             .write_all(&settings_signal(PORTAL_PATH, 2))
             .unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Some(2));
+        assert_eq!(rx.recv_timeout(t).unwrap(), Ok(true));
+        assert_eq!(rx.recv_timeout(t).unwrap(), Err(Some(2)));
+        drop(portal);
+        assert_eq!(rx.recv_timeout(t).unwrap(), Ok(false));
+        let _next = fake_portal(addr);
+        assert_eq!(rx.recv_timeout(t).unwrap(), Ok(true));
     }
 
     /// Claim the portal's name on `addr`.
