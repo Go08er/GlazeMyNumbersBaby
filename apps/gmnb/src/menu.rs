@@ -187,6 +187,9 @@ fn open(on: &impl IsA<gtk::Widget>, items: Vec<Item>, (x, y): (i32, i32), back: 
     for (says, does) in items {
         let line = gtk::Button::with_label(says);
         line.add_css_class("flat");
+        if let Some(label) = line.child().and_downcast::<gtk::Label>() {
+            crate::window::wrap_large(&label);
+        }
         line.set_sensitive(does.is_some());
         if let Some(does) = does {
             // Weakly: the menu holds the line.

@@ -220,6 +220,15 @@ fn name_units(field: &Field, spoken: &Rc<RefCell<HashMap<String, String>>>) {
         .list_factory()
         .and_downcast::<gtk::SignalListItemFactory>()
     {
+        factory.connect_setup(|_, item| {
+            if let Some(child) = item.downcast_ref::<gtk::ListItem>().and_then(|i| i.child()) {
+                for w in crate::inert::tree(&child) {
+                    if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                        crate::window::wrap_large(label);
+                    }
+                }
+            }
+        });
         let spoken = Rc::downgrade(spoken);
         factory.connect_bind(move |_, item| {
             let (Some(item), Some(spoken)) =

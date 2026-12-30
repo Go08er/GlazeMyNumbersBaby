@@ -444,6 +444,24 @@ pub fn follow_icon(hub: &Hub, widget: &impl IsA<gtk::Widget>, path: &'static str
     }
 }
 
+/// A long name can break inside a word. Restore the widget's original
+/// wrapping and omission rules if the user turns Large Text off.
+pub fn wrap_large(label: &gtk::Label) {
+    let Some(hub) = Hub::current() else { return };
+    let (wrap, mode, end) = (label.wraps(), label.wrap_mode(), label.ellipsize());
+    hub.subscribe_style(label, move |label, style| {
+        if style.text_scale > 1.0 {
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        } else {
+            label.set_wrap(wrap);
+            label.set_wrap_mode(mode);
+            label.set_ellipsize(end);
+        }
+    });
+}
+
 /// A navigation row's content, DGMNB's: the icon centred in a box of its
 /// own at the row's padding, the label after it.
 fn nav_row_content(glyph: &str, title: &str) -> (gtk::Box, PathIcon) {
@@ -451,6 +469,7 @@ fn nav_row_content(glyph: &str, title: &str) -> (gtk::Box, PathIcon) {
     let icon = PathIcon::new(glyph, ROW_ICON as i32);
     icon.set_size_request(ROW_ICON_BOX as i32, -1);
     let label = gtk::Label::new(Some(title));
+    wrap_large(&label);
     label.set_xalign(0.0);
     let b = gtk::Box::new(
         gtk::Orientation::Horizontal,

@@ -553,9 +553,7 @@ impl ThemeSettings {
         restore.add_css_class("wc-restore-themes");
         for button in [&reload, &open, &restore] {
             if let Some(label) = button.child().and_downcast::<gtk::Label>() {
-                ctx.hub.subscribe_style(&label, |label, style| {
-                    label.set_wrap(style.text_scale > 1.0);
-                });
+                crate::window::wrap_large(&label);
             }
         }
         buttons.append(&reload);

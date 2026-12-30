@@ -45,14 +45,27 @@ impl Style {
         let mut host = self.clone();
         host.text_scale = scale;
         for (&path, value) in &mut host.values {
-            if !matches!(path, "window.font" | "card.heading" | "graph.error")
-                && !path.starts_with("graph.analysis.")
+            if !matches!(
+                path,
+                "window.font"
+                    | "card.heading"
+                    | "graph.error"
+                    | "nav.row"
+                    | "nav.settings"
+                    | "nav.header"
+                    | "nav.title"
+                    | "row"
+                    | "section"
+                    | "panel.tabs.item"
+                    | "panel.empty"
+            ) && !path.starts_with("graph.analysis.")
             {
                 continue;
             }
             match value {
                 Value::Font(font) => font.size *= scale,
                 Value::Text(text) => text.font.size *= scale,
+                Value::Control(control) => control.font.size *= scale,
                 _ => {}
             }
         }
