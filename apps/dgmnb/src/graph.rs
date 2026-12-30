@@ -1490,7 +1490,7 @@ impl GraphPage {
             id("eq-add"),
             add,
             "+  Enter an expression",
-            BODY,
+            f.reading(BODY),
             msg(Msg::Add),
             self.graph.len() < session::MAX_EQUATIONS,
             None,
@@ -1503,24 +1503,24 @@ impl GraphPage {
         y += mg::ADD_STEP;
         if !self.vars.is_empty() {
             f.label(
-                Rect::new(r.x + mg::VARIABLES_X, y, r.w, mg::VARIABLES_H),
+                Rect::new(r.x + mg::VARIABLES_X, y, r.w, f.leading(mg::VARIABLES_H)),
                 "Variables",
-                STRONG,
+                f.reading(STRONG),
                 t.fg,
                 Align::Start,
             );
-            y += mg::VARIABLES_STEP;
+            y += f.leading(mg::VARIABLES_STEP);
             let names: Vec<String> = self.vars.keys().cloned().collect();
             for name in names {
                 let Some(v) = self.graph.variable(&name).copied() else {
                     continue;
                 };
                 let row = Rect::new(r.x, y, r.w, mg::VARIABLE_ROW_H);
-                let (label, rest) = row.take_left(mg::VARIABLE_NAME_W);
+                let (label, rest) = row.take_left(f.leading(mg::VARIABLE_NAME_W));
                 f.label(
                     label.inset_xy(mg::VARIABLE_NAME_INSET, 0.0),
                     &name,
-                    style(txt::GRAPH_VARIABLE),
+                    f.reading(style(txt::GRAPH_VARIABLE)),
                     t.fg,
                     Align::Start,
                 );
@@ -2186,6 +2186,10 @@ impl GraphPage {
                 }
                 if f.hovered(tool(k)) && !self.tip_hidden {
                     let tip = appcore::icons::verification_tip(self.verify_graph());
+                    if f.text_scale != 1.0 {
+                        f.tip = Some((b, tip.to_string()));
+                        continue;
+                    }
                     let line = f.layout(tip, CAPTION);
                     let w = line.width + mg::BUBBLE_PAD;
                     let h = mg::BUBBLE_H;
@@ -2352,7 +2356,7 @@ impl GraphPage {
                 let card = Rect::new(x, y, w, h);
                 f.card(card, shape::POPUP_RADIUS);
                 let inner = card.inset(mg::STYLE_PAD);
-                f.label(
+                f.cell_label(
                     inner.take_top(20.0).0,
                     "Color",
                     CAPTION,
@@ -2386,7 +2390,7 @@ impl GraphPage {
                         n.focusable = true;
                     }
                 }
-                f.label(
+                f.cell_label(
                     Rect::new(inner.x, inner.y + 64.0, inner.w, 20.0),
                     "Line style",
                     CAPTION,
@@ -2400,7 +2404,7 @@ impl GraphPage {
                         id(("lstyle", i)),
                         seg.cell(1, 3, 0, i, 4.0),
                         label,
-                        SMALL,
+                        f.reading(SMALL),
                         msg(Msg::Line(eid, s)),
                         true,
                         Some(style == s),
@@ -2422,7 +2426,7 @@ impl GraphPage {
                 let card = Rect::new(x, y, w, h);
                 f.card(card, shape::POPUP_RADIUS);
                 let inner = card.inset(mg::OPTIONS_PAD);
-                f.label(
+                f.cell_label(
                     inner.take_top(20.0).0,
                     "Window",
                     CAPTION,
@@ -2438,7 +2442,7 @@ impl GraphPage {
                         8.0,
                     );
                     let (l, e) = c.take_left(48.0);
-                    f.label(l, label, SMALL, t.fg, Align::Start);
+                    f.cell_label(l, label, SMALL, t.fg, Align::Start);
                     f.text_field(
                         range_field(i),
                         e,
@@ -2452,13 +2456,13 @@ impl GraphPage {
                     id("ranges-apply"),
                     Rect::new(inner.right() - 80.0, inner.y + 100.0, 80.0, 30.0),
                     "Apply",
-                    SMALL,
+                    f.reading(SMALL),
                     msg(Msg::ApplyRanges),
                     true,
                     None,
                     true,
                 );
-                f.label(
+                f.cell_label(
                     Rect::new(inner.x, inner.y + 136.0, inner.w, 20.0),
                     "Units",
                     CAPTION,
@@ -2472,14 +2476,14 @@ impl GraphPage {
                         id(("gunit", i)),
                         seg.cell(1, 3, 0, i, 4.0),
                         u.label(),
-                        SMALL,
+                        f.reading(SMALL),
                         msg(Msg::Units(u)),
                         true,
                         Some(unit == u),
                         true,
                     );
                 }
-                f.label(
+                f.cell_label(
                     Rect::new(inner.x, inner.y + 196.0, inner.w, 20.0),
                     "Line thickness",
                     CAPTION,
@@ -2492,7 +2496,7 @@ impl GraphPage {
                         id(("gthick", i)),
                         seg.cell(1, 4, 0, i, 4.0),
                         &format!("{lw}"),
-                        SMALL,
+                        f.reading(SMALL),
                         msg(Msg::Thickness(i)),
                         true,
                         Some((self.line_width - lw).abs() < 1e-9),
@@ -2503,7 +2507,7 @@ impl GraphPage {
                     id("greset"),
                     Rect::new(inner.right() - 88.0, inner.y + 218.0, 88.0, 30.0),
                     "Reset view",
-                    SMALL,
+                    f.reading(SMALL),
                     msg(Msg::Reset),
                     true,
                     None,

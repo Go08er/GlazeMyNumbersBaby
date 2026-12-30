@@ -989,13 +989,47 @@ impl App {
                 }
             }
         }
+        if let Some((anchor, text)) = f.tip.take() {
+            let caption = f.reading(CAPTION);
+            let width = f.layout(&text, caption).width.min(w - 24.0);
+            let height = f.wrap(&text, width, caption).len() as f32
+                * (caption.size * txt::PARAGRAPH_LINE).round()
+                + 8.0;
+            let x = (anchor.cx() - width / 2.0).clamp(12.0, w - width - 12.0);
+            let y = if anchor.y >= height {
+                anchor.y - height
+            } else {
+                anchor.bottom().min(h - height)
+            };
+            let r = Rect::new(x, y, width, height);
+            f.surface(r.inset_xy(-8.0, 0.0), shape::ROW_RADIUS);
+            f.row_label(r, &text, CAPTION, theme.fg, Align::Center);
+        }
         // Toasts.
         if let Some(msg) = self.toasts.last().map(|t| t.text) {
-            let line = f.layout(msg, BODY);
+            let normal = f.reading(BODY);
+            let line = f.layout(msg, normal);
             let tw = line.width + mtoast::PAD_X * 2.0;
-            let r = Rect::new((w - tw) / 2.0, h - mtoast::BOTTOM, tw, mtoast::MIN_HEIGHT);
+            let mut r = Rect::new((w - tw) / 2.0, h - mtoast::BOTTOM, tw, mtoast::MIN_HEIGHT);
+            if f.text_scale != 1.0 {
+                let width = tw.min(w - 16.0);
+                let count = f.wrap(msg, width - mtoast::PAD_X * 2.0, normal).len();
+                let height =
+                    (count as f32 * (normal.size * txt::PARAGRAPH_LINE).round() + 12.0).max(r.h);
+                r = Rect::new((w - width) / 2.0, r.bottom() - height, width, height);
+            }
             f.cv.rounded(r, shape::TOAST_RADIUS, theme.fg.alpha(mtoast::ALPHA));
-            f.draw_line(&line, r, Align::Center, theme.bg);
+            if f.text_scale == 1.0 {
+                f.draw_line(&line, r, Align::Center, theme.bg);
+            } else {
+                f.row_label(
+                    r.inset_xy(mtoast::PAD_X, 0.0),
+                    msg,
+                    BODY,
+                    theme.bg,
+                    Align::Center,
+                );
+            }
             if let Some(n) = f.node(id("toast"), accesskit::Role::Status, msg, r) {
                 n.live = true;
             }
@@ -3142,7 +3176,7 @@ pub(crate) fn draw_header(
                 ctl::ICON_BUTTON,
             ),
             "Settings",
-            TITLE,
+            f.reading(TITLE),
             t.fg,
             Align::Start,
         );
@@ -3262,7 +3296,14 @@ pub(crate) fn draw_header(
         let w = (rx - x).min(wm::HEADER_TITLE_W);
         let room = Rect::new(x, r.y, w, ctl::ICON_BUTTON);
         let min = txt::TITLE_MIN_SIZE;
-        f.label_fit(room, mode.title(), TITLE, min, t.fg, Align::Start);
+        f.label_fit(
+            room,
+            mode.title(),
+            f.reading(TITLE),
+            min,
+            t.fg,
+            Align::Start,
+        );
     }
 }
 

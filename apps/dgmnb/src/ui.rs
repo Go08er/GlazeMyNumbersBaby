@@ -412,6 +412,8 @@ pub struct Frame<'a, 'p> {
     pub icons: &'a mut Icons,
     pub t: Theme,
     pub text_scale: f32,
+    /// The full wording of a shortened label under the pointer or focus.
+    pub tip: Option<(Rect, String)>,
     pub input: &'a Input,
     pub scrolls: &'a mut HashMap<Id, Scroll>,
     pub hits: Vec<Hit>,
@@ -597,6 +599,7 @@ impl<'a, 'p> Frame<'a, 'p> {
             icons,
             t,
             text_scale: 1.0,
+            tip: None,
             input,
             scrolls,
             hits: Vec::new(),
@@ -869,8 +872,37 @@ impl<'a, 'p> Frame<'a, 'p> {
 
     /// A label shrunk (down to `min` px) to fit `r`'s width.
     pub fn label_fit(&mut self, r: Rect, s: &str, st: Style, min: f32, color: Color, align: Align) {
-        let line = self.layout_fit(s, st, min, r.w);
+        let line = if self.text_scale == 1.0 || s.len() == 1 {
+            self.layout_fit(s, st, min, r.w)
+        } else {
+            let keep = if s.ends_with('▾') {
+                Keep::End
+            } else {
+                Keep::Start
+            };
+            let st = Style {
+                size: st.size.min(ctl::key_label_most(r.h)),
+                ..st
+            };
+            if self.input.pointer.is_some_and(|(x, y)| r.contains(x, y))
+                && self.text.width(s, Style { size: min, ..st }) > r.w
+            {
+                self.tip = Some((r, s.to_string()));
+            }
+            self.cut_line(s, st, min, r.w, keep)
+        };
         self.draw_line(&line, r, align, color);
+    }
+
+    /// A caption in a fixed cell. Preserve the old unmodified label at 1×.
+    pub fn cell_label(&mut self, r: Rect, s: &str, st: Style, color: Color, align: Align) {
+        if self.text_scale == 1.0 {
+            self.label(r, s, st, color, align);
+        } else {
+            let mut font = self.reading(st);
+            font.size = font.size.min(ctl::key_label_most(r.h));
+            self.label_fit(r, s, font, txt::BUTTON_MIN_SIZE, color, align);
+        }
     }
 
     /// A calculation or value must say where it was cut. Other labels
@@ -1169,6 +1201,18 @@ impl<'a, 'p> Frame<'a, 'p> {
         };
         let inner = r.inset_xy(pad, 0.0);
         self.label_fit(inner, label, st, txt::BUTTON_MIN_SIZE, fg, Align::Center);
+        if self.text_scale != 1.0
+            && self.ring(id)
+            && self.text.width(
+                label,
+                Style {
+                    size: txt::BUTTON_MIN_SIZE,
+                    ..st
+                },
+            ) > inner.w
+        {
+            self.tip = Some((r, label.into()));
+        }
         if self.ring(id) {
             self.focus_ring(r, RADIUS, lit);
         }
@@ -1462,8 +1506,9 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// An access key's hint on the control drawn in `r`: `letters`, under
     /// the control's middle, in a tooltip's look.
     pub fn key_tip(&mut self, r: Rect, letters: &str) {
-        let line = self.text.layout(letters, CAPTION);
-        let h = CAPTION.size + ctl::MENU_PAD * 2.0;
+        let caption = self.reading(CAPTION);
+        let line = self.text.layout(letters, caption);
+        let h = caption.size + ctl::MENU_PAD * 2.0;
         let w = (line.width + ctl::MENU_PAD * 2.0).max(h);
         let tip = Rect::new(
             (r.cx() - w / 2.0).clamp(0.0, (self.width() - w).max(0.0)),
@@ -1479,6 +1524,7 @@ impl<'a, 'p> Frame<'a, 'p> {
     /// was drawn before is covered from here on: see [`active_layer`] and
     /// [`Frame::take_nodes`].
     pub fn scrim(&mut self, msg: Msg, dim: bool) {
+        self.tip = None;
         let r = Rect::new(0.0, 0.0, self.width(), self.height());
         if dim {
             self.cv

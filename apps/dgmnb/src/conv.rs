@@ -578,14 +578,14 @@ impl ConvPage {
             let ur = Rect::new(
                 r.x,
                 y,
-                (f.text.width(&unit_name, BODY) + mc::UNIT_ARROW).min(r.w),
-                mc::UNIT_H,
+                (f.layout(&unit_name, f.reading(BODY)).width + mc::UNIT_ARROW).min(r.w),
+                mc::UNIT_H.max(f.leading(21.0)),
             );
             f.button(
                 unit_button(which),
                 ur,
                 &format!("{unit_name} ▾"),
-                BODY,
+                f.reading(BODY),
                 msg(Msg::Units(Some(which))),
                 self.vm.is_drop_down_enabled(),
                 Some(self.picker.as_ref().is_some_and(|p| p.which == which)),
@@ -599,7 +599,7 @@ impl ConvPage {
                 let active = self.vm.value1_active() == (which == 1);
                 n.description = Some((appcore::converter::unit_role(active).into(), None));
             }
-            y += mc::UNIT_STEP;
+            y += mc::UNIT_STEP + (ur.h - mc::UNIT_H);
             if which == 1 {
                 let sw = Rect::new(r.x, y + mc::SWAP_TOP, ctl::ICON_BUTTON, ctl::ICON_BUTTON);
                 f.icon_button(
@@ -626,6 +626,54 @@ impl ConvPage {
                     n.live = live;
                 }
             };
+            if f.text_scale != 1.0 {
+                let small = f.reading(SMALL);
+                let words = |f: &mut Frame, key: &str, text: &str, name: &str, st, y: &mut f32| {
+                    let color = if key == "ratio" { t.fg } else { t.fg_dim };
+                    let h = f.paragraph(r.x, *y, r.w, text, st, color);
+                    spoken(f, key, name, Rect::new(r.x, *y, r.w, h), key != "ratio");
+                    *y += h + 2.0;
+                };
+                words(
+                    f,
+                    "ratio",
+                    self.vm.currency_ratio_equality(),
+                    self.vm.currency_ratio_equality_automation_name(),
+                    small,
+                    &mut y,
+                );
+                let ts = self.vm.currency_timestamp();
+                words(f, "updated", ts, ts, small, &mut y);
+                let status = self.vm.currency_status();
+                if self.fetching {
+                    words(f, "updating", "Updating…", "Updating rates", small, &mut y);
+                } else if status.refresh_visible() || !self.vm.is_currency_fetch_in_flight() {
+                    let b = Rect::new(
+                        r.x,
+                        y,
+                        f.leading(mc::REFRESH_W).min(r.w),
+                        f.leading(mc::TIMESTAMP_H),
+                    );
+                    f.button(
+                        id("refresh"),
+                        b,
+                        "Update rates",
+                        small,
+                        msg(Msg::Refresh),
+                        true,
+                        None,
+                        false,
+                    );
+                    y += b.h + 2.0;
+                }
+                let text = status.text();
+                if !text.is_empty() {
+                    let caption = f.reading(CAPTION);
+                    words(f, "status", &text, &text, caption, &mut y);
+                }
+                f.scroll_end(sid, r, y + mc::BOTTOM_PAD + off - r.y);
+                return;
+            }
             let line = Rect::new(r.x, y, r.w, mc::RATIO_H);
             f.label(
                 line,
@@ -706,7 +754,7 @@ impl ConvPage {
         }
         let (caption, r) = r.take_top(mc::CAPTION_STEP);
         let caption = Rect::new(caption.x, caption.y, caption.w, mc::CAPTION_H);
-        f.label(caption, "About equal to", CAPTION, f.t.fg_dim, Align::Start);
+        f.cell_label(caption, "About equal to", CAPTION, f.t.fg_dim, Align::Start);
         let labels: Vec<String> = results
             .iter()
             .map(|s| format!("{} {}", s.value, s.unit.abbreviation))
