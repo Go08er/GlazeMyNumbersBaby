@@ -1260,7 +1260,12 @@ mod tests {
             let (_window, page) = shown_page();
             let mut vm = UnitConverterViewModel::new(Default::default());
             vm.set_current_mode(ConverterMode::Currency);
-            let bam = vm.units().iter().find(|u| u.abbreviation == "BAM").unwrap().id;
+            let bam = vm
+                .units()
+                .iter()
+                .find(|u| u.abbreviation == "BAM")
+                .unwrap()
+                .id;
             vm.set_unit1(bam);
             appcore::converter::paste(&mut vm, "123456789012345", '.');
             assert_eq!(vm.value1().chars().filter(char::is_ascii_digit).count(), 15);
