@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Native check of GMNB or DGMNB on Wayland: a headless private session, real
-# keystrokes (with modifiers) and the display read back over AT-SPI.
+# key and wheel events and the values read back over AT-SPI.
 # FOR DEVELOPMENT CHECKS ONLY: not part of the build, the tests or CI.
 #
 #     tools/native/run.sh gmnb  target/debug/gmnb
 #     tools/native/run.sh dgmnb target/debug/dgmnb
 #     tools/native/run.sh gmnb  target/debug/gmnb edit
+#     tools/native/run.sh gmnb  target/debug/gmnb wheel
 #
 # It never touches your desktop: WAYLAND_DISPLAY and DISPLAY are unset, and
 # everything runs in a private XDG_RUNTIME_DIR (keep its path short: Unix
@@ -15,6 +16,7 @@
 #   sway (WLR_BACKENDS=headless, no input devices)  the compositor
 #   at-spi-bus-launcher                             the accessibility bus
 #   wtype, kept running to hold a keyboard on the seat
+#   vptr.py, a virtual pointer for the wheel check
 #   the app, and short-lived wtype (typing) and atspi.py (reading) runs.
 #
 # Needs: bash, dbus-run-session, sway, wtype, at-spi-bus-launcher and
@@ -49,13 +51,20 @@
 # Then a's value field: 0.7 typed and 0.5 set over AT-SPI, an Enter after
 # each, are one Ctrl+Z each, a following the text on Enter; a's slider
 # moved, nothing is left to undo.
-# Pointer input (wlrctl, swaymsg) has not been tried.
+#
+# "wheel" needs swaymsg (SWAYMSG) too. A notch over Number precision, a variable's
+# slider or its number field must scroll the page and leave the value
+# alone. The virtual pointer sends the same Wayland events as a mouse.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-app=${1:?usage: run.sh gmnb|dgmnb BINARY [edit]}
-bin=$(realpath "${2:?usage: run.sh gmnb|dgmnb BINARY [edit]}")
+usage="usage: run.sh gmnb|dgmnb BINARY [edit] or run.sh gmnb BINARY wheel"
+app=${1:?"$usage"}
+bin=$(realpath "${2:?"$usage"}")
 steps=${3:-basic}
-case $steps in basic | edit) ;; *) echo "usage: run.sh gmnb|dgmnb BINARY [edit]" >&2; exit 2 ;; esac
+case $app/$steps in
+  */basic | */edit | gmnb/wheel) ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac
 SWAY=${SWAY:-sway}
 WTYPE=${WTYPE:-wtype}
 ATSPI_LAUNCHER=${ATSPI_LAUNCHER:-at-spi-bus-launcher}
@@ -156,6 +165,19 @@ export WAYLAND_DISPLAY=$sock
 pids+=($!)
 sleep 1.5
 
+if [ "$steps" = wheel ]; then
+  sockets=("$rt"/sway-ipc.*.sock)
+  [ -S "${sockets[0]}" ] || fail "no sway socket"
+  export SWAYSOCK=${sockets[0]}
+  coproc POINTER { exec "$PYTHON" "$here/../theming/realinput/vptr.py"; }
+  pids+=("$POINTER_PID")
+  read -r _ <&"${POINTER[0]}" || fail "no virtual pointer"
+  # Put the precision field in view, then Tab to its slider. Behind the
+  # dialog, enough variables to make the equations pane scroll too.
+  export GMNB_THEME=base GMNB_PREFS=1 GMNB_FOCUS=wc-precision-field
+  export GMNB_MODE=graphing GMNB_EQUATIONS='a*x+b+c+d+g+h+j+k+m+n+p+q+r+s+t+u+v+w+z'
+fi
+
 # The app. GMNB is told not to look for a GPU.
 # No sound reaches a real device: the theme sounds go to the null sink.
 GSK_RENDERER=cairo GMNB_STILL=1 GMNB_SOUND=null "$bin" >"$rt/app.log" 2>&1 &
@@ -164,12 +186,41 @@ pids+=($apppid)
 # The app can be on the bus a moment before its display is in the tree.
 shown=
 for _ in $(seq 10); do
-  atspi display "$app" >/dev/null 2>&1 && { shown=1; break; }
+  if [ "$steps" = wheel ]; then
+    grep -q 'GMNB_FOCUS: wc-precision-field at ' "$rt/app.log" && { shown=1; break; }
+  else
+    atspi display "$app" >/dev/null 2>&1 && { shown=1; break; }
+  fi
   sleep 0.5
 done
 [ -n "$shown" ] || fail "$app never showed a display"
 keys() { "$WTYPE" -s 150 "$@"; }
 settle() { sleep 0.6; }
+
+wheel() {
+  local failed=
+  keys -k Tab
+  settle
+  wheel_over "Number precision" -1 || failed=1
+  keys -k Escape
+  settle
+  wheel_over "Variable a" 1 || failed=1
+  # c is in view both before and after the notch over a.
+  wheel_over "Value of c" 1 || failed=1
+  [ -z "$failed" ] || fail "the wheel changed a value or didn't scroll its page"
+}
+
+wheel_over() {
+  local name=$1 step=$2 x y value after moved
+  read -r x y value < <(atspi range "$app" "$name") || fail "missing $name"
+  "${SWAYMSG:-swaymsg}" -q seat seat0 cursor set "$x" "$y" || fail "could not point at $name"
+  sleep 0.1
+  echo "$step" >&"${POINTER[1]}" || fail "could not turn the wheel"
+  settle
+  read -r _ moved after < <(atspi range "$app" "$name") || fail "lost $name"
+  echo "$name: value $value to $after, y $y to $moved"
+  [ "$value" = "$after" ] && (( (y - moved) * step > 0 ))
+}
 
 basic() {
   echo "start: display = $(atspi display "$app")"
