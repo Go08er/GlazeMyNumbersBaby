@@ -1396,9 +1396,10 @@ impl GraphPage {
             // Selecting the caret's note also updates the description of
             // the field. Publish the same list on both nodes this frame.
             let row = &mut self.rows[i];
+            let caption = f.reading(CAPTION);
             let shown = row.line.as_mut().map(|line| {
                 let caret = row.edit.text[..row.edit.cursor].chars().count();
-                line.fit(caret, |s| f.text.width(s, CAPTION) <= r.w - mg::ERROR_TRIM)
+                line.fit(caret, |s| f.text.width(s, caption) <= r.w - mg::ERROR_TRIM)
             });
             f.text_field(
                 eq_field(eid),
@@ -1459,24 +1460,29 @@ impl GraphPage {
             }
             y += mg::ROW_STEP;
             if let (Some(message), Some(shown)) = (&self.rows[i].line, shown) {
-                let er = Rect::new(
+                let mut er = Rect::new(
                     r.x + mg::ERROR_X,
                     y - mg::ERROR_UP,
                     r.w - mg::ERROR_TRIM,
                     mg::ERROR_H,
                 );
-                f.push_clip(er);
-                f.label_fit(
-                    er,
-                    &shown,
-                    CAPTION,
-                    txt::GRAPH_ERROR_MIN_SIZE,
-                    if has_err { t.danger } else { t.fg_dim },
-                    Align::Start,
-                );
-                f.pop_clip();
+                let color = if has_err { t.danger } else { t.fg_dim };
+                if f.text_scale == 1.0 {
+                    f.push_clip(er);
+                    f.label_fit(
+                        er,
+                        &shown,
+                        CAPTION,
+                        txt::GRAPH_ERROR_MIN_SIZE,
+                        color,
+                        Align::Start,
+                    );
+                    f.pop_clip();
+                } else {
+                    er.h = f.paragraph(er.x, er.y, er.w, &shown, caption, color);
+                }
                 f.node(message_id, accesskit::Role::Label, &message.full, er);
-                y += mg::ERROR_H;
+                y += er.h;
             }
         }
         let add = Rect::new(r.x, y + mg::ADD_Y, r.w, mg::ADD_H);
@@ -1547,15 +1553,16 @@ impl GraphPage {
 
     fn analysis(&mut self, f: &mut Frame, r: Rect) {
         let t = f.t;
+        let (normal, small, caption) = (f.reading(BODY), f.reading(SMALL), f.reading(CAPTION));
         let Side::Analysis { title, result, .. } = &self.side else {
             return;
         };
-        let (head, body) = r.take_top(mg::ANALYSIS_HEAD_H);
+        let (head, body) = r.take_top(f.leading(mg::ANALYSIS_HEAD_H));
         f.button(
             id("an-back"),
-            head.take_left(mg::ANALYSIS_BACK_W).0,
+            head.take_left(f.leading(mg::ANALYSIS_BACK_W).min(head.w)).0,
             "‹  Function analysis",
-            STRONG,
+            f.reading(STRONG),
             msg(Msg::Back),
             true,
             None,
@@ -1568,18 +1575,18 @@ impl GraphPage {
             body.x + mg::ANALYSIS_TITLE_X,
             y,
             body.w - mg::ANALYSIS_TITLE_X * 2.0,
-            mg::ANALYSIS_TITLE_H,
+            f.leading(mg::ANALYSIS_TITLE_H),
         );
         f.node(id("an-title"), accesskit::Role::Label, title, heading);
         f.value_fit(
             heading,
             title,
-            style(txt::ANALYSIS_TITLE),
+            f.reading(style(txt::ANALYSIS_TITLE)),
             txt::ANALYSIS_TITLE_MIN_SIZE,
             t.fg,
             Align::Start,
         );
-        y += mg::ANALYSIS_TITLE_STEP;
+        y += f.leading(mg::ANALYSIS_TITLE_STEP);
         match result {
             None => {
                 f.label(
@@ -1587,36 +1594,46 @@ impl GraphPage {
                         body.x + mg::ANALYSIS_TITLE_X,
                         y,
                         body.w,
-                        mg::ANALYSIS_NOTE_H,
+                        f.leading(mg::ANALYSIS_NOTE_H),
                     ),
                     "Analyzing…",
-                    SMALL,
+                    small,
                     t.fg_dim,
                     Align::Start,
                 );
-                y += mg::ANALYSIS_NOTE_STEP;
+                y += f.leading(mg::ANALYSIS_NOTE_STEP);
             }
             Some(features) => {
                 if let Some(m) = features.analysis_error_string() {
-                    for l in f.wrap(m, body.w - mg::ANALYSIS_TITLE_X * 2.0, SMALL) {
+                    for l in f.wrap(m, body.w - mg::ANALYSIS_TITLE_X * 2.0, small) {
                         f.label(
                             Rect::new(
                                 body.x + mg::ANALYSIS_TITLE_X,
                                 y,
                                 body.w,
-                                mg::ANALYSIS_ERROR_STEP,
+                                f.leading(mg::ANALYSIS_ERROR_STEP),
                             ),
                             &l,
-                            SMALL,
+                            small,
                             t.fg_dim,
                             Align::Start,
                         );
-                        y += mg::ANALYSIS_ERROR_STEP;
+                        y += f.leading(mg::ANALYSIS_ERROR_STEP);
                     }
                 } else {
                     for (k, item) in features.items().iter().enumerate() {
                         let top = y;
-                        if !item.title.is_empty() {
+                        if !item.title.is_empty() && f.text_scale != 1.0 {
+                            y += mg::ANALYSIS_CARD_TOP;
+                            y += f.paragraph(
+                                body.x + mg::ANALYSIS_CARD_X,
+                                y,
+                                body.w - mg::ANALYSIS_CARD_X * 2.0,
+                                &item.title,
+                                caption,
+                                t.fg_dim,
+                            );
+                        } else if !item.title.is_empty() {
                             f.label(
                                 Rect::new(
                                     body.x + mg::ANALYSIS_CARD_X,
@@ -1625,27 +1642,27 @@ impl GraphPage {
                                     mg::ANALYSIS_CARD_TITLE_H,
                                 ),
                                 &item.title,
-                                CAPTION,
+                                caption,
                                 t.fg_dim,
                                 Align::Start,
                             );
                             y += mg::ANALYSIS_CARD_TITLE_STEP;
                         }
                         for v in &item.display_items {
-                            for l in f.wrap(v, body.w - mg::ANALYSIS_CARD_X * 2.0, BODY) {
+                            for l in f.wrap(v, body.w - mg::ANALYSIS_CARD_X * 2.0, normal) {
                                 f.label(
                                     Rect::new(
                                         body.x + mg::ANALYSIS_CARD_X,
                                         y,
                                         body.w - mg::ANALYSIS_CARD_X * 2.0,
-                                        mg::ANALYSIS_VALUE_STEP,
+                                        f.leading(mg::ANALYSIS_VALUE_STEP),
                                     ),
                                     &l,
-                                    if item.is_text { SMALL } else { BODY },
+                                    if item.is_text { small } else { normal },
                                     t.fg,
                                     Align::Start,
                                 );
-                                y += mg::ANALYSIS_VALUE_STEP;
+                                y += f.leading(mg::ANALYSIS_VALUE_STEP);
                             }
                         }
                         for g in &item.grid_items {
@@ -1653,37 +1670,37 @@ impl GraphPage {
                                 body.x + mg::ANALYSIS_CARD_X,
                                 y,
                                 body.w - mg::ANALYSIS_CARD_X * 2.0,
-                                mg::ANALYSIS_VALUE_STEP,
+                                f.leading(mg::ANALYSIS_VALUE_STEP),
                             );
                             let (a, b) = row.take_left(row.w * mg::ANALYSIS_GRID_SHARE);
-                            f.label_fit(b, &g.direction, SMALL, 9.0, t.fg_dim, Align::Start);
+                            f.label_fit(b, &g.direction, small, 9.0, t.fg_dim, Align::Start);
                             // Over as many lines as it needs, the word beside
                             // the first.
                             let room = a.w - mg::ANALYSIS_CARD_X;
-                            for l in f.wrap(&g.expression, room, BODY) {
+                            for l in f.wrap(&g.expression, room, normal) {
                                 let line = Rect::new(a.x, y, room, a.h);
-                                f.label_fit(line, &l, BODY, 9.0, t.fg, Align::Start);
-                                y += mg::ANALYSIS_VALUE_STEP;
+                                f.label_fit(line, &l, normal, 9.0, t.fg, Align::Start);
+                                y += f.leading(mg::ANALYSIS_VALUE_STEP);
                             }
                         }
                         // A list proven correct but maybe not complete
                         // says so.
                         if !item.note.is_empty() {
-                            for l in f.wrap(&item.note, body.w - mg::ANALYSIS_CARD_X * 2.0, CAPTION)
+                            for l in f.wrap(&item.note, body.w - mg::ANALYSIS_CARD_X * 2.0, caption)
                             {
                                 f.label(
                                     Rect::new(
                                         body.x + mg::ANALYSIS_CARD_X,
                                         y,
                                         body.w - mg::ANALYSIS_CARD_X * 2.0,
-                                        mg::ANALYSIS_CARD_NOTE_STEP,
+                                        f.leading(mg::ANALYSIS_CARD_NOTE_STEP),
                                     ),
                                     &l,
-                                    CAPTION,
+                                    caption,
                                     t.fg_dim,
                                     Align::Start,
                                 );
-                                y += mg::ANALYSIS_CARD_NOTE_STEP;
+                                y += f.leading(mg::ANALYSIS_CARD_NOTE_STEP);
                             }
                         }
                         y += mg::ANALYSIS_CARD_BOTTOM;

@@ -385,6 +385,27 @@ pub fn field_line(text: &mut Text, s: &str, room: f32) -> (Line, String) {
     (text.layout(&shown, st), shown)
 }
 
+/// Break a long word (including URLs in the licences) at character
+/// boundaries. Always consume at least one character in a narrow column.
+pub fn break_long_lines(text: &mut Text, lines: Vec<String>, w: f32, st: Style) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in lines {
+        if text.width(&line, st) <= w {
+            out.push(line);
+            continue;
+        }
+        let mut start = 0;
+        for (i, ch) in line.char_indices() {
+            if i != start && text.width(&line[start..i + ch.len_utf8()], st) > w {
+                out.push(line[start..i].to_string());
+                start = i;
+            }
+        }
+        out.push(line[start..].to_string());
+    }
+    out
+}
+
 pub struct Frame<'a, 'p> {
     pub cv: Canvas<'p>,
     pub text: &'a mut Text,
@@ -613,6 +634,15 @@ impl<'a, 'p> Frame<'a, 'p> {
             style.size *= self.text_scale;
         }
         style
+    }
+
+    /// Keep ordinary row heights for smaller text and the original layout.
+    pub fn leading(&self, height: f32) -> f32 {
+        if self.text_scale > 1.0 {
+            (height * self.text_scale).ceil()
+        } else {
+            height
+        }
     }
 
     pub fn width(&self) -> f32 {
@@ -915,6 +945,9 @@ impl<'a, 'p> Frame<'a, 'p> {
                 }
             }
             out.push(line);
+        }
+        if self.text_scale != 1.0 {
+            return break_long_lines(self.text, out, w, st);
         }
         out
     }

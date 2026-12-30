@@ -3421,6 +3421,8 @@ pub(crate) fn draw_settings(
     precision: &TextEdit,
 ) {
     let t = f.t;
+    let (normal, small, strong) = (f.reading(BODY), f.reading(SMALL), f.reading(STRONG));
+    let button_h = 34.0_f32.max(f.leading(22.0));
     let sid = id("settings-scroll");
     let area = body.inset_xy(0.0, 0.0);
     let off = f.scroll_begin(sid, area, "Settings");
@@ -3428,10 +3430,10 @@ pub(crate) fn draw_settings(
     let x = area.x + (area.w - col_w) / 2.0;
     let mut y = area.y + 8.0 - off;
     let heading = |f: &mut Frame, y: &mut f32, s: &str| {
-        let r = Rect::new(x, *y, col_w, 30.0);
-        f.label(r, s, STRONG, t.fg, Align::Start);
+        let r = Rect::new(x, *y, col_w, f.leading(30.0));
+        f.label(r, s, strong, t.fg, Align::Start);
         f.node(id(("settings-heading", s)), accesskit::Role::Heading, s, r);
-        *y += 34.0;
+        *y += r.h + 4.0;
     };
     // A text shown, as a label node.
     let text = |f: &mut Frame, key: &str, s: &str, r: Rect| {
@@ -3445,26 +3447,38 @@ pub(crate) fn draw_settings(
         "Use the desktop's accent colour (none shared)"
     };
     // The label gets the row less the switch, wrapping if it must.
-    let lines = f.wrap(label, col_w - 24.0 - 4.0 - 60.0, BODY);
-    let line_h = 20.0;
+    let lines = f.wrap(label, col_w - 24.0 - 4.0 - 60.0, normal);
+    let line_h = f.leading(20.0);
     let row_h = (lines.len() as f32 * line_h + 14.0).max(34.0);
-    let card = Rect::new(x, y, col_w, 82.0 + row_h);
+    let stacked = f.text_scale > 1.0
+        && f.layout("System", normal).width + 2.0 * ctl::BUTTON_PAD_X > (col_w - 32.0) / 3.0;
+    let seg_h = if stacked {
+        button_h * 3.0 + 8.0
+    } else {
+        button_h
+    };
+    let style_h = f.leading(24.0);
+    let card = Rect::new(x, y, col_w, 24.0 + style_h + seg_h + row_h);
     f.cv.rounded(card, shape::CARD_RADIUS, t.surface);
-    let style = Rect::new(x + 14.0, y + 8.0, col_w, 24.0);
-    f.label(style, "Style", SMALL, t.fg_dim, Align::Start);
+    let style = Rect::new(x + 14.0, y + 8.0, col_w, style_h);
+    f.label(style, "Style", small, t.fg_dim, Align::Start);
     text(f, "style", "Style", style);
-    let seg = Rect::new(x + 12.0, y + 34.0, col_w - 24.0, 34.0);
+    let seg = Rect::new(x + 12.0, y + 10.0 + style_h, col_w - 24.0, seg_h);
     f.arrows(Some(Arrows::Choice(id("theme"))));
     for (i, (key, label)) in [("system", "System"), ("light", "Light"), ("dark", "Dark")]
         .into_iter()
         .enumerate()
     {
-        let c = seg.cell(1, 3, 0, i, 4.0);
+        let c = if stacked {
+            seg.cell(3, 1, i, 0, 4.0)
+        } else {
+            seg.cell(1, 3, 0, i, 4.0)
+        };
         f.button(
             theme_button(key),
             c,
             label,
-            BODY,
+            normal,
             Msg::Theme(key),
             true,
             Some(s.theme == key),
@@ -3472,13 +3486,13 @@ pub(crate) fn draw_settings(
         );
     }
     f.arrows(None);
-    let row = Rect::new(x + 12.0, y + 76.0, col_w - 24.0, row_h);
+    let row = Rect::new(x + 12.0, seg.bottom() + 8.0, col_w - 24.0, row_h);
     let top = row.y + (row_h - lines.len() as f32 * line_h) / 2.0;
     for (i, l) in lines.iter().enumerate() {
         f.label(
             Rect::new(row.x + 2.0, top + i as f32 * line_h, row.w - 64.0, line_h),
             l,
-            BODY,
+            normal,
             if accent_ok { t.fg } else { t.fg_dim },
             Align::Start,
         );
@@ -3546,8 +3560,8 @@ pub(crate) fn draw_settings(
     const ABOUT: &str = "The lean twin of GMNB: the Windows Calculator engine ported to Rust, drawn in software with nothing running while it waits. Not affiliated with or endorsed by Microsoft.";
     const SITE: &str = "https://github.com/Go08er/GlazeMyNumbersBaby";
     let text_h = {
-        let lines = f.wrap(ABOUT, col_w - 28.0, SMALL);
-        lines.len() as f32 * (SMALL.size * appcore::metrics::text::PARAGRAPH_LINE).round()
+        let lines = f.wrap(ABOUT, col_w - 28.0, small);
+        lines.len() as f32 * (small.size * appcore::metrics::text::PARAGRAPH_LINE).round()
     };
     // The buttons flow onto further rows when the column is narrow.
     let buttons = [
@@ -3560,47 +3574,65 @@ pub(crate) fn draw_settings(
         ),
         ("licences", "Licences", None, Msg::Licences(true)),
     ];
-    let (top, inner_w) = (78.0 + text_h + 12.0, col_w - 28.0);
+    let full = "Don't Glaze My Numbers, Baby";
+    let inner_w = col_w - 28.0;
+    let full_lines = if f.text_scale == 1.0 {
+        vec![full.to_string()]
+    } else {
+        f.wrap(full, inner_w, normal)
+    };
+    let name_h = f.leading(28.0);
+    let h = f.leading(22.0);
+    let version_y = name_h + full_lines.len() as f32 * h;
+    let about_y = version_y + h + 6.0;
+    let top = about_y + text_h + 12.0;
     let (mut bx, mut by) = (0.0, top);
     let mut placed = Vec::with_capacity(buttons.len());
     for (key, label, name, msg) in buttons {
-        let w = (f.layout(label, SMALL).width + 28.0).min(inner_w);
+        let w = (f.layout(label, small).width + 28.0).min(inner_w);
         if bx > 0.0 && bx + w > inner_w {
-            (bx, by) = (0.0, by + 42.0);
+            (bx, by) = (0.0, by + button_h + 8.0);
         }
         placed.push((key, label, name, msg, bx, by, w));
         bx += w + 8.0;
     }
-    let card = Rect::new(x, y, col_w, by + 34.0 + 28.0);
+    let card = Rect::new(x, y, col_w, by + button_h + 28.0);
     f.cv.rounded(card, shape::CARD_RADIUS, t.surface);
     let inner = card.inset(14.0);
-    let r = Rect::new(inner.x, inner.y, inner.w, 28.0);
+    let r = Rect::new(inner.x, inner.y, inner.w, name_h);
     f.label(
         r,
         "DGMNB",
-        ui::style(appcore::metrics::text::ABOUT_TITLE),
+        f.reading(ui::style(txt::ABOUT_TITLE)),
         t.fg,
         Align::Start,
     );
     text(f, "name", "DGMNB", r);
-    let r = Rect::new(inner.x, inner.y + 28.0, inner.w, 22.0);
-    let full = "Don't Glaze My Numbers, Baby";
-    f.label(r, full, BODY, t.fg_dim, Align::Start);
+    let r = Rect::new(inner.x, inner.y + name_h, inner.w, version_y - name_h);
+    for (i, line) in full_lines.iter().enumerate() {
+        f.label(
+            Rect::new(r.x, r.y + i as f32 * h, r.w, h),
+            line,
+            normal,
+            t.fg_dim,
+            Align::Start,
+        );
+    }
     text(f, "full-name", full, r);
-    let r = Rect::new(inner.x, inner.y + 50.0, inner.w, 22.0);
+    let r = Rect::new(inner.x, inner.y + version_y, inner.w, h);
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
-    f.label(r, &version, SMALL, t.fg_dim, Align::Start);
+    f.label(r, &version, small, t.fg_dim, Align::Start);
     text(f, "version", &version, r);
-    let h = f.paragraph(inner.x, inner.y + 78.0, inner.w, ABOUT, SMALL, t.fg);
+    let h = f.paragraph(inner.x, inner.y + about_y, inner.w, ABOUT, small, t.fg);
     text(
         f,
         "about",
         ABOUT,
-        Rect::new(inner.x, inner.y + 78.0, inner.w, h),
+        Rect::new(inner.x, inner.y + about_y, inner.w, h),
     );
     for (key, label, name, msg, bx, by, w) in placed {
-        let r = Rect::new(inner.x + bx, inner.y + by, w, 34.0);
-        f.button(id(key), r, label, SMALL, msg, true, None, true);
+        let r = Rect::new(inner.x + bx, inner.y + by, w, button_h);
+        f.button(id(key), r, label, small, msg, true, None, true);
         if let Some(name) = name
             && let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut())
         {
@@ -3774,17 +3806,46 @@ fn precision_from(
 fn draw_precision(f: &mut Frame, r: Rect, p: NumberPrecision, edit: &TextEdit) -> f32 {
     use appcore::graph::NUMBER_PRECISION_HELP as HELP;
     let t = f.t;
+    let small = f.reading(SMALL);
+    let mark_h = f.leading(18.0);
+    let desc_h = f.leading(22.0);
     let inner_w = r.w - 28.0;
-    let line = (SMALL.size * appcore::metrics::text::PARAGRAPH_LINE).round();
-    let help_h = f.wrap(HELP, inner_w, SMALL).len() as f32 * line;
-    const TITLE_H: f32 = 32.0;
-    let h = 10.0 + TITLE_H + 2.0 + help_h + 12.0 + 18.0 + 30.0 + 18.0 + 22.0 + 12.0;
+    let line = (small.size * appcore::metrics::text::PARAGRAPH_LINE).round();
+    let help_h = f.wrap(HELP, inner_w, small).len() as f32 * line;
+    let normal = f.reading(BODY);
+    let stacked =
+        f.text_scale != 1.0 && f.layout("Number precision", normal).width > inner_w - 72.0;
+    let title_h = if stacked {
+        f.leading(22.0) + 32.0
+    } else {
+        32.0
+    };
+    let h = 10.0 + title_h + 2.0 + help_h + 12.0 + mark_h + 30.0 + mark_h + desc_h + 12.0;
     let card = Rect::new(r.x, r.y, r.w, h);
     f.cv.rounded(card, shape::CARD_RADIUS, t.surface);
     let (x, mut y) = (r.x + 14.0, r.y + 10.0);
     let words = id(("settings-text", "precision-value"));
-    let (field, title) = Rect::new(x, y, inner_w, TITLE_H).take_right(64.0);
-    f.label(title, "Number precision", BODY, t.fg, Align::Start);
+    let row = Rect::new(x, y, inner_w, title_h);
+    let (field, title) = if stacked {
+        (
+            Rect::new(x, y + title_h - 32.0, 64.0, 32.0),
+            row.take_top(title_h - 32.0).0,
+        )
+    } else {
+        row.take_right(64.0)
+    };
+    if f.text_scale == 1.0 {
+        f.label(title, "Number precision", BODY, t.fg, Align::Start);
+    } else {
+        f.label_fit(
+            title,
+            "Number precision",
+            normal,
+            BODY.size,
+            t.fg,
+            Align::Start,
+        );
+    }
     f.text_field(
         precision_field(),
         field,
@@ -3796,8 +3857,8 @@ fn draw_precision(f: &mut Frame, r: Rect, p: NumberPrecision, edit: &TextEdit) -
     if let Some(n) = f.nodes.as_mut().and_then(|v| v.last_mut()) {
         n.description = Some((p.describe(), Some(words)));
     }
-    y += TITLE_H + 2.0;
-    f.paragraph(x, y, inner_w, HELP, SMALL, t.fg_dim);
+    y += title_h + 2.0;
+    f.paragraph(x, y, inner_w, HELP, small, t.fg_dim);
     let help = id(("settings-text", "precision-help"));
     f.node(
         help,
@@ -3806,7 +3867,7 @@ fn draw_precision(f: &mut Frame, r: Rect, p: NumberPrecision, edit: &TextEdit) -
         Rect::new(x, y, inner_w, help_h),
     );
     y += help_h + 12.0;
-    let slider = Rect::new(x, y + 18.0, inner_w, 30.0);
+    let slider = Rect::new(x, y + mark_h, inner_w, 30.0);
     let position = p.position();
     f.slider(
         precision_slider(),
@@ -3836,20 +3897,37 @@ fn draw_precision(f: &mut Frame, r: Rect, p: NumberPrecision, edit: &TextEdit) -
         );
         f.cv.rounded(tick, 0.75, t.fg_dim);
         let ly = if above {
-            slider.y - 18.0
+            slider.y - mark_h
         } else {
             slider.bottom()
         };
-        f.label(
-            Rect::new(mx - 40.0, ly, 80.0, 18.0),
+        if f.text_scale == 1.0 {
+            f.label(
+                Rect::new(mx - 40.0, ly, 80.0, 18.0),
+                label,
+                CAPTION,
+                t.fg_dim,
+                Align::Center,
+            );
+            continue;
+        }
+        // HP and double are three steps apart. Keep their labels apart too.
+        let span = track.1 * 3.0 / 16.0 - 2.0;
+        f.label_fit(
+            Rect::new(mx - span / 2.0, ly, span, mark_h),
             label,
-            CAPTION,
+            f.reading(CAPTION),
+            CAPTION.size,
             t.fg_dim,
             Align::Center,
         );
     }
-    let shown = Rect::new(x, slider.bottom() + 18.0, inner_w, 22.0);
-    f.label(shown, &p.describe(), SMALL, t.fg, Align::Center);
+    let shown = Rect::new(x, slider.bottom() + mark_h, inner_w, desc_h);
+    if f.text_scale == 1.0 {
+        f.label(shown, &p.describe(), SMALL, t.fg, Align::Center);
+    } else {
+        f.label_fit(shown, &p.describe(), small, SMALL.size, t.fg, Align::Center);
+    }
     if let Some(n) = f.node(words, accesskit::Role::Label, &p.describe(), shown) {
         n.live = true;
     }
@@ -3872,6 +3950,7 @@ const LICENCES: &str = concat!(
 /// word in it.
 struct LicenceLines {
     width: f32,
+    size: f32,
     lines: Rc<[String]>,
     space: f32,
     words: HashMap<&'static str, f32>,
@@ -3885,12 +3964,16 @@ thread_local! {
 /// [`LICENCES`] wrapped to `w` as `Frame::wrap` does, except that each
 /// distinct word is measured once and lines are summed from words and
 /// spaces (wrapping the whole text anew took a third of a second).
-fn licence_lines(text: &mut crate::text::Text, w: f32) -> Rc<[String]> {
+fn licence_lines(text: &mut crate::text::Text, w: f32, small: ui::Style) -> Rc<[String]> {
     LICENCE_LINES.with_borrow_mut(|cache| {
+        if cache.as_ref().is_some_and(|c| c.size != small.size) {
+            *cache = None;
+        }
         let c = cache.get_or_insert_with(|| LicenceLines {
+            size: small.size,
             width: f32::NAN,
             lines: Rc::from([]),
-            space: text.width(" ", SMALL),
+            space: text.width(" ", small),
             words: HashMap::new(),
         });
         if c.width != w {
@@ -3901,7 +3984,7 @@ fn licence_lines(text: &mut crate::text::Text, w: f32) -> Rc<[String]> {
                     let ww = *c
                         .words
                         .entry(word)
-                        .or_insert_with(|| text.width(word, SMALL));
+                        .or_insert_with(|| text.width(word, small));
                     if line.is_empty() {
                         line = word.to_string();
                         lw = ww;
@@ -3915,6 +3998,9 @@ fn licence_lines(text: &mut crate::text::Text, w: f32) -> Rc<[String]> {
                     }
                 }
                 out.push(line);
+            }
+            if small != SMALL {
+                out = ui::break_long_lines(text, out, w, small);
             }
             c.lines = out.into();
             c.width = w;
@@ -3932,7 +4018,7 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
     f.label(
         head.inset_xy(6.0, 0.0),
         "Licences",
-        TITLE,
+        f.reading(TITLE),
         t.fg,
         Align::Start,
     );
@@ -3950,13 +4036,14 @@ pub(crate) fn draw_licences(f: &mut Frame, full: Rect) {
     // `f.paragraph`, but wrapped once per width and only the lines in view
     // drawn: the text is some 170 KB.
     let w = body.w - 16.0;
-    let lines = licence_lines(f.text, w);
-    let lh = (SMALL.size * 1.4).round();
+    let small = f.reading(SMALL);
+    let lines = licence_lines(f.text, w, small);
+    let lh = (small.size * 1.4).round();
     let first = ((off / lh) as usize).saturating_sub(1);
     let last = (((off + body.h) / lh) as usize + 1).min(lines.len());
     for (i, line) in lines.iter().enumerate().take(last).skip(first) {
         let r = Rect::new(body.x + 4.0, body.y - off + i as f32 * lh, w, lh);
-        f.label(r, line, SMALL, t.fg, Align::Start);
+        f.label(r, line, small, t.fg, Align::Start);
     }
     let h = lines.len() as f32 * lh;
     f.scroll_end(sid, body, h);
@@ -4474,7 +4561,7 @@ mod tests {
             .filter(|w| !w.is_empty())
             .collect();
         for w in [300.0, 715.0] {
-            let lines = licence_lines(&mut text, w);
+            let lines = licence_lines(&mut text, w, SMALL);
             let kept: Vec<&str> = lines
                 .iter()
                 .flat_map(|l| l.split(' '))
@@ -4485,6 +4572,16 @@ mod tests {
                 assert!(text.width(l, SMALL) <= w + 1.0, "{l:?} is wider than {w}");
             }
         }
+        let large = ui::Style {
+            size: SMALL.size * 1.5,
+            ..SMALL
+        };
+        let lines = licence_lines(&mut text, 300.0, large);
+        for line in lines.iter() {
+            assert!(text.width(line, large) <= 301.0, "{line:?}");
+        }
+        assert_eq!(lines.concat().replace(' ', ""), words.concat());
+        assert!(licence_lines(&mut text, 300.0, SMALL).len() < lines.len());
         // What DGMNB contains, besides its own code and fonts.
         for name in [
             "CORE-MATH",
