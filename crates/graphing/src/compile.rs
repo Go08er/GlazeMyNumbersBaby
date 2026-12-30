@@ -1848,16 +1848,44 @@ fn fold_factorial(f: Func, of: Fold) -> Fold {
     // nPr: one cap for every count (review 15, Q1: 171!/170! was unknown,
     // refused once past the doubles). Each factor is at least 2, so the
     // product passes the cap within `MAX_BITS` steps.
-    let mut p = Nat::from_u64(1);
-    let mut k = n;
-    while k > 1 {
-        p = p.mul(&Nat::from_u64(k as u64));
-        if p.bits() > crate::big::MAX_BITS {
-            return huge(&r);
-        }
-        k -= step;
+    match factorial_product(n, step) {
+        Some(p) => Value(Rat::nat(p), v),
+        None => huge(&r),
     }
-    Value(Rat::nat(p), v)
+}
+
+/// Group successive factors into machine words. A word w contributes
+/// at least floor(log₂ w) bits to the product after the leading 1.
+/// Often this proves the product too long before forming any large
+/// integer, even for a factorial that lowering never reaches (x/0 + 2000!).
+fn factorial_product(mut k: i64, step: i64) -> Option<Nat> {
+    let mut words = Vec::new();
+    let mut bits = 1;
+    while k > 1 {
+        let mut word = k as u64;
+        k -= step;
+        while k > 1
+            && let Some(product) = word.checked_mul(k as u64)
+        {
+            word = product;
+            k -= step;
+        }
+        bits += u64::from(word.ilog2());
+        if bits > crate::big::MAX_BITS {
+            return None;
+        }
+        words.push(word);
+    }
+    // All factors are positive integers. No partial product can be
+    // longer than the final one, in any grouping.
+    let mut p = Nat::from_u64(1);
+    for word in words {
+        p = Nat::from_u64(word).mul(&p);
+        if p.bits() > crate::big::MAX_BITS {
+            return None;
+        }
+    }
+    Some(p)
 }
 
 /// w! or w!! of a value proven beyond the doubles, too long to carry: its
@@ -3226,6 +3254,36 @@ mod tests {
         };
         let inner = top.children().next().unwrap();
         assert!(matches!(inner.view(), View::Bin(BinOp::Div, ..)));
+    }
+
+    #[test]
+    fn a_factorial_after_an_error_needs_no_large_product() {
+        use crate::big::LIMBS;
+        let input = crate::parser::parse_expression("x/0+2000!").unwrap();
+        LIMBS.set(0);
+        let result = Program::with_literals(&input, &CompileOptions::default());
+        assert_eq!(result.err(), Some(divide_by_zero()));
+        // Even the first 1,000 single-factor multiplications visit
+        // far more limbs than there are factors.
+        assert!(LIMBS.get() < 2000);
+    }
+
+    #[test]
+    fn grouped_factorials_keep_the_last_product_that_fits() {
+        // Ordinary factorials, then double factorials of either parity.
+        for (mut n, step) in [(2, 1), (2, 2), (3, 2)] {
+            let mut p = Nat::from_u64(1);
+            loop {
+                let next = p.mul_small(n as u32);
+                if next.bits() > crate::big::MAX_BITS {
+                    assert_eq!(factorial_product(n - step, step), Some(p));
+                    assert_eq!(factorial_product(n, step), None);
+                    break;
+                }
+                p = next;
+                n += step;
+            }
+        }
     }
 
     #[test]
