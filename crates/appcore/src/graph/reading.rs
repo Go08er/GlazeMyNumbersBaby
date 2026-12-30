@@ -1,39 +1,54 @@
-//! The line below an equation. Build it on edit or reparse. Moving the
-//! caret and resizing the row only choose among complete pieces of text.
+//! The line below an equation. Keep a short description of every mark.
+//! Check a detailed reading once, when the caret first selects its note.
 
+use graphing::flat::Expr;
 use graphing::lexer::ParseOptions;
-use graphing::parser::{CallReading, ParsedInput, Reading, SpaceRun, parse_input, parse_with_part};
+use graphing::parser::{CallReading, ParsedInput, SpaceRun, parse_input, parse_with_part};
 use graphing::{Equation, EquationId, Graph};
 use std::ops::Range;
+
+#[derive(Clone, Debug)]
+struct Detail {
+    reading: String,
+    full: String,
+}
+
+#[derive(Clone, Debug)]
+enum Mark {
+    Call(usize),
+    Gap(usize),
+    Error,
+}
 
 #[derive(Clone, Debug)]
 struct Note {
     at: usize,
     short: String,
-    reading: String,
-    full: String,
-    summary_edit: Option<String>,
+    mark: Mark,
+    detail: Option<Detail>,
     /// Other separators covered by this note, as (offset, comma number).
     others: Vec<(usize, usize)>,
 }
 
-impl Note {
-    fn words(at: usize, short: String) -> Self {
-        Self {
-            at,
-            full: short.clone(),
-            reading: short.clone(),
-            short,
-            summary_edit: None,
-            others: Vec::new(),
-        }
-    }
-}
-
 enum Meaning<'a> {
-    Original(&'a Source<'a>),
+    Original(&'a Source),
     Alternative(String),
     Split(usize),
+}
+
+#[cfg(test)]
+thread_local! {
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every extra entry into the parser for a row message goes through here.
+fn read(text: &str, opts: ParseOptions, part: Option<(Range<usize>, &Expr)>) -> Option<ParsedInput> {
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
+    match part {
+        Some((span, tree)) => parse_with_part(text, opts, span, tree),
+        None => parse_input(text, opts).ok(),
+    }
 }
 
 fn same_tree(a: &ParsedInput, b: &ParsedInput) -> bool {
@@ -54,7 +69,7 @@ fn checked(
     shown: &str,
     meaning: Meaning<'_>,
 ) -> bool {
-    let Ok(alone) = parse_input(shown, opts) else {
+    let Some(alone) = read(shown, opts, None) else {
         return false;
     };
     let changed = replace(text, span.clone(), shown);
@@ -65,7 +80,7 @@ fn checked(
             return false;
         };
         let at = span.start..span.start + shown.chars().count();
-        let Some(parsed) = parse_with_part(&changed, opts, at, tree) else {
+        let Some(parsed) = read(&changed, opts, Some((at, tree))) else {
             return false;
         };
         parsed
@@ -86,7 +101,7 @@ fn checked(
         }
         Meaning::Alternative(wanted) => {
             changed == wanted
-                || parse_input(&wanted, opts).is_ok_and(|expected| same_tree(&got, &expected))
+                || read(&wanted, opts, None).is_some_and(|expected| same_tree(&got, &expected))
         }
     }
 }
@@ -105,7 +120,7 @@ pub struct EquationLine {
     /// All the readings in order, for the field's accessible description.
     pub full: String,
     notes: Vec<Note>,
-    together: Option<String>,
+    source: Option<Source>,
 }
 
 impl EquationLine {
@@ -137,14 +152,13 @@ impl EquationLine {
             return Some(Self {
                 notes: vec![Note {
                     at: error.span.start,
-                    short: short.clone(),
-                    reading: short,
-                    full: full.clone(),
-                    summary_edit: None,
+                    mark: Mark::Error,
+                    detail: Some(Detail { reading: short.clone(), full: full.clone() }),
+                    short,
                     others: Vec::new(),
                 }],
                 full,
-                together: None,
+                source: None,
             });
         }
         let eq = graph.equation(id)?;
@@ -154,79 +168,106 @@ impl EquationLine {
         }
         let source = Source::new(eq);
         let mut notes = Vec::new();
-        let commas: Vec<_> = source
-            .text
-            .iter()
-            .enumerate()
-            .filter_map(|(i, &c)| (c == ',').then_some(i))
-            .collect();
-        for call in &r.calls {
-            let ordinal = |at| 1 + commas.partition_point(|&i| i < at);
-            let mut note = source.call(call, ordinal(call.separator));
-            note.others = call.others.iter().map(|&at| (at, ordinal(at))).collect();
-            notes.push(note);
+        let mut commas = Vec::new();
+        let mut spaces = Vec::new();
+        for (i, &c) in source.text.iter().enumerate() {
+            if c == ',' {
+                commas.push(i);
+            } else if c.is_whitespace() {
+                spaces.push(i);
+            }
         }
-        for gap in &r.spaces {
+        for (i, call) in r.calls.iter().enumerate() {
+            let ordinal = |at| 1 + commas.partition_point(|&i| i < at);
+            notes.push(Note {
+                at: call.separator,
+                short: format!("Comma {} separates inputs", ordinal(call.separator)),
+                mark: Mark::Call(i),
+                detail: None,
+                others: call.others.iter().map(|&at| (at, ordinal(at))).collect(),
+            });
+        }
+        for (i, gap) in r.spaces.iter().enumerate() {
             // "Read as max(1000;5)" explains both marks at once.
             if !r.calls.iter().any(|c| {
                 c.alternative
                     .as_ref()
                     .is_some_and(|alt| alt.start <= gap.span.start && gap.span.end <= alt.end)
             }) {
-                notes.push(source.space(gap));
+                let n = spaces.partition_point(|&at| at < gap.span.start);
+                let words = if gap.grouped { "joins digits" } else { "separates factors" };
+                notes.push(Note {
+                    at: spaces[n],
+                    short: format!("Space {} {words}", n + 1),
+                    mark: Mark::Gap(i),
+                    detail: None,
+                    others: Vec::new(),
+                });
             }
         }
         notes.sort_by_key(|n| n.at);
-        let full = notes
-            .iter()
-            .map(|n| n.full.as_str())
+        let mut line = Self {
+            full: String::new(),
+            notes,
+            source: Some(source),
+        };
+        if line.notes.len() == 1 {
+            line.prepare(0);
+        } else {
+            line.describe();
+        }
+        Some(line)
+    }
+
+    fn describe(&mut self) {
+        self.full = self.notes.iter()
+            .map(|n| n.detail.as_ref().map_or(n.short.as_str(), |d| d.full.as_str()))
             .collect::<Vec<_>>()
             .join("\n");
-        let together = match r.calls.as_slice() {
-            [a, b]
-                if notes.len() == 2
-                    && a.span.end <= b.span.start
-                    && notes.iter().all(|n| n.reading != n.short) =>
-            {
-                let first = source.quote(a.span.clone());
-                let second = source.quote(b.span.clone());
-                let mut line = format!("Read as {first} and {second}");
-                if let Some(edit) = &notes[0].summary_edit {
-                    line.push_str(&format!(". Try {edit}"));
-                }
-                Some(line)
-            }
-            _ => None,
-        };
-        Some(Self {
-            full,
-            notes,
-            together,
-        })
+    }
+
+    fn prepare(&mut self, index: usize) {
+        let note = &mut self.notes[index];
+        if note.detail.is_some() {
+            return;
+        }
+        let Some(source) = &self.source else { return };
+        let r = source.eq.reading();
+        note.detail = Some(match note.mark {
+            Mark::Call(i) => source.call(&r.calls[i], &note.short),
+            Mark::Gap(i) => source.space(&r.spaces[i], note.at, &note.short),
+            Mark::Error => return,
+        });
+        self.describe();
+    }
+
+    /// GTK reports cursor motion during a replacement, before the graph
+    /// has the new text. Never prepare a note for the previous field then.
+    pub fn matches_text(&self, text: &str) -> bool {
+        self.source.as_ref().is_none_or(|s| s.eq.text() == text)
     }
 
     /// Drop the suggestion first. For several readings prefer the mark
     /// nearest the caret; for a long call name the mark in the field.
-    pub fn fit(&self, caret: usize, mut fits: impl FnMut(&str) -> bool) -> String {
-        if let Some(s) = &self.together
-            && fits(s)
-        {
-            return s.clone();
-        }
-        let (n, _, comma) = self
+    pub fn fit(&mut self, caret: usize, mut fits: impl FnMut(&str) -> bool) -> String {
+        let (index, _, comma) = self
             .notes
             .iter()
-            .flat_map(|n| {
-                std::iter::once((n, n.at, None))
-                    .chain(n.others.iter().map(move |&(at, index)| (n, at, Some(index))))
+            .enumerate()
+            .flat_map(|(i, n)| {
+                std::iter::once((i, n.at, None))
+                    .chain(n.others.iter().map(move |&(at, index)| (i, at, Some(index))))
             })
             .min_by_key(|(_, at, _)| at.abs_diff(caret))
             .unwrap();
+        self.prepare(index);
+        let n = &self.notes[index];
+        let d = n.detail.as_ref().unwrap();
         let more = match self.notes.len() {
             1 => String::new(),
             count => format!(" (+{} more)", count - 1),
         };
-        for s in [&n.full, &n.reading] {
+        for s in [&d.full, &d.reading] {
             if s == &n.short && !n.others.is_empty() {
                 continue;
             }
@@ -253,28 +294,27 @@ impl EquationLine {
     }
 }
 
-struct Source<'a> {
-    eq: &'a Equation,
+#[derive(Clone, Debug)]
+struct Source {
+    eq: Equation,
     text: Vec<char>,
-    reading: &'a Reading,
     comma: bool,
     relation: Option<ParsedInput>,
 }
 
-impl<'a> Source<'a> {
-    fn new(eq: &'a Equation) -> Self {
+impl Source {
+    fn new(eq: &Equation) -> Self {
         // Classification can rearrange the sides of a relation. Recover
         // its original trees once per edit and share them across notes.
         let opts = eq.parse_options();
         let relation = if eq.relations().is_empty() {
             None
         } else {
-            parse_input(eq.text(), opts).ok()
+            read(eq.text(), opts, None)
         };
         Self {
-            eq,
+            eq: eq.clone(),
             text: eq.text().chars().collect(),
-            reading: eq.reading(),
             comma: opts.decimal_comma,
             relation,
         }
@@ -328,21 +368,20 @@ impl<'a> Source<'a> {
     /// list separator explicit, including the ones in nested calls.
     fn quote(&self, span: Range<usize>) -> String {
         let mut s = String::new();
+        let reading = self.eq.reading();
         for i in span {
             let c = self.text[i];
             if c.is_whitespace()
-                && self
-                    .reading
-                    .spaces
+                && reading.spaces
                     .iter()
                     .any(|g| g.grouped && g.span.contains(&i))
             {
                 continue;
             }
             s.push(match c {
-                ',' if self.reading.decimals.binary_search(&i).is_err() => ';',
+                ',' if reading.decimals.binary_search(&i).is_err() => ';',
                 '.' if self.comma
-                    && self.reading.calls.iter().any(|call| call.mixed_point == Some(i)) =>
+                    && reading.calls.iter().any(|call| call.mixed_point == Some(i)) =>
                 {
                     ','
                 }
@@ -352,23 +391,20 @@ impl<'a> Source<'a> {
         s
     }
 
-    fn call(&self, call: &CallReading, index: usize) -> Note {
-        let at = call.separator;
-        let short = format!("Comma {index} separates inputs");
+    fn call(&self, call: &CallReading, short: &str) -> Detail {
         let quoted = self.quote(call.span.clone());
         if !self.valid(call.span.clone(), &quoted, Meaning::Original(self)) {
-            return Note::words(at, short);
+            return Detail { reading: short.into(), full: short.into() };
         }
         let mut reading = format!("Read as {quoted}");
         let mut full = reading.clone();
-        let mut summary_edit = None;
         if let Some(alt) = &call.alternative {
             let number = self.number(alt.clone(), call);
             let left = self.quote(call.span.start..alt.start);
             let right = self.quote(alt.end..call.span.end);
             let edit = if !self.comma || right.starts_with(';') {
                 format!("{left}{number}{right}")
-            } else if self.reading.bare_before(alt.start).is_some() {
+            } else if self.eq.reading().bare_before(alt.start).is_some() {
                 // In min(log 2,8), log (2,8) would *still* take two
                 // inputs. Keep the decimal inside a group of its own.
                 if matches!(right.as_str(), ")" | "}" | "x)" | "x}") {
@@ -397,47 +433,17 @@ impl<'a> Source<'a> {
             } else {
                 full = format!("{reading}. Try {edit}");
             }
-            if self.valid(call.span.clone(), &edit, self.decimal(call)) {
-                // Use a shorter instruction only if replacing just those
-                // digits produces the very same field we already checked.
-                let offset = alt.start - call.span.start;
-                let digits = offset..offset + alt.len();
-                let short_edit = format!("({number})");
-                let call_text = &self.text[call.span.clone()];
-                summary_edit = Some(if replace(call_text, digits, &short_edit) == edit {
-                    short_edit
-                } else {
-                    edit
-                });
-            } else {
+            if !self.valid(call.span.clone(), &edit, self.decimal(call)) {
                 full.clone_from(&reading);
             }
         }
-        Note {
-            at,
-            short,
-            reading,
-            full,
-            summary_edit,
-            others: Vec::new(),
-        }
+        Detail { reading, full }
     }
 
-    fn space(&self, gap: &SpaceRun) -> Note {
+    fn space(&self, gap: &SpaceRun, at: usize, short: &str) -> Detail {
         let mut span = gap.span.clone();
         let raw: String = self.text[span.clone()].iter().collect();
         let parts: Vec<_> = raw.split_whitespace().collect();
-        let at = span.start + parts[0].chars().count();
-        let index = self.text[..=at]
-            .iter()
-            .filter(|c| c.is_whitespace())
-            .count();
-        let joins = if gap.grouped {
-            "joins digits"
-        } else {
-            "separates factors"
-        };
-        let short = format!("Space {index} {joins}");
         let suffix = if self.text.get(span.end) == Some(&'x')
             && span.end + 1 == self.text.len()
         {
@@ -462,7 +468,7 @@ impl<'a> Source<'a> {
             (product, words, digits)
         };
         if !self.valid(span.clone(), &value, Meaning::Original(self)) {
-            return Note::words(at, short);
+            return Detail { reading: short.into(), full: short.into() };
         }
         let reading = format!("Read as {value}");
         let witness = if gap.grouped {
@@ -477,14 +483,7 @@ impl<'a> Source<'a> {
         } else {
             reading.clone()
         };
-        Note {
-            at,
-            short,
-            reading,
-            full,
-            summary_edit: None,
-            others: Vec::new(),
-        }
+        Detail { reading, full }
     }
 
     /// A star in the wrong place can move a factor out of a bare function,
@@ -509,7 +508,7 @@ impl<'a> Source<'a> {
             .text
             .get(span.end)
             .is_none_or(|c| matches!(c, ')' | '}' | '+' | '-' | '−' | '*' | '/' | ',' | ';'));
-        let bare = self.reading.bare_before(span.start);
+        let bare = self.eq.reading().bare_before(span.start);
         if simple && let Some(prefix) = &bare {
             span.start = prefix.start;
             let prefix = self.quote(prefix.clone());
@@ -569,7 +568,9 @@ mod tests {
     fn line(text: &str, separator: char) -> EquationLine {
         let mut g = new_graph(separator);
         let id = g.add_equation(text);
-        EquationLine::new(&g, id).unwrap_or_else(|| panic!("no line for {text}"))
+        let mut line = EquationLine::new(&g, id).unwrap_or_else(|| panic!("no line for {text}"));
+        line.fit(0, |_| true);
+        line
     }
 
     #[test]
@@ -589,7 +590,8 @@ mod tests {
                 "{shown}"
             );
         }
-        let note = line(text, ',');
+        let mut note = line(text, ',');
+        note.fit(text.len(), |_| true);
         assert!(note.full.contains("min((1,5))"));
         assert!(note.full.contains("log((2,8))"));
     }
@@ -623,10 +625,10 @@ mod tests {
     #[test]
     fn a_quote_cannot_borrow_digits_or_a_name_from_the_field() {
         for lang in ['.', ','] {
-            let n = line("1 000/2 500", lang);
+            let mut n = line("1 000/2 500", lang);
             let second = "Read as 1000/(2500). Or type 1000/2 (500)";
-            assert!(n.full.ends_with(second));
             assert!(n.fit(7, |_| true).starts_with(second));
+            assert!(n.full.ends_with(second));
             assert_eq!(
                 line("a_sin/2 500", lang).full,
                 "Read as a_sin/(2500). Or type a_sin/2 (500)"
@@ -652,20 +654,20 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_and_an_inner_edit_must_fit_on_their_own() {
-        let pair = line("min(log 2,8)+min(1,5)", ',');
+    fn the_selected_call_and_an_inner_edit_must_fit_on_their_own() {
+        let mut pair = line("min(log 2,8)+min(1,5)", ',');
         assert_eq!(
             pair.fit(0, |_| true),
-            "Read as min(log 2;8) and min(1;5). Try min(log((2,8)))"
+            "Read as min(log 2;8). Try min(log((2,8))) (+1 more)"
         );
         let full = format!("{}min(1,2,3)+max(4,5,6)", " ".repeat(979));
         assert_eq!(full.len(), super::super::MAX_EQUATION_CHARS);
-        assert!(line(&full, ',').fit(0, |_| true).ends_with("Try min(1,2;3)"));
+        assert!(line(&full, ',').fit(0, |_| true).contains("Try min(1,2;3)"));
         let deep = format!("{}max(1,5,log(2,8)){}", "(".repeat(97), ")".repeat(97));
-        let nested = line(&deep, ',');
+        let mut nested = line(&deep, ',');
         assert!(nested.full.contains("Try max(1,5;log(2;8))"));
-        assert!(nested.full.ends_with("Log base 2 of 8"));
         assert!(!nested.fit(110, |_| true).contains("log((2,8))"));
+        assert!(nested.full.ends_with("Log base 2 of 8"));
     }
 
     #[test]
@@ -717,10 +719,6 @@ mod tests {
                 "max(1,5;log(2,8))",
                 "Log base 2 of 8. For 2,8 type log((2,8))",
             ),
-            (
-                "log(2,8)+min(1,5)",
-                "Read as log(2;8) and min(1;5). Try (2,8)",
-            ),
             ("root(8,5,3)", "Use root(8,5;3) or root(8;5,3)"),
             ("root(8,5,3,2)", "Read as root(8,5;3,2)"),
             ("1 000x", "Read as 1000x. For a product type 1*000*x"),
@@ -764,7 +762,8 @@ mod tests {
         let nested = line("min(1.2 3.4,5,6)", ',');
         assert!(nested.full.contains("Read as 1.2 × 3.4"));
         assert!(!nested.full.contains("1.23.4"));
-        let beside = line("log(2,8)+1,2 3.4", ',');
+        let mut beside = line("log(2,8)+1,2 3.4", ',');
+        beside.fit(12, |_| true);
         assert!(beside.full.contains("For 2,8 type log((2,8))"));
         assert!(!beside.full.contains("1,23.4"));
     }
@@ -806,7 +805,7 @@ mod tests {
     #[test]
     fn long_lists_follow_the_nearest_comma_without_reparsing() {
         let input = format!("max({}1)", "1,".repeat(497));
-        let note = line(&input, ',');
+        let mut note = line(&input, ',');
         for i in [1, 2, 250, 497] {
             let at = 3 + 2 * i;
             assert_eq!(
@@ -819,19 +818,54 @@ mod tests {
 
     #[test]
     fn short_lines_follow_the_caret_without_cutting_an_edit() {
-        let n = line("log(2,8)+min(1,5)", ',');
-        assert!(n.full.contains("log((2,8))"));
-        assert!(n.full.contains("min((1,5))"));
+        let mut n = line("log(2,8)+min(1,5)", ',');
+        assert_eq!(
+            n.full,
+            "Log base 2 of 8. For 2,8 type log((2,8))\nComma 2 separates inputs"
+        );
         let fits = |s: &str| s.len() <= 32;
         assert_eq!(n.fit(4, fits), "Log base 2 of 8 (+1 more)");
         assert_eq!(n.fit(14, fits), "Read as min(1;5) (+1 more)");
-        let long = line(&format!("log(2,8+{})", "1".repeat(160)), ',');
+        assert_eq!(
+            n.full,
+            "Log base 2 of 8. For 2,8 type log((2,8))\nRead as min(1;5). Try min((1,5))"
+        );
+        let mut long = line(&format!("log(2,8+{})", "1".repeat(160)), ',');
         assert_eq!(long.fit(0, fits), "Comma 1 separates inputs");
-        let space = line(&format!("1{}", " 000".repeat(30)), '.');
+        let mut space = line(&format!("1{}", " 000".repeat(30)), '.');
         assert_eq!(space.fit(0, fits), "Space 1 joins digits");
         let full = format!("{}log(2,8)", " ".repeat(992));
         assert_eq!(line(&full, ',').full, "Log base 2 of 8");
         let nested = format!("{}log(2,8){}", "(".repeat(98), ")".repeat(98));
         assert_eq!(line(&nested, ',').full, "Log base 2 of 8");
+    }
+
+    #[test]
+    fn only_the_selected_note_is_read_and_only_once() {
+        let sums = ["max(1,2)"; 111].join("+");
+        let groups = format!("y=   {}", ["1 000"; 166].join("+"));
+        for (lang, text, notes, first, moved) in [
+            ('.', groups.clone(), 166, 6, 5),
+            (',', groups, 166, 6, 5),
+            (',', sums.clone(), 111, 5, 5),
+            (',', "max(1,2,3)".repeat(100), 100, 5, 5),
+            (',', format!("y={sums}"), 111, 5, 4),
+        ] {
+            let mut graph = new_graph(lang);
+            let id = graph.add_equation(&text);
+            READS.set(0);
+            let mut line = EquationLine::new(&graph, id).unwrap();
+            line.fit(text.len(), |_| true);
+            assert_eq!(READS.replace(0), first, "{text}");
+            assert_eq!(line.full.lines().count(), notes);
+            assert_eq!(line.full.matches("Read as ").count(), 1);
+            assert!(line.full.lines().last().unwrap().starts_with("Read as "));
+            line.fit(0, |_| true);
+            assert_eq!(READS.replace(0), moved, "{text}");
+            assert_eq!(line.full.matches("Read as ").count(), 2);
+            line.fit(text.len(), |_| false);
+            line.fit(0, |_| true);
+            assert_eq!(READS.get(), 0);
+        }
     }
 }
