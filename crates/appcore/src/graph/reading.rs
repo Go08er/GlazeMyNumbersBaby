@@ -321,6 +321,14 @@ impl Source {
         checked(&self.text, self.eq.parse_options(), span, shown, meaning)
     }
 
+    fn explain(&self, span: Range<usize>, shown: &str, short: &str) -> String {
+        if self.valid(span, shown, Meaning::Original(self)) {
+            format!("Read as {shown}")
+        } else {
+            short.to_owned()
+        }
+    }
+
     fn decimal(&self, call: &CallReading) -> String {
         let i = call.separator;
         if let Some(dot) = call.mixed_point {
@@ -404,10 +412,7 @@ impl Source {
 
     fn call(&self, call: &CallReading, short: &str) -> Detail {
         let quoted = self.quote(call.span.clone());
-        if !self.valid(call.span.clone(), &quoted, Meaning::Original(self)) {
-            return Detail { reading: short.into(), full: short.into() };
-        }
-        let mut reading = format!("Read as {quoted}");
+        let mut reading = self.explain(call.span.clone(), &quoted, short);
         let mut full = reading.clone();
         if let Some(alt) = &call.alternative {
             let number = self.number(alt.clone(), call);
@@ -439,7 +444,8 @@ impl Source {
                 .then(|| format!("{left}({number}){right}"))
                 .filter(|s| s != &edit);
             let offer = self.offer(call.span.clone(), &self.decimal(call), edit, second);
-            let advice = if left == "log("
+            let advice = if reading != short
+                && left == "log("
                 && right == ")"
                 && call.mixed_point.is_none()
                 && !self.text[alt.clone()].iter().any(|c| c.is_whitespace())
@@ -480,12 +486,15 @@ impl Source {
             if !suffix.is_empty() {
                 product.push_str(" × x");
             }
-            (product, words, digits)
+            if let Some(prefix) = self.eq.reading().bare_before(span.start) {
+                span.start = prefix.start;
+                let prefix = self.quote(prefix);
+                (format!("{prefix}{product}"), words, prefix + &digits)
+            } else {
+                (product, words, digits)
+            }
         };
-        if !self.valid(span.clone(), &value, Meaning::Original(self)) {
-            return Detail { reading: short.into(), full: short.into() };
-        }
-        let reading = format!("Read as {value}");
+        let reading = self.explain(span.clone(), &value, short);
         let witness = if gap.grouped {
             // A tab is whitespace but never a thousands separator in
             // the parser. It keeps every original implicit product.
@@ -654,6 +663,26 @@ mod tests {
                 line("1/0 500", lang).full,
                 "Read as 1/(0500). Or type 1/0 (500)"
             );
+        }
+    }
+
+    #[test]
+    fn an_offer_can_fit_when_the_reading_does_not() {
+        let long = format!("{}2 3", " ".repeat(997));
+        for lang in ['.', ','] {
+            assert_eq!(
+                line("sin 2 3", lang).full,
+                "Space 2 separates factors. Remove the space for sin 23"
+            );
+            assert_eq!(
+                line(&long, lang).full,
+                "Space 998 separates factors. Remove the space for 23"
+            );
+            let opts = new_graph(lang).parse_options();
+            let tree = |s| parse_input(s, opts).unwrap().sides;
+            assert_ne!(tree("sin 2 × 3"), tree("sin 2 3"));
+            assert_eq!(tree("sin(2 × 3)"), tree("sin 2 3"));
+            assert_eq!(tree("sin 23"), tree("sin(23)"));
         }
     }
 
