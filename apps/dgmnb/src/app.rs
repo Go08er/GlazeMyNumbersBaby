@@ -4031,6 +4031,9 @@ fn licence_lines(text: &mut crate::text::Text, w: f32, small: ui::Style) -> Rc<[
         });
         if c.width != w {
             let mut out = Vec::new();
+            // Some links and separators are wider than the column.
+            // Break each such word once per width and font size.
+            let mut breaks = (small != SMALL).then(HashMap::new);
             for para in LICENCES.split('\n') {
                 let (mut line, mut lw) = (String::new(), 0.0);
                 for word in para.split(' ') {
@@ -4038,7 +4041,20 @@ fn licence_lines(text: &mut crate::text::Text, w: f32, small: ui::Style) -> Rc<[
                         .words
                         .entry(word)
                         .or_insert_with(|| text.width(word, small));
-                    if line.is_empty() {
+                    if ww > w
+                        && let Some(breaks) = &mut breaks
+                    {
+                        let parts = breaks.entry(word).or_insert_with(|| {
+                            ui::break_long_lines(text, vec![word.to_string()], w, small)
+                        });
+                        if !line.is_empty() {
+                            out.push(line);
+                        }
+                        let (last, earlier) = parts.split_last().unwrap();
+                        out.extend_from_slice(earlier);
+                        line = last.clone();
+                        lw = text.width(&line, small);
+                    } else if line.is_empty() {
                         line = word.to_string();
                         lw = ww;
                     } else if lw + c.space + ww > w {
@@ -4051,9 +4067,6 @@ fn licence_lines(text: &mut crate::text::Text, w: f32, small: ui::Style) -> Rc<[
                     }
                 }
                 out.push(line);
-            }
-            if small != SMALL {
-                out = ui::break_long_lines(text, out, w, small);
             }
             c.lines = out.into();
             c.width = w;
