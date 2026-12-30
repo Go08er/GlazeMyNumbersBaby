@@ -70,7 +70,7 @@ fn rewritten(text: &str, unit: TrigUnit) -> Option<Any> {
         },
         _ => unreachable!("{text}"),
     };
-    region_claims(&all.iter().map(condition).collect::<Vec<_>>(), &opts)
+    region_claims(&all.iter().map(condition).collect::<Vec<_>>(), &opts).map(|(any, _)| any)
 }
 
 /// `any` as text; in brackets what is drawn without a line.

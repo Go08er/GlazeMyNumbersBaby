@@ -64,7 +64,7 @@ pub(crate) fn relation(eq: &Equation, opts: &CompileOptions<'_>) -> String {
                 for c in &mut conditions {
                     c.g = once_each(&c.g);
                 }
-                region_claims(&conditions, opts)
+                region_claims(&conditions, opts).map(|(any, _)| any)
             }
             _ => None,
         };

@@ -142,6 +142,31 @@ impl Lattice {
     }
 }
 
+/// All the zeros of a sine or cosine in a coordinate interval. Sine
+/// vanishes at even quarter turns, cosine at odd ones. The outward
+/// division includes even a zero too close to an edge to tell its side.
+pub(super) fn zeros(
+    f: Func,
+    unit: TrigUnit,
+    view: Interval,
+    tolerance: f64,
+) -> Option<impl ExactSizeIterator<Item = Interval>> {
+    let lattice = Lattice::Quarters(unit);
+    let steps = view / lattice.at(1);
+    if steps.lo() < -(FAR as f64) || steps.hi() > FAR as f64 || tolerance >= lattice.at(1).lo() {
+        // Outside the lattice, or the tolerances of neighbouring lines
+        // would meet. Leave the ordinary search to resolve what it can.
+        return None;
+    }
+    let mut first = steps.lo().ceil() as i64;
+    let last = steps.hi().floor() as i64;
+    if first.rem_euclid(2) != i64::from(f == Func::Cos) {
+        first += 1;
+    }
+    let count = usize::try_from((last + 2 - first).max(0) / 2).ok()?;
+    Some((0..count).map(move |k| lattice.at(first + 2 * k as i64)))
+}
+
 /// The points `first`, `first` + 2, … `last` of a lattice, where a function
 /// is to be cut just before the point, just after it, or both.
 #[derive(Clone, Copy, Debug, PartialEq)]

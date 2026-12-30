@@ -434,3 +434,82 @@ fn what_is_between_lines_of_zeros_is_certain() {
     let farthest = p.fill.iter().flatten().map(|q| q.x).fold(-800.0, f64::max);
     assert!(farthest < 2.0 * view.x_per_px(), "filled up to {farthest}");
 }
+
+/// The missing pieces in the farther view in 0.5.1 lie under the
+/// strokes of the grid. The nearer view is a guard. The zeros of each
+/// sine are lines, so no area can be left outside the fill and unknown.
+#[test]
+fn a_grid_of_excluded_lines_leaves_no_empty_area() {
+    let mut graph = Graph::new();
+    graph.add_equation("(sin(x)*sin(y))^2>0");
+    for (x, y) in [
+        (693.8893903907228, 927.8753476155015),
+        (555.1115123125783, 742.3002780924012),
+    ] {
+        let v = Viewport::new(-x, x, -y, y, 516., 690.);
+        let p = graph.plot(&v).pop().unwrap().plot;
+        let area = clip_area(&p.fill, &v) + clip_area(&p.unknown, &v);
+        let missing = (4. * x * y - area) / (v.x_per_px() * v.y_per_px());
+        assert!(missing.abs() < 0.01, "x to {x}: {missing} square pixels");
+        assert!(p.unknown.is_empty());
+        let lines = |r: f64| 2 * (r / PI).floor() as usize + 1;
+        assert_eq!(p.curves.len(), lines(x) + lines(y));
+    }
+}
+
+/// Guards against filling behind a guess, losing the dashed exclusions,
+/// or dropping a domain condition next to them.
+#[test]
+fn a_grid_keeps_its_boundaries_and_unknown_cells() {
+    let v = vp();
+    let text = "(sin(x)*sin(y))^2>0";
+    let p = geometry(text, &v);
+    assert!(p.boundary_dashed);
+    for i in -3..=3 {
+        let at = f64::from(i) * PI;
+        for vertical in [false, true] {
+            let on_axis = |q: &graphing::Point| if vertical { q.x } else { q.y };
+            let runs = |q: &graphing::Point| if vertical { q.y } else { q.x };
+            let found = p.curves.iter().any(|line| {
+                line.iter().all(|q| (on_axis(q) - at).abs() < v.x_per_px())
+                    && line.iter().any(|q| runs(q) <= -9.9)
+                    && line.iter().any(|q| runs(q) >= 9.9)
+            });
+            assert!(found, "at {at}, vertical {vertical}");
+        }
+    }
+
+    let mut g = Graph::new();
+    g.add_equation(text);
+    g.set_plot_options(PlotOptions {
+        relation_max_work: 2_000,
+        ..PlotOptions::default()
+    });
+    let p = g.plot(&v).pop().unwrap().plot;
+    let open = clip_area(&p.unknown, &v);
+    assert!(open > 0.);
+    assert!((clip_area(&p.fill, &v) + open - 400.).abs() < 1e-6);
+
+    let p = geometry("(sin(x)*sin(y))^2*sqrt(x)>0", &v);
+    assert!(p.fill.iter().flatten().all(|q| q.x >= -v.x_per_px()));
+}
+
+/// A cosine has its zeros half way between the sine's. Both coordinates
+/// take their unit from the graph, including after a change of unit.
+#[test]
+fn a_grid_uses_the_selected_unit_and_the_right_axis() {
+    let mut graph = Graph::new();
+    graph.add_equation("(sin(y)*cos(x))^2>0");
+    let v = Viewport::new(-210., 210., -210., 210., 840., 840.);
+    for (unit, step) in [(TrigUnit::Degrees, 90.), (TrigUnit::Grads, 100.)] {
+        graph.set_trig_unit(unit);
+        let p = graph.plot(&v).pop().unwrap().plot;
+        assert_eq!(p.curves.len(), 5);
+        for x in [-step, step] {
+            assert!(p.curves.iter().any(|l| l.iter().all(|q| q.x == x)));
+        }
+        for y in [-2. * step, 0., 2. * step] {
+            assert!(p.curves.iter().any(|l| l.iter().all(|q| q.y == y)));
+        }
+    }
+}

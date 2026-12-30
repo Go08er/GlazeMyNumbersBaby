@@ -41,11 +41,13 @@ mod search;
 mod shape;
 mod tape;
 
-use super::{Cancel, Plot, PlotOptions};
+use super::{Cancel, Plot, PlotOptions, Point, stop_at};
+use crate::ast::Func;
 use crate::compile::CompileOptions;
 use crate::equation::Axis;
 use crate::error::EquationError;
 use crate::flat::{Expr, What};
+use crate::functions::TrigUnit;
 use crate::interval::{Dec, DecInterval, Interval};
 use crate::viewport::Viewport;
 
@@ -379,6 +381,72 @@ impl Condition {
 #[derive(Clone, Debug)]
 pub struct RelationFn {
     pub(crate) any: Vec<Vec<Condition>>,
+    /// When the whole region can also be drawn from its excluded lines.
+    grid: Option<Grid>,
+}
+
+/// All but the zeros of two independent waves, as in (sin(x)·sin(y))² > 0.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    x: Func,
+    y: Func,
+    unit: TrigUnit,
+}
+
+impl Grid {
+    /// Draw each line once, straight through every crossing. The lines
+    /// have no width, so the fill is a single rectangle. If any line
+    /// cannot be placed, keep the usual search with all its alternatives.
+    fn draw(&self, plotting: &mut Plotting<'_>, budget: usize) -> bool {
+        let v = plotting.vp;
+        let x = Interval::new(v.x_min, v.x_max);
+        let y = Interval::new(v.y_min, v.y_max);
+        let tx = plotting.opts.tolerance_px * v.x_per_px();
+        let ty = plotting.opts.tolerance_px * v.y_per_px();
+        let (Some(xs), Some(ys)) = (
+            cuts::zeros(self.x, self.unit, x, tx),
+            cuts::zeros(self.y, self.unit, y, ty),
+        ) else {
+            return false;
+        };
+        // Charge one join per straight line and one for the outline.
+        let n = xs.len().saturating_add(ys.len()).saturating_add(1);
+        if n > budget / search::JOIN {
+            return false;
+        }
+        let mut lines = Vec::new();
+        for (k, (axis, at)) in xs
+            .map(|a| (Axis::X, a))
+            .chain(ys.map(|a| (Axis::Y, a)))
+            .enumerate()
+        {
+            if stop_at(k, &plotting.cancel) {
+                return false;
+            }
+            plotting.spent += search::JOIN;
+            plotting.cancel.spend(search::JOIN);
+            let (range, tol) = if axis == Axis::X { (x, tx) } else { (y, ty) };
+            if at.width() > tol || !at.subset(range) {
+                return false;
+            }
+            let a = at.mid();
+            lines.push(match axis {
+                Axis::X => vec![Point::new(a, v.y_min), Point::new(a, v.y_max)],
+                Axis::Y => vec![Point::new(v.x_min, a), Point::new(v.x_max, a)],
+            });
+        }
+        plotting.out.curves = lines;
+        plotting.out.fill.push(vec![
+            Point::new(v.x_min, v.y_min),
+            Point::new(v.x_max, v.y_min),
+            Point::new(v.x_max, v.y_max),
+            Point::new(v.x_min, v.y_max),
+        ]);
+        plotting.spent += search::JOIN;
+        plotting.cancel.spend(search::JOIN);
+        plotting.stage = Stage::Done;
+        true
+    }
 }
 
 impl RelationFn {
@@ -397,7 +465,7 @@ impl RelationFn {
             }]]
         };
         let any = rewrite::curve(f, opts).unwrap_or_else(typed);
-        Ok(RelationFn { any })
+        Ok(RelationFn { any, grid: None })
     }
 
     /// The region where every condition of an inequality holds.
@@ -424,8 +492,12 @@ impl RelationFn {
                 })
             })
             .collect::<Result<Vec<_>, EquationError>>()?;
-        let any = rewrite::region(&conditions, opts).unwrap_or_else(|| vec![typed]);
-        Ok(RelationFn { any })
+        Ok(
+            rewrite::region(&conditions, opts).unwrap_or_else(|| RelationFn {
+                any: vec![typed],
+                grid: None,
+            }),
+        )
     }
 }
 
@@ -548,6 +620,7 @@ pub(super) fn plot(
 /// be given more once it is known what they need.
 pub(crate) struct Plotting<'a> {
     any: &'a [Vec<Condition>],
+    grid: Option<Grid>,
     vp: &'a Viewport,
     opts: &'a PlotOptions,
     cancel: Cancel<'a>,
@@ -576,6 +649,7 @@ impl<'a> Plotting<'a> {
     ) -> Plotting<'a> {
         Plotting {
             any: &r.any,
+            grid: r.grid,
             vp,
             opts,
             cancel: *cancel,
@@ -591,8 +665,13 @@ impl<'a> Plotting<'a> {
 
     /// Goes on until it has used `budget`, what it used before included.
     pub(crate) fn go_on(&mut self, budget: usize) {
+        if let Some(grid) = self.grid.take()
+            && grid.draw(self, budget)
+        {
+            return;
+        }
         if let Stage::Search(s) = &mut self.stage {
-            s.go_on(budget);
+            s.go_on(budget.saturating_sub(self.spent));
             self.limited |= s.limited();
             if s.is_done() {
                 self.draw();

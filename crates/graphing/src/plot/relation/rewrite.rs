@@ -45,10 +45,11 @@ mod zero;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 
-use super::{Condition, Field, Want};
+use super::{Condition, Field, Grid, RelationFn, Want};
 use crate::ast::{Func, Lit};
 use crate::big::Rat;
 use crate::compile::{CompileOptions, fold_literals};
+use crate::equation::Axis;
 use crate::flat::{Expr, Part, View};
 use crate::simplify::build::{div, neg, pow_rat};
 use poly::{Poly, Work};
@@ -90,9 +91,40 @@ pub(super) fn curve(f: &Expr, opts: &CompileOptions<'_>) -> Option<Vec<Vec<Condi
 pub(super) fn region(
     conditions: &[crate::equation::Condition],
     opts: &CompileOptions<'_>,
-) -> Option<Vec<Vec<Condition>>> {
-    let any = region_claims(conditions, opts)?;
-    any.iter().map(|all| lower(all, opts, conditions)).collect()
+) -> Option<RelationFn> {
+    let (claims, grid) = region_claims(conditions, opts)?;
+    let any = claims
+        .iter()
+        .map(|all| lower(all, opts, conditions))
+        .collect::<Option<_>>()?;
+    Some(RelationFn { any, grid })
+}
+
+/// The whole plane except for a grid of lines. Both functions are
+/// defined everywhere and neither vanishes on any open set. In particular
+/// no pole, other domain condition or extra bound may be dropped here.
+fn excluded_grid(any: &Any, opts: &CompileOptions<'_>) -> Option<Grid> {
+    let [all] = any.as_slice() else { return None };
+    let [Claim::NonZero(a, true), Claim::NonZero(b, true)] = all.as_slice() else {
+        return None;
+    };
+    let wave = |e: &Expr| match e.part().view() {
+        View::Call(f @ (Func::Sin | Func::Cos), args) => match args.last()?.view() {
+            View::X => Some((Axis::X, f)),
+            View::Y => Some((Axis::Y, f)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (x, y) = match (wave(a)?, wave(b)?) {
+        ((Axis::X, x), (Axis::Y, y)) | ((Axis::Y, y), (Axis::X, x)) => (x, y),
+        _ => return None,
+    };
+    Some(Grid {
+        x,
+        y,
+        unit: opts.trig_unit,
+    })
 }
 
 fn curve_claims(f: &Expr, opts: &CompileOptions<'_>) -> Option<Any> {
@@ -136,7 +168,7 @@ enum Bounds {
 fn region_claims(
     conditions: &[crate::equation::Condition],
     opts: &CompileOptions<'_>,
-) -> Option<Any> {
+) -> Option<(Any, Option<Grid>)> {
     let mut r = Rewriter::new(opts);
     let (mut any, mut domain, mut typed) = (truth(true), All::new(), All::new());
     let mut helped = false;
@@ -158,7 +190,7 @@ fn region_claims(
             continue;
         };
         if new.claims.is_empty() {
-            return Some(truth(false));
+            return Some((truth(false), None));
         }
         any = both(&any, &new.claims)?;
         domain.extend(new.domain);
@@ -177,6 +209,13 @@ fn region_claims(
         .into_iter()
         .flat_map(|all| r.lines_of(all))
         .collect();
+    // Four sign combinations would all have to resolve the same
+    // crossing. The two exclusions can be drawn independently.
+    let grid = if typed.is_empty() {
+        excluded_grid(&lines, opts)
+    } else {
+        None
+    };
     let mut any = r.parted(lines);
     for all in &mut any {
         all.extend(typed.iter().cloned());
@@ -194,7 +233,7 @@ fn region_claims(
             all.push(Claim::bound(number(0), false));
         }
     }
-    (!r.work.is_out()).then_some(any)
+    (!r.work.is_out()).then_some((any, grid))
 }
 
 /// What the rules make of one condition of a region.
