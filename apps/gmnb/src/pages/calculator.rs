@@ -880,6 +880,28 @@ impl CalculatorPage {
             .child(&shift_box)
             .css_classes(["wc-flyout"])
             .build();
+        // GTK requests the height at the natural width. If the compositor
+        // narrows the popup, wrapping raises its minimum height and GTK
+        // immediately closes it. Let the extra lines scroll instead.
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .overlay_scrolling(false)
+            .build();
+        self.ctx.hub.subscribe_style(&shift_pop, move |pop, style| {
+            let large = style.text_scale > 1.0;
+            if large != scroll.parent().is_some() {
+                if large {
+                    pop.set_child(gtk::Widget::NONE);
+                    scroll.set_child(Some(&shift_box));
+                    pop.set_child(Some(&scroll));
+                } else {
+                    scroll.set_child(gtk::Widget::NONE);
+                    pop.set_child(Some(&shift_box));
+                }
+            }
+        });
         let bw_btn = chevron_menu(&self.ctx, "Bitwise", "wc-text-flyout", &bw_pop);
         in_bar(bw_btn.upcast_ref(), mpg::BITWISE_W, mpg::BAR_BUTTON_INSET);
         bar.share(&bw_btn);
