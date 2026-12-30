@@ -16,6 +16,16 @@ pub struct Reading {
     pub decimals: Vec<usize>,
     /// Calls that need an explanation, in source order.
     pub calls: Vec<CallReading>,
+    /// Name, optional power or base, and optional sign through the start
+    /// of a bare numeric argument. Only the parser knows this boundary.
+    bare: Vec<Range<usize>>,
+}
+
+impl Reading {
+    /// The prefix of a bare call whose first number starts at `at`.
+    pub fn bare_before(&self, at: usize) -> Option<Range<usize>> {
+        self.bare.iter().find(|r| r.end == at).cloned()
+    }
 }
 
 /// Numbers separated by white space where they would otherwise multiply.
@@ -46,9 +56,19 @@ pub(super) struct Scan {
     gaps: Vec<bool>,
     joins: Vec<bool>,
     calls: Vec<CallReading>,
+    bare: Vec<Range<usize>>,
 }
 
 impl Parser<'_> {
+    pub(super) fn bare_number(&mut self, start: usize) {
+        if let Some(scan) = &mut self.scan
+            && let Some(token) = self.toks.get(self.pos)
+            && matches!(token.tok, Tok::Num(..))
+        {
+            scan.bare.push(start..token.span.start);
+        }
+    }
+
     pub(super) fn gap(&mut self) {
         if let Some(scan) = &mut self.scan
             && let [a, b] = &self.toks[self.pos - 1..=self.pos]
@@ -212,11 +232,13 @@ pub(crate) fn resolve(
         gaps: vec![false; toks.len()],
         joins: vec![false; toks.len()],
         calls: Vec::new(),
+        bare: Vec::new(),
     });
     parser.input()?;
     let scan = parser.scan.take().unwrap();
     let mut reading = Reading::default();
     let spans = scan.numbers(text, toks, &mut reading);
+    reading.bare = scan.bare;
     merge(text, toks, opts, spans.into_iter())?;
     // Extend the alternative over grouped digits on either side.
     for mut call in scan.calls {

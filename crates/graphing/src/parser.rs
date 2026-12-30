@@ -563,12 +563,14 @@ impl<'a> Parser<'a> {
             _ => return unexpected(t),
         }
         let takes = Takes::FactorsToFunction;
+        let start = call.name.start;
         self.wait(Open::Bare(call), takes, 1);
         if self.skip(&Tok::Minus) {
             self.wait(Open::Node(What::Neg), takes, 0);
         } else {
             self.skip(&Tok::Plus);
         }
+        self.bare_number(start);
         Ok(Next::Operand)
     }
 

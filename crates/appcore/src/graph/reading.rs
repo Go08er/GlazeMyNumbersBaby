@@ -268,13 +268,9 @@ impl Source<'_> {
             let number = self.number(alt.clone());
             let left = self.quote(call.span.start..alt.start);
             let right = self.quote(alt.end..call.span.end);
-            let end = self.text[..alt.start]
-                .iter()
-                .rposition(|c| !c.is_whitespace())
-                .map_or(0, |i| i + 1);
             let edit = if !self.comma || right.starts_with(';') {
                 format!("{left}{number}{right}")
-            } else if self.bare_function(end).is_some() {
+            } else if self.reading.bare_before(alt.start).is_some() {
                 // In min(log 2,8), log (2,8) would *still* take two
                 // inputs. Keep the decimal inside a group of its own.
                 if matches!(right.as_str(), ")" | "}" | "x)" | "x}") {
@@ -391,8 +387,13 @@ impl Source<'_> {
             .text
             .get(span.end)
             .is_none_or(|c| matches!(c, ')' | '}' | '+' | '-' | '−' | '*' | '/' | ',' | ';'));
-        if simple && let Some((at, name)) = self.bare_function(end) {
-            span.start = at;
+        let bare = self.reading.bare_before(span.start);
+        if simple && let Some(prefix) = &bare {
+            span.start = prefix.start;
+            let prefix = self.quote(prefix.clone());
+            // Leave a sign after the name. It then applies to the whole
+            // argument, including every factor of the product.
+            let name = prefix.trim_end();
             // A decimal in the bare argument must stay inside a group
             // when the function acquires argument brackets.
             let call = |arg: &str| {
@@ -438,11 +439,11 @@ impl Source<'_> {
             };
             return (value, "Or type", prefix + &factors);
         }
-        if end == 0
+        if bare.is_none() && (end == 0
             || matches!(
                 before[end - 1],
                 '(' | '{' | ',' | ';' | '=' | '+' | '-' | '−' | '*'
-            )
+            ))
         {
             (digits.into(), "For a product type", product)
         } else {
@@ -450,29 +451,6 @@ impl Source<'_> {
         }
     }
 
-    /// A name just before the first digit. The numeric base in log_2
-    /// belongs to the name here, while infix mod takes two arguments.
-    fn bare_function(&self, end: usize) -> Option<(usize, String)> {
-        let mut start = end;
-        while start > 0 && self.text[start - 1].is_ascii_digit() {
-            start -= 1;
-        }
-        if start < end {
-            start = start.checked_sub(4)?;
-            if self.text[start..start + 4] != ['l', 'o', 'g', '_'] {
-                return None;
-            }
-        } else {
-            while start > 0 && self.text[start - 1].is_alphabetic() {
-                start -= 1;
-            }
-            let name: String = self.text[start..end].iter().collect();
-            if graphing::ast::Func::from_name(&name)?.arity().0 != 1 {
-                return None;
-            }
-        }
-        Some((start, self.text[start..end].iter().collect()))
-    }
 }
 
 #[cfg(test)]
@@ -510,6 +488,18 @@ mod tests {
         assert!(!line("root(8,5,3)+", ',').full.contains("root("));
         assert!(!line("sin -2 500", '.').full.contains("type 2*500"));
         assert!(!line("min 1 000,5", ',').full.contains("min(1000,5)"));
+    }
+
+    #[test]
+    fn signs_and_powers_stay_on_the_bare_call() {
+        for language in ['.', ','] {
+            assert_eq!(line("sin -2 500", language).full, "Read as sin -(2500). Or type sin -(2*500)");
+        }
+        for power in ["²", "^2"] {
+            let text = format!("min(sin{power} 1,5x)");
+            let edit = format!("min(sin{power}((1,5)x))");
+            assert!(line(&text, ',').full.ends_with(&format!("Try {edit}")));
+        }
     }
 
     #[test]
