@@ -58,6 +58,9 @@ impl Style {
                     | "section"
                     | "panel.tabs.item"
                     | "panel.empty"
+                    | "panel.expression"
+                    | "panel.result"
+                    | "panel.memory_button"
             ) && !path.starts_with("graph.analysis.")
             {
                 continue;

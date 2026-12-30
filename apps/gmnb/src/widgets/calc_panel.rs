@@ -88,7 +88,14 @@ fn line_label(text: &str, class: &str, height: f32, path: &'static str, min: f32
     l.set_text(text);
     l.add_css_class(class);
     l.set_align(fit::Align::End);
-    l.set_height_request(height.round() as i32);
+    if let Some(hub) = Hub::current() {
+        hub.subscribe_style(&l, move |line, style| {
+            let h = appcore::metrics::panel::line_height(height, style.text_scale);
+            line.set_height_request(h.round() as i32);
+        });
+    } else {
+        l.set_height_request(height.round() as i32);
+    }
     fit::follow(&l, path, min, None);
     l
 }
@@ -664,7 +671,15 @@ impl CalcPanel {
             // DGMNB's three cells, to the fraction of a pixel.
             let actions = super::width_bin::Cells::new(mp::MEMORY_BUTTONS_GAP);
             actions.set_halign(gtk::Align::End);
-            actions.set_width_request(mp::MEMORY_BUTTONS_W as i32);
+            // Cells measures all three buttons. At large sizes let the
+            // widest, including the theme's padding, determine their width.
+            self.hub.subscribe_style(&actions, |row, style| {
+                row.set_width_request(if style.text_scale > 1.0 {
+                    -1
+                } else {
+                    mp::MEMORY_BUTTONS_W as i32
+                });
+            });
             actions.add_css_class("wc-mem-actions");
             for (text, op, tip) in MEMORY_ITEM {
                 let b = gtk::Button::with_label(text);

@@ -564,6 +564,16 @@ pub mod panel {
     pub const EXPRESSION_TRIM: f32 = 24.0;
     /// A memory row's value height.
     pub const MEMORY_VALUE_H: f32 = 32.0;
+    /// Reserve whole line boxes for large text. A result still has room
+    /// for two binary halves, and small text keeps the usual hit targets.
+    pub fn line_height(base: f32, scale: f32) -> f32 {
+        if scale > 1.0 {
+            (base * scale).ceil()
+        } else {
+            base
+        }
+    }
+
     /// `panel.delete`: size, and its distance from the row's right and top.
     pub const DELETE: f32 = 22.0;
     pub const DELETE_RIGHT: f32 = DELETE + super::controls::SCROLLBAR_TRACK;
