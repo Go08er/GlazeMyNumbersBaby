@@ -302,8 +302,8 @@ impl DatePage {
             _ => self.state.start_date(),
         });
         let t = f.t;
-        f.label(
-            r.take_top(md::FIELD_LABEL_H).0,
+        f.cell_label(
+            r.take_top(f.leading(md::FIELD_LABEL_H)).0,
             label,
             CAPTION,
             t.fg_dim,
@@ -311,7 +311,7 @@ impl DatePage {
         );
         let b = Rect::new(
             r.x,
-            r.y + md::FIELD_TOP,
+            r.y + f.leading(md::FIELD_TOP),
             r.w.min(md::FIELD_MAX_W),
             md::FIELD_H,
         );
@@ -319,7 +319,7 @@ impl DatePage {
             id(("date-btn", which)),
             b,
             &format!("{text}  ▾"),
-            BODY,
+            f.reading(BODY),
             msg(Msg::Calendar(Some(which))),
             true,
             Some(self.calendar == Some(which)),
@@ -350,7 +350,14 @@ impl DatePage {
         let col = area.inset_xy(md::MARGIN_X, md::MARGIN_Y);
         let col = Rect::new(col.x, col.y, col.w.min(md::MAX_WIDTH), col.h);
         let diff = self.state.is_date_diff_mode();
-        let seg = Rect::new(col.x, col.y, col.w, ctl::SEGMENTED_H);
+        let sid = id("dates");
+        let off = if f.text_scale > 1.0 {
+            f.scroll_begin(sid, col, "Date calculation")
+        } else {
+            0.0
+        };
+        let extra = f.leading(md::FIELD_TOP) - md::FIELD_TOP;
+        let seg = Rect::new(col.x, col.y - off, col.w, ctl::SEGMENTED_H);
         let (a, b) = (
             seg.cell(1, 2, 0, 0, ctl::SEGMENTED_GAP),
             seg.cell(1, 2, 0, 1, ctl::SEGMENTED_GAP),
@@ -359,7 +366,7 @@ impl DatePage {
             id(MODES[0]),
             a,
             S::DATE_DIFFERENCE_OPTION,
-            SMALL,
+            f.reading(SMALL),
             msg(Msg::DiffMode(true)),
             true,
             Some(diff),
@@ -373,7 +380,7 @@ impl DatePage {
             id(MODES[1]),
             b,
             S::DATE_ADD_SUBTRACT_OPTION,
-            SMALL,
+            f.reading(SMALL),
             msg(Msg::DiffMode(false)),
             true,
             Some(!diff),
@@ -390,22 +397,22 @@ impl DatePage {
                 0,
                 S::DATE_DIFF_FROM_HEADER,
             );
-            y += md::STEP_FROM_TO;
+            y += md::STEP_FROM_TO + extra;
             self.date_button(
                 f,
                 Rect::new(col.x, y, col.w, md::FIELD_BLOCK_H),
                 1,
                 S::DATE_DIFF_TO_HEADER,
             );
-            y += md::STEP_TO_LABEL;
-            f.label(
-                Rect::new(col.x, y, col.w, md::FIELD_LABEL_H),
+            y += md::STEP_TO_LABEL + extra;
+            f.cell_label(
+                Rect::new(col.x, y, col.w, f.leading(md::FIELD_LABEL_H)),
                 S::DATE_DIFFERENCE_LABEL,
                 CAPTION,
                 t.fg_dim,
                 Align::Start,
             );
-            y += md::STEP_LABEL_RESULT;
+            y += md::STEP_LABEL_RESULT + extra;
             let res = Rect::new(col.x, y, col.w, md::RESULT_H);
             f.value_fit(
                 res,
@@ -432,6 +439,7 @@ impl DatePage {
                 // :1089), and two live nodes changed in one frame are
                 // told in no particular order (R19-L-03's kind).
                 result_line(f, id("date-diff-days"), line, days, false);
+                y += line.h;
             }
         } else {
             self.date_button(
@@ -440,14 +448,14 @@ impl DatePage {
                 2,
                 S::ADD_SUBTRACT_FROM_HEADER,
             );
-            y += md::STEP_FROM_OP;
+            y += md::STEP_FROM_OP + extra;
             let add = self.state.is_add_mode();
             let seg = Rect::new(col.x, y, md::OP_SWITCH_W.min(col.w), md::OP_SWITCH_H);
             f.button(
                 id("date-op-add"),
                 seg.cell(1, 2, 0, 0, ctl::SEGMENTED_GAP),
                 S::ADD_OPTION,
-                SMALL,
+                f.reading(SMALL),
                 msg(Msg::Add(true)),
                 true,
                 Some(add),
@@ -457,7 +465,7 @@ impl DatePage {
                 id("date-op-sub"),
                 seg.cell(1, 2, 0, 1, ctl::SEGMENTED_GAP),
                 S::SUBTRACT_OPTION,
-                SMALL,
+                f.reading(SMALL),
                 msg(Msg::Add(false)),
                 true,
                 Some(!add),
@@ -471,14 +479,19 @@ impl DatePage {
                 .enumerate()
             {
                 let c = row.cell(1, 3, 0, i, sizes.gap);
-                f.label(
-                    c.take_top(md::OFFSET_LABEL_H).0,
+                f.cell_label(
+                    c.take_top(f.leading(md::OFFSET_LABEL_H)).0,
                     label,
                     CAPTION,
                     t.fg_dim,
                     Align::Start,
                 );
-                let line = Rect::new(c.x, c.y + md::OFFSET_LINE_TOP, c.w, md::OFFSET_LINE_H);
+                let line = Rect::new(
+                    c.x,
+                    c.y + md::OFFSET_LINE_TOP + extra,
+                    c.w,
+                    md::OFFSET_LINE_H,
+                );
                 let (minus, rest) = line.take_left(sizes.step);
                 let (plus, field) = rest.take_right(sizes.step);
                 f.icon_button(
@@ -502,15 +515,15 @@ impl DatePage {
                     None,
                 );
             }
-            y += md::STEP_OFFSETS_LABEL;
-            f.label(
-                Rect::new(col.x, y, col.w, md::FIELD_LABEL_H),
+            y += md::STEP_OFFSETS_LABEL + extra;
+            f.cell_label(
+                Rect::new(col.x, y, col.w, f.leading(md::FIELD_LABEL_H)),
                 S::DATE_LABEL,
                 CAPTION,
                 t.fg_dim,
                 Align::Start,
             );
-            y += md::STEP_LABEL_RESULT;
+            y += md::STEP_LABEL_RESULT + extra;
             let res = Rect::new(col.x, y, col.w, md::RESULT_H);
             let color = if self.state.is_out_of_bound() {
                 t.danger
@@ -532,6 +545,10 @@ impl DatePage {
                 self.state.str_date_result_automation_name(),
                 changed,
             );
+            y += res.h;
+        }
+        if f.text_scale > 1.0 {
+            f.scroll_end(sid, col, y + off - col.y);
         }
     }
 
@@ -561,7 +578,7 @@ impl DatePage {
         let (head, grid) = inner.take_top(md::CALENDAR_HEAD_H);
         let title = self.days.title();
         let title_rect = head.inset_xy(md::CALENDAR_TITLE_INSET, 0.0);
-        f.label(title_rect, &title, STRONG, t.fg, Align::Center);
+        f.cell_label(title_rect, &title, STRONG, t.fg, Align::Center);
         // The month (or year, or decade), a heading (as GMNB's), said when
         // it changes.
         if let Some(n) = f.node(
@@ -603,7 +620,7 @@ impl DatePage {
                 .into_iter()
                 .enumerate()
             {
-                f.label(
+                f.cell_label(
                     dow.cell(1, 7, 0, i, md::CALENDAR_GRID_GAP),
                     d,
                     CAPTION,
@@ -646,7 +663,7 @@ impl DatePage {
             } else {
                 t.fg
             };
-            f.label(c, &cell.label, SMALL, color, Align::Center);
+            f.cell_label(c, &cell.label, SMALL, color, Align::Center);
         }
     }
 }
