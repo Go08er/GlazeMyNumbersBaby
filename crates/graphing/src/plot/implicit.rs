@@ -453,9 +453,12 @@ impl<'a> Lattice<'a> {
     /// It is proven to be one: F has either sign, and is continuous between.
     /// Beside an edge its values alone would show a line where F is 0 but for
     /// rounding (`ln(x) + ln(y) = ln(xy)`).
-    fn crossing_at_edge(&self, p: (f64, f64), q: (f64, f64)) -> Option<Point> {
-        let field = self.f.flat?;
+    fn crossing_at_edge(&self, p: (f64, f64), q: (f64, f64), mark: bool) -> Crossing {
+        let Some(field) = self.f.flat else {
+            return Crossing::default();
+        };
         let (mut a, mut fa, mut b) = (p, self.value(p.0, p.1), q);
+        let start = fa;
         for _ in 0..HALVINGS {
             let m = between(a, b, 0.5);
             let (m, fm) = ((m.x, m.y), self.value(m.x, m.y));
@@ -468,12 +471,32 @@ impl<'a> Lattice<'a> {
                 let at = |(x, y): (f64, f64)| field.enclose(&Rect::point(x, y));
                 let (ends, all) = ([at(a), at(m)], field.enclose(&around(a, m)));
                 let is_zero = ends[0].lt0() && ends[1].gt0() || ends[0].gt0() && ends[1].lt0();
-                return (is_zero && all.dec >= Dec::Dac)
-                    .then(|| self.crossing(a, fa, m, fm))
-                    .flatten();
+                if is_zero && all.dec >= Dec::Dac {
+                    let point = self.crossing(a, fa, m, fm);
+                    return Crossing {
+                        point,
+                        unclear: mark && point.is_none(),
+                    };
+                }
+                return Crossing::default();
             }
         }
-        None
+        // A logarithm can still run through zero between the last
+        // representable point and the edge. The enclosure can rule
+        // that out, but its unbounded end alone proves no crossing.
+        if mark && fa.abs() < start.abs() {
+            self.asked.set(self.asked.get() + ENCLOSED);
+            let last = field.enclose(&around(a, b));
+            // One unbounded end. With both, two logarithms may
+            // simply cancel, as in ln(x) + ln(y) = ln(xy).
+            if !last.is_empty() && !last.ne0() && last.lo().is_finite() != last.hi().is_finite() {
+                return Crossing {
+                    point: None,
+                    unclear: true,
+                };
+            }
+        }
+        Crossing::default()
     }
 }
 
@@ -641,6 +664,7 @@ pub(crate) fn contour_within(
     let find_missed =
         look == Look::Line && (opts.find_missed || stripe && doubt.iter().any(|&d| d > UNCLEAR));
     let mut drawing = Drawing::new(&lat, Some(area));
+    drawing.mark_edges = stripe && !opts.find_missed && f.flat.is_some_and(Field::has_logarithm);
     for k in (0..marked.len()).filter(|&k| marked[k]) {
         if cancel.is_set() {
             break;
@@ -730,6 +754,13 @@ impl Square {
     }
 }
 
+/// What the search on one edge found, shared by the cells either side.
+#[derive(Clone, Copy, Default)]
+struct Crossing {
+    point: Option<Point>,
+    unclear: bool,
+}
+
 /// The samples of one block after the other, and what they show.
 struct Drawing<'a> {
     lat: &'a Lattice<'a>,
@@ -741,7 +772,8 @@ struct Drawing<'a> {
     ys: Vec<f64>,
     vals: Vec<f64>,
     /// What [`Drawing::zero`] found on its edges.
-    zeros: Vec<Option<Option<Point>>>,
+    zeros: Vec<Option<Crossing>>,
+    mark_edges: bool,
     /// Whether a line is an area where its field is 0 all over, once asked.
     flat: Option<bool>,
     /// For each row of blocks, and the row of the block at hand. (A list of
@@ -768,6 +800,7 @@ impl<'a> Drawing<'a> {
             ys: vec![0.0; n * n],
             vals: vec![0.0; n * n],
             zeros: vec![None; 4 * n * n],
+            mark_edges: false,
             flat: None,
             segments: vec![Vec::new(); lat.h],
             row: 0,
@@ -995,7 +1028,7 @@ impl<'a> Drawing<'a> {
         for (a, b) in pairs.into_iter().flatten() {
             let ends = [a, b].map(|k| {
                 let (p, q) = (cell.nodes[k], cell.nodes[(k + 1) % 4]);
-                self.zero(p.min(q), p.max(q))
+                self.zero(p.min(q), p.max(q)).point
             });
             if let [Some(p), Some(q)] = ends {
                 self.segments[self.row].push((cell.edge(a), cell.edge(b), p, q));
@@ -1013,11 +1046,14 @@ impl<'a> Drawing<'a> {
             return;
         }
         let mut ends = Vec::new();
+        let mut unclear = false;
         for k in 0..4 {
             let (a, b) = (cell.v[k], cell.v[(k + 1) % 4]);
             if !(a.is_finite() && b.is_finite() && (a < 0.0) == (b < 0.0)) {
                 let (p, q) = (cell.nodes[k], cell.nodes[(k + 1) % 4]);
-                ends.extend(self.zero(p.min(q), p.max(q)).map(|at| (cell.edge(k), at)));
+                let found = self.zero(p.min(q), p.max(q));
+                unclear |= found.unclear;
+                ends.extend(found.point.map(|at| (cell.edge(k), at)));
             }
         }
         if let [(a, p), (b, q)] = ends[..] {
@@ -1026,6 +1062,19 @@ impl<'a> Drawing<'a> {
             if let Some(parts) = &cell.parts {
                 cut_segments(&mut self.segments[self.row], first, cell.at, parts);
             }
+        } else if unclear {
+            // Keep this separate until wholly silent areas have their mark.
+            let [a, _, b, _] = cell.nodes;
+            let whole = Part {
+                x: (self.xs[a], self.xs[b]),
+                y: (self.ys[a], self.ys[b]),
+            };
+            let parts = cell
+                .parts
+                .as_deref()
+                .unwrap_or(std::slice::from_ref(&whole));
+            add_parts(&mut self.missed, parts);
+            add_parts(&mut self.crowded, parts);
         }
     }
 
@@ -1040,7 +1089,7 @@ impl<'a> Drawing<'a> {
 
     /// The zero on the edge between two nodes of the block, if there is one:
     /// looked for once, from `p` on. (From `q` on it may be a rounding away.)
-    fn zero(&mut self, p: usize, q: usize) -> Option<Point> {
+    fn zero(&mut self, p: usize, q: usize) -> Crossing {
         let upright = p.abs_diff(q) != 1;
         let slot = 4 * p.min(q) + 2 * usize::from(upright) + usize::from(p > q);
         if let Some(known) = self.zeros[slot] {
@@ -1049,10 +1098,13 @@ impl<'a> Drawing<'a> {
         let at = |k: usize| (self.xs[k], self.ys[k]);
         let (vp, vq) = (self.vals[p], self.vals[q]);
         let zero = match (vp.is_finite(), vq.is_finite()) {
-            (true, true) => self.lat.crossing(at(p), vp, at(q), vq),
-            (true, false) => self.lat.crossing_at_edge(at(p), at(q)),
-            (false, true) => self.lat.crossing_at_edge(at(q), at(p)),
-            (false, false) => None,
+            (true, true) => Crossing {
+                point: self.lat.crossing(at(p), vp, at(q), vq),
+                unclear: false,
+            },
+            (true, false) => self.lat.crossing_at_edge(at(p), at(q), self.mark_edges),
+            (false, true) => self.lat.crossing_at_edge(at(q), at(p), self.mark_edges),
+            (false, false) => Crossing::default(),
         };
         self.zeros[slot] = Some(zero);
         zero
@@ -1071,7 +1123,7 @@ impl<'a> Drawing<'a> {
         if !(vp.is_finite() && vq.is_finite() && vp != vq) {
             return Point::new(0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
         }
-        let zero = self.zero(p, q);
+        let zero = self.zero(p, q).point;
         zero.unwrap_or_else(|| between(a, b, (vp / (vp - vq)).clamp(0.0, 1.0)))
     }
 
@@ -1371,7 +1423,7 @@ mod tests {
                 ..Sampled::typed(field.program())
             };
             let lat = Lattice::new(sampled, Look::Line, (1.0, 1.0), 8, 1, &vp()).unwrap();
-            let zero = lat.crossing_at_edge((1.0, 0.7), (-0.9, 0.7));
+            let zero = lat.crossing_at_edge((1.0, 0.7), (-0.9, 0.7), true).point;
             zero.map(|p| p.x)
         };
         let is_near = |at: Option<f64>, x: f64| at.is_some_and(|at| (at / x - 1.0).abs() < 0.01);

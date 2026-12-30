@@ -209,6 +209,15 @@ impl Field {
         (&self.all.f, &self.all.tape, self.all.alone)
     }
 
+    pub(crate) fn has_logarithm(&self) -> bool {
+        self.all.tree.part().any(|e| {
+            matches!(
+                e.view(),
+                View::Call(Func::Ln | Func::Log | Func::LogBase, _)
+            )
+        })
+    }
+
     pub(super) fn analytic(&self) -> bool {
         self.all.tape.analytic()
     }

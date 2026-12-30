@@ -328,6 +328,25 @@ fn a_gap_beside_a_striped_block_is_marked() {
     assert!(marked.unclear == separate.unclear);
 }
 
+/// The solution y = exp(−x²) − x runs closer to −x than doubles can
+/// resolve. A line in the middle of the band doesn't cover either end.
+#[test]
+fn a_logarithm_keeps_its_mark_past_the_last_crossing() {
+    let vp = Viewport::default_for_size(640.0, 400.0);
+    let draw = |text| graph(&[text], MAX_RELATION_WORK).plot(&vp).remove(0).plot;
+    let p = draw("ln(x+y)=-x^2");
+    for k in -99..=99 {
+        let x = f64::from(k) / 10.0;
+        if x.abs() >= 6.0 {
+            assert!(is_in_or_on(&p.guess.unclear, Point::new(x, -x)), "{x}");
+        }
+    }
+    // At this scale exp(x) is still large enough to resolve.
+    let p = draw("ln(x+y)=x");
+    assert!(p.guess.unclear.is_empty());
+    assert!(distance(&p.guess.curves, Point::new(-9.9, 9.9)) < 1.0);
+}
+
 #[test]
 fn a_line_along_the_edge_of_its_domain_is_guessed_at() {
     // (Each is nearer to the edge than samples are to each other.)
