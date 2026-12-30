@@ -308,6 +308,32 @@ fn long_lists_follow_the_nearest_comma_without_reparsing() {
 }
 
 #[test]
+fn an_unvisited_call_mentions_the_groups_its_full_reading_will_explain() {
+    let log = "Log base 2 of 8. For 2,8 type log((2,8))";
+    for (text, short, full) in [
+        (
+            "max(1 000,5)+log(2,8)",
+            "Space 1 joins digits. Comma 1 separates inputs",
+            "Read as max(1000;5). Try max((1000,5))",
+        ),
+        (
+            "max(1,2 345)+log(2,8)",
+            "Comma 1 separates inputs. Space 1 joins digits",
+            "Read as max(1;2345). Try max((1,2) 345)",
+        ),
+    ] {
+        let mut graph = new_graph(',');
+        let id = graph.add_equation(text);
+        let mut note = EquationLine::new(&graph, id).unwrap();
+        note.fit(text.len(), |_| true);
+        assert_eq!(note.full, format!("{short}\n{log}"));
+        note.fit(0, |_| true);
+        assert_eq!(note.full, format!("{full}\n{log}"));
+        assert_eq!(note.fit(0, |s| s.len() <= 18), "Comma 1 (+1 more)");
+    }
+}
+
+#[test]
 fn short_lines_follow_the_caret_without_cutting_an_edit() {
     let mut n = line("log(2,8)+min(1,5)", ',');
     assert_eq!(

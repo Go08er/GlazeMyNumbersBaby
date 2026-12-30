@@ -15,7 +15,7 @@ struct Detail {
 
 #[derive(Clone, Debug)]
 enum Mark {
-    Call(usize),
+    Call { index: usize, ordinal: usize },
     Gap(usize),
     Error,
 }
@@ -189,26 +189,39 @@ impl EquationLine {
         }
         for (i, call) in r.calls.iter().enumerate() {
             let ordinal = |at| 1 + commas.partition_point(|&i| i < at);
+            let first = ordinal(call.separator);
             notes.push(Note {
                 at: call.separator,
-                short: format!("Comma {} separates inputs", ordinal(call.separator)),
-                mark: Mark::Call(i),
+                short: format!("Comma {first} separates inputs"),
+                mark: Mark::Call {
+                    index: i,
+                    ordinal: first,
+                },
                 detail: None,
                 others: call.others.iter().map(|&at| (at, ordinal(at))).collect(),
             });
         }
         for (i, gap) in r.spaces.iter().enumerate() {
-            // "Read as max(1000;5)" explains both marks at once.
-            if !r.calls.iter().any(|c| {
+            let n = spaces.partition_point(|&at| at < gap.span.start);
+            let words = if gap.grouped { "joins digits" } else { "separates factors" };
+            let short = format!("Space {} {words}", n + 1);
+            // Until "Read as max(1000;5)" explains both marks, mention
+            // both in the call's short description, in source order.
+            if let Some(index) = r.calls.iter().position(|c| {
                 c.alternative
                     .as_ref()
                     .is_some_and(|alt| alt.start <= gap.span.start && gap.span.end <= alt.end)
             }) {
-                let n = spaces.partition_point(|&at| at < gap.span.start);
-                let words = if gap.grouped { "joins digits" } else { "separates factors" };
+                let call = &mut notes[index];
+                call.short = if spaces[n] < call.at {
+                    format!("{short}. {}", call.short)
+                } else {
+                    format!("{}. {short}", call.short)
+                };
+            } else {
                 notes.push(Note {
                     at: spaces[n],
-                    short: format!("Space {} {words}", n + 1),
+                    short,
                     mark: Mark::Gap(i),
                     detail: None,
                     others: Vec::new(),
@@ -244,7 +257,7 @@ impl EquationLine {
         let Some(source) = &self.source else { return };
         let r = source.eq.reading();
         note.detail = Some(match note.mark {
-            Mark::Call(i) => source.call(&r.calls[i], &note.short),
+            Mark::Call { index, .. } => source.call(&r.calls[index], &note.short),
             Mark::Gap(i) => source.space(&r.spaces[i], note.at, &note.short),
             Mark::Error => return,
         });
@@ -286,7 +299,13 @@ impl EquationLine {
                 return line;
             }
         }
-        let short = comma.map_or_else(|| n.short.clone(), |i| format!("Comma {i} separates inputs"));
+        // A narrow label can still name just the selected comma.
+        let short = match n.mark {
+            Mark::Call { ordinal, .. } => {
+                format!("Comma {} separates inputs", comma.unwrap_or(ordinal))
+            }
+            _ => n.short.clone(),
+        };
         let count = self.notes.iter().map(|n| 1 + n.others.len()).sum::<usize>();
         if count > 1 {
             let counted = format!("{short} (+{} more)", count - 1);
