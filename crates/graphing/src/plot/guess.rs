@@ -8,7 +8,7 @@
 use super::implicit::{ContourResult, LEAST_PX, Look, PX_EACH, Sampled, contour_within};
 use super::relation::{RelationFn, smallest_cell};
 use super::{
-    Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, UNNOTICED_PX, signed_area,
+    Cancel, CompiledForm, Meter, Plot, PlotOptions, Point, Polyline, UNNOTICED_PX, scaled_area,
     stop_at,
 };
 use crate::equation::CompiledEquation;
@@ -102,7 +102,7 @@ pub(crate) fn with_guess(
     let has_lines = matches!(eq.form, CompiledForm::Inequality { strict: false, .. });
     let proven = within.along(&plot.curves, size.0, cancel);
     let lines = has_lines.then_some(&proven);
-    let silent = silent(&plot.unknown, &guess, lines, &within, vp, cancel);
+    let silent = silent(&plot.unknown, &guess, lines, &within, vp, stripe, cancel);
     guess.unclear.extend(silent);
     // A missed cell mustn't tell `silent` that the rest of its area
     // has a line. Without checking these cells are filled separately.
@@ -240,8 +240,19 @@ fn silent(
     proven: Option<&Area>,
     within: &Area,
     vp: &Viewport,
+    stripe: bool,
     cancel: &Cancel<'_>,
 ) -> Vec<Polyline> {
+    // Even the sign of an area can be lost in world units. For
+    // stripes, scale by powers of two before multiplying. Keep the
+    // ordinary test for fills: a whole unknown view at overflow
+    // mustn't turn into a solid block of the curve's colour.
+    let scale = if stripe {
+        let size = smallest_cell(vp);
+        Point::new(1.0 / size.0, 1.0 / size.1)
+    } else {
+        Point::new(1.0, 1.0)
+    };
     // What is shown in each row. (On the edge of a row it is in both.) A piece
     // beside the view isn't, nor a fill without an area, as samples have them
     // along a line that belongs to a region.
@@ -250,7 +261,7 @@ fn silent(
         .curves
         .iter()
         .flat_map(|l| l.windows(l.len().clamp(1, 2)));
-    let fills = guess.fill.iter().filter(|p| signed_area(p) != 0.0);
+    let fills = guess.fill.iter().filter(|p| scaled_area(p, scale) != 0.0);
     let areas = fills.chain(&guess.unclear).map(|p| &p[..]);
     let seen = pieces.chain(areas).filter(|p| is_in_view(p, vp));
     for (step, p) in seen.flatten().enumerate() {
@@ -275,7 +286,7 @@ fn silent(
         row.sort_unstable_by(f64::total_cmp);
     }
     let drawn = proven.map(|proven| {
-        let fills = guess.fill.iter().filter(|p| signed_area(p) != 0.0);
+        let fills = guess.fill.iter().filter(|p| scaled_area(p, scale) != 0.0);
         let fills: Vec<_> = fills.chain(&guess.unclear).cloned().collect();
         let lines = within.along(&guess.curves, 0.5 * vp.x_per_px(), cancel);
         (Area::new(&fills, within.height, cancel), lines, proven)
@@ -300,7 +311,8 @@ fn silent(
         };
         !is_shown || drawn.as_ref().is_some_and(leaves_out)
     };
-    let (areas, holes): (Vec<_>, Vec<_>) = unknown.iter().partition(|a| signed_area(a) > 0.0);
+    let (areas, holes): (Vec<_>, Vec<_>) =
+        unknown.iter().partition(|a| scaled_area(a, scale) > 0.0);
     let mut silent: Vec<Polyline> = areas.into_iter().filter(is_silent).cloned().collect();
     if !silent.is_empty() {
         let within = Area::new(&silent, within.height, cancel);
@@ -860,7 +872,7 @@ mod tests {
         let unknown = [strip(3.0, (-10.4, 5.0))];
         let is_silent = |unknown: &[Polyline], guess: &Guess| {
             let within = Area::new(unknown, view().y_per_px(), &Cancel(None));
-            !silent(unknown, guess, None, &within, &view(), &Cancel(None)).is_empty()
+            !silent(unknown, guess, None, &within, &view(), true, &Cancel(None)).is_empty()
         };
         let line = |points: &[(f64, f64)]| Guess {
             curves: vec![points.iter().map(|&(x, y)| at(x, y)).collect()],
@@ -920,7 +932,15 @@ mod tests {
             let lines = if has_line { vec![line] } else { Vec::new() };
             let proven = within.along(&lines, 0.03125, &Cancel(None));
             let cancel = Cancel(None);
-            let silent = silent(&unknown, &guess, Some(&proven), &within, &view(), &cancel);
+            let silent = silent(
+                &unknown,
+                &guess,
+                Some(&proven),
+                &within,
+                &view(),
+                true,
+                &cancel,
+            );
             assert_eq!(!silent.is_empty(), is_marked, "{x:?} {filled:?} {has_line}");
         }
     }

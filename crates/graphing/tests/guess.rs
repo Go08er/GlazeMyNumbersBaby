@@ -347,6 +347,20 @@ fn a_logarithm_keeps_its_mark_past_the_last_crossing() {
     assert!(distance(&p.guess.curves, Point::new(-9.9, 9.9)) < 1.0);
 }
 
+/// Multiplying the sides of the open area in world units overflows.
+#[test]
+fn an_unresolved_point_at_an_enormous_scale_is_marked() {
+    let vp = Viewport::new(-1.6e160, 1.6e160, -1e160, 1e160, 640.0, 400.0);
+    let mut g = Graph::new();
+    g.add_equation("(x^2+y^2)^3=0.99*x^6");
+    let p = g.plot(&vp).remove(0).plot;
+    assert!(!p.unknown.is_empty());
+    assert!(p.guess.unclear == p.unknown);
+    // The unchecked picture would paint that whole area solid.
+    g.set_quick_plot(true);
+    assert!(g.plot(&vp)[0].plot.guess.unclear.is_empty());
+}
+
 #[test]
 fn a_line_along_the_edge_of_its_domain_is_guessed_at() {
     // (Each is nearer to the edge than samples are to each other.)
