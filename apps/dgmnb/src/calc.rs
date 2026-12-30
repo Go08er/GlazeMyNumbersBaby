@@ -1545,6 +1545,7 @@ impl CalcPage {
 
     fn panel_body(&mut self, f: &mut Frame, r: Rect, tab: Tab) {
         let t = f.t;
+        let result = f.reading(ui::style(txt::PANEL_RESULT).tabular());
         let (bar, list) = r.take_bottom(mp::BAR_H);
         let sid = id(("panel-scroll", tab == Tab::History));
         match tab {
@@ -1559,11 +1560,15 @@ impl CalcPage {
                         Align::Center,
                     );
                 } else {
+                    let expr_h = mp::line_height(mp::EXPRESSION_H, f.text_scale);
+                    let value_h = mp::line_height(mp::MEMORY_VALUE_H, f.text_scale);
+                    let row_h = expr_h + value_h + 2.0 * mp::ROW_PAD_Y;
+                    let step = row_h + (mp::HISTORY_ROW_STEP - mp::HISTORY_ROW_H);
                     let off = f.scroll_begin(sid, list, "History");
                     f.arrows(Some(Arrows::List(sid)));
                     let mut y = list.y - off;
                     for (i, h) in items.iter().enumerate() {
-                        let row = Rect::new(list.x, y, list.w, mp::HISTORY_ROW_H);
+                        let row = Rect::new(list.x, y, list.w, row_h);
                         // Read as upstream's (HistoryList's
                         // GetHistoryItemAutomationName) and GMNB's: the
                         // expression, which ends in "=", then the result.
@@ -1575,18 +1580,18 @@ impl CalcPage {
                             &format!("{} {}", h.expression, h.result),
                         );
                         let inner = row.inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y);
-                        let (e, v) = inner.take_top(mp::EXPRESSION_H);
+                        let (e, v) = inner.take_top(expr_h);
                         f.expression_fit(
                             e.take_left(e.w - mp::EXPRESSION_TRIM).0,
                             &h.expression,
-                            SMALL,
+                            f.reading(SMALL),
                             txt::PANEL_EXPRESSION_MIN_SIZE,
                             t.fg_dim,
                         );
                         f.value_fit(
                             v,
                             &h.result,
-                            ui::style(txt::PANEL_RESULT).tabular(),
+                            result,
                             txt::PANEL_RESULT_MIN_SIZE,
                             t.fg,
                             Align::End,
@@ -1607,10 +1612,10 @@ impl CalcPage {
                             None,
                         );
                         f.no_tab_stop(id(("hist-del", i)));
-                        y += mp::HISTORY_ROW_STEP;
+                        y += step;
                     }
                     f.arrows(None);
-                    f.scroll_end(sid, list, items.len() as f32 * mp::HISTORY_ROW_STEP);
+                    f.scroll_end(sid, list, items.len() as f32 * step);
                 }
                 if !items.is_empty() {
                     f.icon_button(
@@ -1641,9 +1646,23 @@ impl CalcPage {
                     // (MemoryListView.IsEnabled, Memory.xaml:56-63), not
                     // the key that clears it.
                     let usable = !self.vm.is_error();
+                    let caption = f.reading(CAPTION);
+                    let value_h = mp::line_height(mp::MEMORY_VALUE_H, f.text_scale);
+                    let buttons_h = mp::MEMORY_ROW_H - mp::MEMORY_VALUE_H - 2.0 * mp::ROW_PAD_Y;
+                    let row_h = value_h + f.leading(buttons_h) + 2.0 * mp::ROW_PAD_Y;
+                    let step = row_h + (mp::MEMORY_ROW_STEP - mp::MEMORY_ROW_H);
+                    let mut buttons_w = mp::MEMORY_BUTTONS_W;
+                    if f.text_scale > 1.0 {
+                        let widest = MEMORY_ITEM
+                            .into_iter()
+                            .map(|(_, label, _)| f.layout(label, caption).width)
+                            .fold(0.0, f32::max);
+                        buttons_w = 3.0 * (widest.ceil() + 2.0 * ctl::BUTTON_PAD_X)
+                            + 2.0 * mp::MEMORY_BUTTONS_GAP;
+                    }
                     let mut y = list.y - off;
                     for (i, m) in items.iter().enumerate() {
-                        let row = Rect::new(list.x, y, list.w, mp::MEMORY_ROW_H);
+                        let row = Rect::new(list.x, y, list.w, row_h);
                         let (rid, name) = (id(("memrow", i)), format!("Memory item {m}"));
                         if usable {
                             let recall = msg(Msg::Memory(MemOp::Recall, i));
@@ -1653,25 +1672,23 @@ impl CalcPage {
                         {
                             n.disabled = true;
                         }
-                        let (v, ops) = row
-                            .inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y)
-                            .take_top(mp::MEMORY_VALUE_H);
+                        let (v, ops) = row.inset_xy(mp::ROW_PAD_X, mp::ROW_PAD_Y).take_top(value_h);
                         f.number_fit(
                             v,
                             m,
-                            ui::style(txt::PANEL_RESULT).tabular(),
+                            result,
                             txt::PANEL_RESULT_MIN_SIZE,
                             if usable { t.fg } else { t.fg_faint },
                             Align::End,
                         );
-                        let (ops, _) = ops.take_right(mp::MEMORY_BUTTONS_W);
+                        let (ops, _) = ops.take_right(buttons_w);
                         for (j, (op, label, name)) in MEMORY_ITEM.into_iter().enumerate() {
                             let c = ops.cell(1, 3, 0, j, mp::MEMORY_BUTTONS_GAP);
                             f.button(
                                 id(("memop", i, j)),
                                 c,
                                 label,
-                                CAPTION,
+                                caption,
                                 msg(Msg::Memory(op, i)),
                                 usable,
                                 None,
@@ -1682,10 +1699,10 @@ impl CalcPage {
                                 n.label = name.into();
                             }
                         }
-                        y += mp::MEMORY_ROW_STEP;
+                        y += step;
                     }
                     f.arrows(None);
-                    f.scroll_end(sid, list, items.len() as f32 * mp::MEMORY_ROW_STEP);
+                    f.scroll_end(sid, list, items.len() as f32 * step);
                     f.icon_button(
                         id("mem-clear"),
                         bar.take_right(mp::TRASH_W).0.inset(mp::TRASH_INSET),
