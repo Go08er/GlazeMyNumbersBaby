@@ -445,7 +445,7 @@ impl Source {
         let raw: String = self.text[span.clone()].iter().collect();
         let parts: Vec<_> = raw.split_whitespace().collect();
         let suffix = if self.text.get(span.end) == Some(&'x')
-            && span.end + 1 == self.text.len()
+            && self.text.get(span.end + 1).is_none_or(|c| matches!(c, '+' | '-' | '−' | ')' | '}'))
         {
             span.end += 1;
             "x"

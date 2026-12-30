@@ -2055,6 +2055,23 @@ fn graphing_explains_list_and_space_readings_without_marking_them_invalid() {
 }
 
 #[test]
+fn the_equation_tooltip_keeps_both_visited_readings_in_order() {
+    let Some(display) = display() else { return };
+    let said = stepped(
+        &display,
+        "reading-caret",
+        "landed;laidout;focus:wc-eq-entry;focuskeys:{home};eqlines;focuskeys:{end};eqlines",
+        &[("LANG", "C"), ("GMNB_EQUATIONS", "1 000/2 500")],
+    );
+    assert!(
+        said.contains(
+            " | Read as 1000. For a product type 1*000 | Read as 1000/(2500). Or type 1000/2 (500)"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
 fn an_equation_reading_goes_away_and_returns_with_undo() {
     let Some(display) = display() else { return };
     let more = [("LANG", "C"), ("GMNB_EQUATIONS", "x")];

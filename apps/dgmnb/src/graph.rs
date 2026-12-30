@@ -1390,6 +1390,13 @@ impl GraphPage {
             .take_right(mg::ROW_BUTTONS_W);
             let has_err = self.graph.error(eid).is_some();
             let message_id = id(("eq-error", eid));
+            // Selecting the caret's note also updates the description of
+            // the field. Publish the same list on both nodes this frame.
+            let row = &mut self.rows[i];
+            let shown = row.line.as_mut().map(|line| {
+                let caret = row.edit.text[..row.edit.cursor].chars().count();
+                line.fit(caret, |s| f.text.width(s, CAPTION) <= r.w - mg::ERROR_TRIM)
+            });
             f.text_field(
                 eq_field(eid),
                 field.take_left(field.w - mg::ROW_FIELD_TRIM).0,
@@ -1448,16 +1455,13 @@ impl GraphPage {
                 f.no_tab_stop(bid);
             }
             y += mg::ROW_STEP;
-            if let Some(message) = &self.rows[i].line {
+            if let (Some(message), Some(shown)) = (&self.rows[i].line, shown) {
                 let er = Rect::new(
                     r.x + mg::ERROR_X,
                     y - mg::ERROR_UP,
                     r.w - mg::ERROR_TRIM,
                     mg::ERROR_H,
                 );
-                let edit = &self.rows[i].edit;
-                let caret = edit.text[..edit.cursor].chars().count();
-                let shown = message.fit(caret, |s| f.text.width(s, CAPTION) <= er.w);
                 f.push_clip(er);
                 f.label_fit(
                     er,
@@ -3465,7 +3469,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_reading_fits_between_the_fields_and_is_announced_in_full() {
+    fn a_long_reading_expands_each_visited_note_on_both_accessible_nodes() {
         let text = format!("1{}x+min(1,5);x", " 000".repeat(24));
         let mut g = GraphPage::build(session::from_list(&text), None, ',');
         let [first, next] = [g.rows[0].id, g.rows[1].id];
@@ -3476,7 +3480,12 @@ mod tests {
             let note = find(id(("eq-error", first)));
             assert!(field.rect.bottom() <= note.rect.y);
             assert!(note.rect.bottom() <= find(eq_field(next)).rect.y);
-            assert!(note.label.contains("For a product type 1*000"));
+            if width == 360 {
+                assert!(note.label.starts_with("Space 1 joins digits\n"));
+                g.rows[0].edit.home(false);
+            } else {
+                assert!(note.label.contains("For a product type 1*000"));
+            }
             assert!(note.label.contains("\nRead as min(1;5). Try min((1,5))"));
             assert_eq!(field.description.as_ref().unwrap().0, note.label);
         }

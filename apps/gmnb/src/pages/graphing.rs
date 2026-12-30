@@ -62,13 +62,9 @@ struct Row {
 impl Row {
     fn show_line(&self, graph: &Graph) {
         let line = session::EquationLine::new(graph, self.id);
-        let full = line.as_ref().map(|l| l.full.as_str());
-        self.message.set_visible(full.is_some());
-        self.message.set_tooltip_text(full);
-        self.entry
-            .update_property(&[gtk::accessible::Property::Description(
-                full.unwrap_or_default(),
-            )]);
+        let visible = line.is_some();
+        self.line.replace(line);
+        self.message.set_visible(visible);
         self.message.set_css_classes(&[
             "wc-eq-message",
             if graph.error(self.id).is_some() {
@@ -77,18 +73,24 @@ impl Row {
                 "wc-kgf-note"
             },
         ]);
-        self.line.replace(line);
         self.fit_line();
     }
 
     /// Use the label's actual font and allocation. Keep the whole reading
     /// available on focus and in the tooltip even on a narrow row.
     fn fit_line(&self) {
-        let line = self.line.borrow();
-        let Some(line) = line.as_ref() else {
+        let mut cached = self.line.borrow_mut();
+        let Some(line) = cached.as_mut() else {
+            drop(cached);
             self.message.set_text("");
+            self.message.set_tooltip_text(None);
+            self.entry.update_property(&[gtk::accessible::Property::Description("")]);
+            self.message.update_property(&[gtk::accessible::Property::Label("")]);
             return;
         };
+        if !line.matches_text(self.entry.text().as_str()) {
+            return;
+        }
         let layout = self.message.layout().copy();
         layout.set_width(-1);
         layout.set_ellipsize(gtk::pango::EllipsizeMode::None);
@@ -96,9 +98,14 @@ impl Row {
             layout.set_text(s);
             layout.pixel_size().0 <= self.message.width()
         });
+        let full = line.full.clone();
+        drop(cached);
         self.message.set_text(&shown);
+        self.message.set_tooltip_text(Some(&full));
+        self.entry
+            .update_property(&[gtk::accessible::Property::Description(&full)]);
         self.message
-            .update_property(&[gtk::accessible::Property::Label(&line.full)]);
+            .update_property(&[gtk::accessible::Property::Label(&full)]);
     }
 }
 
