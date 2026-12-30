@@ -138,6 +138,12 @@ pub fn show(win: &Rc<Window>) {
     }
     group.add(&accent);
     page.add(&group);
+    if let Some(scroll) = group
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+    {
+        crate::window::show_scrollbar(&scroll);
+    }
 
     // Theme, and the chosen theme's options.
     let themes = ThemeSettings::new(&ctx, &win.widget(), &dialog);
@@ -2289,6 +2295,7 @@ fn third_party_licences(parent: &impl IsA<gtk::Widget>) {
         .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
+    crate::window::show_scrollbar(&scroll);
     toolbar.set_content(Some(&scroll));
     let dialog = adw::Dialog::builder()
         .title("Third-party licences")

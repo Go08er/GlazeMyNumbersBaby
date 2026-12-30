@@ -444,6 +444,17 @@ pub fn follow_icon(hub: &Hub, widget: &impl IsA<gtk::Widget>, path: &'static str
     }
 }
 
+/// With larger text, make a page's continuation visible even at rest.
+pub fn show_scrollbar(scroll: &gtk::ScrolledWindow) {
+    if let Some(hub) = Hub::current()
+        && scroll.is_overlay_scrolling()
+    {
+        hub.subscribe_style(scroll, |scroll, style| {
+            scroll.set_overlay_scrolling(style.text_scale <= 1.0);
+        });
+    }
+}
+
 /// A long name can break inside a word. Restore the widget's original
 /// wrapping and omission rules if the user turns Large Text off.
 pub fn wrap_large(label: &gtk::Label) {

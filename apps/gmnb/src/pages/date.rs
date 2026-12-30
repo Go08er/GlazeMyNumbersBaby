@@ -584,6 +584,7 @@ impl DatePage {
             .vexpand(true)
             .build();
 
+        crate::window::show_scrollbar(&scroll);
         let page = Rc::new(DatePage {
             root: scroll.upcast(),
             ctx: ctx.clone(),
