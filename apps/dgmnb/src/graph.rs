@@ -1937,14 +1937,6 @@ impl GraphPage {
         }
     }
 
-    /// Undo the canvas resize an off-screen render (copy image) caused.
-    pub fn restore_canvas_rect(&mut self, r: Rect) {
-        self.canvas = r;
-        if let Some(vp) = self.vp {
-            self.vp = Some(vp.with_size(r.w as f64, r.h as f64));
-        }
-    }
-
     /// Draw the graph canvas into `r` (also used to render "copy image").
     pub fn draw_canvas(&mut self, f: &mut Frame, r: Rect, controls: bool) {
         let tb = Rect::new(
@@ -1954,7 +1946,11 @@ impl GraphPage {
             mg::TOOLBAR_BUTTONS * mg::TOOLBAR_STEP + mg::TOOLBAR_PAD_Y * 2.0,
         );
         let t = f.t;
-        self.canvas = r;
+        // A copy uses the same size at (0, 0). Keep the screen's origin
+        // and the view we plotted, even after a subpixel size change.
+        if controls {
+            self.canvas = r;
+        }
         let (w, h) = (r.w as f64, r.h as f64);
         match self.vp {
             Some(vp) if (vp.width - w).abs() > 0.5 || (vp.height - h).abs() > 0.5 => {
@@ -3443,14 +3439,29 @@ mod tests {
         draw_into(g, &mut tiny_skia::Pixmap::new(760, 700).unwrap())
     }
 
+    #[test]
+    fn copying_keeps_the_view_after_a_scale_change() {
+        let mut g = GraphPage::for_test(session::from_list("y=x"));
+        let mut pm = tiny_skia::Pixmap::new(901, 640).unwrap();
+        let mut page = Rect::new(0.0, 46.0, 901.0, 594.0);
+        drawn(&mut pm, |f| g.view(f, page));
+        // At 125%, the same window now spans 1126 / 1.25 logical pixels.
+        page.w = 1126.0 / 1.25;
+        drawn(&mut pm, |f| g.view(f, page));
+        let view = g.vp.unwrap();
+        let r = g.canvas_rect();
+        assert_ne!(view.width, f64::from(r.w));
+        copy_nodes(&mut g);
+        assert_eq!(g.vp, Some(view));
+        assert_eq!(g.canvas_rect(), r);
+    }
+
     /// What would be accessible of a copied picture.
     fn copy_nodes(g: &mut GraphPage) -> Vec<ui::Node> {
         let r = g.canvas_rect();
         let mut pm = tiny_skia::Pixmap::new(760, 700).unwrap();
         let at = Rect::new(0.0, 0.0, r.w, r.h);
-        let nodes = drawn(&mut pm, |f| g.draw_canvas(f, at, false));
-        g.restore_canvas_rect(r);
-        nodes
+        drawn(&mut pm, |f| g.draw_canvas(f, at, false))
     }
 
     /// The page drawn into `pm`, a window's, and its accessible nodes.

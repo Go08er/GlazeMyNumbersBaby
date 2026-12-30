@@ -882,7 +882,6 @@ impl App {
             f.cv.fill(self.theme.surface);
             g.draw_canvas(&mut f, Rect::new(0.0, 0.0, r.w, r.h), false);
         }
-        g.restore_canvas_rect(r);
         let png = pm.encode_png().unwrap_or_default();
         let (mut cx, ..) = self.cx_parts();
         cx.copy_png(png, "Graph copied to clipboard");
