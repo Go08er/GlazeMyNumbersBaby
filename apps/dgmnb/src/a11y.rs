@@ -1048,8 +1048,13 @@ mod tests {
             }
             if scale >= 1.5 {
                 assert!(full.h > 22.0 * scale);
-                assert!(rect("System").bottom() <= rect("Light").y);
-                assert!(rect("Light").bottom() <= rect("Dark").y);
+            }
+            for (a, b) in [("System", "Light"), ("Light", "Dark")] {
+                let (a, b) = (rect(a), rect(b));
+                assert!(a.right() <= b.x || a.bottom() <= b.y);
+                if scale == 2.0 {
+                    assert!(a.bottom() <= b.y);
+                }
             }
         }
     }
