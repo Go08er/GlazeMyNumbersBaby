@@ -12,6 +12,7 @@ struct Note {
     short: String,
     reading: String,
     full: String,
+    summary_edit: Option<String>,
 }
 
 impl Note {
@@ -21,6 +22,7 @@ impl Note {
             full: short.clone(),
             reading: short.clone(),
             short,
+            summary_edit: None,
         }
     }
 }
@@ -113,6 +115,7 @@ impl EquationLine {
                     short: short.clone(),
                     reading: short,
                     full: full.clone(),
+                    summary_edit: None,
                 }],
                 full,
                 together: None,
@@ -155,14 +158,8 @@ impl EquationLine {
                 let first = source.quote(a.span.clone());
                 let second = source.quote(b.span.clone());
                 let mut line = format!("Read as {first} and {second}");
-                if let Some(alt) = &a.alternative
-                    && notes[0].full != notes[0].reading
-                {
-                    let value = source.number(alt.clone());
-                    let edit = format!("({value})");
-                    if source.valid(alt.clone(), &edit, source.decimal(a)) {
-                        line.push_str(&format!(". Try {edit}"));
-                    }
+                if let Some(edit) = &notes[0].summary_edit {
+                    line.push_str(&format!(". Try {edit}"));
                 }
                 Some(line)
             }
@@ -272,6 +269,7 @@ impl Source<'_> {
         }
         let mut reading = format!("Read as {quoted}");
         let mut full = reading.clone();
+        let mut summary_edit = None;
         if let Some(alt) = &call.alternative {
             let number = self.number(alt.clone());
             let left = self.quote(call.span.start..alt.start);
@@ -306,7 +304,19 @@ impl Source<'_> {
             } else {
                 full = format!("{reading}. Try {edit}");
             }
-            if !self.valid(call.span.clone(), &edit, self.decimal(call)) {
+            if self.valid(call.span.clone(), &edit, self.decimal(call)) {
+                // Use a shorter instruction only if replacing just those
+                // digits produces the very same field we already checked.
+                let offset = alt.start - call.span.start;
+                let digits = offset..offset + alt.len();
+                let short_edit = format!("({number})");
+                let call_text = &self.text[call.span.clone()];
+                summary_edit = Some(if replace(call_text, digits, &short_edit) == edit {
+                    short_edit
+                } else {
+                    edit
+                });
+            } else {
                 full.clone_from(&reading);
             }
         }
@@ -315,6 +325,7 @@ impl Source<'_> {
             short,
             reading,
             full,
+            summary_edit,
         }
     }
 
@@ -375,6 +386,7 @@ impl Source<'_> {
             short,
             reading,
             full,
+            summary_edit: None,
         }
     }
 
@@ -501,6 +513,23 @@ mod tests {
         assert!(!line("root(8,5,3)+", ',').full.contains("root("));
         assert!(!line("sin -2 500", '.').full.contains("type 2*500"));
         assert!(!line("min 1 000,5", ',').full.contains("min(1000,5)"));
+    }
+
+    #[test]
+    fn a_summary_and_an_inner_edit_must_fit_on_their_own() {
+        let pair = line("min(log 2,8)+min(1,5)", ',');
+        assert_eq!(
+            pair.fit(0, |_| true),
+            "Read as min(log 2;8) and min(1;5). Try min(log((2,8)))"
+        );
+        let full = format!("{}min(1,2,3)+max(4,5,6)", " ".repeat(979));
+        assert_eq!(full.len(), super::super::MAX_EQUATION_CHARS);
+        assert!(line(&full, ',').fit(0, |_| true).ends_with("Try min(1,2;3)"));
+        let deep = format!("{}max(1,5,log(2,8)){}", "(".repeat(97), ")".repeat(97));
+        let nested = line(&deep, ',');
+        assert!(nested.full.contains("Try max(1,5;log(2;8))"));
+        assert!(nested.full.ends_with("Log base 2 of 8"));
+        assert!(!nested.fit(110, |_| true).contains("log((2,8))"));
     }
 
     #[test]
