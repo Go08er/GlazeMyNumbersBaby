@@ -1226,9 +1226,13 @@ mod tests {
     /// The page in a window, as GMNB makes it, without the window's own parts.
     fn shown_page() -> (adw::ApplicationWindow, Rc<ConverterPage>) {
         adw::init().unwrap();
+        crate::load_static_css();
         let window = adw::ApplicationWindow::builder().build();
+        window.add_css_class("gmnb");
         window.set_default_size(360, 600);
-        let page = ConverterPage::new(testing::ctx(&window));
+        let ctx = testing::ctx(&window);
+        ctx.hub.attach(&window);
+        let page = ConverterPage::new(ctx);
         window.set_content(Some(&page.root));
         window.present();
         gtk::test_widget_wait_for_draw(&window);
@@ -1297,14 +1301,18 @@ mod tests {
                     (360, 336, 336),
                 ] {
                     let case = format!("{width} px, {direction:?}");
-                    // The previous layout must allow this resize in one go.
-                    let min = page.root.measure(gtk::Orientation::Horizontal, -1).0;
-                    assert!(min <= width, "{case}: minimum {min}");
                     // Give the page the exact size even on a small compositor.
+                    // The previous layout must allow this resize in one go.
+                    let allocate = || {
+                        let min = page.root.measure(gtk::Orientation::Horizontal, -1).0;
+                        assert!(min <= width, "{case}: minimum {min}");
+                        page.root.measure(gtk::Orientation::Vertical, width);
+                        page.root.allocate(width, 400, -1, None);
+                    };
+                    allocate();
                     // SizeBin normally calls lay_out on the next idle.
-                    page.root.allocate(width, 400, -1, None);
                     page.lay_out();
-                    page.root.allocate(width, 400, -1, None);
+                    allocate();
                     assert_eq!(page.f1.frame.width(), values, "{case}");
                     assert_eq!(page.keypad.width(), pad, "{case}");
                     assert!((1..=values).contains(&page.f1.dropdown.width()), "{case}");
