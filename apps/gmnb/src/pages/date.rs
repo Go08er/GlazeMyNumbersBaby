@@ -303,14 +303,27 @@ fn spin(
 fn copy_result<W: IsA<gtk::Widget>>(w: &W, ctx: &Rc<Ctx>, text: fn(&W) -> String) {
     w.set_focusable(true);
     let weak = Rc::downgrade(ctx);
-    let copy = crate::a11y::operable(w, "result", "copy", move |w| {
+    let copy = move |value: &str| {
         if let Some(ctx) = weak.upgrade() {
-            ctx.copy_to_clipboard(&text(w));
+            ctx.copy_to_clipboard(value);
         }
-    });
-    crate::menu::attach(w, move |_| {
+    };
+    let activate = copy.clone();
+    crate::a11y::operable(w, "result", "copy", move |w| activate(&text(w)));
+    crate::menu::attach(w, move |w| {
+        // Returning focus from the menu can select the whole days label.
+        // Take what was selected when the menu opened.
+        let value = text(w);
         let copy = copy.clone();
-        vec![("Copy", Some(Rc::new(move || copy.activate(None))))]
+        let mut items: Vec<crate::menu::Item> = vec![("Copy", Some(Rc::new(move || copy(&value))))];
+        if let Some(label) = w.dynamic_cast_ref::<gtk::Label>() {
+            let label = label.clone();
+            items.push((
+                "Select all",
+                Some(Rc::new(move || label.select_region(0, -1))),
+            ));
+        }
+        items
     });
 }
 
@@ -405,7 +418,17 @@ impl DatePage {
         diff_days.set_xalign(0.0);
         diff_days.add_css_class("wc-subresult");
         diff_days.set_selectable(true);
-        copy_result(&diff_days, &ctx, |label| label.text().to_string());
+        copy_result(&diff_days, &ctx, |label| {
+            let text = label.text();
+            match label.selection_bounds() {
+                Some((a, b)) => text
+                    .chars()
+                    .skip(a as usize)
+                    .take((b - a) as usize)
+                    .collect(),
+                None => text.to_string(),
+            }
+        });
         diff_days.set_size_request(-1, md::SUBRESULT_H as i32);
 
         let diff_box = gtk::Box::new(gtk::Orientation::Vertical, 0);

@@ -73,6 +73,17 @@ pub fn select_in(widget: &gtk::Widget, (from, caret): (i32, i32)) {
 /// all of a field's text as it gives it the focus, which it also does itself
 /// as a popover closes: what is typed next would replace it.)
 pub fn focus_back(widget: &impl IsA<gtk::Widget>) {
+    // GtkLabel can select everything on grab_focus, even when it
+    // already has focus. Keep the user's selection for Copy.
+    if let Some(label) = widget.dynamic_cast_ref::<gtk::Label>()
+        && let Some((a, b)) = label.selection_bounds()
+    {
+        if !label.is_focus() {
+            label.grab_focus();
+            label.select_region(a, b);
+        }
+        return;
+    }
     let Some(text) = text_in(widget.upcast_ref()) else {
         widget.grab_focus();
         return;
