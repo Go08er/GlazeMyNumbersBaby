@@ -234,6 +234,7 @@ impl DayGrid {
 
     /// The arrows' icons as the style's `icon_button` has them.
     pub fn set_style(&self, style: &Style) {
+        self.fit_title(style);
         if let Some(icon) = style.control("icon_button").map(|c| c.icon) {
             let stroke = icon.stroke.unwrap_or(style.icon_stroke(icon.size));
             for i in &self.nav_icons {
@@ -288,11 +289,40 @@ impl DayGrid {
         }
     }
 
+    /// Leave the four arrows their room even in September.
+    fn fit_title(&self, style: &Style) {
+        use super::fit;
+        use gtk::pango;
+        if style.text_scale <= 1.0 {
+            self.title.set_attributes(None);
+            return;
+        }
+        let Some(text) = style.text("date.calendar.title") else {
+            return;
+        };
+        let room = md::CALENDAR.0 - 2.0 * (md::CALENDAR_PAD + md::CALENDAR_TITLE_INSET);
+        let size = fit::readout_size(
+            &fit::unhinted(&self.title),
+            &self.title.text(),
+            &text.font,
+            room,
+            appcore::metrics::text::BUTTON_MIN_SIZE,
+        );
+        let attrs = pango::AttrList::new();
+        attrs.insert(pango::AttrSize::new_size_absolute(
+            (size * pango::SCALE as f32) as i32,
+        ));
+        self.title.set_attributes(Some(&attrs));
+    }
+
     /// Shows the calendar as it is; with `focus`, the focus on the cell
     /// the keys are on.
     fn render(&self, focus: bool) {
         let calendar = self.calendar.get();
         self.title.set_text(&calendar.title());
+        if let Some(hub) = crate::theme::Hub::current() {
+            self.fit_title(&hub.style());
+        }
         for (b, arrow) in self.nav.iter().zip(calendar.arrows()) {
             b.set_visible(arrow.is_some());
             if let Some((name, _, more)) = arrow {

@@ -73,6 +73,12 @@ impl Style {
                     | "graph.add"
                     | "graph.variable"
                     | "graph.variables"
+                    | "date.label"
+                    | "date.field"
+                    | "segmented.item"
+                    | "date.calendar.title"
+                    | "date.calendar.weekday"
+                    | "date.calendar.day"
             ) && !path.starts_with("graph.analysis.")
             {
                 continue;
