@@ -54,7 +54,7 @@ pub fn tree(
     // window coordinates itself. Use the same logical units as our hits,
     // including for the root (otherwise winit supplies its buffer size).
     let window = size.to_logical::<f64>(scale);
-    root.set_bounds(AkRect::new(0.0, 0.0, window.width, window.height));
+    root.set_bounds(AkRect::new(0.0, 0.0, window.width.round(), window.height.round()));
     root.set_label(title);
     root.set_children(children.remove(&0).unwrap_or_default());
     out.push((NodeId(0), root));
@@ -286,7 +286,7 @@ mod tests {
             hit.bottom().into(),
         );
         for scale in [2.0, 1.25, 1.0] {
-            let size = winit::dpi::LogicalSize::new(760.0, 700.0).to_physical(scale);
+            let size = winit::dpi::LogicalSize::new(901.0, 641.0).to_physical(scale);
             let update = tree(&nodes, "test", None, size, scale);
             let bounds = |id| {
                 let (_, node) = update.nodes.iter().find(|(n, _)| *n == NodeId(id)).unwrap();
@@ -294,7 +294,7 @@ mod tests {
             };
             assert_eq!(bounds(field.id), Some(expected));
             assert_eq!(bounds(field.id - 1), Some(expected));
-            assert_eq!(bounds(0), Some(AkRect::new(0.0, 0.0, 760.0, 700.0)));
+            assert_eq!(bounds(0), Some(AkRect::new(0.0, 0.0, 901.0, 641.0)));
         }
     }
 
