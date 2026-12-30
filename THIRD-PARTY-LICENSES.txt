@@ -1074,7 +1074,7 @@ Used by: adler2 2.0.1, allocator-api2 0.2.22, anyhow 1.0.105,
   3.0.11, thiserror 1.0.69, thiserror 2.0.24, thiserror-impl 1.0.69,
   thiserror-impl 2.0.24, tinyvec 1.13.3, unicode-ident 1.0.27, utf8-zero
   0.8.1, winnow 1.0.5, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2,
-  zmij 1.0.23, zvariant_utils 4.2.0
+  zmij 1.0.23, zvariant_utils 4.2.1
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3767,8 +3767,8 @@ SOFTWARE.
 
 ------------------------------------------------------------------------
 MIT License
-Used by: zbus 5.19.0, zbus_macros 5.19.0, zbus_names 4.3.5, zbus_xml
-  5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
+Used by: zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.5, zbus_xml
+  5.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
