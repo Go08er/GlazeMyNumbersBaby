@@ -9,7 +9,7 @@ use datecalc::{DateCalculatorState, strings as S};
 use crate::app::{Cx, Msg as AppMsg};
 use crate::edit::TextEdit;
 use crate::gfx::Rect;
-use crate::ui::{Align, BODY, CAPTION, Frame, SMALL, STRONG, id, style};
+use crate::ui::{self, Align, BODY, CAPTION, Frame, SMALL, STRONG, id, style};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
@@ -22,6 +22,9 @@ pub enum Msg {
     /// The cell beginning on this day activated: a day picked, or a month
     /// or a year shown.
     Pick(u8, NaiveDate),
+    Copy {
+        days: bool,
+    },
 }
 
 pub struct DatePage {
@@ -39,6 +42,36 @@ pub struct DatePage {
 
 fn msg(m: Msg) -> AppMsg {
     AppMsg::Date(m)
+}
+
+pub fn is_result(on: ui::Id) -> bool {
+    [
+        id("date-diff-result"),
+        id("date-diff-days"),
+        id("date-result"),
+    ]
+    .contains(&on)
+}
+
+/// Copy the line the menu opened on (DateCalculator.xaml.cs,
+/// OnCopyMenuItemClicked), which can be the total in days.
+pub fn menu(on: ui::Id) -> Option<(ui::Id, Vec<crate::menu::Item>)> {
+    is_result(on).then(|| {
+        let copy = msg(Msg::Copy {
+            days: on == id("date-diff-days"),
+        });
+        (on, vec![("Copy", Some(copy))])
+    })
+}
+
+fn result_line(f: &mut Frame, on: ui::Id, r: Rect, label: &str, live: bool) {
+    f.hit(on, r, ui::Sense::Click, None, true);
+    f.ring_if_focused(on, r, 0.0);
+    if let Some(n) = f.node(on, accesskit::Role::Label, label, r) {
+        n.live = live;
+        n.focusable = true;
+        n.clickable = true;
+    }
 }
 
 fn offset_id(i: usize) -> crate::ui::Id {
@@ -84,6 +117,11 @@ impl DatePage {
 
     pub fn update(&mut self, m: Msg, cx: &mut Cx) {
         match m {
+            Msg::Copy { days } => cx.copy(if days {
+                self.state.str_date_diff_result_in_days()
+            } else {
+                self.state.copy_text()
+            }),
             Msg::DiffMode(diff) => self.state.choose_date_diff_mode(diff),
             Msg::Add(add) => self.state.set_is_add_mode(add),
             Msg::Step(i, d) => {
@@ -377,14 +415,13 @@ impl DatePage {
                 t.fg,
                 Align::Start,
             );
-            if let Some(n) = f.node(
+            result_line(
+                f,
                 id("date-diff-result"),
-                accesskit::Role::Label,
-                self.state.str_date_diff_result_automation_name(),
                 res,
-            ) {
-                n.live = changed;
-            }
+                self.state.str_date_diff_result_automation_name(),
+                changed,
+            );
             y += md::STEP_RESULT_NEXT;
             if !self.state.is_diff_in_days() {
                 let line = Rect::new(col.x, y, col.w, md::SUBRESULT_H);
@@ -394,7 +431,7 @@ impl DatePage {
                 // isn't (DateCalculator.xaml; only the result above is,
                 // :1089), and two live nodes changed in one frame are
                 // told in no particular order (R19-L-03's kind).
-                f.node(id("date-diff-days"), accesskit::Role::Label, days, line);
+                result_line(f, id("date-diff-days"), line, days, false);
             }
         } else {
             self.date_button(
@@ -488,14 +525,13 @@ impl DatePage {
                 color,
                 Align::Start,
             );
-            if let Some(n) = f.node(
+            result_line(
+                f,
                 id("date-result"),
-                accesskit::Role::Label,
-                self.state.str_date_result_automation_name(),
                 res,
-            ) {
-                n.live = changed;
-            }
+                self.state.str_date_result_automation_name(),
+                changed,
+            );
         }
     }
 

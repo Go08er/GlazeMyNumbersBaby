@@ -1952,7 +1952,7 @@ impl App {
             PageKind::Calculator => self.calc.as_ref().and_then(|p| p.menu(on, can_paste)),
             PageKind::Converter => self.conv.as_mut().and_then(|p| p.menu(on, can_paste)),
             PageKind::Graphing => self.graph.as_ref().and_then(|p| p.menu(on)),
-            PageKind::Date => None,
+            PageKind::Date => date::menu(on),
         };
         let Some((on, items)) = found else {
             return false;
@@ -2468,6 +2468,9 @@ impl App {
             accesskit::Action::Click => {
                 if let Some(m) = hit.msg {
                     self.update(el, m);
+                } else if date::is_result(target) {
+                    // AccessKit on Linux offers Click to open the result's menu.
+                    self.open_menu(target, None);
                 } else if self.field(target).is_some() {
                     self.input.focus = Some(target);
                 }

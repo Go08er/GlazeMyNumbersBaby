@@ -17,7 +17,7 @@ pub fn target(hits: &[Hit], id: Id, action: Action) -> Option<&Hit> {
         .rev()
         .find(|h| h.id == id)?;
     let fits = match action {
-        Action::Click => h.msg.is_some() || h.sense == Sense::Text,
+        Action::Click => h.msg.is_some() || h.sense == Sense::Text || crate::date::is_result(id),
         Action::Focus => h.focusable,
         Action::ScrollIntoView => true,
         Action::SetTextSelection | Action::ReplaceSelectedText => h.sense == Sense::Text,
@@ -559,6 +559,30 @@ mod tests {
         assert!(again);
         let (_, _, again) = panel(&mut scrolls, 6, false);
         assert!(!again);
+    }
+
+    #[test]
+    fn date_results_can_be_focused_and_activated() {
+        use crate::date::{DatePage, Msg};
+        let mut page = DatePage::new();
+        let check = |page: &mut DatePage, lines: &[&str]| {
+            let (nodes, hits) = frame_nodes(|f, r| page.view(f, r));
+            for line in lines {
+                let id = crate::ui::id(line);
+                let n = nodes.iter().find(|n| n.id == id).unwrap();
+                assert!(n.focusable && n.clickable, "{line}");
+                assert!(target(&hits, id, Action::Focus).is_some());
+                assert!(target(&hits, id, Action::Click).is_some());
+            }
+        };
+        with_cx(|cx| {
+            let today = chrono::Local::now().date_naive();
+            page.update(Msg::Calendar(Some(1)), cx);
+            page.update(Msg::Pick(1, today + chrono::Duration::days(16)), cx);
+        });
+        check(&mut page, &["date-diff-result", "date-diff-days"]);
+        with_cx(|cx| page.update(Msg::DiffMode(false), cx));
+        check(&mut page, &["date-result"]);
     }
 
     /// R8-M-05: what Linux assistive technology receives, not just the raw

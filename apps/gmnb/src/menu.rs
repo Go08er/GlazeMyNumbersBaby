@@ -193,7 +193,17 @@ fn open(on: &impl IsA<gtk::Widget>, items: Vec<Item>, (x, y): (i32, i32), back: 
         lines.append(&line);
     }
     let on = on.as_ref();
-    menu.set_parent(on);
+    // GtkLabel exposes only links as accessible children. Put the menu
+    // beside the selectable days label so AT-SPI can reach its Copy button.
+    let (anchor, x, y) = if on.is::<gtk::Label>()
+        && let Some(panel) = on.parent()
+        && let Some(p) = on.compute_point(&panel, &gtk::graphene::Point::new(x as f32, y as f32))
+    {
+        (panel, p.x().round() as i32, p.y().round() as i32)
+    } else {
+        (on.clone(), x, y)
+    };
+    menu.set_parent(&anchor);
     menu.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
     let back = back.downgrade();
     menu.connect_closed(move |menu| {

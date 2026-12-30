@@ -298,14 +298,31 @@ fn spin(
     (b, spin, icons, line)
 }
 
+/// Each result has its own Copy, including the total in days below the
+/// difference (DateCalculator.xaml.cs, OnCopyMenuItemClicked).
+fn copy_result<W: IsA<gtk::Widget>>(w: &W, ctx: &Rc<Ctx>, text: fn(&W) -> String) {
+    w.set_focusable(true);
+    let weak = Rc::downgrade(ctx);
+    let copy = crate::a11y::operable(w, "result", "copy", move |w| {
+        if let Some(ctx) = weak.upgrade() {
+            ctx.copy_to_clipboard(&text(w));
+        }
+    });
+    crate::menu::attach(w, move |_| {
+        let copy = copy.clone();
+        vec![("Copy", Some(Rc::new(move || copy.activate(None))))]
+    });
+}
+
 /// A result (DGMNB's 28 px line, shrunk to fit): a readout to a theme's
 /// `display` layer.
-fn result_line() -> Display {
+fn result_line(ctx: &Rc<Ctx>) -> Display {
     let r = Display::line();
     r.set_align_end(r.direction() == gtk::TextDirection::Rtl);
     r.add_css_class("wc-date-result");
     r.set_size_request(-1, md::RESULT_H as i32);
     r.set_hexpand(true);
+    copy_result(&r, ctx, Display::value);
     r
 }
 
@@ -383,11 +400,12 @@ impl DatePage {
         // --- difference mode
         let from = date_button(&texts, &ctx);
         let to = date_button(&texts, &ctx);
-        let diff_result = result_line();
+        let diff_result = result_line(&ctx);
         let diff_days = gtk::Label::new(None);
         diff_days.set_xalign(0.0);
         diff_days.add_css_class("wc-subresult");
         diff_days.set_selectable(true);
+        copy_result(&diff_days, &ctx, |label| label.text().to_string());
         diff_days.set_size_request(-1, md::SUBRESULT_H as i32);
 
         let diff_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -507,7 +525,7 @@ impl DatePage {
             md::STEP_OFFSETS_LABEL - md::OFFSET_LINE_TOP - md::OFFSET_LINE_H,
         );
         let step_icons: Vec<PathIcon> = yi.into_iter().chain(mi).chain(di).collect();
-        let date_result = result_line();
+        let date_result = result_line(&ctx);
 
         let add_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let start_caption = section_label(S::ADD_SUBTRACT_FROM_HEADER, &texts);

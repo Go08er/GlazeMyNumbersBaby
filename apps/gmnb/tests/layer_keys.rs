@@ -1266,6 +1266,25 @@ fn enter_calculates_at_a_radio_button_and_a_docked_tab() {
     );
 }
 
+#[test]
+fn date_result_offers_copy_by_pointer_and_keys() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no GMNB_TEST_WAYLAND_DISPLAY or DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let copy = "wait:300;menu;menuline:Copy;wait:300;menu;focused";
+    let err = lists_after(
+        &display,
+        "date",
+        &format!("rightclick:wc-date-result;{copy};focuskeys:{{menu}};{copy};quit"),
+    );
+    assert_eq!(
+        told(&err, &["menu", "focus"]),
+        ["Copy", "none", "GmnbDisplay"].repeat(2),
+        "{err}"
+    );
+}
+
 /// A right click on a base's row doesn't focus it, as a button's upstream:
 /// its menu gives the focus back to what had it. The Menu key's gives it
 /// back to the row. A list's item is focused by a right click (WinUI's
