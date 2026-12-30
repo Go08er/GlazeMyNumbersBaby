@@ -303,6 +303,8 @@ struct Gfx {
 #[derive(Clone, Copy)]
 enum Drag {
     Control(ui::Id, f32, f32),
+    /// A click selects the number, a drag starts at this press instead.
+    Number(ui::Id, f32),
     /// Keep the same point of the thumb under the pointer, even after
     /// dragging out of the window and back.
     Thumb {
@@ -1456,6 +1458,9 @@ impl App {
                     .filter(|e| clicks == 3 || (first && e.number))
                 {
                     e.select_all();
+                    if clicks != 3 {
+                        self.drag = Some(Drag::Number(hit.id, x));
+                    }
                 } else {
                     self.click_field(hit.id, x, hit.rect, shift, clicks == 2, first);
                     self.drag = Some(Drag::Control(hit.id, x, y));
@@ -1513,6 +1518,20 @@ impl App {
             if let Some(hit) = self.hits.iter().find(|h| h.sense == Sense::Scrollbar(view)) {
                 let top = y - hit.full.y - grab;
                 self.scroll_set(view, |s| s.dragged_to(top));
+            }
+        } else if let Some(Drag::Number(id, start)) = self.drag {
+            if let Some(r) = self.hits.iter().find(|h| h.id == id).map(|h| h.rect) {
+                self.click_field(id, start, r, false, false, true);
+                self.click_field(id, x, r, true, false, false);
+                if let Some(e) = self.field(id) {
+                    if e.has_selection() {
+                        self.drag = Some(Drag::Control(id, x, y));
+                    } else {
+                        // A little motion within the same digit is still a click.
+                        e.select_all();
+                    }
+                }
+                self.redraw();
             }
         } else if let Some(Drag::Control(id, x0, y0)) = self.drag {
             if self.field(id).is_some() {
