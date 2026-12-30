@@ -3477,6 +3477,7 @@ pub(crate) fn draw_settings(
     );
     let sid2 = id("accent-switch");
     if accent_ok {
+        f.ring_if_focused(sid2, sw, ctl::SWITCH_H / 2.0);
         f.hit(
             sid2,
             row,

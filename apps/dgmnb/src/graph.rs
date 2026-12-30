@@ -1375,6 +1375,7 @@ impl GraphPage {
             if f.hovered(swid) {
                 f.cv.rounded(sw, mg::SWATCH_HOVER_RADIUS, t.hover);
             }
+            f.ring_if_focused(swid, sw, mg::SWATCH_HOVER_RADIUS);
             f.hit(swid, sw, Sense::Click, Some(msg(Msg::Toggle(eid))), true);
             if let Some(n) = f.node(swid, accesskit::Role::Button, "Show or hide", sw) {
                 n.toggled = Some(enabled);
@@ -2106,6 +2107,7 @@ impl GraphPage {
         if !controls {
             return;
         }
+        f.ring_if_focused(canvas_id(), r, mg::CANVAS_RADIUS);
         f.hit(canvas_id(), r, Sense::Drag, None, true);
         if let Some(n) = f.node(canvas_id(), accesskit::Role::Image, "Graph", r) {
             n.focusable = true;
@@ -2349,6 +2351,7 @@ impl GraphPage {
                         f.cv.rounded_border(b, 17.0, t.fg, 2.0);
                     }
                     f.cv.circle(b.cx(), b.cy(), 11.0, *c);
+                    f.ring_if_focused(cid, b, b.w / 2.0);
                     f.hit(cid, b, Sense::Click, Some(msg(Msg::Color(eid, i))), true);
                     if let Some(n) = f.node(
                         cid,
@@ -2510,6 +2513,37 @@ mod tests {
     use super::*;
     use crate::text::Ink;
     use appcore::metrics::controls as ctl;
+
+    #[test]
+    fn the_curve_toggle_shows_keyboard_focus() {
+        let mut g = GraphPage::for_test(session::from_list("x"));
+        let swatch = id(("swatch", g.rows[0].id));
+        let mut paint = |focus_visible| {
+            let mut pm = tiny_skia::Pixmap::new(360, 600).unwrap();
+            let input = ui::Input {
+                focus: Some(swatch),
+                focus_visible,
+                ..Default::default()
+            };
+            let mut text = crate::text::Text::new();
+            let mut icons = ui::Icons::default();
+            let mut scrolls = std::collections::HashMap::new();
+            let mut f = Frame::new(
+                crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+                &mut text,
+                &mut icons,
+                crate::theme::Theme::new(false, None),
+                &input,
+                &mut scrolls,
+                false,
+            );
+            g.view(&mut f, Rect::new(0.0, 46.0, 360.0, 554.0));
+            let sw = f.hits.iter().find(|h| h.id == swatch).unwrap().full;
+            drop(f);
+            pm.pixel(sw.x as u32 - 1, sw.cy() as u32).unwrap()
+        };
+        assert_ne!(paint(false), paint(true));
+    }
 
     #[test]
     fn all_graph_fields_mark_cuts() {
