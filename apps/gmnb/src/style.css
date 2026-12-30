@@ -5316,6 +5316,12 @@ window.gmnb.own-card list.boxed-list {
 }
 /* end surface */
 
+/* As much space above a grid of tiles as between its rows, when the
+   same group has a card above it. */
+window.gmnb list.boxed-list + box.wc-option-row {
+  margin-top: 10px;
+}
+
 /* text card.heading preferencesgroup+box.header+label.heading scope=window.gmnb.own-card */
 window.gmnb.own-card preferencesgroup box.header label.heading {
   color: var(--gmnb-card-heading-color);
