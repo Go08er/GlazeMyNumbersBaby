@@ -432,3 +432,21 @@ fn a_strip_that_lacks_nothing_has_no_mark() {
     }
     assert!(marked.is_empty(), "{marked:#?}");
 }
+
+/// A crossing close to x = 0 goes up and down beside it. Letting a
+/// possible touch at the edge stand for a whole cell marked an empty
+/// rectangle over forty pixels wide at the bottom of this view.
+#[test]
+fn a_nearby_turn_does_not_leave_a_whole_cell_unknown() {
+    let y = 133.7209302;
+    let vp = Viewport::new(-100.0, 100.0, -y, y, 516.0, 690.0);
+    let mut g = Graph::new();
+    let id = g.add_equation("2*x*(x-0.2)*(x-0.5)>=0.0002*sin(y)");
+    let p = g.plot(&vp).remove(0).plot;
+    let q = Point::new(-8.0, -130.0);
+    assert_eq!(g.compiled(id).unwrap().contains(q.x, q.y), Some(false));
+    assert!(!is_in(&p.unknown, q));
+    assert!(!is_in(&p.guess.unclear, q));
+    assert!(!is_in(&p.fill, q));
+    assert!(!p.curves.is_empty());
+}

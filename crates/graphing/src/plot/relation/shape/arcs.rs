@@ -1651,8 +1651,41 @@ impl<'a> Tracer<'a> {
             k != self.condition && !c.holds_on(&beside)
         };
         self.probe.enclose(&beside).dec < Dec::Dac
-            || condition.may_turn_beside(&arc.rect, arc.along)
+            || condition.may_turn_beside(&arc.rect, arc.along) && !self.monotone_halves(arc)
             || self.all.iter().enumerate().any(stops)
+    }
+
+    /// A wide cell can lose the sign of the slope as soon as it is
+    /// extended past its edge. Divide it once across the curve. If the
+    /// slope keeps its strict sign on both halves and just beyond each,
+    /// the curve cannot turn back at the edge. The pieces already drawn
+    /// and the points they share with the neighbours stay as they are.
+    fn monotone_halves(&self, arc: &Arc) -> bool {
+        let across = other(arc.along);
+        let span = extent(&arc.rect, across);
+        let mid = span.mid();
+        let cost = self.probe.costs.gradient;
+        if self.all.len() != 1
+            || arc.by_across.contains_zero()
+            || span.width() <= SMALL_PX * self.scale.per_px(across)
+            || !(span.lo() < mid && mid < span.hi())
+            || !self.probe.budget.has(2 * cost + self.probe.costs.enclosure)
+        {
+            return false;
+        }
+        let halves = [Interval::new(span.lo(), mid), Interval::new(mid, span.hi())];
+        halves.into_iter().all(|half| {
+            let r = rect(across, half, extent(&arc.rect, arc.along)).and_beside();
+            let beyond = extent(&r, across);
+            if !(beyond.lo() < half.lo() && beyond.hi() > half.hi()) {
+                return false;
+            }
+            self.probe.budget.spend(cost);
+            self.probe.condition.field.gradient(&r).is_some_and(|g| {
+                let slope = turned(g, arc.along).1;
+                if arc.rises { slope.gt0() } else { slope.lt0() }
+            })
+        })
     }
 
     /// Draws the side of an arc's cell that F is 0 all along, if it is.
