@@ -295,7 +295,7 @@ impl GraphPage {
     /// now and lists it again as it was).
     fn equations_reread(&mut self) {
         for row in &mut self.rows {
-            row.line = session::EquationLine::new(&self.graph, row.id);
+            session::EquationLine::refresh(&mut row.line, &self.graph, row.id);
         }
         self.graph_changed();
         self.sync_vars();
@@ -568,7 +568,7 @@ impl GraphPage {
             // Every text on the way, each key typed: a slider the text
             // stops using for a while is remembered (Graph::refresh).
             self.graph_mut().set_equation_text(id, &text);
-            self.rows[i].line = session::EquationLine::new(&self.graph, id);
+            session::EquationLine::refresh(&mut self.rows[i].line, &self.graph, id);
             self.graph_changed();
             self.sync_vars();
             self.analysis_inputs_changed();

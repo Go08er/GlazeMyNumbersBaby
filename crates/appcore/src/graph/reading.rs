@@ -121,6 +121,19 @@ pub struct EquationLine {
 }
 
 impl EquationLine {
+    /// A graph refresh (for example the angle unit changing) need not
+    /// discard visited notes. Errors can change without a text edit.
+    pub fn refresh(line: &mut Option<Self>, graph: &Graph, id: EquationId) {
+        if let Some(source) = line.as_ref().and_then(|l| l.source.as_ref())
+            && graph.text(id) == Some(source.eq.text())
+            && graph.parse_options() == source.eq.parse_options()
+            && graph.error(id).is_none()
+        {
+            return;
+        }
+        *line = Self::new(graph, id);
+    }
+
     pub fn new(graph: &Graph, id: EquationId) -> Option<Self> {
         if let Some(error) = graph.error(id) {
             let mut full = error.message().to_string();
@@ -663,6 +676,18 @@ mod tests {
                 line("1/0 500", lang).full,
                 "Read as 1/(0500). Or type 1/0 (500)"
             );
+            for (input, quote, offer) in [
+                ("1 000/2 500", "000/(2500)", "000/2 (500)"),
+                ("a_sin/2 500", "sin/(2500)", "sin/2 (500)"),
+            ] {
+                let opts = new_graph(lang).parse_options();
+                let eq = Equation::parse_with(input, opts).unwrap();
+                let source = Source::new(&eq);
+                let part = 2..source.text.len();
+                assert!(!source.valid(part.clone(), quote, Meaning::Original(&source)));
+                let other = input.replace("2 500", "2\t500");
+                assert!(source.offer(part, &other, offer.into(), None).is_none());
+            }
         }
     }
 
@@ -921,5 +946,26 @@ mod tests {
             line.fit(0, |_| true);
             assert_eq!(READS.get(), 0);
         }
+    }
+
+    #[test]
+    fn a_refresh_keeps_visited_notes_only_for_the_same_text_and_options() {
+        let text = "1 000+max(1,2)";
+        let mut graph = new_graph(',');
+        let id = graph.add_equation(text);
+        let mut cached = Some(line(text, ','));
+        cached.as_mut().unwrap().fit(text.len(), |_| true);
+        READS.set(0);
+        EquationLine::refresh(&mut cached, &graph, id);
+        cached.as_mut().unwrap().fit(0, |_| true);
+        assert_eq!(READS.get(), 0);
+        assert!(cached.as_ref().unwrap().full.contains("Try max((1,2))"));
+        let mut point = new_graph('.');
+        let id = point.add_equation(text);
+        EquationLine::refresh(&mut cached, &point, id);
+        assert_eq!(cached.as_ref().unwrap().full, "Read as 1000. For a product type 1*000");
+        point.set_equation_text(id, "x");
+        EquationLine::refresh(&mut cached, &point, id);
+        assert!(cached.is_none());
     }
 }

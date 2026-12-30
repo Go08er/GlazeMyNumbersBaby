@@ -61,9 +61,8 @@ struct Row {
 
 impl Row {
     fn show_line(&self, graph: &Graph) {
-        let line = session::EquationLine::new(graph, self.id);
-        let visible = line.is_some();
-        self.line.replace(line);
+        session::EquationLine::refresh(&mut self.line.borrow_mut(), graph, self.id);
+        let visible = self.line.borrow().is_some();
         self.message.set_visible(visible);
         self.message.set_css_classes(&[
             "wc-eq-message",
