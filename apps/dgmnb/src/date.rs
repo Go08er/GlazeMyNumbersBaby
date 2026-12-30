@@ -351,8 +351,13 @@ impl DatePage {
         let col = Rect::new(col.x, col.y, col.w.min(md::MAX_WIDTH), col.h);
         let diff = self.state.is_date_diff_mode();
         let sid = id("dates");
+        // Keep the thumb beyond both the result and the step buttons.
+        let view = Rect {
+            w: col.w + md::MARGIN_X,
+            ..col
+        };
         let off = if f.text_scale > 1.0 {
-            f.scroll_begin(sid, col, "Date calculation")
+            f.scroll_begin(sid, view, "Date calculation")
         } else {
             0.0
         };
@@ -548,7 +553,7 @@ impl DatePage {
             y += res.h;
         }
         if f.text_scale > 1.0 {
-            f.scroll_end(sid, col, y + off - col.y);
+            f.scroll_end(sid, view, y + off - col.y);
         }
     }
 
