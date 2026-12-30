@@ -514,16 +514,13 @@ impl Hub {
                     hub.apply(false);
                 }
             });
-            // A DPI change leaves the theme's inputs alone. Let GTK finish
-            // updating fonts before changing CSS and notifying widgets.
+            // DPI changes only the host style. Publishing queues layout
+            // without writing the GTK setting or asking the theme again.
             let weak = Rc::downgrade(&hub);
             settings.connect_gtk_xft_dpi_notify(move |_| {
-                let weak = weak.clone();
-                glib::idle_add_local_once(move || {
-                    if let Some(hub) = weak.upgrade() {
-                        hub.publish(false);
-                    }
-                });
+                if let Some(hub) = weak.upgrade() {
+                    hub.publish(false);
+                }
             });
             // The desktop turning its event sounds off turns GMNB's off.
             let weak = Rc::downgrade(&hub);
