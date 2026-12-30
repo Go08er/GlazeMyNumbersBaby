@@ -2054,7 +2054,8 @@ impl GraphPage {
         } else {
             self.jobs.left_out(&vp)
         };
-        let key = self.key_to_plots(f, r, &left_out, &colors);
+        let tools = controls.then_some((tb.x - r.x, tb.bottom() - r.y, false));
+        let key = self.key_to_plots(f, r, &left_out, &colors, tools);
         // Trace.
         if let Some((eid, tp)) = &self.trace {
             let color = colors
@@ -2084,7 +2085,6 @@ impl GraphPage {
             f.cv.circle(sx, sy, rad + mg::TRACE_HALO_GROW, t.surface);
             f.cv.circle(sx, sy, rad, color);
             let text = tp.text();
-            let tools = controls.then_some((tb.x - r.x, tb.bottom() - r.y, false));
             let (line, [bx, by, bw, bh]) =
                 session::trace_bubble((sx - r.x, sy - r.y), (r.w, r.h), tools, key, |room| {
                     let line =
@@ -2210,6 +2210,7 @@ impl GraphPage {
         r: Rect,
         left_out: &LeftOut,
         colors: &[(EquationId, Color)],
+        tools: Option<(f32, f32, bool)>,
     ) -> Option<[f32; 4]> {
         if left_out.is_empty() {
             return None;
@@ -2223,7 +2224,7 @@ impl GraphPage {
             let note = left_out.quick_note();
             let text = f.layout(note, SMALL);
             let mut area = r;
-            let key = session::KeyLayout::new(1, 0, text.width, (r.w, r.h), point);
+            let key = session::KeyLayout::new(1, 0, text.width, (r.w, r.h), tools, point);
             if let Some(key) = &key {
                 let [x, y, w, h] = key.bubble;
                 area = Rect::new(r.x + x, r.y + y, w, h);
@@ -2243,7 +2244,7 @@ impl GraphPage {
             .collect();
         let words = rows.iter().map(|row| row.2.width).fold(0.0, f32::max);
         let equations = rows.first().map_or(0, |row| row.1.len());
-        let key = session::KeyLayout::new(rows.len(), equations, words, (r.w, r.h), point);
+        let key = session::KeyLayout::new(rows.len(), equations, words, (r.w, r.h), tools, point);
         // (Where there is no room for it, it is still told.)
         let mut bubble = r;
         if let Some(key) = &key {

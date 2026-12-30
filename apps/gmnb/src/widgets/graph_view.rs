@@ -1141,7 +1141,14 @@ impl GraphView {
         } else {
             imp.jobs.borrow().left_out(&vp)
         };
-        let key = self.draw_key(s, &style, &look, &paths, &left_out);
+        // The sibling above the graph is the toolbar. A copy omits it.
+        let tools = self.next_sibling().filter(|_| on_screen).and_then(|tools| {
+            let b = tools.compute_bounds(self)?;
+            let left = self.direction() == gtk::TextDirection::Rtl;
+            let edge = if left { b.x() + b.width() } else { b.x() };
+            Some((edge, b.y() + b.height(), left))
+        });
+        let key = self.draw_key(s, &style, &look, &paths, &left_out, tools);
         let key_at = key.as_ref().map(|(key, _)| key.bubble);
         if on_screen {
             imp.key.replace(key);
@@ -1194,13 +1201,6 @@ impl GraphView {
 
             let bubble = &look.bubble;
             let text = tp.text();
-            // The sibling above the graph is the toolbar. A copy omits it.
-            let tools = self.next_sibling().filter(|_| on_screen).and_then(|tools| {
-                let b = tools.compute_bounds(self)?;
-                let left = self.direction() == gtk::TextDirection::Rtl;
-                let edge = if left { b.x() + b.width() } else { b.x() };
-                Some((edge, b.y() + b.height(), left))
-            });
             let ((layout, tw), [bx, by, bw, bh]) =
                 appcore::graph::trace_bubble((sx, sy), (w, h), tools, key_at, |room| {
                     let layout = self.label_layout(&text, &bubble.font);
@@ -1490,6 +1490,7 @@ impl GraphView {
         look: &Look,
         paths: &Paths,
         left_out: &LeftOut,
+        tools: Option<(f32, f32, bool)>,
     ) -> Option<(KeyLayout, Vec<Known>)> {
         let bubble = &look.key;
         let point = self
@@ -1505,7 +1506,7 @@ impl GraphView {
             }
             let text = self.label_layout(note, &bubble.font);
             let canvas = (self.width() as f32, self.height() as f32);
-            let key = KeyLayout::new(1, 0, layout_width(&text), canvas, point)?;
+            let key = KeyLayout::new(1, 0, layout_width(&text), canvas, tools, point)?;
             let [x, y, w, h] = key.bubble;
             bubble.draw(s, &graphene::Rect::new(x, y, w, h));
             let base = (key.middle(0) + self.cap(&bubble.font) / 2.0).round();
@@ -1522,7 +1523,7 @@ impl GraphView {
         let equations = rows.first()?.1.len();
         let words = rows.iter().map(|r| layout_width(&r.2)).fold(0.0, f32::max);
         let canvas = (self.width() as f32, self.height() as f32);
-        let key = KeyLayout::new(rows.len(), equations, words, canvas, point)?;
+        let key = KeyLayout::new(rows.len(), equations, words, canvas, tools, point)?;
         let [x, y, w, h] = key.bubble;
         bubble.draw(s, &graphene::Rect::new(x, y, w, h));
         let cap = self.cap(&bubble.font);
