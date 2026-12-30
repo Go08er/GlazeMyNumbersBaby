@@ -1148,19 +1148,14 @@ impl CalculatorPage {
             .unwrap_or_else(|| self.display.clone().upcast())
     }
 
-    /// A History or Memory item was recalled: the sheet closes, its opener
-    /// getting the focus, or the result has it. (Upstream's
-    /// OnHistoryItemClicked, Calculator.xaml.cs:706-712, hides the flyout
-    /// and focuses the calculator itself. The flyout is closed only after
-    /// that, as its content unloads (WinUI's FlyoutBase_partial.cpp:
-    /// 2327-2336), and HistoryFlyout_Closed, :679-688, focuses the History
-    /// button.)
+    /// After a recall, focus the result *after* closing the sheet. Doing
+    /// this in the opposite order (Calculator.xaml.cs:706-712, 679-688)
+    /// leaves Enter on the button that opens it again.
     fn recalled(&self) {
         if self.sheet.is_open() {
             self.sheet.set_open(false);
-        } else {
-            self.focus_on(&self.display);
         }
+        self.focus_on(&self.display);
     }
 
     /// Upstream's UpdatePanelViewState (Calculator.xaml.cs:202-206): its

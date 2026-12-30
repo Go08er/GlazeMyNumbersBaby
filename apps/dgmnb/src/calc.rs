@@ -506,10 +506,7 @@ impl CalcPage {
     /// History button or M▾, whichever opens the list it showed, as
     /// upstream's as its flyouts close (HistoryFlyout_Closed,
     /// OnMemoryFlyoutClosed, Calculator.xaml.cs:679-688, 806-820),
-    /// whatever had it before; after a History item is picked too, whose
-    /// OnHistoryItemClicked (:706-712) focuses the calculator itself, but
-    /// before the flyout is closed (WinUI's FlyoutBase_partial.cpp:
-    /// 2327-2336). M▾ is off while the memory is empty: M+.
+    /// except for a recall. M▾ is off while the memory is empty: M+.
     fn sheet_opener(&self) -> ui::Id {
         if self.tab == Tab::History && self.vm.mode() != CalcMode::Programmer {
             id(("hdr", HISTORY_BUTTON))
@@ -603,9 +600,15 @@ impl CalcPage {
     }
 
     pub fn update(&mut self, m: Msg, cx: &mut Cx) {
+        let recall = matches!(m, Msg::HistoryRecall(_) | Msg::Memory(MemOp::Recall, _));
         let before = self.before(*cx.focus);
         self.update_page(m, cx);
         self.follow(before, cx);
+        // The result keeps the focus after a recall, even when the sheet
+        // closed or the history grew. Enter continues the calculation.
+        if recall {
+            *cx.focus = Some(result());
+        }
     }
 
     /// Closes the open flyout or sheet (Escape); false if none is open.
@@ -718,7 +721,6 @@ impl CalcPage {
                 if !cx.wide {
                     self.popup = None;
                 }
-                *cx.focus = Some(result());
             }
             Msg::HistoryCopy(i) => {
                 if let Some(h) = self.vm.history().get(i) {
@@ -735,11 +737,8 @@ impl CalcPage {
                     MemOp::Clear => self.vm.memory_clear(i),
                 }
                 self.after_press();
-                if op == MemOp::Recall {
-                    if !cx.wide {
-                        self.popup = None;
-                    }
-                    *cx.focus = Some(result());
+                if op == MemOp::Recall && !cx.wide {
+                    self.popup = None;
                 }
             }
             // The list's own key, not the keypad's MC: it clears in an
@@ -2485,12 +2484,15 @@ mod tests {
                 Tab::History => Msg::HistoryRecall(0),
                 Tab::Memory => Msg::Memory(MemOp::Recall, 0),
             };
-            for close in [Msg::Popup(None), Msg::OpenPanel(list), recall] {
+            for close in [Msg::Popup(None), Msg::OpenPanel(list)] {
                 with_cx(false, |cx| p.update(Msg::OpenPanel(list), cx));
                 assert!(p.sheet_open());
                 let to = focus_after(&mut p, seven, false, close.clone());
                 assert_eq!(to, Some(opener), "{close:?}");
             }
+            with_cx(false, |cx| p.update(Msg::OpenPanel(list), cx));
+            assert_eq!(focus_after(&mut p, row, false, recall), Some(result()));
+            assert!(!p.sheet_open());
         }
         with_cx(false, |cx| p.update(Msg::OpenPanel(Tab::Memory), cx));
         let to = focus_after(&mut p, seven, false, Msg::Memory(MemOp::Clear, 0));
