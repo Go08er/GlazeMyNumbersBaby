@@ -231,9 +231,15 @@ pub fn plain(s: &str) -> String {
     appcore::keys::plain_label(s)
 }
 
+pub struct Toast {
+    text: &'static str,
+    until: Instant,
+    copied: bool,
+}
+
 /// Services pages can use while handling a message.
 pub struct Cx<'a> {
-    pub toasts: &'a mut Vec<(String, Instant)>,
+    pub toasts: &'a mut Vec<Toast>,
     pub clipboard: Option<&'a Clipboard>,
     pub wide: bool,
     /// Move keyboard focus (e.g. to a new equation field).
@@ -245,27 +251,35 @@ pub struct Cx<'a> {
 }
 
 impl Cx<'_> {
-    pub fn toast(&mut self, text: &str) {
-        self.toasts.retain(|t| t.0 != text);
+    pub fn toast(&mut self, text: &'static str) {
+        self.show_toast(text, false);
+    }
+
+    fn show_toast(&mut self, text: &'static str, copied: bool) {
         self.toasts
-            .push((text.to_string(), Instant::now() + Duration::from_secs(2)));
+            .retain(|t| t.text != text && !(copied && t.copied));
+        self.toasts.push(Toast {
+            text,
+            until: Instant::now() + Duration::from_secs(2),
+            copied,
+        });
     }
 
     pub fn copy(&mut self, text: &str) {
         match self.clipboard {
             Some(c) => {
                 c.copy_text(text);
-                self.toast("Copied to clipboard");
+                self.show_toast("Copied to clipboard", true);
             }
             None => self.toast("The clipboard isn't available"),
         }
     }
 
-    pub fn copy_png(&mut self, png: Vec<u8>, what: &str) {
+    pub fn copy_png(&mut self, png: Vec<u8>, what: &'static str) {
         match self.clipboard {
             Some(c) => {
                 c.copy_png(png);
-                self.toast(what);
+                self.show_toast(what, true);
             }
             None => self.toast("The clipboard isn't available"),
         }
@@ -339,7 +353,7 @@ pub struct App {
     menu: Option<Menu>,
     /// The access keys, and whether their hints show.
     access: AccessKeys,
-    toasts: Vec<(String, Instant)>,
+    toasts: Vec<Toast>,
     dev: Dev,
 }
 
@@ -962,7 +976,7 @@ impl App {
             }
         }
         // Toasts.
-        if let Some((msg, _)) = self.toasts.last() {
+        if let Some(msg) = self.toasts.last().map(|t| t.text) {
             let line = f.layout(msg, BODY);
             let tw = line.width + mtoast::PAD_X * 2.0;
             let r = Rect::new((w - tw) / 2.0, h - mtoast::BOTTOM, tw, mtoast::MIN_HEIGHT);
@@ -971,6 +985,7 @@ impl App {
             if let Some(n) = f.node(id("toast"), accesskit::Role::Status, msg, r) {
                 n.live = true;
             }
+            f.hit(id("toast"), r, Sense::Click, None, false);
         }
         (std::mem::take(&mut f.hits), f.take_nodes(), f.again)
     }
@@ -1330,7 +1345,31 @@ impl App {
         })
     }
 
+    /// A press on a message closes just that message and stops there.
+    /// Only a copy confirmation goes away on the next action elsewhere.
+    fn dismiss_toasts(&mut self, press: Option<(f32, f32)>) -> bool {
+        let Some(shown) = self.toasts.last() else {
+            return false;
+        };
+        let on_message = self
+            .hits
+            .last()
+            .zip(press)
+            .is_some_and(|(h, (x, y))| h.id == id("toast") && h.rect.contains(x, y));
+        if on_message || shown.copied {
+            self.toasts.pop();
+            // Drop its hit now too, before the next frame.
+            self.hits.pop_if(|h| h.id == id("toast"));
+            self.redraw();
+        }
+        self.toasts.retain(|t| !t.copied);
+        on_message
+    }
+
     fn pointer_pressed(&mut self, el: &ActiveEventLoop, x: f32, y: f32) {
+        if self.dismiss_toasts(Some((x, y))) {
+            return;
+        }
         self.input.focus_visible = false;
         if let Some(d) = self.resize_dir(x, y)
             && let Some(g) = &self.gfx
@@ -1636,6 +1675,7 @@ impl App {
                 self.input.composing = Some(ui::Composition { field, text });
             }
             (Ime::Commit(text), Some(field)) => {
+                self.dismiss_toasts(None);
                 if let Some(e) = self.field(field) {
                     e.insert(&text);
                     self.field_changed(field);
@@ -2644,7 +2684,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.redraw();
         }
         let before = self.toasts.len();
-        self.toasts.retain(|t| t.1 > now);
+        self.toasts.retain(|t| t.until > now);
         if self.toasts.len() != before {
             self.redraw();
         }
@@ -2719,6 +2759,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             if let Some(keys) = self.dev.keys.take() {
                 for kp in input::parse_key_script(&keys) {
+                    self.dismiss_toasts(None);
                     let text = kp.text().map(String::from);
                     self.key_press(el, kp, text);
                     self.key_release(&kp);
@@ -2734,7 +2775,7 @@ impl ApplicationHandler<UserEvent> for App {
         let next = self
             .toasts
             .iter()
-            .map(|t| t.1)
+            .map(|t| t.until)
             .chain(self.dev.deadline)
             .chain(self.dev.autoclose)
             .chain(self.graph.as_ref().and_then(GraphPage::deadline))
@@ -2863,6 +2904,12 @@ impl ApplicationHandler<UserEvent> for App {
                 let Some((x, y)) = self.input.pointer else {
                     return;
                 };
+                if state == ElementState::Pressed
+                    && button != MouseButton::Left
+                    && self.dismiss_toasts(Some((x, y)))
+                {
+                    return;
+                }
                 match (button, state) {
                     (MouseButton::Left, ElementState::Pressed) => self.pointer_pressed(el, x, y),
                     (MouseButton::Left, ElementState::Released) => self.pointer_released(el),
@@ -2937,6 +2984,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
+                if pressed {
+                    self.dismiss_toasts(None);
+                }
                 if event.logical_key == WKey::Named(NamedKey::Alt) {
                     if pressed && !event.repeat {
                         // The modifiers held besides, whether Alt is among

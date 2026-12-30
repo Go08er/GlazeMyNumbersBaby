@@ -123,6 +123,18 @@ fn a_click_replaces_the_date_offset() {
     }
 }
 
+#[test]
+fn a_click_on_the_copy_message_does_not_key_zero() {
+    let Some(display) = display() else {
+        eprintln!("skipped: no DGMNB_TEST_WAYLAND_DISPLAY");
+        return;
+    };
+    let more = [("DGMNB_MODE", "standard"), ("DGMNB_CLICK_AFTER", "136,562")];
+    let boxes = texts(&display, "360x600", "", "75{ctrl+c}", "copy", &more);
+    assert!(boxes.iter().any(|b| b["text"] == "75"), "{boxes:?}");
+    assert!(!boxes.iter().any(|b| b["text"] == "Copied to clipboard"));
+}
+
 /// A key that moves the focus to an equation out of view brings it into
 /// view: Enter, on to the next one; and Alt+3, whose first equation has the
 /// focus, with the list at its end, whether another page or the same one
