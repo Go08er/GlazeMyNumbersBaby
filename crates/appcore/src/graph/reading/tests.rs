@@ -37,22 +37,73 @@ fn the_entire_edited_equation_must_have_the_intended_tree() {
     // A decimal point forces a join. A non-grouping gap forces the
     // implicit product, including its original precedence.
     for (language, original, wanted, good, bad) in [
-        (',', "min 1 000,5", "min 1000.5", "min((1000,5))", "min(1000,5)"),
-        (',', "log 2 500,8", "log 2500.8", "log((2500,8))", "log(2500,8)"),
-        ('.', "sin -2 500", "sin -2\t500", "sin -2 (500)", "sin -2*500"),
-        (',', "min(sin² 1,5x)", "min(sin² 1.5x)", "min(sin²((1,5)x))", "min(sin² (1,5)x)"),
-        (',', "min(sin -1,5x²)", "min(sin -1.5x²)", "min(sin -(1,5)x²)", "min(sin -+(1,5)x²)"),
-        (',', "max(1,2 345)", "max(1.2*345)", "max((1,2) 345)", "max((1,2345))"),
-        (',', "min(log 2,8)+min(1,5)", "min(log 2.8)+min(1,5)",
-            "min(log((2,8)))+min(1,5)", "min(log (2,8))+min(1,5)"),
-        ('.', "y=1/2 500x", "y=1/2\t500x", "y=1/2 (500)x", "y=1/(2*500x)"),
+        (
+            ',',
+            "min 1 000,5",
+            "min 1000.5",
+            "min((1000,5))",
+            "min(1000,5)",
+        ),
+        (
+            ',',
+            "log 2 500,8",
+            "log 2500.8",
+            "log((2500,8))",
+            "log(2500,8)",
+        ),
+        (
+            '.',
+            "sin -2 500",
+            "sin -2\t500",
+            "sin -2 (500)",
+            "sin -2*500",
+        ),
+        (
+            ',',
+            "min(sin² 1,5x)",
+            "min(sin² 1.5x)",
+            "min(sin²((1,5)x))",
+            "min(sin² (1,5)x)",
+        ),
+        (
+            ',',
+            "min(sin -1,5x²)",
+            "min(sin -1.5x²)",
+            "min(sin -(1,5)x²)",
+            "min(sin -+(1,5)x²)",
+        ),
+        (
+            ',',
+            "max(1,2 345)",
+            "max(1.2*345)",
+            "max((1,2) 345)",
+            "max((1,2345))",
+        ),
+        (
+            ',',
+            "min(log 2,8)+min(1,5)",
+            "min(log 2.8)+min(1,5)",
+            "min(log((2,8)))+min(1,5)",
+            "min(log (2,8))+min(1,5)",
+        ),
+        (
+            '.',
+            "y=1/2 500x",
+            "y=1/2\t500x",
+            "y=1/2 (500)x",
+            "y=1/(2*500x)",
+        ),
     ] {
         let opts = new_graph(language).parse_options();
         let text: Vec<_> = original.chars().collect();
         for (shown, ok) in [(good, true), (bad, false)] {
             let expected = parse_input(wanted, opts).unwrap();
             let target = Meaning::Alternative(&expected);
-            assert_eq!(checked(&text, opts, 0..text.len(), shown, target), ok, "{shown}");
+            assert_eq!(
+                checked(&text, opts, 0..text.len(), shown, target),
+                ok,
+                "{shown}"
+            );
         }
     }
     assert!(!line("root(8,5,3)+", ',').full.contains("root("));
@@ -128,8 +179,16 @@ fn an_offer_can_fit_when_the_reading_does_not() {
 fn a_mixed_spelling_explains_two_arguments_even_for_a_fixed_pair() {
     for (lang, input, message) in [
         ('.', "log(1,234.5)", "Read as log(1;234.5). Try log(1234.5)"),
-        (',', "log(1.234,5)", "Read as log(1,234;5). Try log((1234,5))"),
-        (',', "log(1,234.5)", "Read as log(1;234,5). Try log((1234,5))"),
+        (
+            ',',
+            "log(1.234,5)",
+            "Read as log(1,234;5). Try log((1234,5))",
+        ),
+        (
+            ',',
+            "log(1,234.5)",
+            "Read as log(1;234,5). Try log((1234,5))",
+        ),
         ('.', "root(1,234.5)", "Read as root(1;234.5)"),
         (',', "root(1.234,5)", "Read as root(1,234;5)"),
     ] {
@@ -162,14 +221,20 @@ fn a_group_after_the_new_decimal_becomes_a_factor() {
             line(&input, ',').full,
             "Read as max(1;2345). Try max((1,2) 345)"
         );
-        assert_eq!(line(&input, '.').full, "Read as max(1;2345). Try max(1.2 345)");
+        assert_eq!(
+            line(&input, '.').full,
+            "Read as max(1;2345). Try max(1.2 345)"
+        );
     }
     for input in ["max(1 000,2 345)", "max(1,2 345 678)"] {
         let message = line(input, ',').full;
         let (_, edit) = message.split_once(". Try ").unwrap();
         let opts = new_graph(',').parse_options();
         let expected = input.replace(',', ".");
-        assert_eq!(parse_input(edit, opts).unwrap().sides, parse_input(&expected, opts).unwrap().sides);
+        assert_eq!(
+            parse_input(edit, opts).unwrap().sides,
+            parse_input(&expected, opts).unwrap().sides
+        );
     }
 }
 
@@ -183,7 +248,10 @@ fn signs_and_powers_stay_on_the_bare_call() {
     let signed = format!("{:998}", "min(sin -1,5x)");
     assert!(line(&signed, ',').full.ends_with("Try min(sin -(1,5)x)"));
     for language in ['.', ','] {
-        assert_eq!(line("sin -2 500", language).full, "Read as sin -(2500). Or type sin -(2*500)");
+        assert_eq!(
+            line("sin -2 500", language).full,
+            "Read as sin -(2500). Or type sin -(2*500)"
+        );
     }
     for power in ["²", "^2"] {
         let text = format!("min(sin{power} 1,5x)");
@@ -220,8 +288,14 @@ fn readings_and_complete_edits() {
         ("log(2 000,8)", "Read as log(2000;8). Try log((2000,8))"),
         ("1/2 500x", "Read as 1/(2500x). Or type 1/2 (500)x"),
         ("sin 2 500", "Read as sin(2500). Or type sin(2*500)"),
-        ("min 1 000,5", "Read as min((1000,5)). Or type min((1*000,5))"),
-        ("log 2 500,8", "Read as log((2500,8)). Or type log((2*500,8))"),
+        (
+            "min 1 000,5",
+            "Read as min((1000,5)). Or type min((1*000,5))",
+        ),
+        (
+            "log 2 500,8",
+            "Read as log((2500,8)). Or type log((2*500,8))",
+        ),
         ("log_2 8 000", "Read as log_2(8000). Or type log_2(8*000)"),
         ("1.25 / 2 500", "Read as 1.25/(2500). Or type 1.25/2 (500)"),
         ("sin 2 500x^2", "Read as 2500. Or type 2 (500)"),
@@ -367,7 +441,13 @@ fn only_the_selected_note_is_read_and_only_once() {
         (',', sums.clone(), 111, 5, 5),
         (',', "max(1,2,3)".repeat(100), 100, 5, 5),
         (',', format!("y={sums}"), 111, 6, 5),
-        (',', format!("{:1000}", "y=min(sin 1,5x)+min(sin 1,5x)"), 2, 8, 7),
+        (
+            ',',
+            format!("{:1000}", "y=min(sin 1,5x)+min(sin 1,5x)"),
+            2,
+            8,
+            7,
+        ),
     ] {
         let mut graph = new_graph(lang);
         let id = graph.add_equation(&text);
@@ -402,7 +482,10 @@ fn a_refresh_keeps_visited_notes_only_for_the_same_text_and_options() {
     let mut point = new_graph('.');
     let id = point.add_equation(text);
     EquationLine::refresh(&mut cached, &point, id);
-    assert_eq!(cached.as_ref().unwrap().full, "Read as 1000. For a product type 1*000");
+    assert_eq!(
+        cached.as_ref().unwrap().full,
+        "Read as 1000. For a product type 1*000"
+    );
     point.set_equation_text(id, "x");
     EquationLine::refresh(&mut cached, &point, id);
     assert!(cached.is_none());

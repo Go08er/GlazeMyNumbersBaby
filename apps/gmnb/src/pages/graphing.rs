@@ -83,8 +83,10 @@ impl Row {
             drop(cached);
             self.message.set_text("");
             self.message.set_tooltip_text(None);
-            self.entry.update_property(&[gtk::accessible::Property::Description("")]);
-            self.message.update_property(&[gtk::accessible::Property::Label("")]);
+            self.entry
+                .update_property(&[gtk::accessible::Property::Description("")]);
+            self.message
+                .update_property(&[gtk::accessible::Property::Label("")]);
             return;
         };
         if !line.matches_text(self.entry.text().as_str()) {

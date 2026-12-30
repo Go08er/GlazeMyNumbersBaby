@@ -194,7 +194,8 @@ impl Parser<'_> {
 fn mixed(text: &[char], toks: &[Token], i: usize, comma: bool) -> Option<usize> {
     let (left, mark, right) = (&toks[i - 1], &toks[i], &toks[i + 1]);
     if !matches!((&left.tok, &right.tok), (Tok::Num(..), Tok::Num(..)))
-        || left.span.end != mark.span.start || mark.span.end != right.span.start
+        || left.span.end != mark.span.start
+        || mark.span.end != right.span.start
     {
         return None;
     }
@@ -204,11 +205,14 @@ fn mixed(text: &[char], toks: &[Token], i: usize, comma: bool) -> Option<usize> 
     let at = mark.span.start;
     let first = at.min(point);
     let last = at.max(point);
-    (last - first == 4 && (at < point || comma) && start < first && last + 1 < end
+    (last - first == 4
+        && (at < point || comma)
+        && start < first
+        && last + 1 < end
         && text[start..first].iter().all(char::is_ascii_digit)
         && text[first + 1..last].iter().all(char::is_ascii_digit)
         && text[last + 1..end].iter().all(char::is_ascii_digit))
-        .then_some(point)
+    .then_some(point)
 }
 
 /// A decimal joins two touching ASCII integers, never a point number,

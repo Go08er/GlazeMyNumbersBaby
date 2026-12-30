@@ -122,7 +122,11 @@ pub fn parse_with_part(
     span: Range<usize>,
     tree: &Expr,
 ) -> Option<ParsedInput> {
-    let mut part = Quote { span, tree, found: false };
+    let mut part = Quote {
+        span,
+        tree,
+        found: false,
+    };
     let parsed = read_input(input, opts, false, Some(&mut part)).ok()?;
     part.found.then_some(parsed)
 }
@@ -438,7 +442,8 @@ impl<'a> Parser<'a> {
             // real token boundary, after any reductions to its left.
             if let Some(q) = &quote
                 && let Some(t) = self.peek()
-                && t.span.start == q.span.start && !t.span.is_empty()
+                && t.span.start == q.span.start
+                && !t.span.is_empty()
             {
                 from = Some(self.nodes.len());
             }

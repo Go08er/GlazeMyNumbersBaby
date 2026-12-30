@@ -221,7 +221,11 @@ fn recorded() {
             if update {
                 writeln!(out, "{change}").unwrap();
             } else {
-                assert_eq!(Some(change.as_str()), expected.next(), "{FILE}:{n} {source}");
+                assert_eq!(
+                    Some(change.as_str()),
+                    expected.next(),
+                    "{FILE}:{n} {source}"
+                );
             }
         }
         previous = Some(text);

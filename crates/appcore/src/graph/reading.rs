@@ -42,7 +42,11 @@ thread_local! {
 }
 
 /// Every extra entry into the parser for a row message goes through here.
-fn read(text: &str, opts: ParseOptions, part: Option<(Range<usize>, &Expr)>) -> Option<ParsedInput> {
+fn read(
+    text: &str,
+    opts: ParseOptions,
+    part: Option<(Range<usize>, &Expr)>,
+) -> Option<ParsedInput> {
     #[cfg(test)]
     READS.set(READS.get() + 1);
     match part {
@@ -95,9 +99,10 @@ fn checked(
             }
             // A bare equation keeps its original expression verbatim.
             got.rels.is_empty()
-                && source.eq.explicit().is_some_and(|(_, tree)| {
-                    got.sides.as_slice() == std::slice::from_ref(tree)
-                })
+                && source
+                    .eq
+                    .explicit()
+                    .is_some_and(|(_, tree)| got.sides.as_slice() == std::slice::from_ref(tree))
         }
         Meaning::Alternative(wanted) => same_tree(&got, wanted),
     }
@@ -163,7 +168,10 @@ impl EquationLine {
                 notes: vec![Note {
                     at: error.span.start,
                     mark: Mark::Error,
-                    detail: Some(Detail { reading: short.clone(), full: full.clone() }),
+                    detail: Some(Detail {
+                        reading: short.clone(),
+                        full: full.clone(),
+                    }),
                     short,
                     others: Vec::new(),
                 }],
@@ -203,7 +211,11 @@ impl EquationLine {
         }
         for (i, gap) in r.spaces.iter().enumerate() {
             let n = spaces.partition_point(|&at| at < gap.span.start);
-            let words = if gap.grouped { "joins digits" } else { "separates factors" };
+            let words = if gap.grouped {
+                "joins digits"
+            } else {
+                "separates factors"
+            };
             let short = format!("Space {} {words}", n + 1);
             // Until "Read as max(1000;5)" explains both marks, mention
             // both in the call's short description, in source order.
@@ -243,8 +255,14 @@ impl EquationLine {
     }
 
     fn describe(&mut self) {
-        self.full = self.notes.iter()
-            .map(|n| n.detail.as_ref().map_or(n.short.as_str(), |d| d.full.as_str()))
+        self.full = self
+            .notes
+            .iter()
+            .map(|n| {
+                n.detail
+                    .as_ref()
+                    .map_or(n.short.as_str(), |d| d.full.as_str())
+            })
             .collect::<Vec<_>>()
             .join("\n");
     }
@@ -278,8 +296,11 @@ impl EquationLine {
             .iter()
             .enumerate()
             .flat_map(|(i, n)| {
-                std::iter::once((i, n.at, None))
-                    .chain(n.others.iter().map(move |&(at, index)| (i, at, Some(index))))
+                std::iter::once((i, n.at, None)).chain(
+                    n.others
+                        .iter()
+                        .map(move |&(at, index)| (i, at, Some(index))),
+                )
             })
             .min_by_key(|(_, at, _)| at.abs_diff(caret))
             .unwrap();
@@ -423,7 +444,8 @@ impl Source {
         for i in span {
             let c = self.text[i];
             if c.is_whitespace()
-                && reading.spaces
+                && reading
+                    .spaces
                     .iter()
                     .any(|g| g.grouped && g.span.contains(&i))
             {
@@ -461,7 +483,11 @@ impl Source {
                     format!("{}(({number}){factor}){close}", left.trim_end())
                 } else {
                     // A sign keeps the argument bare. Never add a second.
-                    let sign = if left.trim_end().ends_with(['+', '-', '−', '–']) { "" } else { "+" };
+                    let sign = if left.trim_end().ends_with(['+', '-', '−', '–']) {
+                        ""
+                    } else {
+                        "+"
+                    };
                     format!("{left}{sign}({number}){right}")
                 }
             } else if let Some((decimal, factor)) = number.split_once(' ')
@@ -498,7 +524,10 @@ impl Source {
         let raw: String = self.text[span.clone()].iter().collect();
         let parts: Vec<_> = raw.split_whitespace().collect();
         let suffix = if self.text.get(span.end) == Some(&'x')
-            && self.text.get(span.end + 1).is_none_or(|c| matches!(c, '+' | '-' | '−' | ')' | '}'))
+            && self
+                .text
+                .get(span.end + 1)
+                .is_none_or(|c| matches!(c, '+' | '-' | '−' | ')' | '}'))
         {
             span.end += 1;
             "x"
@@ -532,7 +561,11 @@ impl Source {
             // the parser. It keeps every original implicit product.
             replace(&self.text, at..at + 1, "\t")
         } else {
-            replace(&self.text, gap.span.clone(), &parts.concat().replace(',', "."))
+            replace(
+                &self.text,
+                gap.span.clone(),
+                &parts.concat().replace(',', "."),
+            )
         };
         let full = if let Some(edit) = self.offer(span, &witness, edit, None) {
             format!("{reading}. {advice} {edit}")

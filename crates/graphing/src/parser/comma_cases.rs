@@ -45,9 +45,8 @@ fn the_quoted_tree_must_be_at_the_selected_characters() {
         ("sin 2*3", 4..7, "2*3", false),
         ("π+sin(2*3)", 2..10, "sin(2*3)", true),
     ] {
-        let ok = parse_expression(piece).is_ok_and(|part| {
-            parse_with_part(text, opts, span, &part).is_some()
-        });
+        let ok = parse_expression(piece)
+            .is_ok_and(|part| parse_with_part(text, opts, span, &part).is_some());
         assert_eq!(ok, expected, "{text} with {piece}");
     }
 }
