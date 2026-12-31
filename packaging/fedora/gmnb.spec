@@ -114,6 +114,22 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
+* Thu Dec 31 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.2-1
+- Equations: thousands written with a space (such as 2 500) are now one
+  number, saved equations included (change of meaning: write 2*500 for
+  a product); semicolons separate function inputs in every language,
+  and a decimal comma works where the language writes 1,5
+- Both apps follow the desktop's larger text size in Settings, menus,
+  lists and labels, without restarting
+- Converters: from 700 px wide the keypad takes half the room with signs
+  up to 38 px; Enter in unit search takes the marked match, and
+  currencies can be found by code
+- Graphing and controls: resolves the factorial freeze and missing
+  x = 0 line, marks missed places beside dense curves and some
+  logarithm edges, makes list scroll bars draggable without hitting
+  buttons beside them, and stops the mouse wheel from moving GMNB's
+  sliders and number fields
+- GMNB: right-to-left navigation and page accents (ctx.rtl for themes)
 * Wed Dec 30 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.1-1
 - Graphing: graph checking can be turned off so slow graphs can move
   more smoothly (the picture is then only approximate). The plotter

@@ -72,6 +72,21 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.5.2" date="2026-12-31">
+      <description>
+        <p>Thousands with a space, semicolons and decimal commas in equations, desktop text-size support, wider converter keypads, and fixes for most of 0.5.1's known faults.</p>
+        <ul>
+          <li>Change of meaning in equations: thousands written with a space (such as 2 500) are now read as one number, including in saved equations (before, 2 500 multiplied 2 by 500; write 2*500 for a product). Semicolons separate function inputs in every language, and where the desktop's language writes 1,5, a decimal comma works wherever it can't separate inputs, with a line under the equation explaining readings such as log(2,8).</li>
+          <li>Settings, menus, lists, navigation, History, Memory, labels, Date calculation and graph messages and analysis now follow the desktop's larger text size, taking effect at once without a restart. The result, keys, fields and a graph's own text keep fitting to the window.</li>
+          <li>In the converters, a window 700 pixels wide or more gives the keypad half the room, with signs growing up to 38 pixels. In a unit list's search, Enter takes the marked match, and currencies can be found by code too.</li>
+          <li>Graphing: factorials very close to a negative whole number no longer freeze the window, the line x = 0 is drawn again where it belongs, and with checking on, places missed beside dense curves and some lines along a logarithm's edge (such as ln(x+y)=-x^2) are now marked "Too fine to draw".</li>
+          <li>The mouse wheel over a slider or number field scrolls the page instead of changing the value, and a scroll bar can be dragged and clicked in every list without hitting buttons beside it such as Delete in History.</li>
+          <li>In right-to-left desktop languages, the navigation's dividing line, headings and page accents sit on the right side, and themes are told ctx.rtl.</li>
+          <li>Dapple 1.4 changes the shade of a nearly white equals key under the pointer by day and outlines the chosen tab, Glaze 4.4 moves its navigation line for right-to-left languages, and Sprinkles keeps its awning below 100 % opacity.</li>
+        </ul>
+        <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-30">
       <description>
         <p>Graph checking you can turn off, a number field beside every slider in Settings, and signs that grow with large keys.</p>

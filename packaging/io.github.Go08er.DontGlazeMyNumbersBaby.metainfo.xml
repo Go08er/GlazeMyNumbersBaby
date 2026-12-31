@@ -68,6 +68,20 @@
     <color type="primary" scheme_preference="dark">#2a2a30</color>
   </branding>
   <releases>
+    <release version="0.5.2" date="2026-12-31">
+      <description>
+        <p>Released with GMNB 0.5.2. Thousands with a space, semicolons and decimal commas in equations, desktop text-size support, and wider converter keypads.</p>
+        <ul>
+          <li>Change of meaning in equations: thousands written with a space (such as 2 500) are now read as one number, including in saved equations (before, 2 500 multiplied 2 by 500; write 2*500 for a product). Semicolons separate function inputs in every language, and where the desktop's language writes 1,5, a decimal comma works wherever it can't separate inputs, with a line under the equation explaining readings such as log(2,8).</li>
+          <li>Settings, menus, lists, navigation, History, Memory, labels, Date calculation and graph messages and analysis now follow the desktop's larger text size from the desktop's settings portal, taking effect at once without a restart. The result, keys, fields and a graph's own text keep fitting to the window.</li>
+          <li>In the converters, a window 700 pixels wide or more gives the keypad half the room, with signs growing up to 38 pixels. In a unit list's search, Enter takes the marked match, and currencies can be found by code too.</li>
+          <li>Graphing: factorials very close to a negative whole number no longer freeze the window, the line x = 0 is drawn again where it belongs, and with checking on, places missed beside dense curves and some lines along a logarithm's edge (such as ln(x+y)=-x^2) are now marked "Too fine to draw".</li>
+          <li>Clicking into a number field selects the number so typing replaces it, and a scroll bar can be dragged and clicked in every list without hitting buttons beside it such as Delete in History.</li>
+          <li>Screen readers and magnifiers get the right positions at display scales other than 100 %, and a changed conversion is announced when the unit list closes.</li>
+        </ul>
+        <p>Everything else that changed is on GMNB's release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-30">
       <description>
         <p>Released with GMNB 0.5.1. Graph checking you can turn off, and a field to type Number precision.</p>
