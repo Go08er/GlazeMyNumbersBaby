@@ -1137,6 +1137,15 @@ impl GraphingPage {
         message.set_margin_start(mg::ERROR_X as i32);
         message.set_margin_end((mg::ERROR_TRIM - mg::ERROR_X) as i32);
         let sized = fit::SizeBin::new(&message);
+        let scale = Cell::new(self.ctx.hub.style().text_scale);
+        self.ctx.hub.subscribe_style(&sized, move |bin, style| {
+            // The message is chosen by the width of its text.
+            if scale.replace(style.text_scale) != style.text_scale
+                && let Some(message) = bin.first_child()
+            {
+                bin.remeasure(&message);
+            }
+        });
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("wc-eq-row");
         root.append(&line);

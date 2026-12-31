@@ -1190,6 +1190,14 @@ mod size_imp {
 
     // No layout manager: with one, GTK never calls size_allocate.
     impl WidgetImpl for SizeBin {
+        /// Only a label asks for its height by its width, while it wraps.
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            self.obj()
+                .first_child()
+                .and_downcast::<gtk::Label>()
+                .map_or(gtk::SizeRequestMode::ConstantSize, |l| l.request_mode())
+        }
+
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             match self.obj().first_child() {
                 Some(child) => child.measure(orientation, for_size),
