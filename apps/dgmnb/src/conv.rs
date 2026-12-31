@@ -57,6 +57,8 @@ struct Picker {
     /// Keep the last attempted choice marked until the search changes.
     lost_rate: Option<i32>,
     mark_scrolled_away: bool,
+    /// How far apart the rows were last drawn.
+    row_step: f32,
     units: Vec<UnitInfo>,
     currency: bool,
 }
@@ -277,6 +279,7 @@ impl ConvPage {
             chosen: self.unit_of(which),
             lost_rate: None,
             mark_scrolled_away: false,
+            row_step: 0.0,
             units: self.vm.units().to_vec(),
             currency: self.vm.is_currency_current_category(),
         });
@@ -885,6 +888,12 @@ impl ConvPage {
             }
         }
         let content = items.len() as f32 * row_h;
+        // Another text size moves every row. Keep the marked one in view
+        // unless the user scrolled it away.
+        let moved = picker.row_step != 0.0 && picker.row_step != row_h;
+        if moved && !picker.mark_scrolled_away && marked < items.len() {
+            self.to_show.get_or_insert(marked);
+        }
         // Bring the new focus into view before collecting this frame's
         // rows. Otherwise a jump to Home or End looks like a lost row.
         if let Some(pos) = self.to_show.take() {
@@ -968,6 +977,7 @@ impl ConvPage {
             }
         }
         picker.mark_scrolled_away = !(first..last).contains(&marked);
+        picker.row_step = row_h;
         f.scroll_end(sid, list, content);
     }
 
@@ -1159,6 +1169,33 @@ mod tests {
         assert!(!page.picker_open());
         assert_eq!(focus, None);
         assert_eq!(page.vm.unit1().unwrap().abbreviation, "USD");
+    }
+
+    /// The focused row stays in the open list as the text grows, so Enter
+    /// still takes it. One the user scrolled away stays away.
+    #[test]
+    fn a_new_text_size_keeps_the_focused_unit_in_view() {
+        for (w, h) in [(300, 400), (360, 600)] {
+            let mut page = currencies_open();
+            let mut scrolls = std::collections::HashMap::new();
+            drawn_with(&mut page, w, h, &mut scrolls);
+            let first = page.picker.as_ref().unwrap().units[0].id;
+            let from = id(("unit", 1u8, first));
+            let (_, last) = typed_at(&mut page, from, "end");
+            let mut shown = |page: &mut ConvPage, scale| {
+                let hits = drawn_at(page, w, h, &mut scrolls, scale, last).2;
+                hits.iter().any(|h| Some(h.id) == last)
+            };
+            for scale in [1.0, 2.0, 1.5, 1.0] {
+                assert!(shown(&mut page, scale), "{w}x{h} at {scale}");
+            }
+            let sid = id(("unit-scroll", 1u8));
+            scrolls.get_mut(&sid).unwrap().offset = 0.0;
+            for scale in [1.0, 2.0] {
+                let hits = drawn_at(&mut page, w, h, &mut scrolls, scale, last).2;
+                assert!(!hits.iter().any(|h| Some(h.id) == last));
+            }
+        }
     }
 
     #[test]
@@ -1469,9 +1506,23 @@ mod tests {
         h: u32,
         scrolls: &mut std::collections::HashMap<ui::Id, ui::Scroll>,
     ) -> (f32, Vec<ui::Node>, Vec<ui::Hit>) {
+        drawn_at(page, w, h, scrolls, 1.0, None)
+    }
+
+    fn drawn_at(
+        page: &mut ConvPage,
+        w: u32,
+        h: u32,
+        scrolls: &mut std::collections::HashMap<ui::Id, ui::Scroll>,
+        text_scale: f32,
+        focus: Option<ui::Id>,
+    ) -> (f32, Vec<ui::Node>, Vec<ui::Hit>) {
         let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
-        let (mut text, mut icons, input) =
-            (crate::text::Text::new(), Icons::default(), Input::default());
+        let (mut text, mut icons) = (crate::text::Text::new(), Icons::default());
+        let input = Input {
+            focus,
+            ..Default::default()
+        };
         let mut f = Frame::new(
             crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
             &mut text,
@@ -1481,6 +1532,7 @@ mod tests {
             scrolls,
             true,
         );
+        f.text_scale = text_scale;
         let body = Rect::new(0.0, 46.0, w as f32, h as f32 - 46.0);
         page.view(&mut f, body);
         page.overlay(&mut f, body);
