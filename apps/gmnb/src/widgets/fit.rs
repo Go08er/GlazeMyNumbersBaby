@@ -84,6 +84,19 @@ pub enum Align {
     End,
 }
 
+impl Align {
+    /// This side of the screen for the lines of `text`: Pango's own sides
+    /// swap in a paragraph read from right to left.
+    fn of(self, text: &str) -> pango::Alignment {
+        let mirrored = pango::find_base_dir(text) == pango::Direction::Rtl;
+        match (self, mirrored) {
+            (Align::Center, _) => pango::Alignment::Center,
+            (Align::Start, false) | (Align::End, true) => pango::Alignment::Left,
+            (Align::Start, true) | (Align::End, false) => pango::Alignment::Right,
+        }
+    }
+}
+
 /// Text set before the line in a font and colour of its own (the
 /// converter's currency symbol), and the space after it.
 #[derive(Clone, Debug, PartialEq)]
@@ -461,11 +474,24 @@ mod imp {
         fn snapshot(&self, s: &gtk::Snapshot) {
             let obj = self.obj();
             let (w, h) = (obj.width() as f32, obj.height() as f32);
+            let shadows: Vec<gtk::gsk::Shadow> = self
+                .halo
+                .borrow()
+                .iter()
+                .map(|h| gtk::gsk::Shadow::new(rgba(h.color), h.x, h.y, h.blur))
+                .collect();
             if self.wrap.get() {
                 let layout = obj.layout_at(None);
                 layout.set_wrap(pango::WrapMode::WordChar);
                 layout.set_width(obj.width() * pango::SCALE);
+                layout.set_alignment(self.align.get().of(&layout.text()));
+                if !shadows.is_empty() {
+                    s.push_shadow(&shadows);
+                }
                 s.append_layout(&layout, &obj.color());
+                if !shadows.is_empty() {
+                    s.pop();
+                }
                 return;
             }
             let lead = obj.prefix_width();
@@ -534,12 +560,7 @@ mod imp {
             s.save();
             s.translate(&gtk::graphene::Point::new(-fx, -fy));
             x += fx;
-            let halo = self.halo.borrow();
-            if !halo.is_empty() {
-                let shadows: Vec<gtk::gsk::Shadow> = halo
-                    .iter()
-                    .map(|h| gtk::gsk::Shadow::new(rgba(h.color), h.x, h.y, h.blur))
-                    .collect();
+            if !shadows.is_empty() {
                 s.push_shadow(&shadows);
             }
             if let Some(p) = self.prefix.borrow().as_ref() {
@@ -562,7 +583,7 @@ mod imp {
             } else {
                 draw_line(s, &layout, x, baseline(None, size), &obj.color());
             }
-            if !halo.is_empty() {
+            if !shadows.is_empty() {
                 s.pop();
             }
             s.restore();
