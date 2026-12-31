@@ -1789,22 +1789,32 @@ impl CalcPage {
                     }
                 }
                 let x = anchor.right().min(area.right() - mc::FLYOUT_EDGE) - w;
+                let content = 4.0 * row_h;
                 let mut r = Rect::new(
                     x.max(area.x + mc::FLYOUT_EDGE),
                     anchor.bottom() + mc::FLYOUT_GAP,
                     w,
-                    4.0 * row_h + ctl::LIST_POPUP_PAD * 2.0,
+                    content + ctl::LIST_POPUP_PAD * 2.0,
                 );
-                if f.text_scale > 1.0 {
+                if f.text_scale != 1.0 {
+                    r.h = r.h.min(area.h);
                     r.y = r.y.min(area.bottom() - r.h).max(area.y);
                 }
                 f.card(r, shape::POPUP_RADIUS);
+                let view = r.inset(ctl::LIST_POPUP_PAD);
+                let sid = id("shift-scroll");
+                let scroll = content > view.h && f.text_scale != 1.0;
+                let off = if scroll {
+                    f.scroll_begin(sid, view, "Bit shift")
+                } else {
+                    0.0
+                };
                 let cur = self.vm.shift_mode();
                 f.arrows(Some(Arrows::Radio(id("shift-modes"))));
                 for (i, (mode, label)) in SHIFT_MODES.into_iter().enumerate() {
                     let row = Rect::new(
                         r.x + ctl::LIST_POPUP_PAD,
-                        r.y + ctl::LIST_POPUP_PAD + i as f32 * row_h,
+                        r.y + ctl::LIST_POPUP_PAD + i as f32 * row_h - off,
                         r.w - ctl::LIST_POPUP_PAD * 2.0,
                         row_h,
                     );
@@ -1826,6 +1836,9 @@ impl CalcPage {
                     );
                 }
                 f.arrows(None);
+                if scroll {
+                    f.scroll_end(sid, view, content);
+                }
             }
             Popup::Panel => {
                 f.scrim(close, true);
@@ -1979,6 +1992,61 @@ mod tests {
         let hits = f.hits.clone();
         drop(f);
         (hits, pm)
+    }
+
+    /// With large text in a low window Bit shift scrolls: each mode the
+    /// arrow keys go to comes into view whole, and a click there takes it.
+    #[test]
+    fn each_shift_mode_can_be_reached_with_large_text() {
+        use appcore::Named;
+        let shown = |p: &mut CalcPage, w: u32, h: u32, scale, scrolls: &mut _| {
+            let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
+            let (mut text, mut icons) = (crate::text::Text::new(), ui::Icons::default());
+            let input = ui::Input::default();
+            let mut f = Frame::new(
+                crate::gfx::Canvas::new(pm.as_mut(), 1.0, false),
+                &mut text,
+                &mut icons,
+                crate::theme::Theme::new(false, None),
+                &input,
+                scrolls,
+                false,
+            );
+            f.text_scale = scale;
+            let area = Rect::new(0.0, 46.0, w as f32, h as f32 - 46.0);
+            p.view(&mut f, area, false);
+            p.overlay(&mut f, area);
+            f.hits.clone()
+        };
+        for (w, h, scale) in [(360, 450, 2.5), (300, 400, 3.0)] {
+            let mut p = CalcPage::new(None);
+            p.set_mode(CalcMode::Programmer);
+            p.popup = Some(Popup::Shift);
+            let mut scrolls = std::collections::HashMap::<ui::Id, ui::Scroll>::new();
+            let mut hits = shown(&mut p, w, h, scale, &mut scrolls);
+            let mut on = id(("shift", 0usize));
+            for (i, (mode, label)) in SHIFT_MODES.into_iter().enumerate() {
+                assert_eq!(on, id(("shift", i)));
+                let of = |hits: &[ui::Hit]| hits.iter().find(|h| h.id == on).cloned().unwrap();
+                let row = of(&hits);
+                if let Some((sid, view)) = row.scroll {
+                    let s = scrolls.get_mut(&sid).unwrap();
+                    s.offset = s.revealing(row.full, view);
+                }
+                hits = shown(&mut p, w, h, scale, &mut scrolls);
+                let row = of(&hits).full;
+                assert!(
+                    row.y >= 46.0 && row.bottom() <= h as f32,
+                    "{label} at {scale}: {row:?}"
+                );
+                let at = hits.iter().rev().find(|h| {
+                    h.visible && h.sense != ui::Sense::Scroll && h.rect.contains(row.cx(), row.cy())
+                });
+                assert_eq!(at.map(|h| h.id), Some(on), "{label} at {scale}");
+                assert!(matches!(clicked(&hits, on), Msg::Shift(m) if m == mode));
+                on = ui::arrow_target(ui::active_layer(&hits), on, Named::Down).unwrap();
+            }
+        }
     }
 
     #[test]
