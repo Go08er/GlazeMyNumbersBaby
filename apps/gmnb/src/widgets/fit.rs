@@ -371,7 +371,6 @@ mod imp {
         /// Which part of a long line to keep, if cuts are marked.
         pub keep: Cell<Option<Keep>>,
         pub scaled: Cell<bool>,
-        pub unit_room: Cell<Option<f32>>,
         pub wrap: Cell<bool>,
     }
 
@@ -393,7 +392,6 @@ mod imp {
                 number: Cell::new(false),
                 keep: Cell::new(None),
                 scaled: Cell::new(false),
-                unit_room: Cell::new(None),
                 wrap: Cell::new(false),
             }
         }
@@ -432,13 +430,7 @@ mod imp {
             let (_, logical) = layout.extents();
             if orientation == gtk::Orientation::Horizontal {
                 // It shrinks to whatever width it is given.
-                let mut natural = obj.prefix_width() + px(logical.width());
-                // Prefer the unit button's usual room for its arrow and
-                // both insets, but let a long unit use all of it.
-                if let Some(room) = self.unit_room.get() {
-                    let text = self.text.borrow();
-                    natural = natural.max(obj.measure(text.trim_end_matches(" ▾")) + room);
-                }
+                let natural = obj.prefix_width() + px(logical.width());
                 (0, natural.ceil() as i32, -1, -1)
             } else {
                 let natural = px(logical.height()).ceil() as i32;
@@ -1408,14 +1400,6 @@ fn set_style(
             t.shadow.as_slice()
         }
         Some(Value::Control(c)) => {
-            let room = if large && path == "converter.unit" {
-                Some(appcore::metrics::converter::UNIT_ARROW - c.padding.left - c.padding.right)
-            } else {
-                None
-            };
-            if label.imp().unit_room.replace(room) != room {
-                label.queue_resize();
-            }
             label.set_font(&c.font, min);
             style.shadows("window.raised_text_halo")
         }
@@ -1440,31 +1424,6 @@ pub fn follow(label: &FitLabel, path: &'static str, min: f32, halo: Option<&'sta
 #[cfg(test)]
 mod tests {
     use super::{cell_middle, parse_markup};
-
-    #[test]
-    fn enlarged_unit_prefers_its_insets_but_can_shrink() {
-        use gtk::prelude::*;
-        let test = "widgets::fit::tests::enlarged_unit_prefers_its_insets_but_can_shrink";
-        crate::pages::testing::on_its_own(test, || {
-            adw::init().unwrap();
-            let raw = gmnb_theme::Style::base(&Default::default());
-            let name = super::FitLabel::new();
-            name.set_text("Centimeters ▾");
-            let measure = |style: &gmnb_theme::Style| {
-                super::set_style(&name, style, "converter.unit", 10.0, None);
-                WidgetExt::measure(&name, gtk::Orientation::Horizontal, -1)
-            };
-            let original = measure(&raw);
-            for scale in [1.5, 2.0] {
-                let (min, natural, ..) = measure(&raw.reading_style(scale));
-                assert_eq!(min, 0);
-                // The button adds six pixels on either side of the label.
-                let full = name.measure("Centimeters") + appcore::metrics::converter::UNIT_ARROW;
-                assert_eq!(natural + 12, full.ceil() as i32);
-            }
-            assert_eq!(measure(&raw), original);
-        });
-    }
 
     #[test]
     fn a_first_click_reaches_the_exponent_on_either_side() {

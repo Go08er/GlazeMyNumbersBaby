@@ -1450,6 +1450,32 @@ mod tests {
         });
     }
 
+    /// Both buttons prefer the unit's name and room for the arrow at any
+    /// text size. Enlarged they can shrink, also beside a fixed keypad.
+    #[test]
+    fn enlarged_unit_buttons_prefer_their_name_and_arrow_but_can_shrink() {
+        let name = "pages::converter::tests::enlarged_unit_buttons_prefer_their_name_and_arrow_but_can_shrink";
+        testing::on_its_own(name, || {
+            let (_window, page) = fixed_keypad();
+            let raw = page.style.borrow().clone().unwrap();
+            for scale in [1.0, 1.5, 2.0, 1.0] {
+                let style = Rc::new(raw.reading_style(scale));
+                let font = style.control("converter.unit").unwrap().font.clone();
+                page.style.replace(Some(style));
+                page.sync(Change::None, Change::None);
+                let vm = page.vm.borrow();
+                for (field, unit) in [(&page.f1, vm.unit1()), (&page.f2, vm.unit2())] {
+                    let text = text_width(&field.dropdown, &unit.unwrap().name, &font);
+                    let whole = (text + mc::UNIT_ARROW).ceil() as i32;
+                    let (min, natural, ..) =
+                        field.unit_bin.measure(gtk::Orientation::Horizontal, -1);
+                    assert_eq!(natural, whole, "{scale}");
+                    assert_eq!(min == whole, scale == 1.0, "{scale}: {min}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn a_long_currency_and_amount_leave_the_keypad_its_half() {
         let name = "pages::converter::tests::a_long_currency_and_amount_leave_the_keypad_its_half";
