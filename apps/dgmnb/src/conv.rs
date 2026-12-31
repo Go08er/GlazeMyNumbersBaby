@@ -671,7 +671,7 @@ impl ConvPage {
                     let caption = f.reading(CAPTION);
                     words(f, "status", &text, &text, caption, &mut y);
                 }
-                f.scroll_end(sid, r, y + mc::BOTTOM_PAD + off - r.y);
+                f.scroll_end(sid, view, y + mc::BOTTOM_PAD + off - r.y);
                 return;
             }
             let line = Rect::new(r.x, y, r.w, mc::RATIO_H);
