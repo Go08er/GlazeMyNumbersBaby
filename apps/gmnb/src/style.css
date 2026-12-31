@@ -6845,6 +6845,10 @@ window.gmnb.own-slider scale.wc-var-slider > trough > slider {
 window.gmnb entry.wc-var-value {
   min-height: 0;
   min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+window.gmnb.own-field entry.wc-var-value {
+  min-height: var(--gmnb-field-min-height);
 }
 
 /* The function analysis. */
