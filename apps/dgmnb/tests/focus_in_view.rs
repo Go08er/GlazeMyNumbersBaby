@@ -269,7 +269,7 @@ fn a_click_on_the_sliders_own_notch_drops_what_is_typed() {
     let run = |name: &str, more: &[(&str, &str)]| {
         texts(&display, "810x720", "x", "{ctrl+a}9", name, more)
     };
-    let typed = run("typed", &settings);
+    let typed = run("notch", &settings);
     let middle = |text: &str| {
         let found = typed.iter().find(|b| b["text"] == text);
         let b = found.unwrap_or_else(|| panic!("{text} isn't drawn: {typed:?}"));
