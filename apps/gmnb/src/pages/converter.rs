@@ -343,6 +343,33 @@ fn mark_match(dropdown: &gtk::DropDown, rows: &gtk::SingleSelection) {
     }
 }
 
+/// Keeps the marked row of an open list in view as the text size changes,
+/// unless the user scrolled it away. Its rows wrap in the next layout.
+fn keep_marked_row(field: &Field) {
+    let Some(rows) = field.rows.model().and_downcast::<gtk::SingleSelection>() else {
+        return;
+    };
+    let height = field.rows.height() as f32;
+    let shown = std::iter::successors(field.rows.first_child(), |w| w.next_sibling())
+        .filter(|w| w.is_mapped() && w.state_flags().contains(gtk::StateFlags::SELECTED))
+        .filter_map(|w| w.compute_bounds(&field.rows))
+        .any(|r| r.y() < height && r.y() + r.height() > 0.0);
+    if !shown {
+        return;
+    }
+    let (marked, frames) = (rows.selected_item(), Cell::new(0));
+    field.rows.add_tick_callback(move |view, _| {
+        // The first frame begins before that layout, the second after it.
+        if frames.replace(frames.get() + 1) == 0 {
+            return glib::ControlFlow::Continue;
+        }
+        if view.is_mapped() && rows.selected_item() == marked {
+            view.scroll_to(rows.selected(), gtk::ListScrollFlags::NONE, None);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 /// Include currency codes and mark the match whenever the filter changes.
 fn search_units(field: &Field, codes: Rc<[String]>) {
     let Some(rows) = field.rows.model().and_downcast::<gtk::SingleSelection>() else {
@@ -707,6 +734,8 @@ impl ConverterPage {
                     // The drop-downs still have the old font's height until
                     // GTK has applied the new CSS, including on return to 1×.
                     if old.is_some_and(|s| s.text_scale != style.text_scale) {
+                        keep_marked_row(&p.f1);
+                        keep_marked_row(&p.f2);
                         // A label's centre depends on the entire keypad,
                         // even if its own key kept the same rounded height.
                         p.root.remeasure(&p.keypad);

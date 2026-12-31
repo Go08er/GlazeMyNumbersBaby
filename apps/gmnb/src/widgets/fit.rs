@@ -438,6 +438,26 @@ mod imp {
             }
         }
 
+        /// The whole text of an enlarged label that is cut. Not while the
+        /// list it opens is: the tooltip would cover it.
+        fn query_tooltip(&self, _x: i32, _y: i32, _keys: bool, tip: &gtk::Tooltip) -> bool {
+            let obj = self.obj();
+            let text = self.text.borrow();
+            let open = text.ends_with('▾')
+                && obj
+                    .ancestor(gtk::ToggleButton::static_type())
+                    .and_downcast::<gtk::ToggleButton>()
+                    .is_some_and(|button| button.is_active());
+            let line = obj.layout_at_size(obj.drawn_size(), &text, None);
+            let room = obj.width() as f32 - obj.prefix_width();
+            let cut = px(line.extents().1.width()) > room + cut::ROUNDING;
+            if open || !cut {
+                return false;
+            }
+            tip.set_text(Some(&text));
+            true
+        }
+
         fn snapshot(&self, s: &gtk::Snapshot) {
             let obj = self.obj();
             let (w, h) = (obj.width() as f32, obj.height() as f32);
@@ -650,9 +670,6 @@ impl FitLabel {
         if *imp.text.borrow() != text || imp.markup.get() {
             imp.text.replace(text.to_string());
             imp.markup.set(false);
-            if imp.scaled.get() {
-                self.set_tooltip_text(Some(text));
-            }
             self.update_property(&[gtk::accessible::Property::Label(text)]);
             self.queue_resize();
         }
@@ -1389,7 +1406,7 @@ fn set_style(
         min
     };
     if label.imp().scaled.replace(scaled) != scaled {
-        label.set_tooltip_text(scaled.then(|| label.text()).as_deref());
+        label.set_has_tooltip(scaled);
     }
     if label.imp().wrap.replace(wrap) != wrap {
         label.queue_resize();
