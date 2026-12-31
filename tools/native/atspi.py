@@ -6,7 +6,8 @@
     atspi.py dump APP                every node: role | name | text | states
     atspi.py display APP             the calculator display's value
     atspi.py focused APP             the name of the focused control
-    atspi.py range APP NAME          a slider or spin button's centre and value
+    atspi.py range APP NAME          a slider or spin button's centre and value,
+                                     or a text field's centre and text
 
 A control is found by its accessible NAME (the first one showing):
 
@@ -149,14 +150,15 @@ def edits(cmd, app, args):
     """The commands that read or change one control."""
     if cmd == "range":
         # The number field beside a slider can have the very same name.
-        roles = (Atspi.Role.SLIDER, Atspi.Role.SPIN_BUTTON)
+        roles = (Atspi.Role.SLIDER, Atspi.Role.SPIN_BUTTON, Atspi.Role.TEXT)
         for node in walk(app):
             if node.get_role() in roles and node.get_name() == args[0]:
                 r = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
                 print(r.x + r.width // 2, r.y + r.height // 2,
-                      Atspi.Value.get_current_value(node.get_value_iface()))
+                      text_of(node) if node.get_role() == Atspi.Role.TEXT
+                      else Atspi.Value.get_current_value(node.get_value_iface()))
                 return
-        sys.exit(f"atspi: no slider or spin button named {args[0]!r}")
+        sys.exit(f"atspi: no slider, spin button or text field named {args[0]!r}")
     if cmd == "value":
         node = find(app, args[0])
         print("none" if node is None else Atspi.Value.get_current_value(node.get_value_iface()))

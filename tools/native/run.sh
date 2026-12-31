@@ -206,20 +206,26 @@ wheel() {
   settle
   wheel_over "Variable a" 1 || failed=1
   # c is in view both before and after the notch over a.
-  wheel_over "Value of c" 1 || failed=1
+  # Its field has a text and no number: that is its slider's.
+  wheel_over "Value of c" 1 "Variable c" || failed=1
   [ -z "$failed" ] || fail "the wheel changed a value or didn't scroll its page"
 }
 
 wheel_over() {
-  local name=$1 step=$2 x y value after moved
+  local name=$1 step=$2 slider=${3:-} x y value after moved number= later=
   read -r x y value < <(atspi range "$app" "$name") || fail "missing $name"
+  [ -z "$slider" ] || read -r _ _ number < <(atspi range "$app" "$slider") || fail "missing $slider"
   "${SWAYMSG:-swaymsg}" -q seat seat0 cursor set "$x" "$y" || fail "could not point at $name"
   sleep 0.1
   echo "$step" >&"${POINTER[1]}" || fail "could not turn the wheel"
   settle
   read -r _ moved after < <(atspi range "$app" "$name") || fail "lost $name"
   echo "$name: value $value to $after, y $y to $moved"
-  [ "$value" = "$after" ] && (( (y - moved) * step > 0 ))
+  if [ -n "$slider" ]; then
+    read -r _ _ later < <(atspi range "$app" "$slider") || fail "lost $slider"
+    echo "$slider: value $number to $later"
+  fi
+  [ -n "$value" ] && [ "$value" = "$after" ] && [ "$number" = "$later" ] && (( (y - moved) * step > 0 ))
 }
 
 basic() {
