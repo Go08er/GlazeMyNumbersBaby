@@ -352,11 +352,7 @@ fn is_control(w: &gtk::Widget) -> bool {
 /// and for each popover whose keys take the focus on a click: an
 /// autohide popover holds a grab, so presses in it never reach the
 /// window's controllers.
-fn hide_ring_on_press(
-    widget: &impl IsA<gtk::Widget>,
-    ctx: &Rc<Ctx>,
-    pressed: impl Fn() + 'static,
-) {
+fn hide_ring_on_press(widget: &impl IsA<gtk::Widget>, ctx: &Rc<Ctx>, pressed: impl Fn() + 'static) {
     let pointer = gtk::EventControllerLegacy::new();
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
     // See presses inside a dialog too, just as the Escape controller does.

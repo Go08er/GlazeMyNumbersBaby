@@ -54,7 +54,12 @@ pub fn tree(
     // window coordinates itself. Use the same logical units as our hits,
     // including for the root (otherwise winit supplies its buffer size).
     let window = size.to_logical::<f64>(scale);
-    root.set_bounds(AkRect::new(0.0, 0.0, window.width.round(), window.height.round()));
+    root.set_bounds(AkRect::new(
+        0.0,
+        0.0,
+        window.width.round(),
+        window.height.round(),
+    ));
     root.set_label(title);
     root.set_children(children.remove(&0).unwrap_or_default());
     out.push((NodeId(0), root));

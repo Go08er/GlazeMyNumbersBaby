@@ -1114,7 +1114,9 @@ mod tests {
             let point = (x, y);
             let key = KeyLayout::new(rows, 2, 104.0, (w, h), tools, Some(point)).unwrap();
             let (_, [l, t, bw, bh]) =
-                trace_bubble(point, (w, h), tools, Some(key.bubble), |room| ((), text.min(room)));
+                trace_bubble(point, (w, h), tools, Some(key.bubble), |room| {
+                    ((), text.min(room))
+                });
             let [_, y, _, height] = key.bubble;
             assert!(t + bh <= y || t >= y + height, "{x}: {t} {y}");
             assert!(t >= 0.0 && t + bh <= h && l >= 0.0 && l + bw <= w);
