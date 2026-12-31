@@ -474,7 +474,7 @@ memory), the one place the SDK takes an address rather than a slice.
 | `event_count`, `event_number`, `event_word`, `event_text` | `frame.events` (each field) | `frame::events()`, `frame::Event` |
 | `key_count`, `key_number`, `key_word` | `frame.keys` | `keys::count()`, `keys::Cell` |
 | `value_number`, `value_word`, `value_text`, `glyph_number` | `frame.value`, its glyphs, `previous`, `change` | `readout::*` |
-| `ctx_number`, `ctx_text`, `ctx_option_kind`, `ctx_option_number`, `ctx_option_text` | `ctx.dark`, `accent`, `opacity`, `motion`, `font`, `options` | `ctx::*` |
+| `ctx_number`, `ctx_text`, `ctx_option_kind`, `ctx_option_number`, `ctx_option_text` | `ctx.dark`, `rtl`, `accent`, `opacity`, `motion`, `font`, `options` | `ctx::*` |
 | `ctx_base_colors(out)`, `ctx_base_number(field)`, `ctx_base_family(style, i, out, cap)` | `ctx.base`: its colours and `text_scrim`, `shape`, `text` | `base::*` |
 | `clock() -> f64` | `os.clock()` | `clock()` |
 | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `pow` | `math.*`, `x ^ y` | `math::*` |
@@ -673,7 +673,7 @@ The imports that read what a hook is told take a field's number:
 | `event_number(i, field)` | 0 age, 1 x, 2 y, 3–6 rect (x, y, w, h), 7 the key's id (NaN for a key with none, the graphing keypad's: the SDK's `key_id()` is `None`), 8 `pan` (a sound's event), 9 an option event's value as a number (a toggle's 0 or 1), 10 the bit's index (NaN: no bit; the SDK's `bit()` reads it with field 8 of `event_word`) |
 | `event_word(i, field)` (−1: none) | 0 kind (press, result, error, show, option, mode), 1 page (calculator, converter, date, graphing, settings), 2 source (key, button, swap, date, bit), 3 via (pointer, keyboard, assistive), 4 cause (equals, operator, function, digit, clear, backspace, memory, button), 5 action (clear, backspace, memory), 6 the key's kind (number, operator, func, equals, toggle, other), 7 an option event's value's kind (0 none, 1 boolean, 2 number, 3 text), 8 the bit's value after the press (0 or 1), 9 unseen (0 or 1: the SDK's `unseen()`) |
 | `event_text(i, field, out, cap)` | 0 an option event's id, 1 its text value |
-| `ctx_number` | 0 dark, 1 opacity, 2 motion, 3 there is an accent, 4–6 its r, g, b, 7 the desktop font's size; `ctx_text` 0 its family |
+| `ctx_number` | 0 dark, 1 opacity, 2 motion, 3 there is an accent, 4–6 its r, g, b, 7 the desktop font's size (without the text-size factor), 8 rtl (SDK `ctx::rtl()`; an older GMNB gives NaN); `ctx_text` 0 its family |
 | `key_number(cell, field)` | 0 id, 1–4 rect, 5 row, 6 col, 7 radius, 8 enabled, 9 hovered, 10 pressed, 11 checked; `key_word(cell, 0)` its kind |
 | `value_number` | 0 there is a value, 1 size, 2–5 rect, 6–9 band, 10 error, 11 set against the end, 12 the change's age, 13 its first glyph (from 1), 14 glyphs, 15 the old value is there, 16 its size, 17–20 its rect, 21 its glyphs; `value_word` 0 role (calculator, converter, date), 1 the change's kind (typing, result, replace, error) |
 | `glyph_number(previous, i, field)` (`i` from 0, where `glyph`'s index is from 1) | 0 x, 1 y, 2 w, 3 h. Where a value too long for its place is cut, `value_text` and the indices keep the whole value: a character left out is 0 wide, and the last one left out at each cut has the box of the ellipsis, which `glyph` draws as "…" |

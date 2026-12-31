@@ -67,13 +67,23 @@ and why.
   Windows-parity of the analysis is not claimed; the
   conventions it follows where Windows' choice isn't known are in
   [docs/ti-conventions.md](ti-conventions.md).
-- **In an equation the point is the decimal sign, in every language,** and
-  a comma separates arguments: `log(2,8)` is the logarithm of 8 to base 2.
-  With German or French number settings, Windows asks its engine for a
-  comma between decimal digits and a semicolon between arguments
-  (`log(2;8)`). Outside equations, the language's own sign counts: a
-  variable's value and the bounds in Graph options read and show `1,5` in
-  German, and the number fields beside Settings' sliders accept either.
+- **Numbers and separators in equations.** In every language, the point
+  is always the decimal sign, `;` separates a function's inputs
+  (`log(2;8)`), and thousands written with a space are one number
+  (`y=2 500` draws y = 2500; real groups only, one to three digits then
+  groups of exactly three, so `2 3`, `2 50`, `1000 500` and `2 x` stay
+  multiplications). Where the desktop's language writes 1,5, a comma
+  between two digits is the decimal sign wherever the other reading would
+  be an error (`1,5x`, `sin(1,5x)`, `min(1,5;2)`). What can be read both
+  ways (`log(2,8)`, `min(1,5)`, `max(1,5)`) keeps two inputs in every
+  language. The difference from Windows that is left: with German or
+  French settings, `log(2,8)` is the logarithm of 2.8 in Windows; here it
+  has two inputs, and the line under the equation says how the number at
+  the cursor was read and what to type for the other meaning (for
+  example, "Log base 2 of 8. For 2,8 type log((2,8))"). Outside equations,
+  the language's own sign counts: a variable's value and the bounds in
+  Graph options read and show `1,5` in German, and the number fields
+  beside Settings' sliders accept either.
 - **Curves y = f(x) and x = g(y): what is joined is proven.** Two plotted
   points are joined only when interval arithmetic proves f defined and
   continuous between them, and the line between them within about a pixel
@@ -161,23 +171,23 @@ and why.
     logarithm, may be drawn as a best guess there. `ln(x+y)=x`, which
     0.5.0 stopped at about x = −4 in the opening view, is now followed to
     x = −6.8 within a pixel, drawn or guessed, as are `ln(x-y)=x` and
-    `log(x+y)=y/4`. Not every gap is gone: nearer to the edge than a
-    computer's numbers can tell, a line can still be missing
-    (`ln(x+y)=-x^2` lacks 239 of its 568 pixels in the opening view), and
+    `log(x+y)=y/4`. `ln(x+y)=-x^2` is now marked to its edge (*Too fine
+    to draw*) in the opening view, where 0.5.1 left 239 of its 568 pixels
+    missing without a mark. Not every gap is gone: nearer to the edge
+    than a computer's numbers can tell, a line can still be missing
+    without a mark (`ln(x+y)=-x^24` lacks about 220 pixels and
+    `ln(x+y)=ln((x+y)/2)/2-x^2` about 88 in the opening view), and
     `y^2<tan(x)` can lose short pieces of its edge line beside the steep
     branches of `tan` where it jumps to infinity; the key is shown there,
     but the missing pieces themselves aren't marked, and zoomed in 4 times
     they're back. Gaps narrower than a pixel aren't ruled out either.
   - **Unsettled areas without a mark:** with checking on, an area that
-    neither the proof nor the samples settle is now striped even where
-    the samples find nothing there. Some places still go unmarked. In
-    ordinary graphs, that can be a strip up to about 1.25 pixels wide
-    (though possibly hundreds of pixels long). In very dense graphs, a
-    band up to about 9 pixels wide beside a striped area can miss the
-    curve with nothing at that spot saying so, though the key names *Best
-    guess* and *Too fine to draw*
-    (`exp(sin(x)+cos(y))=sin(exp(x+y))` in the opening view). With
-    checking off, these places are drawn.
+    neither the proof nor the samples settle is striped even where the
+    samples find nothing there, and places missed beside very dense
+    curves (such as `exp(sin(x)+cos(y))=sin(exp(x+y))` in the opening
+    view) are now striped too. Some places still go unmarked: in ordinary
+    graphs, that can be a strip up to about 1.25 pixels wide (though
+    possibly hundreds of pixels long).
 
   To be sure of an inequality zoomed far out, zoom in.
 - **By default, what the plotter knows it hasn't proven is shown as
@@ -249,10 +259,19 @@ and why.
   38 px, and the other labels and the icons grow in proportion to them:
   the functions go from 17 up to 27 px, about 20 % of the side where
   Windows has 25 %. The converters' keys follow the same rule, so the
-  numbers there are 24 px at 640 wide, and from 700 wide, where the keypad
-  stands beside the values and is 300 px wide, they stop at 27 px, also at
-  1280×768, where Windows has 46. A theme can set how far they may grow
-  (`keys.grow`, [docs/theming.md](theming.md)).
+  numbers there are 24 px at 640 wide; from 700 wide, where the keypad
+  stands beside the values and takes half the room (any odd pixel
+  included), they grow with it and reach 38 px at 1280×768, where Windows
+  has 46. A theme can set how far they may grow (`keys.grow`,
+  [docs/theming.md](theming.md)).
+- **The desktop's larger text size** scales Settings, lists, menus,
+  navigation, History, Memory, tabs, labels, Date calculation, the
+  graph's messages and analysis, licences, tooltips and short messages
+  (and Programmer's HEX, DEC, OCT, BIN and their values within their
+  rows). The result,
+  the keys, the number and equation fields and a graph's own text don't
+  follow it (in Windows the result, the converters' values and the bit
+  panel don't either).
 - **Keep on top** switches to the design's compact overlay, but Wayland
   has no client-side "always on top": pin it with your compositor (e.g. a
   niri window rule for the app ID). On leaving it, the window regains its
@@ -320,7 +339,8 @@ and why.
   nothing groups digits; in a percentage, `40` and `40%` are the same.
   Text that isn't a number leaves the old value, and a number outside the
   slider's range goes to its nearest end. For Number precision, type
-  `Off`: `21` gives 20 digits.
+  `Off`: `21` gives 20 digits. The mouse wheel never moves a slider or a
+  number field.
 - **Graphing's keys** are the original's: Ctrl with plus and minus zoom,
   Ctrl+0 goes between the automatic and the manual view, Enter goes to the
   next equation or range field, and tracing lasts while the graph has the
@@ -354,6 +374,9 @@ and why.
   - In the calendar, Ctrl+Up shows the year and then the decade, as in
     the original. There a click on the heading does it too; ours is no
     button.
+- **After recalling a History or Memory item**, the result keeps the
+  focus, so Enter calculates. Windows gives the focus back to the button
+  that opened the list.
 - **Where the focus goes when its History or Memory item goes.** As in
   the original (`OnDeleteMenuItemClicked`, `OnHistoryEmptied`,
   `OnMemoryEmptied`), deleting an item leaves the focus on the item now

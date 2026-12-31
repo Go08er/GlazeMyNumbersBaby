@@ -365,7 +365,7 @@ What `theme.luau` returns:
 |---|---|---|
 | The theme is chosen, at start, or on *Reload* | The file, once, top to bottom. Its return value is the theme. | The theme table; its fonts; the file's locals, until the theme is unloaded. |
 | Right after, if it names [modules](#modules) | Nothing of the theme's: its modules compile on a thread of their own. The look showing stays until they are ready, then the theme switches in. Nothing of the theme showing runs meanwhile either: its layers keep their last pictures (a readout whose value changed is painted the base way), and its `style`, `sound`, `visible`, previews and actions aren't called. At start the window waits for them 2 s at most, then shows the base look until they are. | The compiled modules, in memory for the session. |
-| Right after, and whenever `ctx` changes (light or dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's font) | `style(ctx)` | The checked result and the style made from it, made again only if the result differs. |
+| Right after, and whenever `ctx` changes (light or dark, the desktop's accent, an option, the Background opacity, reduced motion, the desktop's interface font — not its text-size factor) | `style(ctx)` | The checked result and the style made from it, made again only if the result differs. |
 | A layer needs a new picture | That layer's `draw` | The picture, until the layer next needs one. |
 | Settings shows the theme's options | `visible`, `preview`, an action's `run` | Each tile's picture until `ctx` changes. Settings asks `visible` and `preview` one call at a time, letting the window draw in between. |
 | Something happens that may have a sound, and theme sounds are on | `sound(event, ctx)` | Nothing. |
@@ -385,11 +385,12 @@ What `theme.luau` returns:
 | Field | Type | Meaning |
 |---|---|---|
 | `dark` | boolean | Dark or light, after the app's Light/Dark/System setting. |
+| `rtl` | boolean | `true` when the desktop's language reads from right to left. |
 | `accent` | `Rgba?` | The desktop's accent colour as its portal reports it. `nil` if the desktop shares none, or the user turned "Use the desktop's accent colour" off. |
 | `opacity` | number | The Background opacity setting, 0.1 to 1. Below 1 the desktop shows through the window's background, which the app fades for you. |
 | `options` | table | This theme's options by id: saved values, else their defaults. Always complete. |
 | `motion` | boolean | `false` when the desktop asks for reduced motion. |
-| `font` | `{ family, size }` | The desktop's interface font; `size` in pixels. |
+| `font` | `{ family, size }` | The desktop's interface font; `size` in pixels, without the desktop's text-size factor (a 12 pt desktop font is 16 px at 1.0 and at 2.0). The app enlarges reading text afterwards; graph canvases and drawn layers aren't enlarged. |
 | `base.colors` | [Colors](#colors) | The base colours for this `dark` and `accent`. All present, all `Rgba`. |
 | `base.text` | [Text styles](#text-fonts) | The base text styles. |
 | `base.shape` | [Shape](#shape-icons) | The base radii. |
@@ -789,11 +790,11 @@ Control the base states are, unless the row says otherwise:
 | Path | Kind | Base | Notes |
 |---|---|---|---|
 | `nav.background` | Fill | `bg` | |
-| `nav.shadow` | Shadow list | `{ inset, x −1, border }` (a line down the right edge) | |
+| `nav.shadow` | Shadow list | `{ inset, x −1, border }` (a line down the right edge; `{ inset, x 1, border }`, down the left edge, when `ctx.rtl` is `true`) | |
 | `nav.width` | number | 280 | It always leaves 40 px of the window uncovered |
 | `nav.title` | Text | `text.title`, `fg` | The app's name beside the menu button |
 | `nav.show_title` | boolean | `true` | |
-| `nav.header` | Text | `text.caption`, `fg_dim`, margin `{ 0, 0, 0, 18 }` | Section headers |
+| `nav.header` | Text | `text.caption`, `fg_dim`, margin `{ 0, 0, 0, 18 }` (`{ 0, 18, 0, 0 }` when `ctx.rtl` is `true`) | Section headers |
 | `nav.uppercase_headers` | boolean | `false` | What a screen reader hears doesn't change |
 | `nav.row` | Control | radius `shape.row_radius`; min_height 40; margin `{ 0, 6, 2, 6 }`; padding `{ 0, 8 }`; `text.body`; `fg`; icon `{ size 18 }`; `checked = { background accent at 0.16, color accent_text }` | `checked`: the page shown |
 | `nav.settings` | Control | as `nav.row`, margin 6 | The Settings row at the foot |

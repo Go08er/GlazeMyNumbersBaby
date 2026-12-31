@@ -21,7 +21,9 @@ original's: its arbitrary-precision engine (`Ratpack` and `CalcManager`)
 was ported function for function and is checked against the real C++
 engine. Graphing draws what interval arithmetic proves as certain and,
 by default, marks the rest as a guess, apart from a few exceptions
-([differences.md](docs/differences.md)).
+([differences.md](docs/differences.md)). Both follow the desktop's
+larger text size in Settings, menus, lists and labels, while keeping the
+result, keys, fields and graphs fitted to the window.
 
 > Not affiliated with or endorsed by Microsoft. Based on
 > [microsoft/calculator](https://github.com/microsoft/calculator) (MIT).
@@ -167,19 +169,26 @@ everywhere. What still differs is in [differences.md](docs/differences.md).
   control. Alt, then H, opens the navigation, where each mode has its own.
 - **Menus:** the Menu key or Shift+F10 opens the focused control's menu,
   as a right click does. The result, a converter value, a base in
-  Programmer, a History or Memory item, an equation (its analysis, its
-  line's style, its removal) and the graph (copying its image) have one.
+  Programmer, a Date calculation result, a History or Memory item, an
+  equation (its analysis, its line's style, its removal) and the graph
+  (copying its image) have one.
 - **A long result:** with the focus on it, Left and Right scroll a result
   that is too long for its place.
 - **Settings' sliders:** type a value in the field beside a slider; Enter
   or leaving the field takes it, Up and Down step on from it, and Escape
   discards what you typed. A number outside the slider's range goes to its
-  nearest end. For Number precision, type `Off`.
+  nearest end. For Number precision, type `Off`. The mouse wheel never
+  moves a slider or a number field.
 - **Graphing:** Ctrl with plus and minus zoom. Ctrl+0 fits the view to
   the equations, and it is fitted again as you edit them; in that view,
   Ctrl+0 leaves it where it is from then on. Enter in an equation goes to
   the next. While you trace, held arrows move the point, with
-  Shift finely, and Escape ends it.
+  Shift finely, and Escape ends it. In equations, thousands written with
+  a space (`2 500`) are read as one number, and `;` separates function
+  inputs in every language. Where the desktop's language writes `1,5`, a
+  comma between two digits is the decimal sign wherever it can't separate
+  inputs, while `log(2,8)` keeps two inputs with a line under the equation
+  saying so.
 - **Date's calendar:** Home and End go to the first and last day of the
   month, Page Up and Page Down a month back or on. Ctrl+Up shows the
   year's months, then the decade's years; Ctrl+Down goes back.

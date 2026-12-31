@@ -321,4 +321,8 @@ prints them as warnings.
 
 [`tools/native`](../tools/native) drives either app by real keystrokes in
 a private headless sway session and reads the display over AT-SPI, for
-checks by hand during development.
+checks by hand during development (`tools/native/run.sh gmnb|dgmnb BINARY
+[edit]`). For GMNB, `tools/native/run.sh gmnb BINARY wheel` also runs a
+`wheel` check with a virtual pointer (needing `swaymsg` as well), to
+check that sliders and number fields don't take the mouse wheel and
+scroll the page instead.
