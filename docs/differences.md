@@ -175,8 +175,8 @@ and why.
     to draw*) in the opening view, where 0.5.1 left 239 of its 568 pixels
     missing without a mark. Not every gap is gone: nearer to the edge
     than a computer's numbers can tell, a line can still be missing
-    without a mark (`ln(x+y)=-x^24` lacks about 220 pixels and
-    `ln(x+y)=ln((x+y)/2)/2-x^2` about 88 in the opening view), and
+    without a mark (`ln(x+y)=-x^24` lacks about 130 pixels and
+    `ln(x+y)=ln((x+y)/2)/2-x^2` about 330 in the opening view), and
     `y^2<tan(x)` can lose short pieces of its edge line beside the steep
     branches of `tan` where it jumps to infinity; the key is shown there,
     but the missing pieces themselves aren't marked, and zoomed in 4 times
