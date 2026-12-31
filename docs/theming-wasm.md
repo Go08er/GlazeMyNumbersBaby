@@ -40,7 +40,7 @@ themes GMNB ships) or `modules/`.
    crate-type = ["cdylib"]
 
    [dependencies]
-   gmnb-sdk = { git = "https://github.com/Go08er/GlazeMyNumbersBaby", tag = "v0.5.1", features = ["panic-handler"] }
+   gmnb-sdk = { git = "https://github.com/Go08er/GlazeMyNumbersBaby", tag = "v0.5.2", features = ["panic-handler"] }
 
    [profile.release]
    lto = true
@@ -57,7 +57,7 @@ themes GMNB ships) or `modules/`.
    encoder but not the helpers below, [`theme`, `style` and
    `options`](#the-sdks-helpers): with it, a build script writes the table,
    as GMNB 0.4.0's template did. A slider's `.fine(…)` needs the SDK of
-   `v0.5.1`.)
+   `v0.5.1`, and `ctx::rtl()` needs the SDK of `v0.5.2`.)
 
    `.cargo/config.toml`: so that `cargo build` makes WebAssembly, with
    SIMD (GMNB turns relaxed SIMD off: don't enable it):

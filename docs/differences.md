@@ -268,10 +268,9 @@ and why.
   navigation, History, Memory, tabs, labels, Date calculation, the
   graph's messages and analysis, licences, tooltips and short messages
   (and Programmer's HEX, DEC, OCT, BIN and their values within their
-  rows). The result,
-  the keys, the number and equation fields and a graph's own text don't
-  follow it (in Windows the result, the converters' values and the bit
-  panel don't either).
+  rows). The result, the keys, the number and equation fields and a
+  graph's own text don't follow it (in Windows the result, the
+  converters' values and the bit panel don't either).
 - **Keep on top** switches to the design's compact overlay, but Wayland
   has no client-side "always on top": pin it with your compositor (e.g. a
   niri window rule for the app ID). On leaving it, the window regains its
@@ -374,9 +373,6 @@ and why.
   - In the calendar, Ctrl+Up shows the year and then the decade, as in
     the original. There a click on the heading does it too; ours is no
     button.
-- **After recalling a History or Memory item**, the result keeps the
-  focus, so Enter calculates. Windows gives the focus back to the button
-  that opened the list.
 - **Where the focus goes when its History or Memory item goes.** As in
   the original (`OnDeleteMenuItemClicked`, `OnHistoryEmptied`,
   `OnMemoryEmptied`), deleting an item leaves the focus on the item now
