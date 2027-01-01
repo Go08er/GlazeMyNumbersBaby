@@ -72,18 +72,38 @@ fn reset_view() -> Viewport {
 /// f's enclosure at its x (to a rounding).
 #[track_caller]
 fn one_whole_curve(text: &str, vp: &Viewport) -> Drawn {
+    whole_curve(text, vp, false)
+}
+
+#[track_caller]
+fn whole_curve(text: &str, vp: &Viewport, guessed: bool) -> Drawn {
     let d = drawn(text, vp);
-    assert!(!d.plot.has_missing_data, "{text}: missing data");
-    assert_eq!(d.plot.curves.len(), 1, "{text}: pieces");
-    let line = &d.plot.curves[0];
+    assert_eq!(d.plot.has_missing_data, guessed, "{text}");
+    if guessed {
+        // The ends can be certain where their enclosures are wholly off screen.
+        assert!(!d.plot.guess.curves.is_empty(), "{text}");
+        for line in &d.plot.curves {
+            assert!(
+                line.iter().all(|q| q.y < vp.y_min) || line.iter().all(|q| q.y > vp.y_max),
+                "{text}"
+            );
+        }
+    } else {
+        assert!(d.plot.guess.is_empty(), "{text}");
+        assert_eq!(d.plot.curves.len(), 1, "{text}");
+    }
+    let mut lines: Vec<_> = d.plot.curves.iter().chain(&d.plot.guess.curves).collect();
+    lines.sort_by(|a, b| a[0].x.total_cmp(&b[0].x));
+    for pair in lines.windows(2) {
+        assert_eq!(pair[0].last(), pair[1].first(), "{text}");
+    }
     let px = vp.x_per_px();
+    assert!(lines[0][0].x <= vp.x_min + px, "{text}");
     assert!(
-        line[0].x <= vp.x_min + px && line[line.len() - 1].x >= vp.x_max - px,
-        "{text}: drawn from {} to {}",
-        line[0].x,
-        line[line.len() - 1].x
+        lines.last().unwrap().last().unwrap().x >= vp.x_max - px,
+        "{text}"
     );
-    for q in line {
+    for q in lines.into_iter().flatten() {
         if q.y <= vp.y_min || q.y >= vp.y_max {
             continue;
         }
@@ -100,10 +120,8 @@ fn one_whole_curve(text: &str, vp: &Viewport) -> Drawn {
 }
 
 /// A step of something free of x is constant along the curve, so the
-/// curve is whole, at the value the program computes, whichever side of a
-/// jump the enclosure can't place the argument on. Each of these had no
-/// curve at all (a constant), or one stroke a pixel column (with x beside
-/// it), and "missing data".
+/// curve is whole, at the value the program computes. The enclosure
+/// contains two whole numbers, so which one it is remains a guess.
 #[test]
 fn a_step_of_a_constant_the_enclosure_cannot_place_is_still_one_curve() {
     let vp = reset_view();
@@ -114,25 +132,33 @@ fn a_step_of_a_constant_the_enclosure_cannot_place_is_still_one_curve() {
         ("floor(sqrt(2)^2)", 2.0),
         ("round(sqrt(2)^2/4)", 1.0),
     ] {
-        let d = one_whole_curve(text, &vp);
+        let d = whole_curve(text, &vp, true);
         let c = d.program.eval(0.0, 0.0);
         assert_eq!(c, value, "{text}");
         // (The enclosure really doesn't say.)
         let (lo, hi) = d.enclosure(0.0);
         assert!(hi - lo >= 1.0, "{text}: [{lo}, {hi}]");
-        assert!(d.plot.curves[0].iter().all(|q| q.y == c), "{text}");
+        assert_eq!(d.plot.guess.curves.len(), 1, "{text}");
+        assert!(d.plot.guess.curves[0].iter().all(|q| q.y == c), "{text}");
     }
-    // With x beside it: the line, in one piece.
+    // With x beside it the pieces must still meet.
     for (text, constant) in [
         ("x+floor(sqrt(2)^2)", "floor(sqrt(2)^2)"),
         ("x*sign(sin(pi))", "sign(sin(pi))"),
         ("sin(x)+floor(e^(ln(5)))", "floor(e^(ln(5)))"),
         ("x+mod(pi,pi/3)", "mod(pi,pi/3)"),
     ] {
-        let d = one_whole_curve(text, &vp);
+        let d = whole_curve(text, &vp, true);
         let c = drawn(constant, &vp).program.eval(0.0, 0.0);
         assert!(c.is_finite(), "{constant}");
-        for q in &d.plot.curves[0] {
+        if text == "x*sign(sin(pi))" {
+            let [left, right] = d.plot.guess.curves.as_slice() else {
+                panic!("expected two guesses meeting at zero")
+            };
+            assert_eq!(left.last(), right.first());
+            assert!(right[0].x.abs() < vp.x_per_px() && right[0].y.abs() < vp.y_per_px());
+        }
+        for q in d.plot.curves.iter().chain(&d.plot.guess.curves).flatten() {
             let want = d.program.eval(q.x, 0.0);
             assert!(
                 (q.y - want).abs() <= 1e-9 * (1.0 + want.abs()),

@@ -32,11 +32,11 @@
 //! Nothing is joined that isn't proven continuous, and no chord strays
 //! more than the tolerance from the curve. No vertex lies outside f's
 //! enclosure at its point (with the literals' exact decimals): a point
-//! value outside it is moved into it where the enclosure is within the
-//! tolerance, else the curve breaks there (`push_vertex`). Beside a break
-//! rounding may leave nothing of the value ((eˣ−1)/x at 10⁻¹⁷): the curve
-//! goes on level there from where it is known (`Kind::Unsure`), and a
-//! hole's circle is where it is known on both sides.
+//! value outside a narrow enclosure is moved into it. Where more than a
+//! pixel of it is in the band the vertex may need a guess (`break_piece`).
+//! Beside a break rounding may leave nothing of the value ((eˣ−1)/x at
+//! 10⁻¹⁷): the curve goes on level there from where it is known
+//! (`Kind::Unsure`), and a hole's circle is where it is known on both sides.
 //!
 //! A continuous box the budget leaves unrefined is still joined (it's
 //! proven continuous), through point samples a seed spacing apart; a box
@@ -57,7 +57,7 @@
 use super::{Cancel, Guess, IntervalFn, PlotOptions, Polyline, axis_point, scaled_area};
 use crate::compile::{Input, Program};
 use crate::equation::Axis;
-use crate::interval::{Dec, DecInterval, derivs_valid};
+use crate::interval::{Dec, DecInterval, Interval, derivs_valid};
 use crate::viewport::Viewport;
 
 /// Width of the first boxes the certified sampler classifies (pixels).
@@ -232,6 +232,7 @@ pub(crate) struct ExplicitSampler<'a> {
     t_px: f64,
     /// Pixels per unit of the dependent variable.
     d_px: f64,
+    view: Interval,
     band_lo: f64,
     band_hi: f64,
     opts: PlotOptions,
@@ -251,6 +252,8 @@ pub(crate) struct ExplicitSampler<'a> {
     /// The last point known before undecided ones, over which the curve is
     /// proven to go on.
     lost: Option<(f64, f64)>,
+    /// Wide point enclosures and their indices in `cur`.
+    wide: Vec<(usize, Interval)>,
 }
 
 impl<'a> ExplicitSampler<'a> {
@@ -301,6 +304,7 @@ impl<'a> ExplicitSampler<'a> {
             t1,
             t_px,
             d_px,
+            view: Interval::new(d0, d1),
             band_lo: d0 - h,
             band_hi: d1 + h,
             opts: *opts,
@@ -314,6 +318,7 @@ impl<'a> ExplicitSampler<'a> {
             guessed: Vec::new(),
             guessing: false,
             lost: None,
+            wide: Vec::new(),
         }
     }
 
@@ -1047,6 +1052,13 @@ impl<'a> ExplicitSampler<'a> {
                         self.segment(last, next);
                         last = next;
                     }
+                    // The last raw sample can also start a certain stroke.
+                    // Check it before carrying it over to the next box.
+                    if boxes.get(i + 1).is_some_and(|b| b.2.is_defined())
+                        && let Some((t, d)) = self.cur.pop()
+                    {
+                        self.push_vertex(iv, t, d);
+                    }
                 }
             }
             i += 1;
@@ -1133,11 +1145,9 @@ impl<'a> ExplicitSampler<'a> {
     /// outside f's enclosure at t ([`super::drawn_value`]: `d` where the
     /// enclosure holds it, else a value in it if it is within the
     /// tolerance), made finite beyond the band like
-    /// [`Self::off_value_of`]. Where `d` lies outside a wider enclosure
-    /// (or is NaN) the point is undecided: the curve breaks there, joined
-    /// neither into it nor out of it but by a guess, and the plot is
-    /// partial. An interval evaluation, but for a box's first vertex (its
-    /// neighbour's last, drawn already).
+    /// [`Self::off_value_of`]. Keep even an undecided value inside the
+    /// enclosure for a guess when the piece ends. An interval evaluation,
+    /// but for a box's first vertex (its neighbour's last, drawn already).
     fn push_vertex(&mut self, iv: &IntervalFn, t: f64, d: f64) {
         if self.cur.last().is_some_and(|&(last, _)| last == t) {
             return;
@@ -1146,8 +1156,14 @@ impl<'a> ExplicitSampler<'a> {
         self.uncharged += self.iv_factors[ENCLOSURE];
         let e = iv.enclose(t, t);
         let tol = self.opts.tolerance_px / self.d_px;
+        let visible = e.hi().min(self.band_hi) - e.lo().max(self.band_lo);
         match super::drawn_value(d, e.lo(), e.hi(), tol, e.dec >= Dec::Def) {
-            Some(v) => self.push(t, self.off_value_of(v)),
+            Some(v) => {
+                if visible > 1.0 / self.d_px {
+                    self.wide.push((self.cur.len(), e.iv));
+                }
+                self.push(t, self.off_value_of(v));
+            }
             None => {
                 self.partial = true;
                 let known = self.cur.last().copied().or(self.lost);
@@ -1171,16 +1187,62 @@ impl<'a> ExplicitSampler<'a> {
 
     fn break_piece(&mut self) {
         self.lost = None;
-        if self.cur.len() >= 2 {
-            let to = if self.guessing {
+        // Moving a vertex wholly outside the view within its enclosure
+        // leaves each chord crossing the same visible levels. The crossing
+        // moves by at most the chord's span along the axis. Check both.
+        self.wide.retain(|&(i, e)| {
+            let long = |j: usize| (self.cur[i].0 - self.cur[j].0).abs() * self.t_px > 1.0;
+            !e.intersect(self.view).is_empty()
+                || (i > 0 && long(i - 1))
+                || (i + 1 < self.cur.len() && long(i + 1))
+        });
+        self.partial |= !self.wide.is_empty();
+        if self.cur.len() < 2 {
+            self.cur.clear();
+        } else if self.guessing || self.wide.is_empty() || self.wide.len() == self.cur.len() {
+            let to = if self.guessing || !self.wide.is_empty() {
                 &mut self.guessed
             } else {
                 &mut self.pieces
             };
             to.push(std::mem::take(&mut self.cur));
         } else {
+            let visible = |(t, d)| (self.t0..=self.t1).contains(&t) && self.view.contains(d);
+            let mut start = 0;
+            for run in self.wide.chunk_by(|a, b| a.0 + 1 == b.0) {
+                let i = run[0].0;
+                if i > start + 1 {
+                    self.pieces.push(self.cur[start..i].to_vec());
+                }
+                start = i + run.len();
+                // Between visible neighbours, stay as close to the chord
+                // as each enclosure allows. Else keep the samples so we
+                // don't skip a dip into the view.
+                let samples = &self.cur[i.saturating_sub(1)..(start + 1).min(self.cur.len())];
+                let (a, b) = (samples[0], samples[samples.len() - 1]);
+                let chord = |j: usize| {
+                    let s = (self.cur[j].0 - a.0) / (b.0 - a.0);
+                    part_way(a.1, b.1, s)
+                };
+                let guess = if i == 0 || start == self.cur.len() || !visible(a) || !visible(b) {
+                    samples.to_vec()
+                } else if run.iter().all(|&(j, e)| e.contains(chord(j))) {
+                    vec![a, b]
+                } else {
+                    let mut points = samples.to_vec();
+                    for &(j, e) in run {
+                        points[j - i + 1].1 = chord(j).clamp(e.lo(), e.hi());
+                    }
+                    points
+                };
+                self.guessed.push(guess);
+            }
+            if self.cur.len() > start + 1 {
+                self.pieces.push(self.cur[start..].to_vec());
+            }
             self.cur.clear();
         }
+        self.wide.clear();
     }
 
     /// Whether the curve is a guess from here on: another piece, from the
@@ -1188,8 +1250,16 @@ impl<'a> ExplicitSampler<'a> {
     fn set_guessing(&mut self, guessing: bool) {
         if self.guessing != guessing {
             let (last, lost) = (self.cur.last().copied(), self.lost);
+            let wide = self
+                .wide
+                .last()
+                .copied()
+                .filter(|&(i, _)| i + 1 == self.cur.len());
             self.break_piece();
             self.cur.extend(last);
+            if let Some((_, e)) = wide {
+                self.wide.push((0, e));
+            }
             self.lost = lost;
             self.guessing = guessing;
         }
@@ -1737,9 +1807,9 @@ mod tests {
     }
 
     /// `f` sampled with `g`'s interval form (a point evaluator at odds
-    /// with the function it stands for): the strokes, and whether the
+    /// with the function it stands for): the strokes, guesses and whether the
     /// plot is partial.
-    fn sample_with(f: &str, g: &str, v: &Viewport) -> (Vec<Polyline>, bool) {
+    fn sample_with(f: &str, g: &str, v: &Viewport) -> (Vec<Polyline>, Vec<Polyline>, bool) {
         let p = compile_str(f, TrigUnit::Radians).unwrap();
         let text = format!("y={g}");
         let eq = crate::Equation::parse(&text).unwrap();
@@ -1748,32 +1818,32 @@ mod tests {
         let mut s = ExplicitSampler::new(&p, Axis::X, v, &PlotOptions::default());
         s.set_interval(Some(&iv));
         s.run();
-        (s.stroke_polylines(), s.exhausted())
+        (s.stroke_polylines(), s.guess(None).curves, s.exhausted())
     }
 
     /// R12-M-05: no vertex is drawn outside f's point enclosure. Where the
     /// point value is off and the enclosure is within the tolerance, the
     /// vertex moves into it; where the enclosure is wider, the point is
     /// undecided: nothing is drawn through it and the plot is partial.
-    /// Within a wide enclosure the point value stands (all that's known:
+    /// Within a wide enclosure the point value is a guess (all that's known:
     /// 10¹⁷·(0.1 + 0.2 − 0.3) is enclosed in [−11.1, 5.6]).
     #[test]
     fn vertices_stay_within_the_point_enclosure() {
         let v = vp();
         let decimals = "10^17*(0.1+0.2-0.3)+x";
-        let (lines, partial) = sample_with("x+1", "x", &v);
-        assert!(!lines.is_empty() && !partial);
+        let (lines, guess, partial) = sample_with("x+1", "x", &v);
+        assert!(!lines.is_empty() && guess.is_empty() && !partial);
         assert!(lines.iter().flatten().all(|q| q.y == q.x), "{lines:?}");
 
-        let (lines, partial) = sample_with("x+20", decimals, &v);
-        assert!(lines.is_empty() && partial, "{lines:?}");
+        let (lines, guess, partial) = sample_with("x+20", decimals, &v);
+        assert!(lines.is_empty() && guess.is_empty() && partial, "{lines:?}");
 
-        let (lines, partial) = sample_with("x+1", decimals, &v);
-        assert!(!lines.is_empty() && !partial);
-        assert!(
-            lines.iter().flatten().all(|q| q.y == q.x + 1.0),
-            "{lines:?}"
-        );
+        let (lines, guess, partial) = sample_with("x+1", decimals, &v);
+        assert!(lines.is_empty() && partial);
+        assert_eq!(guess.len(), 1);
+        let line = &guess[0];
+        assert!(line[0].x <= v.x_min && line.last().unwrap().x >= v.x_max);
+        assert!(line.iter().all(|q| q.y == q.x + 1.0));
     }
 
     /// What isn't resolved is a guess, and only that, for a line and for the
@@ -1824,7 +1894,7 @@ mod tests {
         let whole = super::super::total_area(&run(wave, all, &v).fill);
         assert!(areas[1] > 0.0 && ((areas[0] + areas[1]) / whole - 1.0).abs() < 0.01);
 
-        // Undecided from -1 to 1, where the curve is known to go on.
+        // No point value from -1 to 1, only wide enclosures on either side.
         let p = compile_str("x+0*sqrt(abs(x)-1)", TrigUnit::Radians).unwrap();
         let g = crate::Equation::parse("y=10^17*(0.1+0.2-0.3)+x").unwrap();
         let iv = IntervalFn::new(g.explicit().unwrap().1.clone(), &Default::default());
@@ -1832,12 +1902,13 @@ mod tests {
         s.set_interval(Some(&iv));
         s.run();
         let guess = s.guess(None).curves;
-        assert_eq!(
-            (s.stroke_polylines().len(), guess.len()),
-            (2, 1),
-            "{guess:?}"
-        );
-        let [a, b] = ends(&guess[0]);
+        assert!(s.stroke_polylines().is_empty() && s.exhausted());
+        assert_eq!(guess.len(), 3);
+        assert!(guess.iter().flatten().all(|q| q.y == q.x));
+        // The bridge is added before the last piece is finished.
+        let [a, b] = ends(&guess[1]);
+        assert_eq!([ends(&guess[0])[1], ends(&guess[2])[0]], [a, b]);
+        assert!(guess[0][0].x <= v.x_min && ends(&guess[2])[1].x >= v.x_max);
         assert!(
             a.x <= -1.0 && a.x > -1.1 && b.x >= 1.0 && b.x < 1.1,
             "{guess:?}"

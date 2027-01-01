@@ -668,6 +668,28 @@ pub(crate) fn nearest_point_in_plot(
                 if !hole_near && near.is_none_or(|(d, _)| d > reach) {
                     continue;
                 }
+                // Locate the displayed decimal on a certain stroke first,
+                // then on a guess. Snapping can cross the join.
+                let on_stroke = |t: f64| {
+                    drawn.into_iter().flatten().find_map(|line| {
+                        let i = line.partition_point(|q| point(q.x, q.y).0 < t);
+                        let q = line.get(i)?;
+                        let (b, v) = point(q.x, q.y);
+                        if t == b {
+                            // Clipping a steep segment can round both ends
+                            // to t. Follow the pointer along that stroke.
+                            let (lo, hi) = line[i + 1..]
+                                .iter()
+                                .map(|q| point(q.x, q.y))
+                                .take_while(|&(a, _)| a == t)
+                                .fold((v, v), |(lo, hi), (_, d)| (lo.min(d), hi.max(d)));
+                            return Some(point(cx, cy).1.clamp(lo, hi));
+                        }
+                        let p = line.get(i.checked_sub(1)?)?;
+                        let (a, u) = point(p.x, p.y);
+                        Some(u + (t - a) / (b - a) * (v - u))
+                    })
+                };
                 let at_step = |t: f64, n: i32| -> Option<Candidate> {
                     if !t.is_finite() {
                         return None;
@@ -688,6 +710,7 @@ pub(crate) fn nearest_point_in_plot(
                         }
                         None => (TraceValue::Approximate, None),
                     };
+                    let evaluated = || traced_value(value, f.eval(t, 0.0), e.as_ref(), tol);
                     let d = match value {
                         TraceValue::Undefined => {
                             let half = 0.5 * pow10(n);
@@ -697,7 +720,8 @@ pub(crate) fn nearest_point_in_plot(
                                 .find(|&(ht, _)| (ht - t).abs() <= half)?
                                 .1
                         }
-                        _ => traced_value(value, f.eval(t, 0.0), e.as_ref(), tol)?,
+                        TraceValue::Unknown => on_stroke(t).or_else(evaluated)?,
+                        _ => evaluated()?,
                     };
                     let steps = match axis {
                         Axis::X => (pow10(n), pow10(n0)),
@@ -939,9 +963,8 @@ mod tests {
     /// R12-M-05: tracing puts the point where the drawn curve is: a point
     /// value outside f's enclosure is moved into it, as the vertices are
     /// (here the enclosure is exact, y = x, and the point evaluator's
-    /// x + 1 is wrong); within a wide enclosure the point value stands, as
-    /// on the curve; outside one, where the curve isn't drawn, nothing is
-    /// traced.
+    /// x + 1 is wrong). Within a wide enclosure the point is on the
+    /// guessed curve and its value is unknown.
     #[test]
     fn traced_points_sit_on_the_drawn_curve() {
         let vp = vp();
@@ -953,6 +976,11 @@ mod tests {
         assert_eq!(t.value, TraceValue::Defined { lo: 2.5, hi: 2.5 });
 
         let (eq, p) = mismatched("x+1", "10^17*(0.1+0.2-0.3)+x", &vp);
+        assert!(p.curves.is_empty() && p.has_missing_data);
+        assert_eq!(p.guess.curves.len(), 1);
+        let line = &p.guess.curves[0];
+        assert!(line[0].x <= vp.x_min && line.last().unwrap().x >= vp.x_max);
+        assert!(line.iter().all(|q| q.y == q.x + 1.0));
         let (px, py) = vp.to_screen(2.5, 3.5);
         let t = nearest_point(&vp, &[(&eq, &p)], px, py, 50.0).unwrap();
         assert_eq!((t.x, t.y, t.value), (2.5, 3.5, TraceValue::Unknown));
@@ -969,6 +997,54 @@ mod tests {
         );
         let defined = TraceValue::Defined { lo: 1.0, hi: 1.5 };
         assert_eq!(traced_value(defined, 20.0, None, tol), Some(1.5));
+    }
+
+    /// Walk straight and bent guesses, a sampled stroke and a region's edge.
+    #[test]
+    fn the_dot_follows_the_drawn_stroke() {
+        const ZERO: &str = "y=10^15*(x+1-x-1)";
+        for (src, w, h) in [
+            (ZERO, 1920., 1080.),
+            ("y=10^16*(x+1-x-1)", 640., 400.),
+            ("y=sin(x)/(sqrt(1-cos(x)^2)+10^-9)", 1920., 1080.),
+            ("y=10^16*(x-0.03-x+0.03)", 640., 400.),
+            ("y<10^16*(x+1-x-1)", 640., 400.),
+        ] {
+            let v = Viewport::default_for_size(w, h);
+            let (eq, p) = setup(src, &v);
+            let mut checked = 0;
+            let at = |px, py| nearest_point(&v, &[(&eq, &p)], px, py, 50.);
+            let mut check = |t: TracePoint| {
+                if t.value == TraceValue::Unknown {
+                    let d = [&p.curves, &p.guess.curves]
+                        .into_iter()
+                        .filter_map(|l| nearest_on_polylines(&v, l, t.screen_x, t.screen_y))
+                        .map(|(d, _)| d)
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(d < 1e-6, "{src}: {t:?} off by {d} px");
+                    checked += 1;
+                }
+            };
+            // Snapping to a decimal can land on a certain part.
+            if src == ZERO {
+                for px in 0..w as usize {
+                    check(at(px as f64, h / 2.).unwrap());
+                }
+            }
+            for pair in p.guess.curves.iter().flat_map(|l| l.windows(2)) {
+                let (x, y) = v.to_screen(pair[0].x, pair[0].y);
+                let (u, z) = v.to_screen(pair[1].x, pair[1].y);
+                let n = (u - x).ceil().max(2.0) as usize;
+                for i in 0..=n {
+                    let s = i as f64 / n as f64;
+                    let (px, py) = (x + s * (u - x), y + s * (z - y));
+                    if let Some(t) = at(px, py) {
+                        check(t);
+                    }
+                }
+            }
+            assert!(checked > 0, "{src}");
+        }
     }
 
     /// Poles in every column: all that is drawn is a guess, and the values

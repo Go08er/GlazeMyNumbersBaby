@@ -355,14 +355,147 @@ fn an_ordinary_logarithm_needs_no_guess_beside_its_pole() {
 #[test]
 fn an_ordinary_pole_or_oscillation_needs_no_guess() {
     let default = Viewport::default_for_size(640.0, 400.0);
-    let moved = Viewport::new(-8.3, 10.7, -9.25, 8.25, 760.0, 700.0);
     for (text, v) in [
         ("x=ln(abs(y-1.1))", default),
+        ("y=ln(x-0.1)+ln(2.3-x)", default),
         ("y=abs(x-1.1)^(-0.1)", default),
         ("y=sin(1/x)", default),
-        ("y=1000*sin(1/(x-3.14))", moved),
     ] {
         let p = geometry(text, &v);
         assert!(!p.has_missing_data && p.guess.is_empty(), "{text}");
+    }
+    // Near this pole a guess may lie wholly above the view.
+    let moved = Viewport::new(-8.3, 10.7, -9.25, 8.25, 760.0, 700.0);
+    let p = geometry("y=1000*sin(1/(x-3.14))", &moved);
+    assert!(p.guess.curves.iter().flatten().all(|q| q.y > moved.y_max));
+}
+
+/// A rounded value can be inside its enclosure and still miss the curve
+/// by the height of the view. Evaluate the same functions without cancellation.
+#[test]
+fn certain_vertices_survive_cancellation() {
+    let v = Viewport::default_for_size(640.0, 400.0);
+    let sine = |x: f64| x.sin() / (x.sin().abs() + 1e-9);
+    let cube = |x: f64| {
+        let t = x.mul_add(3.0, -1.0).cbrt();
+        3.0f64.cbrt() * t / (t.abs() + 1e-12)
+    };
+    let fifth = |x: f64| {
+        let t = x.mul_add(7.0, 2.0);
+        let r = t.abs().powf(0.2);
+        t.signum() * 3.0f64.powf(0.2) * r / (r + 1e-12)
+    };
+    type Value = fn(f64) -> f64;
+    #[rustfmt::skip]
+    let cases: &[(&str, Value, bool)] = &[
+        ("y=sin(x)/(sqrt(1-cos(x)^2)+10^-9)", sine, false),
+        ("y<sin(x)/(sqrt(1-cos(x)^2)+10^-9)", sine, false),
+        ("y=(9*x-3)^(1/3)/(abs((3*x-1)^(1/3))+10^-12)", cube, false),
+        ("y>(9*x-3)^(1/3)/(abs((3*x-1)^(1/3))+10^-12)", cube, false),
+        ("y=(21*x+6)^(1/5)/(abs((7*x+2)^(1/5))+10^-12)", fifth, false),
+        ("y<(21*x+6)^(1/5)/(abs((7*x+2)^(1/5))+10^-12)", fifth, false),
+        ("y=10^15*(x+1-x-1)", |_| 0.0, false),
+        ("y<10^15*(x+1-x-1)", |_| 0.0, false),
+        ("y=10^12*((abs(9*x-3000))^(3/2)-(3*abs(3*x-1000))^(3/2))", |_| 0.0, false),
+        ("y>10^12*((abs(9*x-3000))^(3/2)-(3*abs(3*x-1000))^(3/2))", |_| 0.0, false),
+        ("y=sin(x)", f64::sin, true),
+        ("y<sin(x)", f64::sin, true),
+        ("y=10^9*(x+1-x-1)", |_| 0.0, true),
+        ("y>10^9*(x+1-x-1)", |_| 0.0, true),
+    ];
+    let mut wrong = Vec::new();
+    for &(text, value, stays_certain) in cases {
+        let p = geometry(text, &v);
+        // The quotient stays between −1 and 1. Even its guesses must
+        // stay there, including the edge of the region below the curve.
+        if text.ends_with("sin(x)/(sqrt(1-cos(x)^2)+10^-9)") {
+            let lines = p.curves.iter().chain(&p.guess.curves).flatten();
+            let edges = p.fill.iter().chain(&p.guess.fill).flat_map(|l| &l[2..]);
+            if let Some(q) = lines.chain(edges).find(|q| q.y.abs() > 1.0 + v.y_per_px()) {
+                wrong.push((text, *q));
+            }
+        }
+        if stays_certain {
+            assert!(
+                !p.curves.is_empty() && p.guess.is_empty() && !p.has_missing_data,
+                "{text}"
+            );
+        }
+        // The two points closing a fill lie beyond the view.
+        let edge = p
+            .fill
+            .iter()
+            .flatten()
+            .filter(|q| (v.y_min..=v.y_max).contains(&q.y));
+        if let Some(q) = p
+            .curves
+            .iter()
+            .flatten()
+            .chain(edge)
+            .find(|q| (q.y - value(q.x)).abs() > v.y_per_px())
+        {
+            wrong.push((text, *q));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The sampled stretch ends at (0, 10). The quotient is bounded by
+/// one, and the multiplier by two, even at the join.
+#[test]
+fn a_sample_cannot_start_a_certain_stroke_unchecked() {
+    let v = Viewport::default_for_size(1918.0, 1024.0);
+    let p = geometry(
+        "y=sin(x+10^-8)/(sqrt(1-cos(x+10^-8)^2)+10^-9)*(1+mod(100*min(x,0),1))",
+        &v,
+    );
+    assert!(!p.curves.is_empty());
+    assert!(p.curves.iter().flatten().all(|q| q.y.abs() <= 2.0));
+    assert!(
+        p.guess
+            .curves
+            .iter()
+            .any(|l| l.windows(2).any(|w| w[0].x == 0.0 && w[1].x > 0.0))
+    );
+}
+
+#[test]
+fn an_undecided_end_keeps_its_stroke() {
+    let v = Viewport::new(0.9, 1.22, -0.1, 0.1, 1920.0, 1080.0);
+    let p = geometry("y=100000*sqrt(1-x^2)", &v);
+    assert!(p.has_missing_data && p.curves.is_empty());
+    let [line] = p.guess.curves.as_slice() else {
+        panic!("missing end")
+    };
+    let end = line.last().unwrap();
+    assert!(line[0].y >= v.y_max && end.y < 0.003);
+    assert!((1.0 - end.x).abs() < v.x_per_px());
+}
+
+#[test]
+fn an_undecided_line_is_guessed_across_the_view() {
+    let v = Viewport::new(-5.0, 5.0, -10.0, 10.0, 800.0, 800.0);
+    let p = geometry("y=x+ceil(ln(e))", &v);
+    assert!(p.has_missing_data && p.curves.is_empty());
+    assert_eq!(p.guess.curves, geometry("y=x+1", &v).curves);
+}
+
+#[test]
+fn an_undecided_region_keeps_both_edge_and_fill() {
+    let v = Viewport::new(-5.0, 5.0, -10.0, 10.0, 800.0, 800.0);
+    let p = geometry("y<x+ceil(ln(e))", &v);
+    assert!(p.has_missing_data && p.curves.is_empty() && p.fill.is_empty());
+    let line = geometry("y<x+1", &v);
+    assert_eq!(p.guess.curves, line.curves);
+    assert_eq!(p.guess.fill, line.fill);
+}
+
+#[test]
+fn a_guess_between_offscreen_neighbours_keeps_a_visible_dip() {
+    let v = Viewport::fit_square(1.0 / 3.0, 0.0, 0.1, 640.0, 400.0);
+    let p = geometry("y>=sqrt(abs(9*x-3))/(sqrt(abs(3*x-1))+10^-9)", &v);
+    assert!(p.curves.is_empty() && p.fill.is_empty());
+    for paths in [&p.guess.curves, &p.guess.fill] {
+        assert!(paths.iter().flatten().any(|q| q.y <= v.y_max));
     }
 }

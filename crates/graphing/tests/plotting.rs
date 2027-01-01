@@ -391,11 +391,12 @@ fn counts_far_out_and_next_to_zero_are_drawn() {
         }
     }
 
-    // x·nCr(7, 123456.7) is −2.4·10⁻³⁸·x: one line along the axis.
+    // x·nCr(7, 123456.7) is −2.4·10⁻³⁸·x. The unbounded enclosure
+    // leaves the line along the axis a guess.
     let (p, f, program) = drawn("x*nCr(7,123456.7)");
-    assert!(!p.has_missing_data);
-    assert_eq!(p.curves.len(), 1);
-    let line = &p.curves[0];
+    assert!(p.has_missing_data && p.curves.is_empty());
+    assert_eq!(p.guess.curves.len(), 1);
+    let line = &p.guess.curves[0];
     assert!(line[0].x <= v.x_min && line[line.len() - 1].x >= v.x_max);
     let c = ncr(7.0, 123_456.7);
     assert!(
