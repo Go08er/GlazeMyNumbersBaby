@@ -67,7 +67,7 @@ jobs:
           grep -q "^test clipboard::wayland::tests::worker_stops_before_the_display_goes \.\.\. ok$" test.log
           awk 'index($0, "Running unittests src/lib.rs") && index($0, "/deps/appcore-") {f = 1; next}
             f && /^test result:/ {exit} f' test.log \
-            | grep -Eq "^test dbus::[a-z0-9_:]+ \.\.\. ok$"
+            | grep -E "^test dbus::[a-z0-9_:]+ \.\.\. ok$" > /dev/null
           # A skip's note: "skipped: …", or "…; skipped".
           if grep -E "(^|; )skipped" test.log; then
             echo "::error::a test in test.log skipped"
