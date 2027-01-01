@@ -39,7 +39,8 @@
         {
           "type": "git",
           "url": "https://github.com/Go08er/GlazeMyNumbersBaby.git",
-          "tag": "v0.5.3"
+          "tag": "v0.5.3",
+          "commit": "b43a62506d7a280be5252059e9185452c611ddff"
         },
         "cargo-sources.json"
       ]
