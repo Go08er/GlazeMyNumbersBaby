@@ -68,6 +68,16 @@
     <color type="primary" scheme_preference="dark">#2a2a30</color>
   </branding>
   <releases>
+    <release version="0.5.3" date="2027-01-01">
+      <description>
+        <p>Released with GMNB 0.5.3: a small release that repairs one fault in Graphing and updates a library.</p>
+        <ul>
+          <li>Graphing: for some equations in which nearly everything cancels out, wrong lines could appear in the normal colour without a mark, even with checking on (in 0.5.0 to 0.5.2, and earlier versions could show it too). Points whose value the app can't pin down are now drawn as a best guess instead, and the key says "Best guess" (with checking off, "Approximate").</li>
+          <li>Screen reader support now uses zbus 5.19.3, which repairs a published fault (RUSTSEC-2026-0752) that can make a program hang; no way for DGMNB to run into it was found.</li>
+        </ul>
+        <p>Everything else that changed is on GMNB's release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.5.2" date="2026-12-31">
       <description>
         <p>Released with GMNB 0.5.2. Thousands with a space, semicolons and decimal commas in equations, desktop text-size support, and wider converter keypads.</p>

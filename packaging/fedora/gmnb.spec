@@ -114,6 +114,12 @@ done
 %{_datadir}/icons/hicolor/scalable/apps/%{dapp_id}.svg
 
 %changelog
+* Fri Jan 01 2027 Go08er <Go08er@users.noreply.github.com> - 0.5.3-1
+- Graphing (both apps): for some equations where nearly everything
+  cancels out, values the app can't pin down are now drawn as a marked
+  best guess instead of wrong lines in the normal colour
+- DGMNB: screen reader support now uses zbus 5.19.3 (RUSTSEC-2026-0752;
+  no way for DGMNB to run into it was found)
 * Thu Dec 31 2026 Go08er <Go08er@users.noreply.github.com> - 0.5.2-1
 - Equations: thousands written with a space (such as 2 500) are now one
   number, saved equations included (change of meaning: write 2*500 for

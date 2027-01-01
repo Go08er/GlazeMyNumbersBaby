@@ -89,10 +89,10 @@ and why.
   continuous between them, and the line between them within about a pixel
   of the curve. Elsewhere the plotter subdivides, leaving a gap where it
   can't prove that down to a hundred-thousandth of a pixel: at poles
-  (`tan x`, `1/x`), jumps (`floor x`) and domain ends (`√x`). Spikes and
-  oscillations narrower than a pixel (`sin(1/x)` near 0) are drawn
-  through their true extremes. The boundary of an explicit inequality
-  (`y < tan x`) is drawn the same way.
+  (`tan x`, `1/x`), jumps (`floor x`) and domain ends (`√x`). Apart from
+  the known gaps below, spikes and oscillations narrower than a pixel
+  (`sin(1/x)` near 0) are drawn through their true extremes. The boundary
+  of an explicit inequality (`y < tan x`) is drawn the same way.
 
   - **Removable holes:** a hole (`(x²−1)/(x−1)` at 1, `x/x` at 0) is
     drawn as an open circle, where Windows and the TI-84 show nothing. A
@@ -108,19 +108,35 @@ and why.
     pixel outside f's enclosure at its x, except where a stroke is cut
     at the edge of the graph (on the chord between two checked points).
     Where the value falls outside a wider enclosure, the curve breaks
-    there.
+    there. Where more than a pixel of that enclosure is in reach of the
+    view, the point isn't certain but a guess (below), since the
+    enclosure then says too little about where the curve is (as in
+    `sin(x)/(sqrt(1-cos(x)^2)+10^-9)`). One exception is an enclosure
+    wholly outside the view on one side when the lines to its neighbours
+    span at most a pixel along the axis: whatever the value is, the line
+    crosses the view within that pixel. Between two certain points in the
+    view, the guess runs straight from one to the other, or as near to
+    that line as the enclosure of each point between them allows;
+    elsewhere it follows the samples. Tracing stays on the drawn line,
+    and says "unknown" where the value can't be told.
   - **Work and guesses:** each curve has a fixed amount of work, spent
-    on breaks first and shapes second. What it doesn't reach is drawn as
-    a guess (below): a part whose shape wasn't refined is joined through
-    point samples, so its chords may stray from the curve by more than a
-    pixel; a part whose breaks weren't examined is joined only where
-    samples find no jump; and a pixel column with more poles than a
-    pixel can show (`tan 100x` at ±1000) is a stroke down the column,
-    joined to neither side.
-  - **Known gap:** a peak narrower than a pixel right beside a hole or a
-    break can be drawn too low, and isn't marked as a guess.
+    on breaks first and shapes second. Except for the known gaps that
+    follow, what it doesn't reach is drawn as a guess (below): a part
+    whose shape wasn't refined is joined through point samples, so its
+    chords may stray from the curve by more than a pixel; a part whose
+    breaks weren't examined is joined only where samples find no jump;
+    and a pixel column with more poles than a pixel can show (`tan 100x`
+    at ±1000) is a stroke down the column, joined to neither side.
+  - **Known gaps:** a peak narrower than a pixel right beside a hole or
+    a break, or where other terms of the equation cancel out, can be
+    drawn too low or missed, and isn't always marked as a guess.
     `y=(1-cos(x))/x^2+1/(1+10^18*x^2)` rises to almost 1.5 just beside
-    its hole at x = 0, and is drawn at 1.0 there.
+    its hole at x = 0, and is drawn at 1.0 there. A curve that rises or
+    falls extremely steeply can also be missing, in whole or in part,
+    with nothing marking it, whether checking is on or off: in the
+    opening view, `y=10^5*sqrt(x-1)-4` gives an empty graph instead of a
+    practically vertical line at x = 1 from y = −4 upwards (with 1000 or
+    100 in place of 10^5 it is drawn).
 - **Other equations and inequalities: proven, or by default marked as
   guesses, but for what follows.** An equation or inequality that can't be
   put as y = f(x) or x = g(y) (`x^2+y^2=4`, `sin(x*y)<0`) is drawn by one
@@ -218,12 +234,12 @@ and why.
 
   With checking off, guesses use the usual colour and width, and where
   even samples leave a gap, a curve uses solid colour and an inequality
-  its usual fill. Where the picture has anything unproven, *Approximate*
-  replaces the key; a copy has the key of the picture copied.
-  *Approximate* describes the picture at rest: while the view moves, or
-  after an edit, a note already there stays and none appears until the
-  new picture is drawn. A click on the shield shows it at once if the
-  picture already there had something unproven.
+  its usual fill. Where the picture has anything the plotter knows is
+  unproven, *Approximate* replaces the key; a copy has the key of the
+  picture copied. *Approximate* describes the picture at rest: while the
+  view moves, or after an edit, a note already there stays and none
+  appears until the new picture is drawn. A click on the shield shows it
+  at once if the picture already there had something unproven.
 - **Tracing shows only what is determined.** On y = f(x) the traced x is
   the decimal shown, and y comes from f's interval enclosure there, to the
   digits it fixes: the view's precision, as in Windows; up to three more

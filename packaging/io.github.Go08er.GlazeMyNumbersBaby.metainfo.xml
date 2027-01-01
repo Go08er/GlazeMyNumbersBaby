@@ -72,6 +72,16 @@
     <color type="primary" scheme_preference="dark">#1b1035</color>
   </branding>
   <releases>
+    <release version="0.5.3" date="2027-01-01">
+      <description>
+        <p>A small release that repairs one fault in Graphing.</p>
+        <ul>
+          <li>Graphing: for some equations in which nearly everything cancels out, wrong lines could appear in the normal colour without a mark, even with checking on (in 0.5.0 to 0.5.2, and earlier versions could show it too). Points whose value the app can't pin down are now drawn as a best guess instead, and the key says "Best guess" (with checking off, "Approximate").</li>
+          <li>A few correct curves now have a piece marked as a best guess because the app can't prove it; none of the 408 everyday views compared with 0.5.2 changed.</li>
+        </ul>
+        <p>Everything else that changed is on the release page on GitHub. What still differs from Windows Calculator is in the project's <code>docs/differences.md</code>.</p>
+      </description>
+    </release>
     <release version="0.5.2" date="2026-12-31">
       <description>
         <p>Thousands with a space, semicolons and decimal commas in equations, desktop text-size support, wider converter keypads, and fixes for most of 0.5.1's known faults.</p>

@@ -1,3 +1,15 @@
+gmnb (0.5.3-1) unstable; urgency=medium
+
+  * New upstream release: a small release that repairs one fault in
+    Graphing.
+  * Graphing (both apps): for some equations where nearly everything
+    cancels out, values the app can't pin down are now drawn as a marked
+    best guess instead of wrong lines in the normal colour.
+  * DGMNB: screen reader support now uses zbus 5.19.3 (RUSTSEC-2026-0752;
+    no way for DGMNB to run into it was found).
+
+ -- Go08er <Go08er@users.noreply.github.com>  Fri, 01 Jan 2027 12:00:00 +0000
+
 gmnb (0.5.2-1) unstable; urgency=medium
 
   * New upstream release.
